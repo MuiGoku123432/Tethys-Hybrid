@@ -204,6 +204,26 @@ fn invalid_crust_value_is_rejected_by_name() {
     assert_eq!(param_field(result), "crust.shape_count");
 }
 
+/// WR-02: margin widths that leave no room for land fail instead of silently
+/// returning an all-ocean continent.
+#[test]
+fn margins_that_leave_no_room_for_land_are_rejected() {
+    let result = run(
+        &overrides(
+            r#"{"world":{"size_min_blocks":4096,"size_max_blocks":4096},
+                "crust":{"shelf_width_m":50000,"slope_width_m":50000}}"#,
+        ),
+        "no-room-for-land",
+    );
+    match result {
+        Err(EngineError::Stage { stage, message }) => {
+            assert_eq!(stage, "crust");
+            assert!(message.contains("no room for land"), "{message}");
+        }
+        other => panic!("expected a crust stage error, got {other:?}"),
+    }
+}
+
 #[test]
 fn empty_and_absent_overrides_give_the_same_stage_keys() {
     let absent = generate_in(&Overrides::default(), &fresh_dir("keys-absent"), false);

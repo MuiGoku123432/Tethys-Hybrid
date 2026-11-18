@@ -37,6 +37,8 @@ const WARP_OCTAVES: u32 = 3;
 const FALLOFF_START: f64 = 0.7;
 /// Floor on the falloff radius so experimental small sizes stay finite (T-01-33).
 const MIN_SAFE_RADIUS: f64 = 0.05;
+/// Smallest falloff radius `run` accepts; below it the continent has no room for land.
+const MIN_LAND_RADIUS: f64 = 0.15;
 
 // note: GRADIENTS, gradient_noise, fbm and fade duplicate relief.rs (two uses);
 // relief.rs stays untouched so its output bytes cannot change.
@@ -330,6 +332,20 @@ impl Stage for Crust {
         let shapes = ellipses(spec.shape_seed, p.shape_count);
         let (w, h) = (spec.width_cells as usize, spec.height_cells as usize);
         let side_m = f64::from(spec.width_cells) * spec.metres_per_cell;
+        // Below this falloff radius the edge falloff drowns (almost) every cell, so
+        // the continent would come back empty; MIN_SAFE_RADIUS only keeps it finite.
+        let margins_m = f64::from(p.shelf_width_m) + f64::from(p.slope_width_m);
+        let r_safe = 0.5 - f64::from(p.edge_margin_frac) - margins_m / side_m;
+        if r_safe < MIN_LAND_RADIUS {
+            return Err(EngineError::Stage {
+                stage: "crust",
+                message: format!(
+                    "crust.edge_margin_frac + crust.shelf_width_m + crust.slope_width_m \
+                     leave no room for land at side {side_m} m \
+                     (falloff radius {r_safe:.3}, need at least {MIN_LAND_RADIUS})"
+                ),
+            });
+        }
         let sea = f64::from(spec.sea_level_m);
 
         let (wc, hc) = (f64::from(spec.width_cells), f64::from(spec.height_cells));
