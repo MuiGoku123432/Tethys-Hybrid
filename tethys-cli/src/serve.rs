@@ -15,13 +15,12 @@ use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::get;
 use serde_json::{Value, json};
-use tethys_engine::continent::BLOCKS_PER_CELL;
-use tethys_engine::mapfile::{self, Header, Layer, LayerData};
+use tethys_engine::mapfile::{Header, Layer};
 use tethys_engine::params::Overrides;
 use tethys_engine::pipeline::{EngineError, LayerSpec, Request as GenRequest, Run, generate};
-use tethys_engine::stages::PIPELINE;
 use tethys_engine::{SCHEMA_VERSION, hex};
 
+use tethys_render::cell::{CellError, CellValue, CellValues, read_cell};
 use tethys_render::view::{canonical_query, parse_k};
 use tethys_render::{self as render, Cmap, RenderError, RenderOpts, Resolved};
 
@@ -632,79 +631,42 @@ fn f32_json(v: f32) -> Value {
         .map_or(Value::Null, Value::Number)
 }
 
-/// The values of cell (x, z) in every layer of every stage, read from the stage map
-/// files this run produced (DEC-A15): stages in PIPELINE order, layers in declared
-/// output order.
-fn cell_json(run: &Run, q: &ViewQuery, x: u32, z: u32) -> Result<Value, Failure> {
-    let c = &run.continent;
-    if x >= c.width_cells {
-        return Err(Failure::bad(
-            "x",
-            format!("x {x} is outside the domain; valid 0..{}", c.width_cells),
-        ));
-    }
-    if z >= c.height_cells {
-        return Err(Failure::bad(
-            "z",
-            format!("z {z} is outside the domain; valid 0..{}", c.height_cells),
-        ));
-    }
-    let index = usize::try_from(u64::from(z) * u64::from(c.width_cells) + u64::from(x))
-        .map_err(|e| Failure::Internal(e.to_string()))?;
-    let mut stages = Vec::with_capacity(PIPELINE.len());
-    for stage in PIPELINE {
-        let Some(record) = run.stages.iter().find(|r| r.name == stage.name()) else {
-            return Err(Failure::Internal(format!(
-                "stage {} was not generated in this run",
-                stage.name()
-            )));
-        };
-        let file = mapfile::read(&record.path).map_err(|e| engine_failure(e.into()))?;
-        if (file.header.width, file.header.height) != (c.width_cells, c.height_cells) {
-            return Err(Failure::Internal(format!(
-                "stage {} dimensions differ from the continent",
-                stage.name()
-            )));
-        }
-        let mut layers = Vec::with_capacity(stage.outputs().len());
-        for spec in stage.outputs() {
-            let value = file
+/// The `/cell` JSON for `cell`: stages in PIPELINE order, layers in declared output
+/// order, as `read_cell` lists them.
+fn cell_to_json(cell: &CellValues) -> Value {
+    let stages: Vec<Value> = cell
+        .stages
+        .iter()
+        .map(|stage| {
+            let layers: Vec<Value> = stage
                 .layers
                 .iter()
-                .find(|l| l.name == spec.name)
-                .and_then(|l| match &l.data {
-                    LayerData::F32(v) => v.get(index).map(|&v| f32_json(v)),
-                    LayerData::U8(v) => v.get(index).map(|&b| Value::from(b)),
-                });
-            let Some(value) = value else {
-                return Err(Failure::Internal(format!(
-                    "map file for {} lacks layer {} at cell ({x}, {z})",
-                    stage.name(),
-                    spec.name
-                )));
-            };
-            layers.push(json!({ "name": spec.name, "units": spec.units, "value": value }));
-        }
-        stages.push(json!({
-            "stage": stage.name(),
-            "code_version": file.header.stage_code_version,
-            "cache_key": hex(&record.cache_key),
-            "layers": layers,
-        }));
-    }
-    // Block coordinates of the cell centre.
-    let block_x = c.origin_x + i64::from(x) * BLOCKS_PER_CELL + BLOCKS_PER_CELL / 2;
-    let block_z = c.origin_z + i64::from(z) * BLOCKS_PER_CELL + BLOCKS_PER_CELL / 2;
-    Ok(json!({
+                .map(|layer| {
+                    let value = match layer.value {
+                        CellValue::F32(v) => f32_json(v),
+                        CellValue::U8(b) => Value::from(b),
+                    };
+                    json!({ "name": layer.name, "units": layer.units, "value": value })
+                })
+                .collect();
+            json!({
+                "stage": stage.stage,
+                "code_version": stage.code_version,
+                "cache_key": hex(&stage.cache_key),
+                "layers": layers,
+            })
+        })
+        .collect();
+    json!({
         "schema_version": SCHEMA_VERSION,
-        "seed": q.view.seed.to_string(),
-        "k": [q.view.k.0, q.view.k.1],
-        "x": x,
-        "z": z,
-        "block_x": block_x,
-        "block_z": block_z,
+        "seed": cell.seed.to_string(),
+        "k": [cell.k.0, cell.k.1],
+        "x": cell.x,
+        "z": cell.z,
+        "block_x": cell.block_x,
+        "block_z": cell.block_z,
         "stages": stages,
-    }))
+    })
 }
 
 /// The inspector table, built from the `/cell` JSON so HTML and JSON list the same
@@ -763,7 +725,14 @@ async fn cell(
     let result = async {
         let (pairs, x, z) = split_cell(pairs)?;
         let q = parse_view(pairs)?;
-        let value = blocking(move || cell_json(&generate_run(&st, &q)?, &q, x, z)).await?;
+        let value = blocking(move || {
+            let cell = read_cell(&generate_run(&st, &q)?, x, z).map_err(|e| match e {
+                CellError::OutOfDomain { axis, message } => Failure::bad(axis, message),
+                CellError::Internal(m) => Failure::Internal(m),
+            })?;
+            Ok(cell_to_json(&cell))
+        })
+        .await?;
         Ok::<_, Failure>(if json {
             Json(value).into_response()
         } else if htmx {
