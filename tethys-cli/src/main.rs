@@ -8,9 +8,11 @@ use std::process::{Command, ExitCode};
 use clap::{Args, Parser, Subcommand};
 use tethys_engine::determinism::{GRID, check_determinism};
 use tethys_engine::hex;
-use tethys_engine::mapfile::LayerData;
+use tethys_engine::mapfile::{DType, LayerData};
 use tethys_engine::params::Overrides;
 use tethys_engine::pipeline::{Request, continent_dir, generate};
+use tethys_engine::stages::PIPELINE;
+use tethys_engine::{ENGINE_VERSION, SCHEMA_VERSION};
 
 #[derive(Parser)]
 #[command(name = "tethys", version, about = "Tethys deterministic world engine")]
@@ -29,6 +31,15 @@ enum Cmd {
     CheckDeterminism(CheckArgs),
     /// Render one stage layer as a heat-map PNG plus a JSON sidecar in OUT/.
     Render(RenderArgs),
+    /// Write OUT/layers.json describing every stage and layer (from the stage specs).
+    Layers(LayersArgs),
+}
+
+#[derive(Args)]
+struct LayersArgs {
+    /// Directory for layers.json.
+    #[arg(long)]
+    out: PathBuf,
 }
 
 /// Parameter override flags shared by every subcommand that generates.
@@ -139,6 +150,13 @@ fn main() -> ExitCode {
     match Cli::parse().cmd {
         Cmd::Generate(args) => run_generate(&args),
         Cmd::CheckDeterminism(args) => run_check_determinism(&args),
+        Cmd::Layers(args) => match run_layers(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("error: {message}");
+                ExitCode::FAILURE
+            }
+        },
         Cmd::Render(args) => match run_render(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
@@ -202,6 +220,60 @@ fn run_generate(args: &GenerateArgs) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Every stage in PIPELINE order with its inputs and output layer specs, in declared
+/// order (D-05). The viewer's serve module reuses this as `crate::layers_json()`.
+fn layers_json() -> serde_json::Value {
+    let stages: Vec<serde_json::Value> = PIPELINE
+        .iter()
+        .map(|stage| {
+            let inputs: Vec<serde_json::Value> = stage
+                .inputs()
+                .iter()
+                .map(|(s, l)| serde_json::json!({ "stage": s, "layer": l }))
+                .collect();
+            let layers: Vec<serde_json::Value> = stage
+                .outputs()
+                .iter()
+                .map(|spec| {
+                    serde_json::json!({
+                        "name": spec.name,
+                        "units": spec.units,
+                        "meaning": spec.meaning,
+                        "valid_range": [spec.valid.0, spec.valid.1],
+                        "dtype": match spec.dtype {
+                            DType::F32 => "f32",
+                            DType::U8 => "u8",
+                        },
+                        "signed": spec.signed,
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "name": stage.name(),
+                "code_version": stage.code_version(),
+                "inputs": inputs,
+                "layers": layers,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "schema_version": SCHEMA_VERSION,
+        "engine_version": ENGINE_VERSION,
+        "stages": stages,
+    })
+}
+
+fn run_layers(args: &LayersArgs) -> Result<(), String> {
+    let mut json = serde_json::to_vec_pretty(&layers_json()).map_err(|e| e.to_string())?;
+    json.push(b'\n');
+    std::fs::create_dir_all(&args.out)
+        .map_err(|e| format!("cannot create {}: {e}", args.out.display()))?;
+    let path = args.out.join("layers.json");
+    std::fs::write(&path, &json).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    println!("{}", path.display());
+    Ok(())
 }
 
 fn run_render(args: &RenderArgs) -> Result<(), String> {
