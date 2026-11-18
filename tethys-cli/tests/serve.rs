@@ -532,3 +532,139 @@ fn htmx_is_served_as_javascript_and_configured_without_eval() {
     assert!(htmx < app, "htmx must load before app.js");
     assert!(html.contains(r#"<div id="inspector"></div>"#));
 }
+
+// ---- VWR-03 / VWR-02: render options, legend and overrides in the URL ----
+
+#[test]
+fn log_scale_on_signed_height_is_refused_naming_log() {
+    let server = Server::start("log-refused");
+    let resp = server.get_json(&format!(
+        "/map.png?seed=42&{SIZE_4096}&stage=relief&layer=height&log=1"
+    ));
+    assert_eq!(resp.status, 400, "{}", resp.text());
+    let body = resp.json();
+    assert_eq!(body["field"], "log", "{body}");
+    let error = body["error"].as_str().unwrap_or("");
+    assert!(error.contains("log scale"), "{body}");
+}
+
+#[test]
+fn range_colour_map_and_hillshade_reach_the_sidecar() {
+    let server = Server::start("render-opts");
+    let base = format!("/map.png?seed=42&{SIZE_4096}&stage=relief&layer=height");
+    let ranged = server.get_json(&format!("{base}&min=-100&max=100"));
+    assert_eq!(ranged.status, 200, "{}", ranged.text());
+    assert_eq!(ranged.json()["range"], serde_json::json!([-100.0, 100.0]));
+    let viridis = server.get_json(&format!("{base}&cmap=viridis")).json();
+    assert_eq!(viridis["colour_map"], "viridis");
+    let flat = server.get_json(&format!("{base}&hs=0")).json();
+    assert_eq!(flat["hillshade"], false);
+    let shaded = server.get_json(&base).json();
+    assert_eq!(shaded["hillshade"], true);
+    let png_on = server.get(&base, &[]);
+    let png_off = server.get(&format!("{base}&hs=0"), &[]);
+    assert_eq!((png_on.status, png_off.status), (200, 200));
+    assert!(png_on.body != png_off.body, "hs=0 rendered the same PNG");
+}
+
+#[test]
+fn bad_render_options_return_400_naming_the_field() {
+    let server = Server::start("render-bad");
+    let base = format!("/map.png?seed=42&{SIZE_4096}&stage=relief&layer=height");
+    let cases = [
+        ("min=-100", "max"),
+        ("max=100", "min"),
+        ("min=abc&max=1", "min"),
+        ("min=0&max=inf", "max"),
+        ("min=5&max=1", "min"),
+        ("cmap=rainbow", "cmap"),
+        ("log=yes", "log"),
+        ("hs=2", "hs"),
+    ];
+    for (query, field) in cases {
+        let resp = server.get_json(&format!("{base}&{query}"));
+        assert_eq!(resp.status, 400, "{query}: {}", resp.text());
+        assert_eq!(resp.json()["field"], field, "{query}");
+    }
+}
+
+#[test]
+fn legend_png_is_as_tall_as_the_map_and_has_a_sidecar() {
+    let server = Server::start("legend");
+    let twin = twin_42(&server);
+    let legend_url = twin["legend_url"].as_str().expect("legend_url");
+    assert!(legend_url.starts_with("/legend.png?"), "{legend_url}");
+    let resp = server.get(legend_url, &[]);
+    assert_eq!(resp.status, 200, "{}", resp.text());
+    assert_eq!(resp.header("content-type"), Some("image/png"));
+    let (_, height) = png_size(&resp.body);
+    assert_eq!(u64::from(height), twin["height"].as_u64().unwrap());
+    let sidecar = server.get_json(legend_url).json();
+    assert_eq!(sidecar["layer"], "height");
+    assert_eq!(sidecar["units"], "m");
+    assert_eq!(sidecar["cache_key"], twin["cache_key"]);
+}
+
+#[test]
+fn view_keys_in_any_order_give_the_same_twin_with_canonical_urls() {
+    let server = Server::start("order");
+    let forward = server
+        .get_json(&format!(
+            "/?seed=42&k=0,0&stage=relief&layer=height&cmap=vik&hs=0&{SIZE_4096}"
+        ))
+        .json();
+    let reverse = server
+        .get_json(
+            "/?p.world.size_min_blocks=4096&p.world.size_max_blocks=4096\
+             &hs=0&cmap=vik&layer=height&stage=relief&k=0,0&seed=42",
+        )
+        .json();
+    assert_eq!(forward, reverse);
+    let query = "seed=42&k=0,0&stage=relief&layer=height&cmap=vik&hs=0\
+                 &p.world.size_max_blocks=4096&p.world.size_min_blocks=4096";
+    assert_eq!(forward["page_url"], format!("/?{query}"));
+    assert_eq!(forward["map_url"], format!("/map.png?{query}"));
+    assert_eq!(forward["legend_url"], format!("/legend.png?{query}"));
+    assert_eq!(forward["render"]["colour_map"], "vik");
+    assert_eq!(forward["render"]["hillshade"], false);
+    assert_eq!(forward["render"]["log"], false);
+    assert!(forward["render"]["range"].is_array());
+    let ranged = server
+        .get_json(&format!(
+            "/?max=50&min=-50&log=0&hs=1&seed=42&stage=relief&{SIZE_4096}"
+        ))
+        .json();
+    assert_eq!(
+        ranged["page_url"],
+        "/?seed=42&k=0,0&stage=relief&layer=height&min=-50&max=50\
+         &p.world.size_max_blocks=4096&p.world.size_min_blocks=4096"
+    );
+}
+
+#[test]
+fn noise_override_changes_relief_key_but_not_crust_or_uplift() {
+    let server = Server::start("override");
+    let plain = format!("seed=42&{SIZE_4096}");
+    let quiet = format!("{plain}&p.relief.noise_amplitude_m=0");
+    let twin_plain = server.get_json(&format!("/?{plain}")).json();
+    let twin_quiet = server.get_json(&format!("/?{quiet}")).json();
+    assert_ne!(twin_plain["param_hash"], twin_quiet["param_hash"]);
+    assert_ne!(twin_plain["cache_key"], twin_quiet["cache_key"]);
+    assert_eq!(
+        twin_quiet["overrides_flat"][0],
+        serde_json::json!(["relief.noise_amplitude_m", "0"])
+    );
+    let keys = |query: &str| -> Vec<Value> {
+        server.get_json(&format!("/cell?{query}&x=0&z=0")).json()["stages"]
+            .as_array()
+            .expect("stages")
+            .iter()
+            .map(|s| s["cache_key"].clone())
+            .collect()
+    };
+    let (a, b) = (keys(&plain), keys(&quiet));
+    assert_eq!(a[0], b[0], "crust key moved");
+    assert_eq!(a[1], b[1], "uplift key moved");
+    assert_ne!(a[2], b[2], "relief key did not move");
+    assert_eq!(b[2], twin_quiet["cache_key"]);
+}
