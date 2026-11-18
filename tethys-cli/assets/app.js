@@ -337,20 +337,27 @@
   });
 
   // A refused render (for example log scale on a signed layer) is a 400; ask for the
-  // same URL as JSON to show the server's reason.
+  // same URL as JSON to show the server's reason. Plain-text errors (404, 421, 403)
+  // show their HTTP status; a failed fetch shows its error.
   overlay.on('error', function () {
     var url = '/map.png?' + query(view);
     status.textContent = 'Map image failed to load.';
     fetch(url, { headers: { Accept: 'application/json' } })
       .then(function (resp) {
-        return resp.json();
+        return resp.json().catch(function () {
+          return { error: 'HTTP ' + resp.status };
+        });
       })
       .then(function (body) {
         if (body && body.error && url === '/map.png?' + query(view)) {
           status.textContent = (body.field ? body.field + ': ' : '') + body.error;
         }
       })
-      .catch(function () {});
+      .catch(function (err) {
+        if (url === '/map.png?' + query(view)) {
+          status.textContent = 'Map image failed to load: ' + err;
+        }
+      });
   });
 
   // VWR-04: a click on cell (x, z) asks the server for that cell at every stage and
