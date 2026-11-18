@@ -1,0 +1,5 @@
+Source: https://github.com/nicobailon/visual-explainer
+Path: plugins/visual-explainer
+Commit: 9d5f880
+Version: 0.15.0
+Licence: MIT (see LICENSE)

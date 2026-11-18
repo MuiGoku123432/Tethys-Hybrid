@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 660" width="1240" height="660" role="img" aria-labelledby="t d">
+  <title id="t">Tethys architecture</title>
+  <desc id="d">A seed and grid cell place one continent. The Rust engine runs its stages in order, and each stage writes a versioned map file to the cache. The CLI and the local viewer read the cache. A planned column function turns map cells into block columns for the NeoForge mod through one JNI call per chunk.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#1b2a3a"/>
+    </marker>
+    <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#7a8794"/>
+    </marker>
+    <marker id="ak" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#b8862b"/>
+    </marker>
+    <style>
+      .serif{font-family:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif}
+      .mono{font-family:"SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace}
+      .h{font-size:26px;font-weight:700;fill:#1b2a3a;letter-spacing:.5px}
+      .sub{font-size:15px;fill:#4a5866}
+      .n{font-size:17px;font-weight:700;fill:#1b2a3a}
+      .s{font-size:13.5px;fill:#3d4b59}
+      .e{font-size:14px;fill:#1b2a3a;font-style:italic}
+      .eg{font-size:14px;fill:#5d6a77;font-style:italic}
+      .bt{font-size:13px;fill:#2f6f8f;font-weight:700;letter-spacing:1.5px}
+      .built{fill:#fffaf0;stroke:#1b2a3a;stroke-width:2}
+      .plan{fill:#f6f0e1;stroke:#7a8794;stroke-width:2;stroke-dasharray:7 5}
+      .edge{fill:none;stroke:#1b2a3a;stroke-width:2}
+      .edgep{fill:none;stroke:#7a8794;stroke-width:2;stroke-dasharray:7 5}
+      .key{fill:none;stroke:#b8862b;stroke-width:3.5}
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="1240" height="660" rx="18" fill="#f6f0e1"/>
+  <rect x="6" y="6" width="1228" height="648" rx="14" fill="none" stroke="#b8862b" stroke-width="1.5"/>
+
+  <text class="serif h" x="40" y="50">TETHYS · HOW A SEED BECOMES A WORLD</text>
+  <text class="serif sub" x="40" y="74">One continent is simulated whole, stage by stage. Everything downstream reads the same map files.</text>
+
+  <!-- seed input -->
+  <rect class="built" x="65" y="100" width="200" height="56" rx="8"/>
+  <text class="serif n" x="165" y="125" text-anchor="middle">seed · grid cell k</text>
+  <text class="mono s" x="165" y="145" text-anchor="middle">--seed 42 --k 0,0</text>
+  <path class="edge" d="M145 156V214" marker-end="url(#a)"/>
+  <text class="serif e" x="160" y="192">places one continent on the jittered grid</text>
+
+  <!-- engine boundary -->
+  <rect x="40" y="172" width="1160" height="252" rx="12" fill="none" stroke="#2f6f8f" stroke-width="1.8" stroke-dasharray="10 6"/>
+  <text class="serif bt" x="1184" y="194" text-anchor="end">TETHYS-ENGINE · RUST LIBRARY</text>
+
+  <!-- stages -->
+  <g class="serif">
+    <rect class="built" x="65" y="216" width="160" height="70" rx="8"/>
+    <text class="n" x="145" y="246" text-anchor="middle">crust</text>
+    <text class="s" x="145" y="268" text-anchor="middle">footprint · plates</text>
+
+    <rect class="built" x="255" y="216" width="160" height="70" rx="8"/>
+    <text class="n" x="335" y="246" text-anchor="middle">uplift</text>
+    <text class="s" x="335" y="268" text-anchor="middle">mountain belts</text>
+
+    <rect class="built" x="445" y="216" width="160" height="70" rx="8"/>
+    <text class="n" x="525" y="246" text-anchor="middle">relief</text>
+    <text class="s" x="525" y="268" text-anchor="middle">height in metres</text>
+
+    <rect class="plan" x="635" y="216" width="160" height="70" rx="8"/>
+    <text class="n" x="715" y="246" text-anchor="middle">drainage</text>
+    <text class="s" x="715" y="268" text-anchor="middle">rivers · lakes</text>
+
+    <rect class="plan" x="825" y="216" width="160" height="70" rx="8"/>
+    <text class="n" x="905" y="246" text-anchor="middle">erosion</text>
+    <text class="s" x="905" y="268" text-anchor="middle">rock strata</text>
+
+    <rect class="plan" x="1015" y="216" width="160" height="70" rx="8"/>
+    <text class="n" x="1095" y="246" text-anchor="middle">climate</text>
+    <text class="s" x="1095" y="268" text-anchor="middle">ice · sea level</text>
+  </g>
+  <path class="edge" d="M225 251H253" marker-end="url(#a)"/>
+  <path class="edge" d="M415 251H443" marker-end="url(#a)"/>
+  <path class="edgep" d="M605 251H633" marker-end="url(#ag)"/>
+  <path class="edgep" d="M795 251H823" marker-end="url(#ag)"/>
+  <path class="edgep" d="M985 251H1013" marker-end="url(#ag)"/>
+
+  <!-- cache -->
+  <path d="M65 342V388A365 14 0 0 0 795 388V342" fill="#fffaf0" stroke="#1b2a3a" stroke-width="2"/>
+  <ellipse cx="430" cy="342" rx="365" ry="14" fill="#efe5cc" stroke="#1b2a3a" stroke-width="2"/>
+  <text class="serif n" x="430" y="377" text-anchor="middle">map-file cache</text>
+  <text class="serif s" x="430" y="397" text-anchor="middle">one versioned file per stage · blake3-hashed · byte-identical in any order</text>
+  <path class="key" d="M330 286V325" marker-end="url(#ak)"/>
+  <text class="serif e" x="342" y="312">each stage writes its map file</text>
+
+  <!-- column function -->
+  <rect class="plan" x="845" y="330" width="330" height="72" rx="8"/>
+  <text class="serif n" x="1010" y="360" text-anchor="middle">column function</text>
+  <text class="serif s" x="1010" y="382" text-anchor="middle">map cells → block columns to y 1024</text>
+  <path class="edgep" d="M795 366H843" marker-end="url(#ag)"/>
+  <text class="serif eg" x="803" y="386">samples</text>
+
+  <!-- consumers -->
+  <path class="edge" d="M200 402V488" marker-end="url(#a)"/>
+  <text class="serif e" x="212" y="452">reads</text>
+  <path class="edge" d="M620 402V488" marker-end="url(#a)"/>
+  <text class="serif e" x="632" y="452">reads</text>
+  <path class="edgep" d="M1010 402V488" marker-end="url(#ag)"/>
+  <text class="serif eg" x="1022" y="444">one batched JNI</text>
+  <text class="serif eg" x="1022" y="462">call per chunk</text>
+
+  <g class="serif">
+    <rect class="built" x="65" y="490" width="330" height="96" rx="8"/>
+    <text class="n" x="85" y="518">tethys CLI</text>
+    <text class="mono s" x="85" y="542">generate · render · layers</text>
+    <text class="mono s" x="85" y="562">check-determinism</text>
+    <text class="s" x="85" y="580">→ PNG + JSON sidecar for people and agents</text>
+
+    <rect class="built" x="455" y="490" width="330" height="96" rx="8"/>
+    <text class="n" x="475" y="518">viewer · <tspan class="mono" font-weight="400">tethys serve</tspan></text>
+    <text class="s" x="475" y="542">127.0.0.1 · stages, heat maps, cell inspector</text>
+    <text class="s" x="475" y="562">every URL has a JSON twin</text>
+    <text class="s" x="475" y="580">(native desktop viewer: phase 1.1)</text>
+
+    <rect class="plan" x="845" y="490" width="330" height="96" rx="8"/>
+    <text class="n" x="865" y="518">NeoForge 1.21.1 mod</text>
+    <text class="s" x="865" y="542">Tethys builds the terrain columns</text>
+    <text class="s" x="865" y="562">vanilla keeps carvers, features,</text>
+    <text class="s" x="865" y="580">structures and lighting</text>
+  </g>
+
+  <!-- legend -->
+  <g class="serif">
+    <rect class="built" x="65" y="614" width="34" height="20" rx="4"/>
+    <text class="s" x="108" y="629">built today</text>
+    <rect class="plan" x="210" y="614" width="34" height="20" rx="4"/>
+    <text class="s" x="253" y="629">planned</text>
+    <path class="key" d="M340 624H380"/>
+    <text class="s" x="390" y="629">the contract every part shares: versioned map files</text>
+  </g>
+</svg>

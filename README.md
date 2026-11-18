@@ -79,25 +79,9 @@ and good seeds are found by surveying many, never by special-casing one.
 
 ## How it works
 
-```text
-            seed ─┐
-                  ▼
-  ┌──────────────────────────────────────────────────────────────┐
-  │  tethys-engine (Rust)          one continent, simulated whole │
-  │                                                              │
-  │  crust ─▶ uplift ─▶ relief ─▶ drainage ─▶ erosion ─▶ climate │
-  │    │        │         │       + lakes     + strata   + ice    │
-  │    ▼        ▼         ▼          ▼           ▼       + sea    │
-  │  versioned map file per stage (~8 blocks per cell, metres)    │
-  └──────────────┬───────────────────────────────┬───────────────┘
-                 │                               │
-                 ▼                               ▼
-     tethys CLI + viewer                NeoForge mod (planned)
-     render · serve · check             one batched JNI call per chunk
-     PNG + JSON for humans & AI         Rust builds the block columns
-                                        vanilla carvers, features,
-                                        structures and lighting stay
-```
+<p align="center">
+  <img src="docs/assets/architecture.svg" alt="Tethys architecture: a seed places a continent; the Rust engine runs crust, uplift and relief (built) then drainage, erosion and climate (planned); each stage writes a versioned map file; the CLI and viewer read the cache; a planned column function feeds the NeoForge mod through one JNI call per chunk" width="100%">
+</p>
 
 **Implemented stages today:** `crust` (continent footprint, plates and
 boundaries), `uplift` (mountain belts from convergent boundaries) and `relief`
@@ -218,27 +202,16 @@ The server binds to `127.0.0.1` only and refuses cross-site requests.
 
 ## Roadmap
 
-The first milestone, **v1.0 POC**, is a real first slice of Tethys rather than a
-throwaway: one ~8k-block continent simulated whole, inspected stage by stage,
-verified by counted checks, and built in game.
+<p align="center">
+  <img src="docs/assets/roadmap.svg" alt="Roadmap: phase 1 built, phase 1.1 next, phases 2 to 6 planned" width="100%">
+</p>
 
-| Phase | What it delivers | Status |
-|---|---|---|
-| **1** | Deterministic engine and first look: closed continents, per-stage map files, render, viewer, determinism check | ✅ built, final check in progress |
-| **1.1** | Native desktop viewer application | 🗓️ next |
-| **2** | Native bridge and first chunks: Sable-style packaged natives for 6 targets, JNI, terrain to y 1024, TerraBlender spike | 🗓️ planned |
-| **3** | Rivers drain the continent: lakes with outlets, implicit erosion over rock strata, tracing, diffing, first measured speeds | 🗓️ planned |
-| **4** | Climate and coasts: rain shadows, glaciation, sea-level change, sediment; fjord coasts and deltas emerge; biomes in game | 🗓️ planned |
-| **5** | Block-scale world: explicit water, rock-strata blocks, cave water safety, 0 leaking river blocks | 🗓️ planned |
-| **6** | Blocky 3D view and POC sign-off | 🗓️ planned |
+The first milestone, **v1.0 POC**, is a real first slice of Tethys: one
+~8k-block continent simulated whole, inspected stage by stage, verified by
+counted checks, and built in game. It succeeds when a glaciated fjord coast and
+a river delta both emerge on survey-chosen seeds with zero leaking rivers.
 
-**The POC succeeds when** a glaciated fjord coast and a river basin ending in a
-delta or estuary both appear on survey-chosen seeds, and these checks pass:
-
-- 0 leaking rivers.
-- Every river ends at the sea or a lake.
-- Files are byte-identical in any order on a 3×3 grid.
-- Time and peak memory are recorded at 4k, 8k and 16k blocks.
+**→ Full roadmap, with what each phase must prove: [docs/ROADMAP.md](docs/ROADMAP.md)**
 
 ## Compatibility
 
@@ -262,10 +235,12 @@ the overworld.
 ```text
 tethys-engine/   Rust library: continent grid, stage pipeline, map files, determinism
 tethys-cli/      `tethys` binary: generate, render, layers, serve, check-determinism
+docs/ROADMAP.md  Public roadmap: phases, done-when criteria, beyond the POC
 docs/vision/     The full Tethys vision (v0.1)
 docs/brainstorm/ Origin and engine/POC decisions
 docs/research/   Survey of existing Rust world engines, crates and datasets
-.planning/       Project, requirements, roadmap and per-phase plans
+.planning/       Project, requirements, working roadmap and per-phase plans
+.claude/skills/  Project skills for Claude Code (visual-explainer, MIT)
 THIRD_PARTY.md   Every embedded third-party asset, with source, licence and sha256
 ```
 
