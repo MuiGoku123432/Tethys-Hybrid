@@ -187,3 +187,31 @@ fn smoothstep(t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bump_is_one_on_the_boundary_and_zero_from_the_belt_edge() {
+        assert_eq!(bump(0.0), 1.0);
+        assert_eq!(bump(1.0), 0.0);
+        assert_eq!(bump(1.5), 0.0);
+    }
+
+    #[test]
+    fn bump_never_rises_across_the_belt() {
+        let samples: Vec<f64> = (0..=10).map(|i| bump(f64::from(i) * 0.1)).collect();
+        assert!(samples.windows(2).all(|w| w[1] <= w[0]), "{samples:?}");
+    }
+
+    #[test]
+    fn defaults_pass_and_zero_closing_ref_is_rejected() {
+        assert_eq!(UpliftParams::default().validate(), Ok(()));
+        let p = UpliftParams {
+            closing_ref: 0.0,
+            ..UpliftParams::default()
+        };
+        assert_eq!(p.validate().unwrap_err().field, "uplift.closing_ref");
+    }
+}
