@@ -11,7 +11,7 @@
     {
       "number": "01.1",
       "name": "Native Viewer Application (INSERTED)",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "number": "01.2",
@@ -46,8 +46,8 @@
   ],
   "next": {
     "command": "/gsd-progress --next",
-    "label": "Advance to the next step (plan phase 01.1)",
-    "reason": "Phase 2 of 8 — needs a plan"
+    "label": "Advance to the next step",
+    "reason": "Phase 2 of 8 · executing"
   },
-  "updated_at": "2026-11-18T20:25:36.155Z"
+  "updated_at": "2026-11-18T21:55:04.862Z"
 }
