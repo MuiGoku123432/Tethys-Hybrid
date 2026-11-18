@@ -3,17 +3,17 @@ gsd_state_version: "1.0"
 milestone: v1.0
 current_phase: 01
 current_phase_name: Deterministic Engine and First Look
-status: executing
-stopped_at: Completed 01-06-PLAN.md
-last_updated: "2026-11-18T17:34:50.973Z"
+status: verifying
+stopped_at: Completed 01-07-PLAN.md
+last_updated: "2026-11-18T17:53:16.322Z"
 last_activity: 2026-11-18
 last_activity_desc: Phase 01 execution started
-state_head: 0ffd0219606617c1420fa93817bb15bc43f94495
+state_head: 05efb741c0b8aedcb42e7beddf82c3ee7a1b896a
 progress:
   total_phases: 6
   completed_phases: 0
   total_plans: 7
-  completed_plans: 6
+  completed_plans: 7
 milestone_name: POC
 ---
 
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 
 Phase: 01 (Deterministic Engine and First Look) — EXECUTING
 Plan: 7 of 7
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-11-18 — Phase 01 execution started
 
 Progress: [░░░░░░░░░░] 0%
@@ -63,6 +63,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01 P04 | 6min | 2 tasks | 5 files |
 | Phase 01 P05 | 9min | 3 tasks | 7 files |
 | Phase 01 P06 | 8min | 2 tasks | 10 files |
+| Phase 01 P07 | 15min | 2 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -92,6 +93,9 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01]: 01-06: tethys serve binds 127.0.0.1 only on a current-thread tokio runtime built with enable_all (axum accept backoff needs the time driver); Host allow-list returns 421, CSP/nosniff/Vary on every response
 - [Phase 01]: 01-06: Viewer URLs are canonical (seed, k, stage, layer, then p.* sorted; encodeURIComponent with literal comma, mirrored in app.js); repeated query keys are 400; missing layer defaults to the stage's first output layer
 - [Phase 01]: 01-06: Viewer engine/render work runs in spawn_blocking with generate() under one mutex; /map.png is the bare render_layer output (no legend) with hillshade on
+- [Phase 01]: 01-07: /cell inspector HTML is rendered from the /cell JSON value, so fragment and JSON share one data path and order
+- [Phase 01]: 01-07: Render keys cmap/min/max/log/hs appear in the canonical URL only when non-default; BadRange names min, a half range names the missing key
+- [Phase 01]: 01-07: Legend (map-height image) is shown at native size below the inspector; changing stage or layer resets cmap/range/log, keeps hillshade
 
 ### Pending Todos
 
@@ -119,6 +123,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-18T17:34:50.951Z
-Stopped at: Completed 01-06-PLAN.md
+Last session: 2026-11-18T17:53:16.302Z
+Stopped at: Completed 01-07-PLAN.md
 Resume file: None

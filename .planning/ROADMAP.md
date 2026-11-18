@@ -37,7 +37,7 @@ Decimal phases appear between their surrounding integers in numeric order.
   3. `tethys render --seed S --k K --stage X --layer Y --out dir/` writes a PNG with legend and scale plus a JSON sidecar (layer, units, range, colour map, stage, seed, k, parameter hash, engine version), and `layers.json` lists every layer's name, units, meaning and valid range.
   4. In the local viewer the user can step through stages, pan and zoom the map, switch any scalar layer to a heat map with legend, range, log scale and hillshade, and click a cell to see its values at every stage; the same address with `Accept: application/json` returns the machine-readable twin.
   5. Heights appear in metres in layers and legends, and the first continent's ranges follow its uplift belts: with noise amplitude set to zero the ranges are still there, and changing uplift parameters and rerunning moves them.
-**Plans**: 6/7 plans executed
+**Plans**: 7/7 plans executed
 **UI hint**: yes
 
 Plans:
@@ -58,7 +58,7 @@ Plans:
 - [x] 01-06-PLAN.md — `tethys serve` viewer: Leaflet map, stage stepping, addressable URLs, JSON twin, Host check (wave 5)
 
 **Wave 6** *(blocked on Wave 5 completion)*
-- [ ] 01-07-PLAN.md — Cell inspector (htmx), heat-map controls, URL overrides, phase gate + end-of-phase human check (wave 6)
+- [x] 01-07-PLAN.md — Cell inspector (htmx), heat-map controls, URL overrides, phase gate + end-of-phase human check (wave 6)
 
 ### Phase 2: Native Bridge and First Chunks
 **Goal**: A NeoForge 1.21.1 world generates Tethys terrain: chunks are built from the Rust column function through a Sable-style packaged native, up to y 1024, and the TerraBlender biome-source route is proven or its fallback chosen.
@@ -127,7 +127,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Deterministic Engine and First Look | 6/7 | In Progress | - |
+| 1. Deterministic Engine and First Look | 7/7 | In Progress | - |
 | 2. Native Bridge and First Chunks | 0/TBD | Not started | - |
 | 3. Rivers Drain the Continent | 0/TBD | Not started | - |
 | 4. Climate and Coasts, Scenes Emerge | 0/TBD | Not started | - |
