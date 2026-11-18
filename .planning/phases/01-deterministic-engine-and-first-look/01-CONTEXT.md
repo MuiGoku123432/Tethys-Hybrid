@@ -55,6 +55,12 @@ Not in this phase: JNI / cdylib / Java mod / six-target CI (Phase 2), erosion, l
 ### Dependencies (approved by user 2026-11-18)
 - **D-15:** Approved for Phase 1: `tokio` (minimal features), `serde` + `serde_json`, `blake3`, `libm`, `png`, `clap` (derive). Already authorised: `axum`, htmx and Leaflet (vendored). Avoided by design: `tower-http`, `colorous`, `image`, `tempfile`, text-rasterising crates. Deferred, not to be added in Phase 1: `rayon`, `rand_*`, `noise` / `fastnoise-lite`, `bytemuck`, `postcard`, `lz4_flex`, `memmap2`, `toml` / `ron`, `indexmap`, `thiserror`, oxscape. Any other new crate needs user confirmation.
 
+### Post-research decisions (user, 2026-11-18)
+- **D-16:** Resolves the D-03 toolchain note. Install the pinned toolchain via rustup (`rustup toolchain install 1.98.1 --profile minimal -c clippy -c rustfmt`), and run all plan build, test and clippy commands through `~/.cargo/bin/cargo` so `rust-toolchain.toml` is honoured locally. Homebrew cargo is not used for verification.
+- **D-17:** Continent size keeps the 4k-block minimum for defaults and for every acceptance check, including the ENG-05 determinism grid. The user is not convinced small continents give accurate results. A clearly labelled experimental/test-only size override below 4k (for example down to 256) may exist so we can find out whether small sizes are useful. No success criterion or acceptance test may depend on it. Tests that must run at full size may run in release mode.
+- **D-18:** The render JSON sidecar carries both `param_hash` and `cache_key`.
+- **D-19:** The legend and scale text use the font8x8 bitmap font (128 glyphs, stated public domain). Record its source and sha256 in `THIRD_PARTY.md`, alongside the vendored JS and colour-map tables.
+
 ### Claude's Discretion
 - Exact subcommand names other than `render` and `serve` (for example `generate`, `layers`, `check-determinism`).
 - Exact header byte layout, magic value and cache directory naming scheme, within D-04 and D-06.
