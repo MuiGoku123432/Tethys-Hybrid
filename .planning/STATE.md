@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: 01
 current_phase_name: Deterministic Engine and First Look
 status: executing
-stopped_at: Completed 01-05-PLAN.md
-last_updated: "2026-11-18T17:23:01.812Z"
+stopped_at: Completed 01-06-PLAN.md
+last_updated: "2026-11-18T17:34:50.973Z"
 last_activity: 2026-11-18
 last_activity_desc: Phase 01 execution started
-state_head: bd9174c728163e1613438a2c1616e239400e337f
+state_head: 0ffd0219606617c1420fa93817bb15bc43f94495
 progress:
   total_phases: 6
   completed_phases: 0
   total_plans: 7
-  completed_plans: 4
+  completed_plans: 6
 milestone_name: POC
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 ## Current Position
 
 Phase: 01 (Deterministic Engine and First Look) — EXECUTING
-Plan: 6 of 7
+Plan: 7 of 7
 Status: Ready to execute
 Last activity: 2026-11-18 — Phase 01 execution started
 
@@ -62,6 +62,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01 P03 | 5min | 2 tasks | 4 files |
 | Phase 01 P04 | 6min | 2 tasks | 5 files |
 | Phase 01 P05 | 9min | 3 tasks | 7 files |
+| Phase 01 P06 | 8min | 2 tasks | 10 files |
 
 ## Accumulated Context
 
@@ -88,6 +89,9 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01]: 01-05: Legend strip is LEGEND_WIDTH = 240 px (not ~200) so 14-char layer names fit at text scale 2; text scale 2 when map height >= 1024
 - [Phase 01]: 01-05: Hillshade always from relief/height (A7), AMBIENT 0.35, VERTICAL_EXAGGERATION 2.0, edge slopes divided by the real neighbour distance; render generates through relief unless --no-hillshade
 - [Phase 01]: 01-05: Embedded tables converted with round-half-up(v x 255) on the source decimal text; categorical palette is a hand-picked 16-colour list (no third-party provenance)
+- [Phase 01]: 01-06: tethys serve binds 127.0.0.1 only on a current-thread tokio runtime built with enable_all (axum accept backoff needs the time driver); Host allow-list returns 421, CSP/nosniff/Vary on every response
+- [Phase 01]: 01-06: Viewer URLs are canonical (seed, k, stage, layer, then p.* sorted; encodeURIComponent with literal comma, mirrored in app.js); repeated query keys are 400; missing layer defaults to the stage's first output layer
+- [Phase 01]: 01-06: Viewer engine/render work runs in spawn_blocking with generate() under one mutex; /map.png is the bare render_layer output (no legend) with hillshade on
 
 ### Pending Todos
 
@@ -115,6 +119,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-18T17:23:01.792Z
-Stopped at: Completed 01-05-PLAN.md
+Last session: 2026-11-18T17:34:50.951Z
+Stopped at: Completed 01-06-PLAN.md
 Resume file: None
