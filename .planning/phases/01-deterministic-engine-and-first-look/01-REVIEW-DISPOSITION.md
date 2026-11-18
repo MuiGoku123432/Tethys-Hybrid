@@ -5,33 +5,43 @@ titles: json
 findings:
   - id: WR-01
     severity: warning
-    disposition: fixed
-    title: "Any website the user visits can drive unbounded generation and cache growth on the local viewer"
+    disposition: open
+    title: "Coast acceptance tests pass on a continent with no land"
   - id: WR-02
     severity: warning
-    disposition: fixed
-    title: "Empty catch hides why the map failed to load"
+    disposition: open
+    title: "Validation accepts margin widths that silently produce a continent with no land"
   - id: IN-01
     severity: info
     disposition: open
-    title: "CSP does not stop the viewer being framed by another site"
+    title: "`boundary_type` spec advertises code 3 (transform), which uplift no longer emits"
   - id: IN-02
     severity: info
     disposition: open
-    title: "Panics in the engine's public `Inputs` API"
-open: 2
-total: 4
-recorded: 2026-11-18T18:04:27.220Z
+    title: "Tests hardcode `CrustParams` and `ReliefParams` defaults that are publicly reachable"
+  - id: IN-03
+    severity: info
+    disposition: open
+    title: "Edge-margin clearance is verified only on crust `base_height`, not on the final height"
+  - id: IN-04
+    severity: info
+    disposition: open
+    title: "Misleading field name when `speed_max` is NaN"
+open: 6
+total: 6
+recorded: 2026-11-18T19:28:35.487Z
 ---
 
 # Phase 01: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| WR-01 | warning | fixed | 01-REVIEW-FIX.md |
-| WR-02 | warning | fixed | 01-REVIEW-FIX.md |
+| WR-01 | warning | open | - |
+| WR-02 | warning | open | - |
 | IN-01 | info | open | - |
 | IN-02 | info | open | - |
+| IN-03 | info | open | - |
+| IN-04 | info | open | - |
 
 Dispositions: `open` (recorded, not yet triaged), `fixed`, `skipped`, `deferred`.
 Set `deferred` by hand and put the reason in the Source cell; both are preserved. A `|` in the reason is kept as prose and escaped on the next run.
