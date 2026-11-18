@@ -239,6 +239,35 @@ fn foreign_host_or_wrong_port_gets_421() {
 }
 
 #[test]
+fn cross_site_requests_get_403_and_generate_nothing() {
+    let server = Server::start("cross-site");
+    let own = format!("http://127.0.0.1:{}", server.port);
+    let target = format!("/map.png?seed=44&{SIZE_4096}");
+    for extra in [
+        [("Sec-Fetch-Site", "cross-site")],
+        [("Sec-Fetch-Site", "same-site")],
+        [("Origin", "http://evil.example")],
+        [("Origin", "null")],
+    ] {
+        let resp = server.get(&target, &extra);
+        assert_eq!(resp.status, 403, "{extra:?}: {}", resp.text());
+        assert_eq!(resp.header("content-security-policy"), Some(CSP));
+    }
+    assert!(
+        !server.cache.join("44").exists(),
+        "cross-site request generated a continent"
+    );
+    for extra in [
+        [("Sec-Fetch-Site", "same-origin")],
+        [("Sec-Fetch-Site", "none")],
+        [("Origin", own.as_str())],
+    ] {
+        let resp = server.get("/assets/app.css", &extra);
+        assert_eq!(resp.status, 200, "{extra:?}");
+    }
+}
+
+#[test]
 fn empty_query_falls_back_to_defaults() {
     let server = Server::start("defaults");
     let resp = server.get_json("/");

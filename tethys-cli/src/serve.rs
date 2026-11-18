@@ -168,11 +168,28 @@ fn host_ok(headers: &HeaderMap, port: u16) -> bool {
     }
 }
 
-/// Rejects foreign Hosts with 421 and adds the security headers to every response.
+/// False when the browser marks the request as coming from another site, so a page
+/// the user visits cannot drive generation (and cache growth) here. `Sec-Fetch-Site`
+/// must be `same-origin` or `none` (typed URL, bookmark) when present; `Origin`, when
+/// present, must be this server. Non-browser clients send neither and pass.
+fn same_origin(headers: &HeaderMap, port: u16) -> bool {
+    if headers
+        .get("sec-fetch-site")
+        .is_some_and(|site| site != "same-origin" && site != "none")
+    {
+        return false;
+    }
+    headers.get(header::ORIGIN).is_none_or(|o| {
+        o.to_str().is_ok_and(|o| {
+            o == format!("http://127.0.0.1:{port}") || o == format!("http://localhost:{port}")
+        })
+    })
+}
+
+/// Rejects foreign Hosts with 421 and cross-site requests with 403, and adds the
+/// security headers to every response.
 async fn guard(State(st): State<Arc<AppState>>, req: Request, next: Next) -> Response {
-    let mut resp = if host_ok(req.headers(), st.port) {
-        next.run(req).await
-    } else {
+    let mut resp = if !host_ok(req.headers(), st.port) {
         (
             StatusCode::MISDIRECTED_REQUEST,
             format!(
@@ -181,6 +198,14 @@ async fn guard(State(st): State<Arc<AppState>>, req: Request, next: Next) -> Res
             ),
         )
             .into_response()
+    } else if !same_origin(req.headers(), st.port) {
+        (
+            StatusCode::FORBIDDEN,
+            "forbidden: cross-site requests are refused\n",
+        )
+            .into_response()
+    } else {
+        next.run(req).await
     };
     let h = resp.headers_mut();
     h.insert(
