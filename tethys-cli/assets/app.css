@@ -28,3 +28,68 @@ body {
 .pixelated {
   image-rendering: pixelated;
 }
+
+#panel h1 {
+  margin: 0 0 12px;
+  font-size: 18px;
+}
+
+.field {
+  display: block;
+  margin-bottom: 10px;
+}
+
+.field-name {
+  display: block;
+  margin-bottom: 3px;
+  font-size: 12px;
+  color: #555;
+}
+
+.field input,
+.field select {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 4px 6px;
+  font: inherit;
+}
+
+.steps {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.steps button {
+  flex: 1;
+  padding: 5px 4px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.steps button:disabled {
+  cursor: default;
+}
+
+.info {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 8px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.info dt {
+  color: #555;
+}
+
+.info dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.status {
+  color: #a01818;
+  font-size: 13px;
+}

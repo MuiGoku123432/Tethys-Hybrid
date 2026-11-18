@@ -366,6 +366,7 @@ fn twin(q: &ViewQuery, view: &View) -> Value {
         "stage": q.stage,
         "layer": q.layer,
         "overrides": overrides,
+        "overrides_flat": q.overrides_flat,
         "param_hash": sidecar["param_hash"],
         "cache_key": sidecar["cache_key"],
         "width": view.header.width,
