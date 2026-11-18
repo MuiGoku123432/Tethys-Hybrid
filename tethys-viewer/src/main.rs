@@ -2,6 +2,7 @@
 //! core draws; generation and rendering run on a background worker (D-08).
 
 mod app;
+mod inspector;
 mod legend;
 mod view;
 mod worker;

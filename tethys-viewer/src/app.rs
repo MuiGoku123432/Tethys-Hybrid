@@ -1,5 +1,8 @@
-//! The eframe app: panels, the pan/zoom map and the status bar. Every engine and
-//! render call happens on the worker; this side only sends jobs and shows results.
+//! The eframe app: state, worker outcomes, the pan/zoom map and the status bar (the
+//! left panel is in `app/panel.rs`). Every engine and render call happens on the
+//! worker; this side only sends jobs and shows results.
+
+mod panel;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -7,23 +10,16 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 
 use eframe::egui;
 use tethys_engine::pipeline::LayerSpec;
-use tethys_engine::stages::PIPELINE;
-use tethys_render::cell::{CellValue, CellValues};
+use tethys_render::Resolved;
+use tethys_render::cell::CellValues;
 use tethys_render::view::View;
-use tethys_render::{Cmap, Resolved};
 
-use crate::legend;
-use crate::view::{Controls, cell_at, next_scene_rect, step};
+use crate::view::{Controls, cell_at, next_scene_rect};
 use crate::worker::{self, CellJob, FieldError, Frame, Job, Outcome, ViewJob, gen_key};
+use crate::{inspector, legend};
 
 /// Errors whose field names one of these controls are shown under it.
 const CONTROL_FIELDS: [&str; 7] = ["seed", "k", "stage", "layer", "min", "max", "log"];
-const CMAPS: [Option<Cmap>; 4] = [
-    None,
-    Some(Cmap::Viridis),
-    Some(Cmap::Vik),
-    Some(Cmap::Categorical),
-];
 
 /// The map metadata kept after its image went to the GPU.
 struct Shown {
@@ -179,146 +175,6 @@ impl App {
         }
     }
 
-    fn field_error(&self, ui: &mut egui::Ui, field: &str) {
-        if let Some(m) = self.field_errors.get(field) {
-            ui.colored_label(ui.visuals().error_fg_color, egui::RichText::new(m).small());
-        }
-    }
-
-    /// The left panel. Returns true when the shown view should be re-requested.
-    fn controls_panel(&mut self, ui: &mut egui::Ui) -> bool {
-        let mut changed = false;
-        let c = &mut self.controls;
-        ui.heading("Continent");
-        egui::Grid::new("continent").num_columns(2).show(ui, |ui| {
-            ui.label("seed");
-            ui.text_edit_singleline(&mut c.seed);
-            ui.end_row();
-            ui.label("k");
-            ui.text_edit_singleline(&mut c.k);
-            ui.end_row();
-        });
-        self.field_error(ui, "seed");
-        self.field_error(ui, "k");
-        if ui.button("Regenerate").clicked() {
-            self.regenerate();
-        }
-        ui.separator();
-
-        let c = &mut self.controls;
-        ui.heading("Stage");
-        let mut stage = c.stage;
-        ui.horizontal(|ui| {
-            if ui.button("◀").clicked() {
-                stage = step(stage, -1, PIPELINE.len());
-            }
-            egui::ComboBox::from_id_salt("stage")
-                .selected_text(PIPELINE[stage].name())
-                .show_ui(ui, |ui| {
-                    for (i, s) in PIPELINE.iter().enumerate() {
-                        ui.selectable_value(&mut stage, i, s.name());
-                    }
-                });
-            if ui.button("▶").clicked() {
-                stage = step(stage, 1, PIPELINE.len());
-            }
-        });
-        if stage != c.stage {
-            c.select_stage(stage);
-            changed = true;
-        }
-        self.field_error(ui, "stage");
-
-        let c = &mut self.controls;
-        ui.heading("Layer");
-        let outputs = c.stage_def().outputs();
-        let mut layer = c.layer;
-        ui.horizontal(|ui| {
-            if ui.button("◀").clicked() {
-                layer = step(layer, -1, outputs.len());
-            }
-            egui::ComboBox::from_id_salt("layer")
-                .selected_text(outputs[layer].name)
-                .show_ui(ui, |ui| {
-                    for (i, l) in outputs.iter().enumerate() {
-                        ui.selectable_value(&mut layer, i, l.name);
-                    }
-                });
-            if ui.button("▶").clicked() {
-                layer = step(layer, 1, outputs.len());
-            }
-        });
-        if layer != c.layer {
-            c.select_layer(layer);
-            changed = true;
-        }
-        ui.label(egui::RichText::new(outputs[c.layer].meaning).small().weak());
-        self.field_error(ui, "layer");
-        ui.separator();
-
-        let c = &mut self.controls;
-        ui.heading("Colour");
-        let label = |m: Option<Cmap>| m.map_or("auto", Cmap::as_str);
-        let mut cmap = c.cmap;
-        egui::ComboBox::from_id_salt("cmap")
-            .selected_text(label(cmap))
-            .show_ui(ui, |ui| {
-                for m in CMAPS {
-                    ui.selectable_value(&mut cmap, m, label(m));
-                }
-            });
-        if cmap != c.cmap {
-            c.cmap = cmap;
-            changed = true;
-        }
-        egui::Grid::new("range").num_columns(2).show(ui, |ui| {
-            ui.label("min");
-            ui.add(egui::TextEdit::singleline(&mut c.min).hint_text("auto"));
-            ui.end_row();
-            ui.label("max");
-            ui.add(egui::TextEdit::singleline(&mut c.max).hint_text("auto"));
-            ui.end_row();
-        });
-        ui.horizontal(|ui| {
-            if ui.button("Apply").clicked() {
-                changed = true;
-            }
-            if ui.button("Reset").clicked() {
-                c.min.clear();
-                c.max.clear();
-                changed = true;
-            }
-        });
-        self.field_error(ui, "min");
-        self.field_error(ui, "max");
-        let c = &mut self.controls;
-        changed |= ui.checkbox(&mut c.log, "log scale").changed();
-        self.field_error(ui, "log");
-        let c = &mut self.controls;
-        changed |= ui.checkbox(&mut c.hillshade, "hillshade").changed();
-        changed
-    }
-
-    /// `[` / `]` step the stage, `,` / `.` the layer; ignored while typing.
-    fn keyboard(&mut self, ui: &egui::Ui) -> bool {
-        if ui.ctx().text_edit_focused() {
-            return false;
-        }
-        let pressed = |key| ui.input(|i| i.key_pressed(key));
-        let c = &mut self.controls;
-        let (stage, layer) = (c.stage, c.layer);
-        if pressed(egui::Key::OpenBracket) {
-            c.select_stage(step(stage, -1, PIPELINE.len()));
-        } else if pressed(egui::Key::CloseBracket) {
-            c.select_stage(step(stage, 1, PIPELINE.len()));
-        } else if pressed(egui::Key::Comma) {
-            c.select_layer(step(layer, -1, c.stage_def().outputs().len()));
-        } else if pressed(egui::Key::Period) {
-            c.select_layer(step(layer, 1, c.stage_def().outputs().len()));
-        }
-        (c.stage, c.layer) != (stage, layer)
-    }
-
     fn apply_frame(&mut self, ctx: &egui::Context, frame: Frame, view: View) {
         let opts = egui::TextureOptions {
             // Crisp cells when zoomed in (D-05); smooth when zoomed out (no shimmer).
@@ -346,55 +202,6 @@ impl App {
         if new_run {
             self.reinspect();
         }
-    }
-
-    /// The selected cell's values at every stage, read on the worker (D-10).
-    fn inspector(&self, ui: &mut egui::Ui) {
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.heading("Cell");
-            if self.latest_cell != self.applied_cell {
-                ui.spinner();
-            }
-        });
-        let Some((x, z)) = self.selected else {
-            ui.label("Click the map to inspect a cell.");
-            return;
-        };
-        let values = match &self.inspected {
-            Some(Ok(v)) => v,
-            Some(Err(e)) => {
-                ui.label(format!("cell ({x}, {z})"));
-                ui.colored_label(ui.visuals().error_fg_color, &e.message);
-                return;
-            }
-            None => {
-                ui.label(format!("cell ({x}, {z})"));
-                return;
-            }
-        };
-        ui.label(format!(
-            "cell ({}, {}), block ({}, {})",
-            values.x, values.z, values.block_x, values.block_z
-        ));
-        egui::Grid::new("inspector").striped(true).show(ui, |ui| {
-            for heading in ["stage", "layer", "value", "units"] {
-                ui.strong(heading);
-            }
-            ui.end_row();
-            for stage in &values.stages {
-                for layer in &stage.layers {
-                    ui.label(stage.stage);
-                    ui.label(layer.name);
-                    ui.monospace(match layer.value {
-                        CellValue::F32(v) => format!("{v}"),
-                        CellValue::U8(v) => v.to_string(),
-                    });
-                    ui.label(layer.units);
-                    ui.end_row();
-                }
-            }
-        });
     }
 
     fn status_bar(&self, ui: &mut egui::Ui) {
@@ -505,7 +312,8 @@ impl eframe::App for App {
                 .default_size(260.0)
                 .show(ui, |ui| {
                     legend::show(ui, &s.resolved, s.spec, s.stage);
-                    self.inspector(ui);
+                    let loading = self.latest_cell != self.applied_cell;
+                    inspector::show(ui, self.selected, self.inspected.as_ref(), loading);
                 });
         }
         if changed {
