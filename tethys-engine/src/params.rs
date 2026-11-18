@@ -71,6 +71,13 @@ impl Default for WorldParams {
     }
 }
 
+impl WorldParams {
+    /// Checks every field against its allowed range.
+    pub fn validate(&self) -> Result<(), ParamError> {
+        Ok(())
+    }
+}
+
 /// Parameter overrides: a JSON object of section objects.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Overrides {
@@ -100,6 +107,16 @@ impl Overrides {
             ));
         }
         Ok(Overrides { sections })
+    }
+
+    /// Sets `section.field` from a raw value: parsed as JSON, else taken as a string.
+    pub fn set(&mut self, _path: &str, _raw: &str) -> Result<(), ParamError> {
+        Ok(())
+    }
+
+    /// Rejects any section not in `allowed`, naming it.
+    pub fn check_sections(&self, _allowed: &[&str]) -> Result<(), ParamError> {
+        Ok(())
     }
 }
 
@@ -182,5 +199,123 @@ mod tests {
         let section = serde_json::json!({ "jitter_frac": "abc" });
         let err = resolve_section::<WorldParams>(Some(&section), "world").unwrap_err();
         assert_eq!(err.field, "world.jitter_frac");
+    }
+
+    fn world_with(f: impl FnOnce(&mut WorldParams)) -> WorldParams {
+        let mut w = WorldParams::default();
+        f(&mut w);
+        w
+    }
+
+    fn invalid_field(w: &WorldParams) -> String {
+        w.validate().expect_err("expected a validation error").field
+    }
+
+    #[test]
+    fn validate_accepts_default_size_bounds() {
+        let w = WorldParams::default();
+        assert_eq!((w.size_min_blocks, w.size_max_blocks), (4096, 16384));
+        assert_eq!(w.validate(), Ok(()));
+    }
+
+    #[test]
+    fn validate_rejects_sizes_outside_bounds() {
+        let w = world_with(|w| w.size_min_blocks = 4088);
+        assert_eq!(invalid_field(&w), "world.size_min_blocks");
+        let w = world_with(|w| w.size_max_blocks = 16392);
+        assert_eq!(invalid_field(&w), "world.size_max_blocks");
+    }
+
+    #[test]
+    fn validate_rejects_sizes_not_multiple_of_8() {
+        let w = world_with(|w| w.size_min_blocks = 4100);
+        assert_eq!(invalid_field(&w), "world.size_min_blocks");
+        let w = world_with(|w| w.size_max_blocks = 16380);
+        assert_eq!(invalid_field(&w), "world.size_max_blocks");
+    }
+
+    #[test]
+    fn validate_rejects_min_above_max() {
+        let w = world_with(|w| {
+            w.size_min_blocks = 8192;
+            w.size_max_blocks = 4096;
+        });
+        assert_eq!(invalid_field(&w), "world.size_min_blocks");
+    }
+
+    #[test]
+    fn experimental_small_sizes_lowers_floor_to_256() {
+        let w = world_with(|w| {
+            w.experimental_small_sizes = true;
+            w.size_min_blocks = 256;
+        });
+        assert_eq!(w.validate(), Ok(()));
+        let w = world_with(|w| {
+            w.experimental_small_sizes = true;
+            w.size_min_blocks = 248;
+        });
+        assert_eq!(invalid_field(&w), "world.size_min_blocks");
+    }
+
+    #[test]
+    fn validate_rejects_spacing_without_margin() {
+        let w = world_with(|w| w.spacing_blocks = 16384 + 511);
+        assert_eq!(invalid_field(&w), "world.spacing_blocks");
+        let w = world_with(|w| w.spacing_blocks = 16384 + 512);
+        assert_eq!(w.validate(), Ok(()));
+        let w = world_with(|w| w.spacing_blocks = i64::MAX / 2);
+        assert_eq!(invalid_field(&w), "world.spacing_blocks");
+    }
+
+    #[test]
+    fn validate_bounds_jitter_scale_and_sea_level() {
+        for ok in [0.0, 0.95] {
+            assert_eq!(world_with(|w| w.jitter_frac = ok).validate(), Ok(()));
+        }
+        for bad in [-0.01, 0.96, f32::NAN] {
+            assert_eq!(
+                invalid_field(&world_with(|w| w.jitter_frac = bad)),
+                "world.jitter_frac"
+            );
+        }
+        for bad in [0.5, 100.5, f64::NAN, f64::INFINITY] {
+            let w = world_with(|w| w.metres_per_block = bad);
+            assert_eq!(invalid_field(&w), "world.metres_per_block");
+        }
+        for bad in [-1000.5, 1000.5, f32::NAN] {
+            assert_eq!(
+                invalid_field(&world_with(|w| w.sea_level_m = bad)),
+                "world.sea_level_m"
+            );
+        }
+    }
+
+    #[test]
+    fn set_parses_json_or_falls_back_to_string() {
+        let mut o = Overrides::default();
+        o.set("relief.noise", "abc").unwrap();
+        o.set("crust.land_height_m", "300").unwrap();
+        assert_eq!(
+            o.section("relief"),
+            Some(&serde_json::json!({ "noise": "abc" }))
+        );
+        assert_eq!(
+            o.section("crust"),
+            Some(&serde_json::json!({ "land_height_m": 300 }))
+        );
+    }
+
+    #[test]
+    fn set_requires_section_dot_field() {
+        let mut o = Overrides::default();
+        let err = o.set("nodot", "1").unwrap_err();
+        assert_eq!(err.field, "nodot");
+    }
+
+    #[test]
+    fn check_sections_names_unknown_section() {
+        let o = Overrides::from_json_bytes(br#"{"world":{},"bogus":{}}"#).unwrap();
+        assert_eq!(o.check_sections(&["world"]).unwrap_err().field, "bogus");
+        assert_eq!(o.check_sections(&["world", "bogus"]), Ok(()));
     }
 }

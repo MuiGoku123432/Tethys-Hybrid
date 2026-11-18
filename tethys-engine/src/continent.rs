@@ -101,3 +101,72 @@ impl ContinentSpec {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hash::splitmix64;
+
+    /// 10,000 hashed (seed, cx, cz) with cx, cz in [-50, 50].
+    fn sweep() -> impl Iterator<Item = (u64, (i32, i32))> {
+        (0..10_000u64).map(|i| {
+            let h = hash(0x7e7_4a5e, 1, 0, 0, i);
+            let cx = (h % 101) as i32 - 50;
+            let cz = ((h >> 32) % 101) as i32 - 50;
+            (splitmix64(h), (cx, cz))
+        })
+    }
+
+    #[test]
+    fn placement_sweep_stays_inside_cell_with_gap() {
+        let w = WorldParams::default();
+        let sp = w.spacing_blocks;
+        for (seed, k) in sweep() {
+            let s = continent_spec(seed, k, &w);
+            assert!(
+                (w.size_min_blocks..=w.size_max_blocks).contains(&s.size_blocks),
+                "{s:?}"
+            );
+            assert_eq!(s.size_blocks % BLOCKS_PER_CELL, 0, "{s:?}");
+            assert_eq!(i64::from(s.width_cells) * BLOCKS_PER_CELL, s.size_blocks);
+            for (origin, c) in [(s.origin_x, k.0), (s.origin_z, k.1)] {
+                let cell_lo = i64::from(c) * sp;
+                assert!(origin - cell_lo >= 1, "west/north gap {s:?}");
+                assert!(
+                    cell_lo + sp - (origin + s.size_blocks) >= 1,
+                    "east/south gap {s:?}"
+                );
+            }
+            let last = s.size_blocks - 1;
+            for (dx, dz) in [(0, 0), (last, 0), (0, last), (last, last)] {
+                let cell = continent_cell_for_block(s.origin_x + dx, s.origin_z + dz, &w);
+                assert_eq!(cell, k, "corner ({dx},{dz}) of {s:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn negative_blocks_map_to_negative_cells() {
+        let w = WorldParams::default();
+        assert_eq!(continent_cell_for_block(-1, -1, &w), (-1, -1));
+        assert_eq!(
+            continent_cell_for_block(0, w.spacing_blocks - 1, &w),
+            (0, 0)
+        );
+        assert_eq!(continent_cell_for_block(-w.spacing_blocks, 0, &w), (-1, 0));
+    }
+
+    #[test]
+    fn specs_are_independent_of_visit_order() {
+        let w = WorldParams::default();
+        let cells: Vec<(i32, i32)> = (0..100).map(|i| (i % 10 - 5, i / 10 - 5)).collect();
+        let forward: Vec<_> = cells.iter().map(|&k| continent_spec(42, k, &w)).collect();
+        let mut reverse: Vec<_> = cells
+            .iter()
+            .rev()
+            .map(|&k| continent_spec(42, k, &w))
+            .collect();
+        reverse.reverse();
+        assert_eq!(forward, reverse);
+    }
+}
