@@ -1,0 +1,200 @@
+//! Visit-order determinism check (ENG-05, D-07): generate the 3x3 continent grid in
+//! several hash-derived shuffled orders, each into its own fresh directory, and
+//! compare the blake3 of every file across the trees. Single-threaded by design.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use crate::hash::hash;
+use crate::params::Overrides;
+use crate::pipeline::{EngineError, Request, generate};
+
+/// Salt for visit-order shuffles. Never used by any stage, so orders cannot
+/// correlate with generated content.
+const SALT_ORDER: u64 = 0x4f52_4445; // "ORDE"
+
+/// Every k in {-1,0,1}x{-1,0,1}, row-major. Negative cells are included on purpose.
+pub const GRID: [(i32, i32); 9] = [
+    (-1, -1),
+    (0, -1),
+    (1, -1),
+    (-1, 0),
+    (0, 0),
+    (1, 0),
+    (-1, 1),
+    (0, 1),
+    (1, 1),
+];
+
+/// `n` Fisher-Yates permutations of [`GRID`]; step `s` of order `o` draws from
+/// `hash(seed, SALT_ORDER, 0, 0, o * 16 + s)`, so orders are reproducible.
+pub fn visit_orders(seed: u64, n: usize) -> Vec<Vec<(i32, i32)>> {
+    (0..n as u64)
+        .map(|o| {
+            let mut order = GRID.to_vec();
+            for step in (1..order.len()).rev() {
+                let h = hash(seed, SALT_ORDER, 0, 0, o * 16 + step as u64);
+                let j = (h % (step as u64 + 1)) as usize;
+                order.swap(step, j);
+            }
+            order
+        })
+        .collect()
+}
+
+/// blake3 of every regular file under `root`, keyed by its '/'-separated path
+/// relative to `root`. Entries are visited in name order; anything that is neither
+/// a directory nor a regular file (or a non-UTF-8 name) is an error.
+pub fn hash_tree(root: &Path) -> std::io::Result<BTreeMap<String, [u8; 32]>> {
+    let mut out = BTreeMap::new();
+    walk(root, "", &mut out)?;
+    Ok(out)
+}
+
+fn walk(dir: &Path, prefix: &str, out: &mut BTreeMap<String, [u8; 32]>) -> std::io::Result<()> {
+    let mut entries = std::fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let name = entry.file_name().into_string().map_err(|n| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("non-UTF-8 file name {n:?} under {}", dir.display()),
+            )
+        })?;
+        let rel = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            walk(&entry.path(), &rel, out)?;
+        } else if kind.is_file() {
+            let bytes = std::fs::read(entry.path())?;
+            out.insert(rel, *blake3::hash(&bytes).as_bytes());
+        } else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("unexpected non-regular entry {rel} under {}", dir.display()),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffKind {
+    OnlyInReference,
+    OnlyInCandidate,
+    ContentDiffers,
+}
+
+impl fmt::Display for DiffKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            DiffKind::OnlyInReference => "only in reference",
+            DiffKind::OnlyInCandidate => "only in candidate",
+            DiffKind::ContentDiffers => "content differs",
+        })
+    }
+}
+
+/// One file that is not identical between the reference tree and tree `tree`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Difference {
+    pub tree: String,
+    pub path: String,
+    pub kind: DiffKind,
+}
+
+/// Compares path sets and content hashes; `label` names the candidate tree.
+pub fn compare_trees(
+    reference: &BTreeMap<String, [u8; 32]>,
+    candidate: &BTreeMap<String, [u8; 32]>,
+    label: &str,
+) -> Vec<Difference> {
+    let diff = |path: &str, kind| Difference {
+        tree: label.to_owned(),
+        path: path.to_owned(),
+        kind,
+    };
+    let mut out = Vec::new();
+    for (path, h) in reference {
+        match candidate.get(path) {
+            None => out.push(diff(path, DiffKind::OnlyInReference)),
+            Some(c) if c != h => out.push(diff(path, DiffKind::ContentDiffers)),
+            Some(_) => {}
+        }
+    }
+    for path in candidate.keys() {
+        if !reference.contains_key(path) {
+            out.push(diff(path, DiffKind::OnlyInCandidate));
+        }
+    }
+    out
+}
+
+#[derive(Debug)]
+pub struct DeterminismReport {
+    pub seed: u64,
+    pub orders: Vec<Vec<(i32, i32)>>,
+    /// All trees hashed, including the `order-0` reference.
+    pub trees_compared: usize,
+    /// Files in the `order-0` reference tree.
+    pub files_per_tree: usize,
+    pub differences: Vec<Difference>,
+}
+
+/// Generates [`GRID`] once per visit order into `{work_dir}/order-{i}` (removed and
+/// recreated; nothing else under `work_dir` is deleted), full pipeline, no cache,
+/// sequentially. Every other order tree and every `extra_trees` entry is compared
+/// against `order-0`.
+pub fn check_determinism(
+    seed: u64,
+    overrides: &Overrides,
+    work_dir: &Path,
+    orders: usize,
+    extra_trees: &[(String, PathBuf)],
+) -> Result<DeterminismReport, EngineError> {
+    if orders == 0 {
+        return Err(EngineError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "check_determinism needs at least one visit order",
+        )));
+    }
+    let visit = visit_orders(seed, orders);
+    let mut trees: Vec<(String, PathBuf)> = Vec::with_capacity(orders + extra_trees.len());
+    for (i, order) in visit.iter().enumerate() {
+        let dir = work_dir.join(format!("order-{i}"));
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir)?;
+        }
+        std::fs::create_dir_all(&dir)?;
+        for &k in order {
+            generate(&Request {
+                seed,
+                k,
+                overrides,
+                out_dir: &dir,
+                through: None,
+                no_cache: true,
+            })?;
+        }
+        trees.push((format!("order-{i}"), dir));
+    }
+    trees.extend(extra_trees.iter().cloned());
+
+    let reference = hash_tree(&trees[0].1)?;
+    let mut differences = Vec::new();
+    for (label, dir) in &trees[1..] {
+        differences.extend(compare_trees(&reference, &hash_tree(dir)?, label));
+    }
+    Ok(DeterminismReport {
+        seed,
+        orders: visit,
+        trees_compared: trees.len(),
+        files_per_tree: reference.len(),
+        differences,
+    })
+}

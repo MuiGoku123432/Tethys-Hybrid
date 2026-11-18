@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub mod continent;
+pub mod determinism;
 pub mod hash;
 pub mod mapfile;
 pub mod params;
