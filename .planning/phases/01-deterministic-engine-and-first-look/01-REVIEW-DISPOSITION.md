@@ -5,11 +5,11 @@ titles: json
 findings:
   - id: WR-01
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Coast acceptance tests pass on a continent with no land"
   - id: WR-02
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Validation accepts margin widths that silently produce a continent with no land"
   - id: IN-01
     severity: info
@@ -27,17 +27,17 @@ findings:
     severity: info
     disposition: open
     title: "Misleading field name when `speed_max` is NaN"
-open: 6
+open: 4
 total: 6
-recorded: 2026-11-18T19:28:35.487Z
+recorded: 2026-11-18T19:42:47.160Z
 ---
 
 # Phase 01: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| WR-01 | warning | open | - |
-| WR-02 | warning | open | - |
+| WR-01 | warning | fixed | 01-REVIEW-FIX.md |
+| WR-02 | warning | fixed | 01-REVIEW-FIX.md |
 | IN-01 | info | open | - |
 | IN-02 | info | open | - |
 | IN-03 | info | open | - |
