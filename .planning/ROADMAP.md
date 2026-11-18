@@ -71,13 +71,24 @@ Plans:
 ### Phase 01.1: Native Viewer Application (INSERTED)
 
 **Goal:** The developer inspects continents in a good-looking native Rust desktop application (egui/eframe is the user's recommendation, to be confirmed in discuss-phase). It covers stage and layer stepping, smooth pan and zoom, heat-map controls with a legible legend, a cell inspector and parameter overrides. It uses the same tethys render core and engine as the CLI, and it replaces the browser page as the human-facing UI. The axum server stays for agents: the JSON twin of VWR-02.
-**Requirements**: TBD (refines VWR-02, VWR-03 and VWR-04 for the human-facing UI)
+**Requirements**: VWR-02, VWR-03, VWR-04 (refined for the human-facing native UI)
 **Depends on:** Phase 1, including the continent-base gap closure from 01-UAT.md
 **UI hint**: yes
-**Plans:** 0 plans
+**Plans:** 5 plans
 
 Plans:
-- [ ] TBD (run /gsd-plan-phase 01.1 to break down)
+**Wave 1**
+- [ ] 01.1-01-PLAN.md — Extract the shared `tethys-render` crate: render core, hillshade helper, catalogue, canonical view query and typed per-cell reader; CLI and server switch to it with no behaviour change (wave 1)
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 01.1-02-PLAN.md — `tethys serve` becomes the JSON + PNG agent twin: `/` and `/cell` answer JSON by default; browser page, cell fragment, Leaflet/htmx/app assets and their THIRD_PARTY.md rows removed (wave 2)
+- [ ] 01.1-03-PLAN.md — `tethys-viewer` on eframe 0.37: worker-fed map with smooth pan/zoom, catalogue-driven stage/layer stepping, heat-map controls and a native legend (wave 2)
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 01.1-04-PLAN.md — Viewer cell inspector, override editor generated from engine defaults, and copy affordances (agent URL, `tethys render` command) (wave 3)
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [ ] 01.1-05-PLAN.md — README, REQUIREMENTS (VWR-02/04) and PROJECT decision records, full phase gate and end-of-phase human check of the viewer (wave 4)
 
 ### Phase 01.2: Tectonic Continent Base (INSERTED)
 
@@ -158,7 +169,7 @@ Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 3 → 4 → 5 → 6
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Deterministic Engine and First Look | 9/9 | Complete    | 2026-11-18 |
-| 01.1. Native Viewer Application (INSERTED) | 0/TBD | Not started | - |
+| 01.1. Native Viewer Application (INSERTED) | 0/5 | Planned | - |
 | 01.2. Tectonic Continent Base (INSERTED) | 0/TBD | Not started | - |
 | 2. Native Bridge and First Chunks | 0/TBD | Not started | - |
 | 3. Rivers Drain the Continent | 0/TBD | Not started | - |
