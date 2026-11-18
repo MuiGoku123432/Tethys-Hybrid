@@ -4,7 +4,7 @@
 use eframe::egui;
 use tethys_engine::pipeline::Stage;
 use tethys_engine::stages::PIPELINE;
-use tethys_render::view::View;
+use tethys_render::view::{View, parse_k};
 use tethys_render::{Cmap, RenderOpts};
 
 use crate::worker::FieldError;
@@ -28,7 +28,7 @@ impl Controls {
         Controls {
             seed: seed.to_string(),
             k: format!("{},{}", k.0, k.1),
-            stage: 0,
+            stage: PIPELINE.len() - 1,
             layer: 0,
             cmap: None,
             min: String::new(),
@@ -42,27 +42,78 @@ impl Controls {
         PIPELINE[self.stage]
     }
 
+    /// Moves to stage `i` and its first layer; colours go back to the layer defaults.
     pub fn select_stage(&mut self, i: usize) {
-        self.stage = i;
+        self.stage = i.min(PIPELINE.len() - 1);
+        self.layer = 0;
+        self.reset_colours();
     }
 
     pub fn select_layer(&mut self, i: usize) {
-        self.layer = i;
+        self.layer = i.min(self.stage_def().outputs().len().saturating_sub(1));
+        self.reset_colours();
     }
 
+    /// Colour map, range and log back to the layer defaults; hillshade is kept.
+    fn reset_colours(&mut self) {
+        self.cmap = None;
+        self.min.clear();
+        self.max.clear();
+        self.log = false;
+    }
+
+    /// Both range fields or neither, each finite; whether min is below max is left
+    /// to `tethys_render::resolve`.
     pub fn render_opts(&self) -> Result<RenderOpts, FieldError> {
+        // note: mirrors tethys-cli serve.rs `parse_finite` and the min/max rule in
+        // `parse_view` (the other use).
+        let parse = |name: &str, s: &str| {
+            let s = s.trim();
+            if s.is_empty() {
+                return Ok(None);
+            }
+            match s.parse::<f32>() {
+                Ok(v) if v.is_finite() => Ok(Some(v)),
+                _ => Err(FieldError::new(
+                    name,
+                    format!("expected a finite number, got {s:?}"),
+                )),
+            }
+        };
+        let range = match (parse("min", &self.min)?, parse("max", &self.max)?) {
+            (Some(lo), Some(hi)) => Some((lo, hi)),
+            (None, None) => None,
+            (Some(_), None) => return Err(FieldError::new("max", "min given without max")),
+            (None, Some(_)) => return Err(FieldError::new("min", "max given without min")),
+        };
         Ok(RenderOpts {
             cmap: self.cmap,
-            range: None,
+            range,
             log: self.log,
             hillshade: self.hillshade,
         })
     }
 
+    /// The seed and k fields: a strict decimal u64 and `X,Z`.
     pub fn seed_k(&self) -> Result<(u64, (i32, i32)), FieldError> {
-        Ok((0, (0, 0)))
+        // note: mirrors tethys-cli serve.rs `parse_seed` (the other use).
+        let s = self.seed.trim();
+        if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(FieldError::new(
+                "seed",
+                format!("expected a decimal u64, got {s:?}"),
+            ));
+        }
+        let seed = s
+            .parse::<u64>()
+            .map_err(|e| FieldError::new("seed", format!("bad seed {s:?}: {e}")))?;
+        let k = parse_k(&self.k).map_err(|m| FieldError::new("k", m))?;
+        Ok((seed, k))
     }
 
+    /// The view for the selected stage, layer and colours. Seed and k are passed in
+    /// (the last regenerated ones) so typing in those fields changes nothing until
+    /// Regenerate.
     pub fn view(
         &self,
         seed: u64,
@@ -81,12 +132,24 @@ impl Controls {
     }
 }
 
-pub fn step(index: usize, _delta: isize, _len: usize) -> usize {
+/// `index + delta` clamped to `0..len` (no wrap).
+pub fn step(index: usize, delta: isize, len: usize) -> usize {
     index
+        .saturating_add_signed(delta)
+        .min(len.saturating_sub(1))
 }
 
-pub fn next_scene_rect(current: egui::Rect, _old: Option<[usize; 2]>, _new: [usize; 2]) -> egui::Rect {
-    current
+/// D-06: the view stays put unless the map size changed, then it shows the whole map.
+pub fn next_scene_rect(
+    current: egui::Rect,
+    old: Option<[usize; 2]>,
+    new: [usize; 2],
+) -> egui::Rect {
+    if old == Some(new) {
+        return current;
+    }
+    let [w, h] = new;
+    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32))
 }
 
 #[cfg(test)]
@@ -127,11 +190,23 @@ mod tests {
             Some((-100.0, 100.0))
         );
         let e = controls("5", "").render_opts().unwrap_err();
-        assert_eq!((e.field.as_deref(), e.message.as_str()), (Some("max"), "min given without max"));
+        assert_eq!(
+            (e.field.as_deref(), e.message.as_str()),
+            (Some("max"), "min given without max")
+        );
         let e = controls("", "5").render_opts().unwrap_err();
-        assert_eq!((e.field.as_deref(), e.message.as_str()), (Some("min"), "max given without min"));
-        assert_eq!(field_of(controls("abc", "1").render_opts()).as_deref(), Some("min"));
-        assert_eq!(field_of(controls("0", "inf").render_opts()).as_deref(), Some("max"));
+        assert_eq!(
+            (e.field.as_deref(), e.message.as_str()),
+            (Some("min"), "max given without min")
+        );
+        assert_eq!(
+            field_of(controls("abc", "1").render_opts()).as_deref(),
+            Some("min")
+        );
+        assert_eq!(
+            field_of(controls("0", "inf").render_opts()).as_deref(),
+            Some("max")
+        );
     }
 
     #[test]
@@ -141,7 +216,12 @@ mod tests {
         let e = tethys_render::resolve(&unsigned_spec(), &data, &opts).unwrap_err();
         assert!(matches!(e, RenderError::BadRange(_)), "{e}");
         let flat = LayerData::F32(vec![3.0; 4]);
-        let r = tethys_render::resolve(&unsigned_spec(), &flat, &controls("", "").render_opts().unwrap()).unwrap();
+        let r = tethys_render::resolve(
+            &unsigned_spec(),
+            &flat,
+            &controls("", "").render_opts().unwrap(),
+        )
+        .unwrap();
         assert_eq!(r.range, (3.0, 4.0));
     }
 
@@ -177,13 +257,19 @@ mod tests {
             let mut c = dirty();
             c.select_stage(0);
             assert_eq!((c.stage, c.layer), (0, 0));
-            assert_eq!((c.cmap, c.min.as_str(), c.max.as_str(), c.log), (None, "", "", false));
+            assert_eq!(
+                (c.cmap, c.min.as_str(), c.max.as_str(), c.log),
+                (None, "", "", false)
+            );
             assert_eq!(c.hillshade, hillshade);
 
             let mut c = dirty();
             c.select_layer(0);
             assert_eq!(c.layer, 0);
-            assert_eq!((c.cmap, c.min.as_str(), c.max.as_str(), c.log), (None, "", "", false));
+            assert_eq!(
+                (c.cmap, c.min.as_str(), c.max.as_str(), c.log),
+                (None, "", "", false)
+            );
             assert_eq!(c.hillshade, hillshade);
         }
     }
@@ -200,14 +286,20 @@ mod tests {
             let e = with(bad, "0,0").seed_k().unwrap_err();
             assert_eq!(e.field.as_deref(), Some("seed"), "{bad:?}");
         }
-        assert_eq!(with("1", "1").seed_k().unwrap_err().field.as_deref(), Some("k"));
+        assert_eq!(
+            with("1", "1").seed_k().unwrap_err().field.as_deref(),
+            Some("k")
+        );
     }
 
     #[test]
     fn scene_rect_resets_only_when_the_size_changes() {
         let zoomed = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(30.0, 40.0));
         let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(512.0, 256.0));
-        assert_eq!(next_scene_rect(zoomed, Some([512, 256]), [512, 256]), zoomed);
+        assert_eq!(
+            next_scene_rect(zoomed, Some([512, 256]), [512, 256]),
+            zoomed
+        );
         assert_eq!(next_scene_rect(zoomed, None, [512, 256]), full);
         assert_eq!(next_scene_rect(zoomed, Some([256, 256]), [512, 256]), full);
     }
