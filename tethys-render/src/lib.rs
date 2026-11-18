@@ -3,6 +3,7 @@
 //! functions; there is no second render path.
 
 mod tables;
+pub mod view;
 
 use std::fmt;
 
