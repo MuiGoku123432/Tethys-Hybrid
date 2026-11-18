@@ -119,7 +119,7 @@ boundaries), `uplift` (mountain belts from convergent boundaries) and `relief`
 ### Build
 
 ```sh
-git clone <this repo> tethys
+git clone https://github.com/MuiGoku123432/Tethys.git tethys
 cd tethys
 cargo build --release
 ```
@@ -230,6 +230,7 @@ you use it.
   developer's direction.
 - Took part in design discussions, research summaries and the phase plans
   under `.planning/`.
+- **Generated the artwork.** The banner and the logo are AI-generated images.
 
 **What the developer did:**
 
@@ -284,14 +285,39 @@ THIRD_PARTY.md   Every embedded third-party asset, with source, licence and sha2
 
 ## Acknowledgements
 
-Tethys stands on published research rather than borrowed code:
+Tethys stands on other people's work. No code is copied from the projects
+below unless it is listed in [THIRD_PARTY.md](THIRD_PARTY.md).
+
+**Research:**
 
 - Braun & Willett (2013), implicit stream-power erosion (the FastScape approach).
 - Barnes et al. (2014) and Cordonnier et al. (2016, 2019), priority-flood
   drainage and large-scale terrain with lakes.
+
+**Inspiration and prior art:**
+
 - Portolan, for showing what whole-continent generation can feel like.
+- TerraForged and FreeTerraForged. Working on a FreeTerraForged fork showed the
+  limits of per-column noise and started this project.
+- Sable, whose way of shipping Rust natives inside a mod jar Tethys follows.
+- vnovak404/worldgen, a Rust world engine read as a reference for its viewer
+  and grid conventions.
+
+**Data and tools:**
+
 - Colour maps: viridis (CC0) and Fabio Crameri's Scientific colour maps (MIT).
   See [THIRD_PARTY.md](THIRD_PARTY.md).
+- [visual-explainer](https://github.com/nicobailon/visual-explainer) by Nico
+  Bailon (MIT), the Claude Code skill used for the project's diagrams.
+- The Rust crates in `Cargo.lock`, each under its own licence.
+
+### Missing a credit?
+
+Tethys is built by one person with AI assistance, and AI tools can reproduce
+ideas or code without saying where they came from. If you see your work, or
+anyone else's, in Tethys without credit, please
+[open an issue](https://github.com/MuiGoku123432/Tethys/issues). I will add
+the credit, and remove or rewrite the material if its licence requires it.
 
 ## Licence
 
