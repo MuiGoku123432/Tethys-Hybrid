@@ -1,0 +1,204 @@
+//! The eframe app: panels, the pan/zoom map and the status bar. Every engine and
+//! render call happens on the worker; this side only sends jobs and shows results.
+
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+
+use eframe::egui;
+use tethys_engine::pipeline::LayerSpec;
+use tethys_engine::stages::PIPELINE;
+use tethys_render::view::View;
+use tethys_render::{RenderOpts, Resolved};
+
+use crate::worker::{self, Frame, Job, Outcome, ViewJob};
+
+/// The map metadata kept after its image went to the GPU.
+struct Shown {
+    size: [usize; 2],
+    resolved: Resolved,
+    spec: &'static LayerSpec,
+    stage: &'static str,
+    metres_per_cell: f64,
+    elapsed_ms: u128,
+}
+
+pub struct App {
+    jobs: Sender<Job>,
+    outcomes: Receiver<Outcome>,
+    next_id: u64,
+    /// Id of the newest view request, and of the one the map currently shows.
+    latest: u64,
+    applied: u64,
+    view: View,
+    shown: Option<Shown>,
+    tex: Option<egui::TextureHandle>,
+    scene_rect: egui::Rect,
+    error: Option<String>,
+    worker_stopped: bool,
+    cache_text: String,
+}
+
+impl App {
+    pub fn new(
+        ctx: egui::Context,
+        seed: u64,
+        k: (i32, i32),
+        cache: PathBuf,
+    ) -> std::io::Result<App> {
+        ctx.set_visuals(egui::Visuals::dark());
+        let cache_text = std::path::absolute(&cache)
+            .unwrap_or_else(|_| cache.clone())
+            .display()
+            .to_string();
+        let (jobs, outcomes) = worker::spawn(ctx, cache)?;
+        // D-11: the first view is the last PIPELINE stage and its first layer.
+        let stage = PIPELINE[PIPELINE.len() - 1];
+        let view = View {
+            seed,
+            k,
+            stage: stage.name(),
+            layer: stage.outputs()[0].name,
+            render: RenderOpts {
+                cmap: None,
+                range: None,
+                log: false,
+                hillshade: true,
+            },
+            overrides_flat: Vec::new(),
+        };
+        let mut app = App {
+            jobs,
+            outcomes,
+            next_id: 0,
+            latest: 0,
+            applied: 0,
+            view,
+            shown: None,
+            tex: None,
+            scene_rect: egui::Rect::ZERO,
+            error: None,
+            worker_stopped: false,
+            cache_text,
+        };
+        app.request_view();
+        Ok(app)
+    }
+
+    fn request_view(&mut self) {
+        self.next_id += 1;
+        self.latest = self.next_id;
+        let job = Job::View(ViewJob {
+            id: self.latest,
+            view: self.view.clone(),
+        });
+        if self.jobs.send(job).is_err() {
+            self.worker_stopped = true;
+        }
+    }
+
+    fn apply_frame(&mut self, ctx: &egui::Context, frame: Frame) {
+        let opts = egui::TextureOptions {
+            // Crisp cells when zoomed in (D-05); smooth when zoomed out (no shimmer).
+            magnification: egui::TextureFilter::Nearest,
+            minification: egui::TextureFilter::Linear,
+            ..egui::TextureOptions::NEAREST
+        };
+        match &mut self.tex {
+            Some(t) => t.set(frame.image, opts),
+            None => self.tex = Some(ctx.load_texture("map", frame.image, opts)),
+        }
+        let old = self.shown.as_ref().map(|s| s.size);
+        if old != Some(frame.size) {
+            let [w, h] = frame.size;
+            self.scene_rect =
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32));
+        }
+        self.shown = Some(Shown {
+            size: frame.size,
+            resolved: frame.resolved,
+            spec: frame.spec,
+            stage: frame.stage,
+            metres_per_cell: frame.metres_per_cell,
+            elapsed_ms: frame.elapsed_ms,
+        });
+    }
+
+    fn status_bar(&self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if self.worker_stopped {
+                ui.colored_label(ui.visuals().error_fg_color, "worker stopped");
+            } else if self.latest != self.applied {
+                ui.spinner();
+                ui.label("generating…");
+            }
+            if let Some(e) = &self.error {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+            if let Some(s) = &self.shown {
+                ui.label(format!(
+                    "{}/{} · {} · {} m per cell · rendered in {} ms",
+                    s.stage,
+                    s.spec.name,
+                    s.resolved.cmap.as_str(),
+                    s.metres_per_cell,
+                    s.elapsed_ms
+                ));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.weak(format!("cache: {}", self.cache_text));
+            });
+        });
+    }
+
+    fn map(&mut self, ui: &mut egui::Ui) {
+        let (Some(tex), Some(shown)) = (&self.tex, &self.shown) else {
+            ui.centered_and_justified(|ui| ui.label("no map yet"));
+            return;
+        };
+        let [w, h] = shown.size;
+        let size = egui::vec2(w as f32, h as f32);
+        egui::Scene::new()
+            .zoom_range(0.05..=64.0)
+            .max_inner_size(size)
+            .scroll_zooms(true)
+            .show(ui, &mut self.scene_rect, |ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+                let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                ui.painter().image(tex.id(), rect, uv, egui::Color32::WHITE);
+            });
+    }
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        loop {
+            match self.outcomes.try_recv() {
+                Ok(Outcome::View { id, result }) => {
+                    // A slower, older job must not overwrite a newer view (Pitfall 4).
+                    if id != self.latest {
+                        continue;
+                    }
+                    self.applied = id;
+                    match result {
+                        Ok(frame) => {
+                            self.error = None;
+                            self.apply_frame(ctx, frame);
+                        }
+                        // The previous map stays visible.
+                        Err(e) => self.error = Some(e.message),
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.worker_stopped = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        egui::CentralPanel::default().show(ui, |ui| self.map(ui));
+    }
+}

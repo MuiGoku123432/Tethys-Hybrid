@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["tethys-engine", "tethys-render", "tethys-cli"]
+members = ["tethys-engine", "tethys-render", "tethys-cli", "tethys-viewer"]
 
 [workspace.package]
 edition = "2024"

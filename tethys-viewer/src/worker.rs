@@ -1,0 +1,305 @@
+//! The background worker (D-08): one thread owns the generated run and does every
+//! generate, layer load, hillshade and render, so the UI thread never blocks. Queued
+//! view jobs collapse to the newest; each outcome carries its request id.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Instant;
+
+use eframe::egui;
+use tethys_engine::params::Overrides;
+use tethys_engine::pipeline::{EngineError, LayerSpec, Request, Run, generate};
+use tethys_render::view::View;
+use tethys_render::{RenderError, Resolved};
+
+/// An error for the UI, naming the control it belongs to when there is one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldError {
+    pub field: Option<String>,
+    pub message: String,
+}
+
+impl FieldError {
+    pub fn new(field: &str, message: impl Into<String>) -> Self {
+        FieldError {
+            field: Some(field.to_owned()),
+            message: message.into(),
+        }
+    }
+}
+
+pub struct ViewJob {
+    pub id: u64,
+    pub view: View,
+}
+
+pub enum Job {
+    View(ViewJob),
+}
+
+/// One rendered map, ready to upload as a texture.
+pub struct Frame {
+    pub image: egui::ColorImage,
+    pub size: [usize; 2],
+    pub resolved: Resolved,
+    pub spec: &'static LayerSpec,
+    pub stage: &'static str,
+    pub metres_per_cell: f64,
+    pub elapsed_ms: u128,
+}
+
+pub enum Outcome {
+    View {
+        id: u64,
+        result: Result<Frame, FieldError>,
+    },
+}
+
+/// What decides whether a new generate is needed: seed, k and the sorted overrides.
+type GenKey = (u64, (i32, i32), Vec<(String, String)>);
+
+struct Cached {
+    key: GenKey,
+    run: Run,
+    shade: Option<Vec<f32>>,
+}
+
+/// Starts the worker thread. It stops when either channel end is dropped.
+pub fn spawn(
+    ctx: egui::Context,
+    cache: PathBuf,
+) -> std::io::Result<(Sender<Job>, Receiver<Outcome>)> {
+    let (job_tx, job_rx) = mpsc::channel();
+    let (out_tx, out_rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("tethys-worker".to_owned())
+        .spawn(move || work(&job_rx, &out_tx, &ctx, &cache))?;
+    Ok((job_tx, out_rx))
+}
+
+fn work(jobs: &Receiver<Job>, outcomes: &Sender<Outcome>, ctx: &egui::Context, cache: &Path) {
+    let mut cached: Option<Cached> = None;
+    while let Ok(first) = jobs.recv() {
+        let Some(job) = coalesce(std::iter::once(first).chain(jobs.try_iter())) else {
+            continue;
+        };
+        let result = match catch_unwind(AssertUnwindSafe(|| run_view(&job, &mut cached, cache))) {
+            Ok(result) => result,
+            Err(panic) => {
+                // The run may be half-updated; drop it so the next job regenerates.
+                cached = None;
+                let what = panic
+                    .downcast_ref::<&str>()
+                    .map(|s| (*s).to_owned())
+                    .or_else(|| panic.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "unknown panic".to_owned());
+                Err(FieldError {
+                    field: None,
+                    message: format!("worker panicked: {what}"),
+                })
+            }
+        };
+        if outcomes.send(Outcome::View { id: job.id, result }).is_err() {
+            return;
+        }
+        ctx.request_repaint();
+    }
+}
+
+/// The newest view job of a drained batch (latest wins).
+fn coalesce(jobs: impl IntoIterator<Item = Job>) -> Option<ViewJob> {
+    jobs.into_iter().map(|Job::View(v)| v).last()
+}
+
+/// Generates when the generation key changed, then renders the requested layer.
+fn run_view(job: &ViewJob, cached: &mut Option<Cached>, cache: &Path) -> Result<Frame, FieldError> {
+    let start = Instant::now();
+    let v = &job.view;
+    let key: GenKey = (v.seed, v.k, v.overrides_flat.clone());
+    if cached.as_ref().is_none_or(|c| c.key != key) {
+        *cached = None;
+        let mut overrides = Overrides::default();
+        for (path, raw) in &v.overrides_flat {
+            overrides
+                .set(path, raw)
+                .map_err(|e| engine_error(e.into()))?;
+        }
+        let run = generate(&Request {
+            seed: v.seed,
+            k: v.k,
+            overrides: &overrides,
+            out_dir: cache,
+            // Every stage, so the inspector can read any of them.
+            through: None,
+            no_cache: false,
+        })
+        .map_err(engine_error)?;
+        *cached = Some(Cached {
+            key,
+            run,
+            shade: None,
+        });
+    }
+    let Some(c) = cached.as_mut() else {
+        return Err(FieldError {
+            field: None,
+            message: "no generated run".to_owned(),
+        });
+    };
+    let (header, layer, spec) =
+        tethys_render::load_layer(&c.run, v.stage, v.layer).map_err(render_error)?;
+    let resolved = tethys_render::resolve(spec, &layer.data, &v.render).map_err(render_error)?;
+    let shade = if v.render.hillshade {
+        if c.shade.is_none() {
+            c.shade = Some(
+                tethys_render::hillshade_for(&c.run, header.width, header.height)
+                    .map_err(render_error)?,
+            );
+        }
+        c.shade.as_deref()
+    } else {
+        None
+    };
+    let rgba =
+        tethys_render::render_layer(&layer.data, header.width, header.height, &resolved, shade);
+    let size = [rgba.width as usize, rgba.height as usize];
+    Ok(Frame {
+        image: egui::ColorImage::from_rgba_unmultiplied(size, &rgba.pixels),
+        size,
+        resolved,
+        spec,
+        stage: v.stage,
+        metres_per_cell: header.metres_per_cell,
+        elapsed_ms: start.elapsed().as_millis(),
+    })
+}
+
+// note: mirrors tethys-cli serve.rs `engine_failure`/`render_failure` (the other use);
+// the viewer places the field next to its control instead of in a 400 body.
+fn engine_error(e: EngineError) -> FieldError {
+    match e {
+        EngineError::Param(p) => {
+            let message = p.to_string();
+            FieldError::new(&p.field, message)
+        }
+        EngineError::UnknownStage { .. } => FieldError::new("stage", e.to_string()),
+        other => FieldError {
+            field: None,
+            message: other.to_string(),
+        },
+    }
+}
+
+fn render_error(e: RenderError) -> FieldError {
+    match e {
+        RenderError::Engine(e) => engine_error(e),
+        RenderError::UnknownStage { .. } => FieldError::new("stage", e.to_string()),
+        RenderError::UnknownLayer { .. } => FieldError::new("layer", e.to_string()),
+        RenderError::LogNotAllowed(_) => FieldError::new("log", e.to_string()),
+        RenderError::BadRange(_) => FieldError::new("min", e.to_string()),
+        other => FieldError {
+            field: None,
+            message: other.to_string(),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tethys_engine::stages::PIPELINE;
+    use tethys_render::RenderOpts;
+
+    fn job(id: u64, overrides: &[(&str, &str)], hillshade: bool) -> ViewJob {
+        let stage = PIPELINE[PIPELINE.len() - 1];
+        ViewJob {
+            id,
+            view: View {
+                seed: 42,
+                k: (0, 0),
+                stage: stage.name(),
+                layer: stage.outputs()[0].name,
+                render: RenderOpts {
+                    cmap: None,
+                    range: None,
+                    log: false,
+                    hillshade,
+                },
+                overrides_flat: overrides
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect(),
+            },
+        }
+    }
+
+    /// A per-test cache directory, cleared before use and removed on drop.
+    struct TempCache(PathBuf);
+
+    impl TempCache {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("tethys-viewer-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            TempCache(dir)
+        }
+    }
+
+    impl Drop for TempCache {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const SIZE_4K: [(&str, &str); 2] = [
+        ("world.size_max_blocks", "4096"),
+        ("world.size_min_blocks", "4096"),
+    ];
+
+    #[test]
+    fn coalesce_keeps_the_newest_view_job() {
+        let jobs = [1, 2, 3].map(|id| Job::View(job(id, &[], true)));
+        assert_eq!(coalesce(jobs).map(|j| j.id), Some(3));
+        assert!(coalesce(Vec::new()).is_none());
+    }
+
+    #[test]
+    fn view_job_renders_the_generated_continent() {
+        let cache = TempCache::new("worker");
+        let mut cached = None;
+        let shaded = run_view(&job(1, &SIZE_4K, true), &mut cached, &cache.0).unwrap();
+        let continent = &cached.as_ref().unwrap().run.continent;
+        let cells = [
+            continent.width_cells as usize,
+            continent.height_cells as usize,
+        ];
+        assert_eq!(shaded.size, cells);
+        assert_eq!(shaded.image.size, shaded.size);
+        assert!(shaded.resolved.hillshade);
+
+        let flat = run_view(&job(2, &SIZE_4K, false), &mut cached, &cache.0).unwrap();
+        assert!(!flat.resolved.hillshade);
+        assert_eq!(flat.size, cells);
+        assert_ne!(flat.image.pixels, shaded.image.pixels);
+    }
+
+    #[test]
+    fn bad_world_override_names_its_field() {
+        let cache = TempCache::new("worker-bad");
+        let mut cached = None;
+        let Err(e) = run_view(
+            &job(1, &[("world.size_min_blocks", "1024")], true),
+            &mut cached,
+            &cache.0,
+        ) else {
+            panic!("a 1024-block minimum was accepted");
+        };
+        assert_eq!(
+            e.field.as_deref(),
+            Some("world.size_min_blocks"),
+            "{}",
+            e.message
+        );
+    }
+}
