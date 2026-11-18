@@ -1,6 +1,9 @@
-//! Crust stage (D-11): the continental footprint from a few hashed ellipses plus a
-//! margin profile giving shelf, slope and abyss, in metres relative to the
-//! sea-level datum (D-10, ENG-03); and plate-lite crustal blocks, Voronoi cells of
+//! Crust stage (D-11): the continental footprint from a few hashed ellipses, with
+//! their outline domain-warped and roughened by fractal coast noise and a smooth
+//! rounded-square falloff toward the domain edge, plus a margin profile giving
+//! shelf, slope and abyss, in metres relative to the sea-level datum (D-10,
+//! ENG-03). The noise is hand-written gradient noise over the splitmix hash
+//! using floor, multiply and add only (D-12). Also plate-lite crustal blocks, Voronoi cells of
 //! a hashed jittered seed grid with hashed motion vectors. The Voronoi boundary
 //! segments are built exactly and each is classed convergent, divergent or
 //! transform. Every cell records its distance to the nearest segment, plus
@@ -16,6 +19,38 @@ use crate::pipeline::{EngineError, Inputs, LayerSpec, Stage, StageCtx};
 
 const SALT_ELLIPSE: u64 = 0x454c_4c49; // "ELLI"
 const SALT_PLATE: u64 = 0x504c_4154; // "PLAT"
+const SALT_COAST: u64 = 0x434f_4153; // "COAS"
+const SALT_WARP_U: u64 = 0x5741_5255; // "WARU"
+const SALT_WARP_V: u64 = 0x5741_5256; // "WARV"
+
+/// Weight of the hashed-ellipse mass in the footprint field.
+const SHAPE_WEIGHT: f64 = 0.6;
+/// Footprint field to pseudo-distance: s = field x FIELD_SCALE x side_m.
+const FIELD_SCALE: f64 = 0.25;
+/// Per-octave amplitude and frequency factors of the coast and warp noise.
+const COAST_GAIN: f64 = 0.6;
+const COAST_LACUNARITY: f64 = 2.0;
+/// Base wavelength of the domain warp as a fraction of the side, and its octaves.
+const WARP_WAVELENGTH_FRAC: f64 = 0.35;
+const WARP_OCTAVES: u32 = 3;
+/// Rounded-square radius at which the edge falloff starts (1 = full strength).
+const FALLOFF_START: f64 = 0.7;
+/// Floor on the falloff radius so experimental small sizes stay finite (T-01-33).
+const MIN_SAFE_RADIUS: f64 = 0.05;
+
+// note: GRADIENTS, gradient_noise, fbm and fade duplicate relief.rs (two uses);
+// relief.rs stays untouched so its output bytes cannot change.
+/// Eight unit gradients: the axes and the diagonals (no trig).
+const GRADIENTS: [(f64, f64); 8] = [
+    (1.0, 0.0),
+    (-1.0, 0.0),
+    (0.0, 1.0),
+    (0.0, -1.0),
+    (0.707_106_77, 0.707_106_77),
+    (-0.707_106_77, 0.707_106_77),
+    (0.707_106_77, -0.707_106_77),
+    (-0.707_106_77, -0.707_106_77),
+];
 
 /// `boundary_class` codes.
 const CONVERGENT: u8 = 1;
@@ -109,7 +144,8 @@ pub struct Crust;
 pub struct CrustParams {
     /// Number of hashed ellipses unioned into the footprint.
     pub shape_count: u32,
-    /// Fraction of the domain side, at each edge, forced to abyss.
+    /// Fraction of the domain side, at each edge, that is always abyss; the smooth
+    /// edge falloff reaches full strength before it.
     pub edge_margin_frac: f32,
     /// Interior land height reached `land_rise_m` inland from the coast.
     pub land_height_m: f32,
@@ -129,6 +165,14 @@ pub struct CrustParams {
     pub transform_ratio: f32,
     /// Along-strike length over which nearby segment rates blend, in metres.
     pub rate_blend_m: f32,
+    /// Amplitude of the fractal coast noise in footprint-field units.
+    pub coast_noise: f32,
+    /// Domain-warp displacement of the ellipse outline, fraction of the side.
+    pub coast_warp_frac: f32,
+    /// Base wavelength of the coast noise, fraction of the side.
+    pub coast_wavelength_frac: f32,
+    /// Octaves of coast noise.
+    pub coast_octaves: u32,
 }
 
 impl Default for CrustParams {
@@ -148,6 +192,10 @@ impl Default for CrustParams {
             speed_max: 1.0,
             transform_ratio: 0.5,
             rate_blend_m: 4000.0,
+            coast_noise: 1.2,
+            coast_warp_frac: 0.15,
+            coast_wavelength_frac: 0.3,
+            coast_octaves: 8,
         }
     }
 }
@@ -219,6 +267,20 @@ impl CrustParams {
         if !(500.0..=50_000.0).contains(&self.rate_blend_m) {
             return Err(crust_error("rate_blend_m", "must be in 500..=50000"));
         }
+        if !(0.0..=3.0).contains(&self.coast_noise) {
+            return Err(crust_error("coast_noise", "must be in 0..=3"));
+        }
+        if !(0.0..=0.3).contains(&self.coast_warp_frac) {
+            return Err(crust_error("coast_warp_frac", "must be in 0..=0.3"));
+        }
+        // A floor keeps lattice corners below 2^24 at every octave.
+        if !(0.05..=1.0).contains(&self.coast_wavelength_frac) {
+            return Err(crust_error("coast_wavelength_frac", "must be in 0.05..=1"));
+        }
+        // Bounds per-cell noise work at 8 + 2 x WARP_OCTAVES evaluations (T-01-31).
+        if !(1..=8).contains(&self.coast_octaves) {
+            return Err(crust_error("coast_octaves", "must be in 1..=8"));
+        }
         Ok(())
     }
 }
@@ -236,7 +298,7 @@ impl Stage for Crust {
     }
 
     fn code_version(&self) -> u32 {
-        3
+        4
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -291,15 +353,7 @@ impl Stage for Crust {
             let v = (z as f64 + 0.5) / h as f64;
             for x in 0..w {
                 let u = (x as f64 + 0.5) / w as f64;
-                let f = shapes
-                    .iter()
-                    .map(|e| e.field(u, v))
-                    .fold(f64::NEG_INFINITY, f64::max);
-                let border = u.min(1.0 - u).min(v).min(1.0 - v);
-                let cap = (border - f64::from(p.edge_margin_frac)) * side_m
-                    - f64::from(p.shelf_width_m)
-                    - f64::from(p.slope_width_m);
-                let s = (f * 0.25 * side_m).min(cap);
+                let s = footprint_s(&shapes, &p, spec.shape_seed, side_m, u, v);
                 out.push((sea + profile(s, &p)) as f32);
 
                 // Nearest seed and nearest segment: ascending index, strict
@@ -576,6 +630,90 @@ fn segment_dist(e: &Edge, px: f64, pz: f64) -> f64 {
     let t = ((qx * ex + qz * ez) / (ex * ex + ez * ez)).clamp(0.0, 1.0);
     let (dx, dz) = (qx - t * ex, qz - t * ez);
     (dx * dx + dz * dz).sqrt()
+}
+
+/// Signed pseudo-distance in metres from the coast (positive inland) at normalised
+/// (u, v): the hashed ellipses evaluated on domain-warped coordinates, plus fractal
+/// coast noise, minus a smooth rounded-square falloff toward the domain edge.
+///
+/// Ocean-ring guarantee (ENG-06, D-09): mass <= 1 and |coast| <= 1, so wherever
+/// rho >= 1 the field is at most -guard and s <= -(shelf_width_m + slope_width_m),
+/// where `profile` returns abyss_depth_m. Every edge-band cell has
+/// max(|u - 0.5|, |v - 0.5|) > 0.5 - edge_margin_frac >= r_safe, so rho > 1 there.
+/// MIN_SAFE_RADIUS keeps experimental small sizes finite (T-01-33).
+fn footprint_s(
+    shapes: &[Ellipse],
+    p: &CrustParams,
+    shape_seed: u64,
+    side_m: f64,
+    u: f64,
+    v: f64,
+) -> f64 {
+    let warp = f64::from(p.coast_warp_frac);
+    let (qu, qv) = (u / WARP_WAVELENGTH_FRAC, v / WARP_WAVELENGTH_FRAC);
+    let wu = u + warp * fbm(shape_seed, SALT_WARP_U, WARP_OCTAVES, qu, qv);
+    let wv = v + warp * fbm(shape_seed, SALT_WARP_V, WARP_OCTAVES, qu, qv);
+    let mass = shapes
+        .iter()
+        .map(|e| e.field(wu, wv))
+        .fold(f64::NEG_INFINITY, f64::max);
+    let wavelength = f64::from(p.coast_wavelength_frac);
+    let coast = fbm(
+        shape_seed,
+        SALT_COAST,
+        p.coast_octaves,
+        u / wavelength,
+        v / wavelength,
+    );
+
+    let margins_m = f64::from(p.shelf_width_m) + f64::from(p.slope_width_m);
+    let r_safe = (0.5 - f64::from(p.edge_margin_frac) - margins_m / side_m).max(MIN_SAFE_RADIUS);
+    let (x, z) = ((u - 0.5) / r_safe, (v - 0.5) / r_safe);
+    let rho = (x * x * x * x + z * z * z * z).sqrt().sqrt();
+    let guard = margins_m / (FIELD_SCALE * side_m);
+    let noise = f64::from(p.coast_noise);
+    let falloff =
+        (SHAPE_WEIGHT + noise + guard) * smoothstep((rho - FALLOFF_START) / (1.0 - FALLOFF_START));
+    (SHAPE_WEIGHT * mass + noise * coast - falloff) * FIELD_SCALE * side_m
+}
+
+/// Fractal sum of `octaves` gradient-noise octaves, coarsest first (a fixed-order
+/// reduction), normalised by the amplitude sum so the result stays in [-1, 1].
+fn fbm(seed: u64, salt: u64, octaves: u32, x: f64, z: f64) -> f64 {
+    let (mut frequency, mut amplitude) = (1.0, 1.0);
+    let (mut sum, mut norm) = (0.0, 0.0);
+    for octave in 0..octaves {
+        sum += amplitude * gradient_noise(seed, salt, octave, x * frequency, z * frequency);
+        norm += amplitude;
+        frequency *= COAST_LACUNARITY;
+        amplitude *= COAST_GAIN;
+    }
+    sum / norm
+}
+
+/// 2D gradient noise: hashed unit gradients at the lattice corners, quintic fade,
+/// bilinear blend of the corner dot products. Floor, multiply and add only.
+fn gradient_noise(seed: u64, salt: u64, octave: u32, x: f64, z: f64) -> f64 {
+    let (x0, z0) = (x.floor(), z.floor());
+    let (fx, fz) = (x - x0, z - z0);
+    let (ix, iz) = (x0 as i64, z0 as i64);
+    let corner = |dx: i64, dz: i64| {
+        // Corner indices fit 24 bits: wavelength fraction >= 0.05, octaves <= 8.
+        let packed = ((ix + dx) as u64 & 0xff_ffff)
+            | (((iz + dz) as u64 & 0xff_ffff) << 24)
+            | (u64::from(octave) << 48);
+        let (gx, gz) = GRADIENTS[(hash(seed, salt, 0, 0, packed) % 8) as usize];
+        gx * (fx - dx as f64) + gz * (fz - dz as f64)
+    };
+    let (a, b) = (fade(fx), fade(fz));
+    let top = corner(0, 0) + a * (corner(1, 0) - corner(0, 0));
+    let bottom = corner(0, 1) + a * (corner(1, 1) - corner(0, 1));
+    top + b * (bottom - top)
+}
+
+/// Quintic fade 6t^5 - 15t^4 + 10t^3.
+fn fade(t: f64) -> f64 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
 /// Height relative to sea level at signed pseudo-distance `s` metres from the
