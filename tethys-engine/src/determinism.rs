@@ -198,3 +198,100 @@ pub fn check_determinism(
         differences,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(test: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("tethys-determinism-{}-{test}", std::process::id()));
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).expect("clear temp dir");
+        }
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn sorted(mut v: Vec<(i32, i32)>) -> Vec<(i32, i32)> {
+        v.sort_unstable();
+        v
+    }
+
+    #[test]
+    fn visit_orders_are_reproducible_distinct_permutations_of_the_grid() {
+        let orders = visit_orders(7, 3);
+        assert_eq!(orders.len(), 3);
+        let grid = sorted(GRID.to_vec());
+        for order in &orders {
+            assert_eq!(sorted(order.clone()), grid, "not a permutation: {order:?}");
+        }
+        let distinct = orders
+            .iter()
+            .enumerate()
+            .filter(|(i, o)| orders[..*i].iter().all(|p| p != *o))
+            .count();
+        assert!(distinct >= 2, "orders do not differ: {orders:?}");
+        assert!(
+            orders.iter().any(|o| o.as_slice() != GRID.as_slice()),
+            "every order is the unshuffled grid"
+        );
+        assert_eq!(visit_orders(7, 3), orders);
+        assert_ne!(visit_orders(8, 3), orders);
+    }
+
+    #[test]
+    fn compare_trees_reports_changed_removed_and_added_paths() {
+        let reference: BTreeMap<String, [u8; 32]> = [
+            ("a".to_owned(), [1; 32]),
+            ("b/c".to_owned(), [2; 32]),
+            ("d".to_owned(), [3; 32]),
+        ]
+        .into_iter()
+        .collect();
+        assert!(compare_trees(&reference, &reference.clone(), "same").is_empty());
+
+        let mut candidate = reference.clone();
+        candidate.insert("b/c".to_owned(), [9; 32]);
+        candidate.remove("d");
+        candidate.insert("e".to_owned(), [4; 32]);
+        let diff = |path: &str, kind| Difference {
+            tree: "cand".to_owned(),
+            path: path.to_owned(),
+            kind,
+        };
+        assert_eq!(
+            compare_trees(&reference, &candidate, "cand"),
+            vec![
+                diff("b/c", DiffKind::ContentDiffers),
+                diff("d", DiffKind::OnlyInReference),
+                diff("e", DiffKind::OnlyInCandidate),
+            ]
+        );
+    }
+
+    #[test]
+    fn hash_tree_changes_only_the_flipped_file() {
+        let root = temp_dir("hash-tree");
+        std::fs::create_dir_all(root.join("7/k-1_0")).expect("mkdir");
+        std::fs::write(root.join("top.json"), b"{}\n").expect("write");
+        std::fs::write(root.join("7/k-1_0/crust.tmap"), [0u8, 1, 2, 3]).expect("write");
+        std::fs::write(root.join("7/k-1_0/continent.json"), b"{\"k\":1}").expect("write");
+        let before = hash_tree(&root).expect("hash");
+        assert_eq!(
+            before.keys().map(String::as_str).collect::<Vec<_>>(),
+            vec!["7/k-1_0/continent.json", "7/k-1_0/crust.tmap", "top.json"]
+        );
+        assert_eq!(before["top.json"], *blake3::hash(b"{}\n").as_bytes());
+
+        std::fs::write(root.join("7/k-1_0/crust.tmap"), [0u8, 1, 0xfd, 3]).expect("flip");
+        let after = hash_tree(&root).expect("hash");
+        let changed: Vec<&str> = before
+            .keys()
+            .filter(|p| before[*p] != after[*p])
+            .map(String::as_str)
+            .collect();
+        assert_eq!(changed, vec!["7/k-1_0/crust.tmap"]);
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+}
