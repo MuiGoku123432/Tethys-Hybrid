@@ -1,0 +1,89 @@
+//! `tethys`: command-line front door to the Tethys engine.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Args, Parser, Subcommand};
+use tethys_engine::params::Overrides;
+use tethys_engine::pipeline::{Request, continent_dir, generate};
+
+#[derive(Parser)]
+#[command(name = "tethys", version, about = "Tethys deterministic world engine")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Place the continent for (seed, k) and write its outputs under OUT/SEED/kX_Z/.
+    Generate(GenerateArgs),
+}
+
+#[derive(Args)]
+struct GenerateArgs {
+    /// World seed (decimal u64).
+    #[arg(long)]
+    seed: u64,
+    /// Continent grid cell as X,Z, e.g. 0,0 or -1,2.
+    #[arg(long, value_parser = parse_k, allow_hyphen_values = true)]
+    k: (i32, i32),
+    /// Output root directory.
+    #[arg(long, default_value = "tethys-cache")]
+    out: PathBuf,
+}
+
+fn parse_k(s: &str) -> Result<(i32, i32), String> {
+    let (x, z) = s
+        .split_once(',')
+        .ok_or_else(|| format!("expected X,Z, got {s:?}"))?;
+    let parse = |v: &str| {
+        v.trim()
+            .parse::<i32>()
+            .map_err(|e| format!("bad coordinate {v:?}: {e}"))
+    };
+    Ok((parse(x)?, parse(z)?))
+}
+
+fn main() -> ExitCode {
+    match Cli::parse().cmd {
+        Cmd::Generate(args) => run_generate(&args),
+    }
+}
+
+fn run_generate(args: &GenerateArgs) -> ExitCode {
+    let overrides = Overrides::default();
+    let req = Request {
+        seed: args.seed,
+        k: args.k,
+        overrides: &overrides,
+        out_dir: &args.out,
+    };
+    match generate(&req) {
+        Ok(_) => {
+            println!("{}", continent_dir(&args.out, args.seed, args.k).display());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_k_accepts_negative_cells() {
+        assert_eq!(parse_k("-1,0"), Ok((-1, 0)));
+        assert_eq!(parse_k("3,-7"), Ok((3, -7)));
+    }
+
+    #[test]
+    fn parse_k_rejects_malformed_input() {
+        assert!(parse_k("1").is_err());
+        assert!(parse_k("a,1").is_err());
+    }
+}

@@ -1,0 +1,103 @@
+//! Continent placement on the jittered grid (D-08, D-09, D-10).
+//!
+//! `k = (cx, cz)` is a grid cell of side `spacing_blocks`. Each cell holds exactly
+//! one square continent domain that lies strictly inside the cell, so neighbours
+//! never overlap and `div_euclid(block, spacing)` finds the only candidate.
+
+use serde_json::{Value, json};
+
+use crate::hash::{hash, unit_f32};
+use crate::params::WorldParams;
+use crate::{ENGINE_VERSION, SCHEMA_VERSION};
+
+/// Blocks along one side of a simulation cell.
+pub const BLOCKS_PER_CELL: i64 = 8;
+
+const SALT_SIZE: u64 = 0x5349_5a45; // "SIZE"
+const SALT_JITTER: u64 = 0x4a49_5454; // "JITT"
+const SALT_SHAPE: u64 = 0x5348_4150; // "SHAP"
+const SALT_CLIMATE: u64 = 0x434c_494d; // "CLIM"
+
+/// Placement and scale of one continent. Horizontal positions are in blocks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContinentSpec {
+    pub seed: u64,
+    pub k: (i32, i32),
+    /// Side of the square simulated domain, a multiple of `BLOCKS_PER_CELL`.
+    pub size_blocks: i64,
+    /// North-west corner of the domain.
+    pub origin_x: i64,
+    pub origin_z: i64,
+    pub width_cells: u32,
+    pub height_cells: u32,
+    pub metres_per_cell: f64,
+    pub sea_level_m: f32,
+    pub shape_seed: u64,
+    /// Climate-band scalar in [0, 1); stored now, used from Phase 4.
+    pub climate_band: f32,
+}
+
+/// Placement for `(seed, k)`: a pure function of its arguments. Uses i64 block
+/// arithmetic after one exact unit-float draw per quantity; jitter truncates
+/// toward zero.
+pub fn continent_spec(seed: u64, k: (i32, i32), world: &WorldParams) -> ContinentSpec {
+    let (cx, cz) = k;
+    let spacing = world.spacing_blocks;
+
+    let steps = (world.size_max_blocks - world.size_min_blocks) / BLOCKS_PER_CELL;
+    let u_size = f64::from(unit_f32(hash(seed, SALT_SIZE, cx, cz, 0)));
+    let pick = ((u_size * (steps + 1) as f64) as i64).min(steps);
+    let size = world.size_min_blocks + BLOCKS_PER_CELL * pick;
+
+    let slack = (spacing - size) / 2;
+    let jitter = |i: u64| -> i64 {
+        let u = f64::from(unit_f32(hash(seed, SALT_JITTER, cx, cz, i)));
+        ((2.0 * u - 1.0) * slack as f64 * f64::from(world.jitter_frac)) as i64
+    };
+    let origin_x = i64::from(cx) * spacing + spacing / 2 + jitter(0) - size / 2;
+    let origin_z = i64::from(cz) * spacing + spacing / 2 + jitter(1) - size / 2;
+
+    let cells = (size / BLOCKS_PER_CELL) as u32;
+    ContinentSpec {
+        seed,
+        k,
+        size_blocks: size,
+        origin_x,
+        origin_z,
+        width_cells: cells,
+        height_cells: cells,
+        metres_per_cell: world.metres_per_block * BLOCKS_PER_CELL as f64,
+        sea_level_m: world.sea_level_m,
+        shape_seed: hash(seed, SALT_SHAPE, cx, cz, 0),
+        climate_band: unit_f32(hash(seed, SALT_CLIMATE, cx, cz, 0)),
+    }
+}
+
+/// The grid cell (and so the only candidate continent) containing block `(x, z)`.
+pub fn continent_cell_for_block(x: i64, z: i64, world: &WorldParams) -> (i32, i32) {
+    let spacing = world.spacing_blocks;
+    (x.div_euclid(spacing) as i32, z.div_euclid(spacing) as i32)
+}
+
+impl ContinentSpec {
+    /// Versioned continent metadata. The seed is a decimal string so JavaScript
+    /// readers keep full u64 precision; nothing time- or host-dependent is included.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "schema_version": SCHEMA_VERSION,
+            "engine_version": ENGINE_VERSION,
+            "seed": self.seed.to_string(),
+            "k": [self.k.0, self.k.1],
+            "size_blocks": self.size_blocks,
+            "origin_x": self.origin_x,
+            "origin_z": self.origin_z,
+            "width_cells": self.width_cells,
+            "height_cells": self.height_cells,
+            "blocks_per_cell": BLOCKS_PER_CELL,
+            "metres_per_cell": self.metres_per_cell,
+            "sea_level_m": self.sea_level_m,
+            "shape_seed": format!("{:016x}", self.shape_seed),
+            "climate_band": self.climate_band,
+        })
+    }
+}
