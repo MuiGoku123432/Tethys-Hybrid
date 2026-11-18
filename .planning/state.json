@@ -1,0 +1,43 @@
+{
+  "contract": "1.0.0",
+  "flavor": "core",
+  "milestone": "v1.0",
+  "phases": [
+    {
+      "number": "1",
+      "name": "Deterministic Engine and First Look",
+      "status": "in_progress"
+    },
+    {
+      "number": "2",
+      "name": "Native Bridge and First Chunks",
+      "status": "pending"
+    },
+    {
+      "number": "3",
+      "name": "Rivers Drain the Continent",
+      "status": "pending"
+    },
+    {
+      "number": "4",
+      "name": "Climate and Coasts, Scenes Emerge",
+      "status": "pending"
+    },
+    {
+      "number": "5",
+      "name": "Block-Scale World",
+      "status": "pending"
+    },
+    {
+      "number": "6",
+      "name": "Blocky 3D View and POC Sign-off",
+      "status": "pending"
+    }
+  ],
+  "next": {
+    "command": "/gsd-progress --next",
+    "label": "Advance to the next step (verify)",
+    "reason": "Phase 1 of 7 · ready to verify"
+  },
+  "updated_at": "2026-11-18T19:24:10.020Z"
+}
