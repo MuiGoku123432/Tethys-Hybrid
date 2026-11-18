@@ -22,7 +22,7 @@ use tethys_engine::pipeline::{EngineError, LayerSpec, Request as GenRequest, Run
 use tethys_engine::stages::PIPELINE;
 use tethys_engine::{SCHEMA_VERSION, hex};
 
-use crate::render::{self, RenderError, RenderOpts, Resolved};
+use crate::render::{self, Cmap, RenderError, RenderOpts, Resolved};
 
 const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self'";
 const JS: &str = "text/javascript; charset=utf-8";
@@ -31,14 +31,6 @@ const CSS: &str = "text/css; charset=utf-8";
 /// inline indicator styles (which the CSP would refuse anyway; T-01-22).
 const HTMX_CONFIG: &str =
     r#"{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false}"#;
-
-/// The viewer renders with the layer defaults and hillshade on, matching the CLI default.
-const VIEW_OPTS: RenderOpts = RenderOpts {
-    cmap: None,
-    range: None,
-    log: false,
-    hillshade: true,
-};
 
 struct AppState {
     cache: PathBuf,
@@ -58,6 +50,9 @@ struct ViewQuery {
     overrides: Overrides,
     /// `section.field` -> raw value, sorted by key (the canonical URL order).
     overrides_flat: Vec<(String, String)>,
+    /// Requested render options (`cmap`, `min`/`max`, `log`, `hs`); `None` and the
+    /// defaults (log off, hillshade on) match `tethys render`.
+    render: RenderOpts,
 }
 
 /// Decoded query-string pairs, in request order.
@@ -121,6 +116,8 @@ fn render_failure(e: RenderError) -> Failure {
         RenderError::Engine(e) => engine_failure(e),
         RenderError::UnknownStage { .. } => Failure::bad("stage", e.to_string()),
         RenderError::UnknownLayer { .. } => Failure::bad("layer", e.to_string()),
+        RenderError::LogNotAllowed(_) => Failure::bad("log", e.to_string()),
+        RenderError::BadRange(_) => Failure::bad("min", e.to_string()),
         other => Failure::Internal(other.to_string()),
     }
 }
@@ -147,6 +144,7 @@ pub fn run(port: u16, cache: PathBuf) -> Result<(), String> {
         let app = Router::new()
             .route("/", get(page))
             .route("/map.png", get(map_png))
+            .route("/legend.png", get(legend_png))
             .route("/cell", get(cell))
             .route("/assets/{name}", get(asset))
             .fallback(not_found)
@@ -217,8 +215,29 @@ fn parse_seed(s: &str) -> Result<u64, Failure> {
         .map_err(|e| Failure::bad("seed", format!("bad seed {s:?}: {e}")))
 }
 
+/// A finite f32 for the range key `name` (`min` or `max`).
+fn parse_finite(name: &str, s: &str) -> Result<f32, Failure> {
+    match s.parse::<f32>() {
+        Ok(v) if v.is_finite() => Ok(v),
+        _ => Err(Failure::bad(
+            name,
+            format!("expected a finite number, got {s:?}"),
+        )),
+    }
+}
+
+/// `0` or `1` for the switch key `name` (`log` or `hs`).
+fn parse_flag(name: &str, s: &str) -> Result<bool, Failure> {
+    match s {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => Err(Failure::bad(name, format!("expected 0 or 1, got {s:?}"))),
+    }
+}
+
 /// Parses the view query: defaults seed 1, k 0,0, stage relief and the stage's first
-/// layer (relief/height); unknown or repeated keys are 400s naming the key.
+/// layer (relief/height), layer-default colours and range, log off, hillshade on;
+/// unknown or repeated keys are 400s naming the key.
 fn parse_view(pairs: Vec<(String, String)>) -> Result<ViewQuery, Failure> {
     let mut seen = std::collections::BTreeSet::new();
     let mut seed = 1;
@@ -227,6 +246,13 @@ fn parse_view(pairs: Vec<(String, String)>) -> Result<ViewQuery, Failure> {
     let mut layer = None;
     let mut overrides = Overrides::default();
     let mut flat = BTreeMap::new();
+    let mut render = RenderOpts {
+        cmap: None,
+        range: None,
+        log: false,
+        hillshade: true,
+    };
+    let (mut min, mut max) = (None, None);
     for (key, value) in pairs {
         if !seen.insert(key.clone()) {
             return Err(Failure::bad(key, "query parameter given more than once"));
@@ -236,6 +262,18 @@ fn parse_view(pairs: Vec<(String, String)>) -> Result<ViewQuery, Failure> {
             "k" => k = crate::parse_k(&value).map_err(|m| Failure::bad("k", m))?,
             "stage" => stage = Some(value),
             "layer" => layer = Some(value),
+            "cmap" => {
+                render.cmap = Some(Cmap::parse(&value).ok_or_else(|| {
+                    Failure::bad(
+                        "cmap",
+                        format!("unknown colour map {value:?}; valid: viridis, vik, categorical"),
+                    )
+                })?);
+            }
+            "min" => min = Some(parse_finite("min", &value)?),
+            "max" => max = Some(parse_finite("max", &value)?),
+            "log" => render.log = parse_flag("log", &value)?,
+            "hs" => render.hillshade = parse_flag("hs", &value)?,
             _ => {
                 let Some(path) = key.strip_prefix("p.") else {
                     return Err(Failure::bad(key, "unknown query parameter"));
@@ -248,6 +286,12 @@ fn parse_view(pairs: Vec<(String, String)>) -> Result<ViewQuery, Failure> {
             }
         }
     }
+    render.range = match (min, max) {
+        (Some(lo), Some(hi)) => Some((lo, hi)),
+        (None, None) => None,
+        (Some(_), None) => return Err(Failure::bad("max", "min given without max")),
+        (None, Some(_)) => return Err(Failure::bad("min", "max given without min")),
+    };
     let stage_name = stage.as_deref().unwrap_or("relief");
     let first_layer = |name: &str| {
         tethys_engine::stages::find(name)
@@ -263,6 +307,7 @@ fn parse_view(pairs: Vec<(String, String)>) -> Result<ViewQuery, Failure> {
         layer: spec.name,
         overrides,
         overrides_flat: flat.into_iter().collect(),
+        render,
     })
 }
 
@@ -280,7 +325,9 @@ fn pct(s: &str) -> String {
     out
 }
 
-/// seed, k, stage, layer, then `p.*` pairs sorted by key. app.js mirrors this order.
+/// seed, k, stage, layer, cmap, min, max, log, hs, then `p.*` pairs sorted by key.
+/// Render keys appear only when they differ from the default (cmap and the range when
+/// set, log only when on, hs only when off). app.js mirrors this order.
 fn canonical_query(q: &ViewQuery) -> String {
     let mut parts = vec![
         format!("seed={}", q.seed),
@@ -288,6 +335,19 @@ fn canonical_query(q: &ViewQuery) -> String {
         format!("stage={}", q.stage),
         format!("layer={}", q.layer),
     ];
+    if let Some(cmap) = q.render.cmap {
+        parts.push(format!("cmap={}", cmap.as_str()));
+    }
+    if let Some((lo, hi)) = q.render.range {
+        parts.push(format!("min={lo}"));
+        parts.push(format!("max={hi}"));
+    }
+    if q.render.log {
+        parts.push("log=1".to_owned());
+    }
+    if !q.render.hillshade {
+        parts.push("hs=0".to_owned());
+    }
     for (key, value) in &q.overrides_flat {
         parts.push(format!("p.{}={}", pct(key), pct(value)));
     }
@@ -337,7 +397,7 @@ fn load_view(st: &AppState, q: &ViewQuery) -> Result<View, Failure> {
     let run = generate_run(st, q)?;
     let (header, layer, spec) =
         render::load_layer(&run, q.stage, q.layer).map_err(render_failure)?;
-    let resolved = render::resolve(spec, &layer.data, &VIEW_OPTS).map_err(render_failure)?;
+    let resolved = render::resolve(spec, &layer.data, &q.render).map_err(render_failure)?;
     Ok(View {
         run,
         header,
@@ -386,7 +446,14 @@ fn twin(q: &ViewQuery, view: &View) -> Value {
         "height": view.header.height,
         "metres_per_cell": view.header.metres_per_cell,
         "map_url": map_url,
+        "legend_url": format!("/legend.png?{query}"),
         "page_url": format!("/?{query}"),
+        "render": {
+            "colour_map": view.resolved.cmap.as_str(),
+            "range": [view.resolved.range.0, view.resolved.range.1],
+            "log": view.resolved.log,
+            "hillshade": view.resolved.hillshade,
+        },
         "catalogue": crate::layers_json(),
         "sidecar": sidecar,
     })
@@ -454,44 +521,99 @@ fn map_body(st: &AppState, q: &ViewQuery, json: bool) -> Result<Response, Failur
         );
         return Ok(Json(sidecar).into_response());
     }
-    // note: same relief/height hillshade glue as main.rs run_render (two uses, kept
-    // separate deliberately); both call render::hillshade.
-    let (hh, height, _) =
-        render::load_layer(&view.run, "relief", "height").map_err(render_failure)?;
-    let LayerData::F32(values) = &height.data else {
-        return Err(Failure::Internal(
-            "relief/height is not an f32 layer".to_owned(),
-        ));
+    let shade = if view.resolved.hillshade {
+        // note: same relief/height hillshade glue as main.rs run_render (two uses, kept
+        // separate deliberately); both call render::hillshade.
+        let (hh, height, _) =
+            render::load_layer(&view.run, "relief", "height").map_err(render_failure)?;
+        let LayerData::F32(values) = &height.data else {
+            return Err(Failure::Internal(
+                "relief/height is not an f32 layer".to_owned(),
+            ));
+        };
+        if (hh.width, hh.height) != (view.header.width, view.header.height) {
+            return Err(Failure::Internal(
+                "relief/height dimensions differ from the rendered layer".to_owned(),
+            ));
+        }
+        Some(render::hillshade(
+            values,
+            hh.width,
+            hh.height,
+            hh.metres_per_cell,
+        ))
+    } else {
+        None
     };
-    if (hh.width, hh.height) != (view.header.width, view.header.height) {
-        return Err(Failure::Internal(
-            "relief/height dimensions differ from the rendered layer".to_owned(),
-        ));
-    }
-    let shade = render::hillshade(values, hh.width, hh.height, hh.metres_per_cell);
     let img = render::render_layer(
         &view.layer.data,
         view.header.width,
         view.header.height,
         &view.resolved,
-        Some(&shade),
+        shade.as_deref(),
     );
     let png = render::encode_png(&img).map_err(render_failure)?;
     Ok(([(header::CONTENT_TYPE, "image/png")], png).into_response())
 }
 
-async fn map_png(
-    State(st): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Query(pairs): Query<Vec<(String, String)>>,
+/// The legend strip for the view, as tall as the map, from the same `render::legend`
+/// the CLI burns in; kept as its own image so map pixels stay one per cell (D-13).
+fn legend_body(st: &AppState, q: &ViewQuery, json: bool) -> Result<Response, Failure> {
+    let view = load_view(st, q)?;
+    if json {
+        let legend_url = format!("/legend.png?{}", canonical_query(q));
+        let sidecar = render::sidecar(
+            &view.run,
+            &view.header,
+            view.spec,
+            &view.resolved,
+            &legend_url,
+            true,
+        );
+        return Ok(Json(sidecar).into_response());
+    }
+    let img = render::legend(
+        &view.resolved,
+        view.spec,
+        q.stage,
+        view.header.metres_per_cell,
+        view.header.height,
+    );
+    let png = render::encode_png(&img).map_err(render_failure)?;
+    Ok(([(header::CONTENT_TYPE, "image/png")], png).into_response())
+}
+
+/// Parses the view and runs one image body (`map_body` or `legend_body`) off the
+/// async runtime; errors answer JSON or text per `Accept`.
+async fn image_route(
+    st: Arc<AppState>,
+    headers: &HeaderMap,
+    pairs: Pairs,
+    body: fn(&AppState, &ViewQuery, bool) -> Result<Response, Failure>,
 ) -> Response {
-    let json = wants_json(&headers);
+    let json = wants_json(headers);
     let result = async {
         let q = parse_view(pairs)?;
-        blocking(move || map_body(&st, &q, json)).await
+        blocking(move || body(&st, &q, json)).await
     }
     .await;
     result.unwrap_or_else(|f| f.respond(json))
+}
+
+async fn map_png(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(pairs): Query<Pairs>,
+) -> Response {
+    image_route(st, &headers, pairs, map_body).await
+}
+
+async fn legend_png(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(pairs): Query<Pairs>,
+) -> Response {
+    image_route(st, &headers, pairs, legend_body).await
 }
 
 /// htmx marks its requests with `HX-Request: true` (Pitfall 11).
