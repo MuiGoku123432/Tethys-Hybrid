@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "01.1"
 current_phase_name: Native Viewer Application (INSERTED)
 status: executing
-stopped_at: Completed 01.1-01-PLAN.md
-last_updated: "2026-11-18T22:24:14.241Z"
+stopped_at: Completed 01.1-02-PLAN.md
+last_updated: "2026-11-18T22:29:42.053Z"
 last_activity: 2026-11-18
 last_activity_desc: Phase 01.1 execution started
-state_head: 5af27b11887bcce66ec8fd20a6d47ec618104009
+state_head: 1718f288703a3b256665124a2113437bdda8a8dc
 progress:
   total_phases: 8
   completed_phases: 1
   total_plans: 14
-  completed_plans: 10
+  completed_plans: 11
 milestone_name: POC
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 ## Current Position
 
 Phase: 01.1 (Native Viewer Application (INSERTED)) — EXECUTING
-Plan: 2 of 5
+Plan: 3 of 5
 Status: Ready to execute
 Last activity: 2026-11-18 — Phase 01.1 execution started
 
@@ -67,6 +67,7 @@ Progress: [█░░░░░░░░░] 13%
 | Phase 01 P08 | 7min | 2 tasks | 4 files |
 | Phase 01 P09 | 13min | 2 tasks | 2 files |
 | Phase 01.1 P01 | 7 min | 3 tasks | 13 files |
+| Phase 01.1 P02 | 4 min | 2 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -105,6 +106,7 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01 UAT]: Continent outline accepted as a working base (G-01-2 resolved by 01-08/01-09); plates and belts judged placeholders, so research-grounded rebuild inserted as Phase 01.2 before Phase 3 (DEC-P1-01)
 - [Phase 01.1]: tethys-render: hillshade_for wraps the unreachable relief/height errors as EngineError::Stage, so their text gains the prefix 'stage relief: '
 - [Phase 01.1]: serve keeps its local View (loaded layer); the shared view type is render::view::View inside ViewQuery { view, overrides }
+- [Phase 01.1]: D-13: tethys serve / and /cell answer JSON with or without Accept (not 406); Vary is Accept; page_url key kept
 
 ### Pending Todos
 
@@ -138,6 +140,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-18T22:24:14.172Z
-Stopped at: Completed 01.1-01-PLAN.md
+Last session: 2026-11-18T22:29:41.982Z
+Stopped at: Completed 01.1-02-PLAN.md
 Resume file: None
