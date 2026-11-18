@@ -15,9 +15,9 @@ Not in this phase: JNI / cdylib / Java mod / six-target CI (Phase 2), erosion, l
 ## Implementation Decisions
 
 ### Repo and crate layout
-- **D-01:** The Rust code is a Cargo workspace in `tethys-rust/` (its `Cargo.toml` lives there, not at the repo root). It has two crates: `tethys-rust/tethys-engine/` (library: stages, grid, hashing, map-file I/O) and `tethys-rust/tethys-cli/` (binary `tethys`: CLI, render core, viewer). The engine crate has no server, async, image or text dependencies. When Phase 2 arrives, the Java mod goes in a sibling top-level folder (for example `tethys-mod/`) and the JNI cdylib goes in a new crate under `tethys-rust/` that depends only on `tethys-engine`. Phase 1 creates neither.
+- **D-01:** The Rust code is a Cargo workspace whose `Cargo.toml` is at the repo root. Its crates are top-level folders: `tethys-engine/` (library: stages, grid, hashing, map-file I/O) and `tethys-cli/` (binary `tethys`: CLI, render core, viewer). The engine crate has no server, async, image or text dependencies. When Phase 2 arrives, the Java mod goes in a top-level `tethys-mod/` folder and the JNI cdylib becomes another top-level crate that depends only on `tethys-engine`. Phase 1 creates neither.
 - **D-02:** The viewer is a `tethys serve` subcommand of the same binary as `tethys render`. It is not a separate crate or binary. Both commands call the same render functions (DEC-A15: one render core, two front doors).
-- **D-03:** Rust edition 2024 with a pinned `tethys-rust/rust-toolchain.toml` (1.98.1). ENG-04 is enforced mechanically on the engine crate with clippy `disallowed-methods` / `disallowed-types`, which ban std float transcendentals (exp, ln, powf, powi, sin, cos, tan, hypot and so on), `mul_add`, `HashMap`/`HashSet`, and wall-clock time inside stages. Note: the local `cargo` is the Homebrew formula, which ignores `rust-toolchain.toml`. The plan must say how the pinned toolchain is actually used (via rustup) or record that the pin is enforced only in CI.
+- **D-03:** Rust edition 2024 with a pinned root `rust-toolchain.toml` (1.98.1). ENG-04 is enforced mechanically on the engine crate with clippy `disallowed-methods` / `disallowed-types`, which ban std float transcendentals (exp, ln, powf, powi, sin, cos, tan, hypot and so on), `mul_add`, `HashMap`/`HashSet`, and wall-clock time inside stages. Note: the local `cargo` is the Homebrew formula, which ignores `rust-toolchain.toml`. The plan must say how the pinned toolchain is actually used (via rustup) or record that the pin is enforced only in CI.
 
 ### Map-file format, stage contract and caching
 - **D-04:** The map-file format is our own minimal binary container, with one file per stage holding that stage's named output layers. The payload is raw little-endian arrays (mostly f32), uncompressed. A fixed header carries magic, schema version, engine version, seed, k, stage name, stage code version, metres per cell, domain origin, dims, parameter hash, input hashes and a layer table. Nothing nondeterministic goes in (no timestamps, paths or hostnames). The writer rejects NaN and infinity.
@@ -112,7 +112,7 @@ Not in this phase: JNI / cdylib / Java mod / six-target CI (Phase 2), erosion, l
 <specifics>
 ## Specific Ideas
 
-- The user wants the Rust and Java projects visibly separated at the top level (`tethys-rust/` and later `tethys-mod/`).
+- The user wants the Rust crates `tethys-engine/` and `tethys-cli/` at the repo root (not nested in a `tethys-rust/` folder), and the Java mod later in `tethys-mod/`.
 - Horizontal scale must be a parameter. The compressed default is chosen "so we get some good variation".
 - Continent sizing should be loose, not strict.
 - The user asked why there is no plate simulation and chose plate-lite (Voronoi crustal blocks with motion vectors and boundary classification) over simple geometric belts. Ranges should have a tectonic reason.

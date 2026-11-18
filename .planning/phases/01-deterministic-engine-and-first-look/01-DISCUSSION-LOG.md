@@ -56,7 +56,7 @@
 
 ### Repo layout
 - **Original assumption:** workspace at repo root
-- **User correction:** keep engine and CLI in a folder like `tethys-rust/` to separate from the Java project (root acceptable if cleaner). Locked `tethys-rust/` workspace.
+- **User correction:** keep engine and CLI in a folder like `tethys-rust/` to separate from the Java project (root acceptable if cleaner). First locked as a `tethys-rust/` workspace; the user then changed their mind: crates `tethys-engine/` and `tethys-cli/` sit at the repo root with a root workspace `Cargo.toml`, and the mod goes in `tethys-mod/`.
 
 ### Uplift model
 - **Original assumption:** geometric belts, no plate simulation
