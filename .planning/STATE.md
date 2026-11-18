@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 milestone: v1.0
 current_phase: 01
 current_phase_name: Deterministic Engine and First Look
-status: verifying
+status: executing
 stopped_at: Completed 01-07-PLAN.md
-last_updated: "2026-11-18T17:53:16.322Z"
+last_updated: "2026-11-18T18:57:58.429Z"
 last_activity: 2026-11-18
 last_activity_desc: Phase 01 execution started
-state_head: 05efb741c0b8aedcb42e7beddf82c3ee7a1b896a
+state_head: 32912f36c2e30fcca72e043f3c74ab5b0e6a4a4a
 progress:
-  total_phases: 6
+  total_phases: 7
   completed_phases: 0
-  total_plans: 7
+  total_plans: 9
   completed_plans: 7
 milestone_name: POC
 ---
@@ -28,9 +28,9 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 
 ## Current Position
 
-Phase: 01 (Deterministic Engine and First Look) — EXECUTING
+Phase: 01 (Deterministic Engine and First Look) — READY TO EXECUTE
 Plan: 7 of 7
-Status: Phase complete — ready for verification
+Status: Ready to execute
 Last activity: 2026-11-18 — Phase 01 execution started
 
 Progress: [░░░░░░░░░░] 0%
@@ -108,6 +108,10 @@ None yet.
 - [Phase 3] oxscape's erosion path records no lakes and has no coast mask; own code needed. Speed estimates are unmeasured (no (M) data)
 - [Phase 5] At 8 blocks per cell, fjords, estuary channels and islets are only a few cells wide; chunk-time refinement needed
 - New crates (oxscape, rayon, `libm`, blake3 and others) are candidates, not pre-approved; confirm at plan time per iterative-delivery
+
+### Roadmap Evolution
+
+- Phase 1.1 inserted after Phase 1: Native Rust desktop viewer (egui/eframe, user's recommendation) replacing the browser page as the human UI: stage/layer stepping, pan/zoom, heat-map controls, cell inspector, overrides, same render core; the axum JSON twin stays for agents (VWR-02). Runs after the Phase 1 continent gap closure. (URGENT)
 
 ## Deferred Items
 
