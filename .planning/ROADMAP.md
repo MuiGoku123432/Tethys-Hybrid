@@ -37,7 +37,7 @@ Decimal phases appear between their surrounding integers in numeric order.
   3. `tethys render --seed S --k K --stage X --layer Y --out dir/` writes a PNG with legend and scale plus a JSON sidecar (layer, units, range, colour map, stage, seed, k, parameter hash, engine version), and `layers.json` lists every layer's name, units, meaning and valid range.
   4. In the local viewer the user can step through stages, pan and zoom the map, switch any scalar layer to a heat map with legend, range, log scale and hillshade, and click a cell to see its values at every stage; the same address with `Accept: application/json` returns the machine-readable twin.
   5. Heights appear in metres in layers and legends, and the first continent's ranges follow its uplift belts: with noise amplitude set to zero the ranges are still there, and changing uplift parameters and rerunning moves them.
-**Plans**: 9 plans (7 executed; 2 gap-closure plans from 01-UAT.md test 2)
+**Plans**: 8/9 plans executed (7 executed; 2 gap-closure plans from 01-UAT.md test 2)
 **UI hint**: yes
 
 Plans:
@@ -61,7 +61,7 @@ Plans:
 - [x] 01-07-PLAN.md — Cell inspector (htmx), heat-map controls, URL overrides, phase gate + end-of-phase human check (wave 6)
 
 **Gap closure Wave 1** *(01-UAT.md test 2: continental base)*
-- [ ] 01-08-PLAN.md — Seamless mountain belts: Voronoi boundary segments in crust, continuous convergent/divergent fields, uplift with no seams (gap item 3)
+- [x] 01-08-PLAN.md — Seamless mountain belts: Voronoi boundary segments in crust, continuous convergent/divergent fields, uplift with no seams (gap item 3)
 
 **Gap closure Wave 2** *(blocked on 01-08; shares crust.rs)*
 - [ ] 01-09-PLAN.md — Continent-shaped footprint: warped shapes + fractal coast, smooth edge falloff replacing the straight cap, phase gate + end-of-phase look check (gap items 1, 2)
@@ -144,7 +144,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Deterministic Engine and First Look | 7/9 | In Progress | - |
+| 1. Deterministic Engine and First Look | 8/9 | In Progress | - |
 | 2. Native Bridge and First Chunks | 0/TBD | Not started | - |
 | 3. Rivers Drain the Continent | 0/TBD | Not started | - |
 | 4. Climate and Coasts, Scenes Emerge | 0/TBD | Not started | - |

@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: 01
 current_phase_name: Deterministic Engine and First Look
 status: executing
-stopped_at: Completed 01-07-PLAN.md
-last_updated: "2026-11-18T18:57:58.429Z"
+stopped_at: Completed 01-08-PLAN.md
+last_updated: "2026-11-18T19:08:41.555Z"
 last_activity: 2026-11-18
 last_activity_desc: Phase 01 execution started
-state_head: 32912f36c2e30fcca72e043f3c74ab5b0e6a4a4a
+state_head: 403d4cd5efb85f5183c3c666b5f9be5b0326585f
 progress:
   total_phases: 7
   completed_phases: 0
   total_plans: 9
-  completed_plans: 7
+  completed_plans: 8
 milestone_name: POC
 ---
 
@@ -28,8 +28,8 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 
 ## Current Position
 
-Phase: 01 (Deterministic Engine and First Look) — READY TO EXECUTE
-Plan: 7 of 7
+Phase: 01 (Deterministic Engine and First Look) — EXECUTING
+Plan: 9 of 9
 Status: Ready to execute
 Last activity: 2026-11-18 — Phase 01 execution started
 
@@ -64,6 +64,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01 P05 | 9min | 3 tasks | 7 files |
 | Phase 01 P06 | 8min | 2 tasks | 10 files |
 | Phase 01 P07 | 15min | 2 tasks | 6 files |
+| Phase 01 P08 | 7min | 2 tasks | 4 files |
 
 ## Accumulated Context
 
@@ -96,6 +97,7 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01]: 01-07: /cell inspector HTML is rendered from the /cell JSON value, so fragment and JSON share one data path and order
 - [Phase 01]: 01-07: Render keys cmap/min/max/log/hs appear in the canonical URL only when non-default; BadRange names min, a half range names the missing key
 - [Phase 01]: 01-07: Legend (map-height image) is shown at native size below the inspector; changing stage or layer resets cmap/range/log, keeps hillshade
+- [Phase 01]: Plate boundaries are exact Voronoi segments (crust v3); uplift v2 reads continuous convergent/divergent distance and blended-rate fields, so belts have no seams (land step <= 130 m); no defaults tuned, crust.rate_blend_m 4000
 
 ### Pending Todos
 
@@ -127,6 +129,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-18T17:53:16.302Z
-Stopped at: Completed 01-07-PLAN.md
+Last session: 2026-11-18T19:08:41.492Z
+Stopped at: Completed 01-08-PLAN.md
 Resume file: None
