@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: 01
 current_phase_name: Deterministic Engine and First Look
 status: executing
-stopped_at: Completed 01-03-PLAN.md
-last_updated: "2026-11-18T17:05:00.349Z"
+stopped_at: Completed 01-04-PLAN.md
+last_updated: "2026-11-18T17:12:00.681Z"
 last_activity: 2026-11-18
 last_activity_desc: Phase 01 execution started
-state_head: d7471ae3d431c04884b3b223146da6d3e3bd8397
+state_head: 55f87fca3e91ca1e6690b631acf00b73f523df91
 progress:
   total_phases: 6
   completed_phases: 0
   total_plans: 7
-  completed_plans: 3
+  completed_plans: 4
 milestone_name: POC
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 ## Current Position
 
 Phase: 01 (Deterministic Engine and First Look) — EXECUTING
-Plan: 4 of 7
+Plan: 5 of 7
 Status: Ready to execute
 Last activity: 2026-11-18 — Phase 01 execution started
 
@@ -60,6 +60,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01 P01 | 7 min | 2 tasks | 14 files |
 | Phase 01 P02 | 9 min | 3 tasks | 7 files |
 | Phase 01 P03 | 5min | 2 tasks | 4 files |
+| Phase 01 P04 | 6min | 2 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -80,6 +81,8 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01]: 01-02: A corrupt cached map file is an error (rerun with --no-cache), not a silent recompute
 - [Phase 01]: check_determinism compares every order and fresh-process tree to order-0 by path set plus blake3; hash_tree rejects non-regular entries and non-UTF-8 names
 - [Phase 01]: check-determinism prints differences before the final 'differences: N' line; work dir {out}/determinism-{seed} removed on success, kept on failure
+- [Phase 01]: 01-04: plate-lite defaults kept untuned (4x4 plates, 3000 m peak, 6000 m half-width, 150 m noise); seeds 1, 2, 3 pass criterion 5 first time
+- [Phase 01]: 01-04: relief noise lattice in f64 (floor/mul/add only) for precision at 16k blocks x 8 octaves; closing_rate clamped to [-4, 4]
 
 ### Pending Todos
 
@@ -107,6 +110,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-18T17:05:00.329Z
-Stopped at: Completed 01-03-PLAN.md
+Last session: 2026-11-18T17:12:00.661Z
+Stopped at: Completed 01-04-PLAN.md
 Resume file: None
