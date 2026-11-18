@@ -8,6 +8,7 @@ use std::process::{Command, ExitCode};
 use clap::{Args, Parser, Subcommand};
 use tethys_engine::determinism::{GRID, check_determinism};
 use tethys_engine::hex;
+use tethys_engine::mapfile::LayerData;
 use tethys_engine::params::Overrides;
 use tethys_engine::pipeline::{Request, continent_dir, generate};
 
@@ -104,6 +105,18 @@ struct RenderArgs {
     /// Colour map: viridis, vik or categorical (default chosen from the layer spec).
     #[arg(long, value_parser = parse_cmap)]
     cmap: Option<render::Cmap>,
+    /// Colour range minimum (requires --max).
+    #[arg(long, requires = "max", allow_hyphen_values = true)]
+    min: Option<f32>,
+    /// Colour range maximum (requires --min).
+    #[arg(long, requires = "min", allow_hyphen_values = true)]
+    max: Option<f32>,
+    /// log10 colour scaling (refused for code layers and ranges reaching 0 or below).
+    #[arg(long)]
+    log: bool,
+    /// Skip the NW hillshade (on by default, always computed from relief/height).
+    #[arg(long)]
+    no_hillshade: bool,
 }
 
 fn parse_cmap(s: &str) -> Result<render::Cmap, String> {
@@ -196,12 +209,15 @@ fn run_render(args: &RenderArgs) -> Result<(), String> {
     // and the file names below use only integers and those validated names (T-01-12).
     let (stage, spec) = render::find_layer(&args.stage, &args.layer).map_err(|e| e.to_string())?;
     let overrides = build_overrides(&args.overrides)?;
+    let hillshade = !args.no_hillshade;
+    // The hillshade source is relief/height, so generate through relief when it is on.
+    let through = if hillshade { "relief" } else { stage.name() };
     let req = Request {
         seed: args.seed,
         k: args.k,
         overrides: &overrides,
         out_dir: &args.cache,
-        through: Some(stage.name()),
+        through: Some(through),
         no_cache: false,
     };
     let run = generate(&req).map_err(|e| e.to_string())?;
@@ -209,13 +225,45 @@ fn run_render(args: &RenderArgs) -> Result<(), String> {
         render::load_layer(&run, stage.name(), spec.name).map_err(|e| e.to_string())?;
     let opts = render::RenderOpts {
         cmap: args.cmap,
-        range: None,
-        log: false,
-        hillshade: false,
+        range: args.min.zip(args.max),
+        log: args.log,
+        hillshade,
     };
     let resolved = render::resolve(spec, &layer.data, &opts).map_err(|e| e.to_string())?;
-    let img = render::render_layer(&layer.data, header.width, header.height, &resolved, None);
-    let png = render::encode_png(&img).map_err(|e| e.to_string())?;
+    let shade = if hillshade {
+        let (hh, height, _) =
+            render::load_layer(&run, "relief", "height").map_err(|e| e.to_string())?;
+        let LayerData::F32(values) = &height.data else {
+            return Err("relief/height is not an f32 layer".to_owned());
+        };
+        if (hh.width, hh.height) != (header.width, header.height) {
+            return Err("relief/height dimensions differ from the rendered layer".to_owned());
+        }
+        Some(render::hillshade(
+            values,
+            hh.width,
+            hh.height,
+            hh.metres_per_cell,
+        ))
+    } else {
+        None
+    };
+    let map = render::render_layer(
+        &layer.data,
+        header.width,
+        header.height,
+        &resolved,
+        shade.as_deref(),
+    );
+    let strip = render::legend(
+        &resolved,
+        spec,
+        stage.name(),
+        header.metres_per_cell,
+        header.height,
+    );
+    let png = render::encode_png(&render::compose_with_legend(&map, &strip))
+        .map_err(|e| e.to_string())?;
     let base = format!(
         "s{}_k{}_{}_{}_{}",
         args.seed,
@@ -225,7 +273,7 @@ fn run_render(args: &RenderArgs) -> Result<(), String> {
         spec.name
     );
     let png_name = format!("{base}.png");
-    let sidecar = render::sidecar(&run, &header, spec, &resolved, &png_name, false);
+    let sidecar = render::sidecar(&run, &header, spec, &resolved, &png_name, true);
     let mut json = serde_json::to_vec_pretty(&sidecar).map_err(|e| e.to_string())?;
     json.push(b'\n');
     std::fs::create_dir_all(&args.out)

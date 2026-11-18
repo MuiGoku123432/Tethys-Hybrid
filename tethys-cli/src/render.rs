@@ -328,29 +328,139 @@ fn scale_channel(c: u8, s: f32) -> u8 {
 
 /// Width in pixels of the legend strip that `legend` draws.
 pub const LEGEND_WIDTH: u32 = 240;
+/// Hillshade is always computed from this stage/layer (research A7).
+pub const HILLSHADE_SOURCE: &str = "relief/height";
 /// Share of light that reaches a surface facing away from the sun.
 const AMBIENT: f64 = 0.35;
 /// Heights are exaggerated this much before shading so gentle relief still reads.
 const VERTICAL_EXAGGERATION: f64 = 2.0;
 
+const LEGEND_BG: [u8; 3] = [24, 24, 24];
+const LEGEND_FG: [u8; 3] = [235, 235, 235];
+const LEGEND_PAD: u32 = 8;
+/// Scale-bar lengths tried, longest first.
+const SCALE_KM: [u32; 7] = [100, 50, 20, 10, 5, 2, 1];
+
+/// Fills a rectangle with opaque `rgb`, clipped to the image.
+fn fill_rect(img: &mut Rgba, x: u32, y: u32, w: u32, h: u32, rgb: [u8; 3]) {
+    let x_end = x.saturating_add(w).min(img.width);
+    let y_end = y.saturating_add(h).min(img.height);
+    for yy in y..y_end {
+        for xx in x..x_end {
+            let i = (yy as usize * img.width as usize + xx as usize) * 4;
+            img.pixels[i..i + 3].copy_from_slice(&rgb);
+            img.pixels[i + 3] = 255;
+        }
+    }
+}
+
 /// Draws `text` with the embedded 8x8 font at `scale`; chars outside ASCII draw '?'.
 fn draw_text(img: &mut Rgba, x: u32, y: u32, scale: u32, text: &str, rgb: [u8; 3]) {
-    let _ = (img, x, y, scale, text, rgb, FONT8X8_BASIC);
+    let advance = 8_u32.saturating_mul(scale);
+    let mut cx = x;
+    for c in text.chars() {
+        let code = if c.is_ascii() {
+            c as usize
+        } else {
+            usize::from(b'?')
+        };
+        for (row, bits) in (0_u32..).zip(FONT8X8_BASIC[code]) {
+            for col in 0..8_u32 {
+                if bits >> col & 1 == 1 {
+                    let px = cx.saturating_add(col * scale);
+                    let py = y.saturating_add(row * scale);
+                    fill_rect(img, px, py, scale, scale, rgb);
+                }
+            }
+        }
+        cx = cx.saturating_add(advance);
+    }
 }
 
-/// Per-cell shade factor from a NW sun at 45 degrees (Lambert, D-13).
+/// Per-cell shade factor from a NW sun at 45 degrees (Lambert, D-13): central
+/// differences with clamped edge neighbours, shade = AMBIENT + (1 - AMBIENT) x max(0,
+/// n . L). Panics if `height.len() != w * h`.
 pub fn hillshade(height: &[f32], w: u32, h: u32, metres_per_cell: f64) -> Vec<f32> {
-    let _ = (w, h, metres_per_cell, AMBIENT, VERTICAL_EXAGGERATION);
-    vec![1.0; height.len()]
+    let (w, h) = (w as usize, h as usize);
+    assert_eq!(height.len(), w * h, "hillshade: height is not w x h");
+    // Light vector in (x east, z south, up): sun in the north-west, 45 degrees up.
+    let (lx, lz, ly) = (-0.5, -0.5, std::f64::consts::FRAC_1_SQRT_2);
+    let at = |x: usize, z: usize| f64::from(height[z * w + x]);
+    let slope = |a: f64, b: f64, cells: usize| {
+        if cells == 0 {
+            0.0
+        } else {
+            (b - a) * VERTICAL_EXAGGERATION / (cells as f64 * metres_per_cell)
+        }
+    };
+    let mut out = Vec::with_capacity(w * h);
+    for z in 0..h {
+        let (zn, zs) = (z.saturating_sub(1), (z + 1).min(h - 1));
+        for x in 0..w {
+            let (xw, xe) = (x.saturating_sub(1), (x + 1).min(w - 1));
+            let dzdx = slope(at(xw, z), at(xe, z), xe - xw);
+            let dzdz = slope(at(x, zn), at(x, zs), zs - zn);
+            let (nx, nz) = (-dzdx, -dzdz);
+            let s = ((nx * lx + nz * lz + ly) / (nx * nx + nz * nz + 1.0).sqrt()).max(0.0);
+            // Shade lies in [AMBIENT, 1], well inside f32.
+            #[allow(clippy::cast_possible_truncation)]
+            out.push((AMBIENT + (1.0 - AMBIENT) * s) as f32);
+        }
+    }
+    out
 }
 
-/// "{value} {units}" label used at the colour-bar ends.
+/// Compact number for legend labels; never prints "-0".
+fn format_value(v: f32) -> String {
+    let v = if v == 0.0 { 0.0 } else { v };
+    let a = v.abs();
+    if a >= 100.0 || v.fract() == 0.0 {
+        format!("{v:.0}")
+    } else if a >= 1.0 {
+        format!("{v:.1}")
+    } else {
+        format!("{v:.3}")
+    }
+}
+
+/// "{value} {units}" label used at the colour-bar ends; long unit descriptions (code
+/// tables) are shown in the wrapped units text instead.
 fn value_label(v: f32, units: &str) -> String {
-    let _ = (v, units);
-    String::new()
+    let value = format_value(v);
+    if units.is_empty() || units.len() > 6 || units.contains(char::is_whitespace) {
+        value
+    } else {
+        format!("{value} {units}")
+    }
 }
 
-/// The legend strip: names, units, colour bar with max/min labels, and a km scale bar.
+/// Greedy word wrap to `max_chars` per line; words longer than a line are split.
+fn wrap(text: &str, max_chars: usize) -> Vec<String> {
+    let max_chars = max_chars.max(1);
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let chars: Vec<char> = word.chars().collect();
+        for piece in chars.chunks(max_chars) {
+            let piece: String = piece.iter().collect();
+            if line.is_empty() {
+                line = piece;
+            } else if line.chars().count() + 1 + piece.chars().count() <= max_chars {
+                line.push(' ');
+                line.push_str(&piece);
+            } else {
+                lines.push(std::mem::replace(&mut line, piece));
+            }
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// The legend strip: names, units, colour bar (top = range max) with max/min labels,
+/// "log" when log scaling is on, and a km scale bar measured in map pixels.
 pub fn legend(
     r: &Resolved,
     spec: &LayerSpec,
@@ -358,18 +468,107 @@ pub fn legend(
     metres_per_cell: f64,
     map_height: u32,
 ) -> Rgba {
-    let _ = (r, spec, stage, metres_per_cell, map_height);
-    Rgba {
-        width: 0,
-        height: 0,
-        pixels: Vec::new(),
+    let width = LEGEND_WIDTH;
+    let mut img = Rgba {
+        width,
+        height: map_height,
+        pixels: [LEGEND_BG[0], LEGEND_BG[1], LEGEND_BG[2], 255]
+            .repeat(width as usize * map_height as usize),
+    };
+    let s = if map_height >= 1024 { 2 } else { 1 };
+    let (ch, lh, pad) = (8 * s, 10 * s, LEGEND_PAD);
+    let max_chars = ((width - 2 * pad) / ch) as usize;
+
+    let mut lines = vec![stage.to_owned(), spec.name.to_owned()];
+    lines.extend(wrap(spec.units, max_chars));
+    if r.log {
+        lines.push("log".to_owned());
     }
+    let mut y = pad;
+    for line in &lines {
+        draw_text(&mut img, pad, y, s, line, LEGEND_FG);
+        y += lh;
+    }
+    let bar_top = y + lh / 2;
+
+    // Scale bar block at the bottom: label below a bar of thickness 3s.
+    let label_y = map_height.saturating_sub(pad + ch);
+    let sb_y = label_y.saturating_sub(2 * s + 3 * s);
+    let avail = f64::from(width - 2 * pad);
+    if metres_per_cell.is_finite() && metres_per_cell > 0.0 {
+        let px = |km: u32| f64::from(km) * 1000.0 / metres_per_cell;
+        let km = SCALE_KM
+            .into_iter()
+            .find(|&km| px(km) <= avail)
+            .unwrap_or(1);
+        // Bounded by `avail` (or by one km at absurd scales), so it fits in u32.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let len = px(km).round().clamp(1.0, avail) as u32;
+        fill_rect(&mut img, pad, sb_y, len, 3 * s, LEGEND_FG);
+        draw_text(&mut img, pad, label_y, s, &format!("{km} km"), LEGEND_FG);
+    }
+
+    let bar_bottom = sb_y.saturating_sub(lh);
+    if bar_bottom > bar_top + 1 {
+        let bar_w = 16 * s;
+        let span = f64::from(bar_bottom - 1 - bar_top);
+        for yy in bar_top..bar_bottom {
+            let t = 1.0 - f64::from(yy - bar_top) / span;
+            // t in [0, 1], so the index fits in u8.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let idx = usize::from((t * 255.0).round() as u8);
+            let rgb = match r.cmap {
+                Cmap::Viridis => VIRIDIS[idx],
+                Cmap::Vik => VIK[idx],
+                Cmap::Categorical => {
+                    let (lo, hi) = (f64::from(r.range.0), f64::from(r.range.1));
+                    // Range values are f32, so the interpolated value is too.
+                    #[allow(clippy::cast_possible_truncation)]
+                    let v = (lo + t * (hi - lo)).round() as f32;
+                    categorical(v)
+                }
+            };
+            fill_rect(&mut img, pad, yy, bar_w, 1, rgb);
+        }
+        let label_x = pad + bar_w + 6;
+        let max_label = value_label(r.range.1, spec.units);
+        let min_label = value_label(r.range.0, spec.units);
+        draw_text(&mut img, label_x, bar_top, s, &max_label, LEGEND_FG);
+        draw_text(
+            &mut img,
+            label_x,
+            bar_bottom.saturating_sub(ch),
+            s,
+            &min_label,
+            LEGEND_FG,
+        );
+    }
+    img
 }
 
-/// `map` with `legend` placed to its right.
+/// `map` with `legend` placed to its right (rows below a shorter image are black).
 pub fn compose_with_legend(map: &Rgba, legend: &Rgba) -> Rgba {
-    let _ = legend;
-    map.clone()
+    let width = map.width + legend.width;
+    let height = map.height.max(legend.height);
+    let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+    let row = |img: &Rgba, y: u32, out: &mut Vec<u8>| {
+        let n = img.width as usize * 4;
+        if y < img.height {
+            let start = y as usize * n;
+            out.extend_from_slice(&img.pixels[start..start + n]);
+        } else {
+            out.extend(std::iter::repeat_n([0, 0, 0, 255], img.width as usize).flatten());
+        }
+    };
+    for y in 0..height {
+        row(map, y, &mut pixels);
+        row(legend, y, &mut pixels);
+    }
+    Rgba {
+        width,
+        height,
+        pixels,
+    }
 }
 
 /// Encodes `img` as an 8-bit RGBA PNG.
@@ -416,6 +615,7 @@ pub fn sidecar(
         "colour_map": r.cmap.as_str(),
         "log": r.log,
         "hillshade": r.hillshade,
+        "hillshade_source": if r.hillshade { Value::from(HILLSHADE_SOURCE) } else { Value::Null },
         "legend": legend,
         "param_hash": hex(&run.param_hash),
         "cache_key": hex(&cache_key),
@@ -537,7 +737,7 @@ mod tests {
         let dark = hillshade(&plane(-1.0), w, h, 20.0);
         assert!(lit[12] > dark[12], "lit {} dark {}", lit[12], dark[12]);
         let flat = hillshade(&[0.0; 25], w, h, 20.0);
-        let expected = 0.35 + (1.0 - 0.35) * 0.707_106_78;
+        let expected = 0.35 + (1.0 - 0.35) * std::f64::consts::FRAC_1_SQRT_2;
         for s in flat {
             assert!((f64::from(s) - expected).abs() < 1e-6, "flat shade {s}");
         }
