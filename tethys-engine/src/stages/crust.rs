@@ -55,6 +55,13 @@ impl Default for CrustParams {
     }
 }
 
+impl CrustParams {
+    /// Range checks naming `crust.{field}`. Not yet implemented.
+    fn validate(&self) -> Result<(), ParamError> {
+        Ok(())
+    }
+}
+
 impl Stage for Crust {
     fn name(&self) -> &'static str {
         "crust"
@@ -73,7 +80,8 @@ impl Stage for Crust {
     }
 
     fn resolve_params(&self, section: Option<&serde_json::Value>) -> Result<Vec<u8>, ParamError> {
-        let (_, bytes): (CrustParams, Vec<u8>) = resolve_section(section, "crust")?;
+        let (params, bytes): (CrustParams, Vec<u8>) = resolve_section(section, "crust")?;
+        params.validate()?;
         Ok(bytes)
     }
 
@@ -184,4 +192,76 @@ fn profile(s: f64, p: &CrustParams) -> f64 {
 fn smoothstep(t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with(f: impl FnOnce(&mut CrustParams)) -> CrustParams {
+        let mut p = CrustParams::default();
+        f(&mut p);
+        p
+    }
+
+    fn invalid_field(p: &CrustParams) -> String {
+        p.validate().expect_err("expected a validation error").field
+    }
+
+    #[test]
+    fn defaults_pass() {
+        assert_eq!(CrustParams::default().validate(), Ok(()));
+    }
+
+    #[test]
+    fn shape_count_outside_1_to_8_is_rejected() {
+        for bad in [0, 9] {
+            assert_eq!(
+                invalid_field(&with(|p| p.shape_count = bad)),
+                "crust.shape_count"
+            );
+        }
+    }
+
+    #[test]
+    fn edge_margin_outside_bounds_is_rejected() {
+        for bad in [0.04, 0.31] {
+            assert_eq!(
+                invalid_field(&with(|p| p.edge_margin_frac = bad)),
+                "crust.edge_margin_frac"
+            );
+        }
+    }
+
+    #[test]
+    fn abyss_at_or_above_shelf_is_rejected() {
+        for bad in [-150.0, -100.0] {
+            assert_eq!(
+                invalid_field(&with(|p| p.abyss_depth_m = bad)),
+                "crust.abyss_depth_m"
+            );
+        }
+    }
+
+    #[test]
+    fn land_height_above_layer_range_is_rejected() {
+        assert_eq!(
+            invalid_field(&with(|p| p.land_height_m = 1000.5)),
+            "crust.land_height_m"
+        );
+    }
+
+    #[test]
+    fn non_finite_width_is_rejected() {
+        for bad in [f32::NAN, f32::INFINITY] {
+            assert_eq!(
+                invalid_field(&with(|p| p.shelf_width_m = bad)),
+                "crust.shelf_width_m"
+            );
+        }
+        assert_eq!(
+            invalid_field(&with(|p| p.slope_width_m = 0.0)),
+            "crust.slope_width_m"
+        );
+    }
 }
