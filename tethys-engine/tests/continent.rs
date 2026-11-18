@@ -330,14 +330,24 @@ fn coast_cases(dir_name: &str) -> Vec<CoastCase> {
             let LayerData::F32(heights) = &file.layers[0].data else {
                 panic!("base_height is f32");
             };
-            CoastCase {
+            let case = CoastCase {
                 label: format!("seed {seed} k=({},{})", k.0, k.1),
                 heights: heights.clone(),
                 w: file.header.width as usize,
                 h: file.header.height as usize,
                 metres_per_cell: file.header.metres_per_cell,
                 sea: run.continent.sea_level_m,
-            }
+            };
+            // The coast metrics pass vacuously on an all-ocean continent, so every
+            // case must have a plausible land fraction first.
+            let land = case.land();
+            let frac = land.iter().filter(|&&l| l).count() as f64 / land.len() as f64;
+            assert!(
+                (0.10..=0.75).contains(&frac),
+                "{}: land fraction {frac:.3}",
+                case.label
+            );
+            case
         })
         .collect()
 }
@@ -417,7 +427,9 @@ fn coast_is_fractal_not_smooth_lobes() {
     for c in coast_cases("coast-fractal") {
         let land = c.land();
         let (coarse, bw, bh) = majority4(&land, c.w, c.h);
-        let ratio = coast_cells(&land, c.w, c.h) as f64 / (4 * coast_cells(&coarse, bw, bh)) as f64;
+        let coarse_coast = coast_cells(&coarse, bw, bh);
+        assert!(coarse_coast > 0, "{}: no coarse coast", c.label);
+        let ratio = coast_cells(&land, c.w, c.h) as f64 / (4 * coarse_coast) as f64;
         let frac = land.iter().filter(|&&l| l).count() as f64 / land.len() as f64;
         println!(
             "{}: coast ratio {ratio:.3}, land fraction {frac:.3}",
@@ -467,6 +479,7 @@ fn land_stays_clear_of_the_edge_margin() {
                 }
             }
         }
+        assert_ne!(nearest, usize::MAX, "{}: no land", c.label);
         let slack = nearest as f64 - line;
         println!("{}: edge slack {slack:.2} cells", c.label);
         if slack < 4.0 {
