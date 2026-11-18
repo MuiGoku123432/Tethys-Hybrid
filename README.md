@@ -13,6 +13,7 @@
   <img alt="Rust engine" src="https://img.shields.io/badge/Engine-Rust%201.98-B7410E?style=for-the-badge&logo=rust&logoColor=white">
   <img alt="Build height" src="https://img.shields.io/badge/Build%20height-y%201024-3B6EA5?style=for-the-badge">
   <img alt="Status: pre-alpha" src="https://img.shields.io/badge/Status-pre--alpha-8A6D3B?style=for-the-badge">
+  <a href="LICENSE"><img alt="Licence: ARR" src="https://img.shields.io/badge/Licence-ARR-555555?style=for-the-badge"></a>
 </p>
 
 <p align="center">
@@ -281,7 +282,9 @@ Tethys stands on published research rather than borrowed code:
 
 ## Licence
 
-Not yet chosen. Until a licence is added, all rights are reserved.
+**All Rights Reserved.** See [LICENSE](LICENSE). The licence may become more
+open later. Third-party material keeps its own licence (see
+[THIRD_PARTY.md](THIRD_PARTY.md)).
 
 <p align="center">
   <img src="docs/assets/tethys-logo.png" alt="Tethys logo" width="420">
