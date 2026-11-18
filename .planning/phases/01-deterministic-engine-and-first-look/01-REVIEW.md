@@ -1,128 +1,122 @@
 ---
 phase: 01-deterministic-engine-and-first-look
-reviewed: 2026-11-18T19:27:32Z
+reviewed: 2026-11-18T20:16:11Z
 depth: quick
-scope: incremental (gap-closure plans 01-08, 01-09; diff_base daaaa0f)
-files_reviewed: 5
+scope: incremental re-review of the WR-01/WR-02 fixes (bf25717, f50b811; diff_base 36f83e7)
+files_reviewed: 2
 files_reviewed_list:
-  - tethys-cli/tests/render.rs
   - tethys-engine/src/stages/crust.rs
-  - tethys-engine/src/stages/uplift.rs
   - tethys-engine/tests/continent.rs
-  - tethys-engine/tests/uplift_relief.rs
 findings:
   critical: 0
-  warning: 2
-  info: 4
-  total: 6
+  warning: 1
+  info: 6
+  total: 7
 status: issues_found
 ---
 
-# Phase 01: Code Review Report (incremental: 01-08, 01-09)
+# Phase 01: Code Review Report (re-review: WR-01/WR-02 fixes)
 
-**Reviewed:** 2026-11-18T19:27:32Z
+**Reviewed:** 2026-11-18T20:16:11Z
 **Depth:** quick
-**Files Reviewed:** 5
+**Files Reviewed:** 2
 **Status:** issues_found
 
 ## Summary
 
-This is an incremental review of the gap-closure changes since `daaaa0f`. Plan 01-08 added continuous convergent/divergent distance and rate fields to crust and made uplift belts seamless. Plan 01-09 added the continent-shaped footprint: domain warp, fractal coast and a rounded-square edge falloff.
+This re-review covers only `git diff 36f83e7 HEAD` for `tethys-engine/src/stages/crust.rs` (f50b811, the WR-02 fix) and `tethys-engine/tests/continent.rs` (bf25717, the WR-01 fix). The other files changed in that window (the vendored visual-explainer skill, docs, README, LICENSE) are not phase code and were not reviewed.
 
-The quick-depth pattern scan found nothing serious:
-- No hardcoded secrets.
-- No `unsafe`, `eval`, `exec` or shell calls.
-- No TODO, FIXME or HACK markers.
-- The only discarded results are the expected `let _ = remove_dir_all` calls in the test fixtures.
-- The `println!` calls in `continent.rs` are intentional diagnostics in tests.
+**WR-01 and WR-02 are both fixed.**
 
-The files were also read in full. Checks that passed:
-- **Ocean-ring guarantee in `footprint_s`.** mass <= 1. |fbm| <= ~0.71, because the gradients are unit vectors. When rho >= 1 the falloff term reaches `SHAPE_WEIGHT + noise + guard`, so s <= -(shelf + slope) and `profile` returns exactly `abyss_depth_m`. `max(|u-0.5|,|v-0.5|) > 0.5 - margin >= r_safe` holds even when the `MIN_SAFE_RADIUS` floor applies.
-- **Voronoi half-plane clipping in `edges`.** The sign of `rhs` and the `coef == 0` case are correct.
-- **Division by zero.** Segments of length 1e-6 or less are dropped, which protects `segment_dist`. `seed_jitter <= 0.95` keeps `sep` above zero.
-- **Gradient-noise lattice packing.** Indices stay non-negative and far below 2^24.
-- **Cache invalidation.** `code_version` went from 2 to 4 for crust and from 1 to 2 for uplift.
-- **Square-domain assumption in `plates`.** `width_cells == height_cells` by construction in `continent.rs:67-68`.
+How this was checked:
+- `cargo test -p tethys-engine --test continent` was run: 19 passed, including the new `margins_that_leave_no_room_for_land_are_rejected`.
+- A scratch crate outside the source tree called `generate` through crust at 4096 blocks, seeds 1-4, for parameter sets on both sides of the cutoff:
+  - `edge_margin_frac = 0.30` (radius 0.115) and `shelf + slope = 27 000 m` (radius 0.050) are rejected with the new named error.
+  - `edge_margin_frac` of 0.22, 0.26 and 0.264 (radius about 0.154) is accepted and gives 4.2% to 7.6% land. So accepted inputs near the cutoff are not empty.
+- The quick pattern scan of the diff found no secrets, no `unsafe`, `eval`, `exec` or shell calls, and no TODO, FIXME or HACK markers.
 
-No blockers. The two warnings: three new coast acceptance tests can pass on a continent with no land, and validation accepts parameter combinations that silently produce a continent with no land.
+The fixes introduce one new warning. The new rejection lives in `Stage::run`, so it runs after `continent-*.json` has been written, and a cache hit skips it entirely (WR-03). Two new info items cover the test coverage of the cutoff and how much land the cutoff actually guarantees. The four info findings from the previous review still stand and are carried forward.
+
+## Resolved Since Last Review
+
+### WR-01: Coast acceptance tests pass on a continent with no land: FIXED (bf25717)
+
+Verified in `tethys-engine/tests/continent.rs`:
+- **Land-fraction guard (`:362-370`).** `coast_cases` now asserts a land fraction in `0.10..=0.75` for all 12 cases, including the three 4096-block cases (seeds 1-3) that had no guard before. This covers all three coast tests. It also closes the vacuous pass in `coast_never_runs_straight_along_a_domain_side`, which relies only on `coast_cases`.
+- **Ratio guard (`:450-452`).** `coast_is_fractal_not_smooth_lobes` asserts `coarse_coast > 0` before dividing, so the `0/0 = NaN` path is gone.
+- **Edge-margin guard (`:502`).** `land_stays_clear_of_the_edge_margin` asserts `nearest != usize::MAX`.
+
+No new defects.
+
+### WR-02: Validation accepts margin widths that silently produce a continent with no land: FIXED (f50b811)
+
+Verified in `tethys-engine/src/stages/crust.rs:335-348`:
+- `r_safe` uses the same expression as `footprint_s` (`:686`), without the `MIN_SAFE_RADIUS` floor.
+- `r_safe < MIN_LAND_RADIUS` (0.15) returns a named `EngineError::Stage { stage: "crust", .. }` before any computation, so accepted inputs keep their output bytes. Not bumping `code_version` is correct for accepted inputs.
+- The smallest default radius is 0.2946 (4096 blocks), comfortably above the cutoff.
+- `side_m` is never zero, because sizes are validated upstream.
+
+The placement of the check has a side effect, reported as WR-03.
 
 ## Narrative Findings (AI reviewer)
 
 ## Warnings
 
-### WR-01: Coast acceptance tests pass on a continent with no land
+### WR-03: The margin rejection runs inside `Crust::run`, after `continent-*.json` is written, and a cache hit skips it
 
-**File:** `tethys-engine/tests/continent.rs:415-431`, `434-449`, `453-480`
-**Issue:** The three UAT gap tests added in 01-09 all pass on an all-ocean continent:
-- `coast_is_fractal_not_smooth_lobes` computes `coast_cells(&land) as f64 / (4 * coast_cells(&coarse)) as f64`. With no land this is `0.0 / 0.0 = NaN`, and `NaN < 1.05` is `false`, so no failure is recorded (line 426).
-- `coast_never_runs_straight_along_a_domain_side` gets `longest_side_run == 0` from `longest_equal_run`, because every line is `None`.
-- `land_stays_clear_of_the_edge_margin` keeps `nearest = usize::MAX`, so `slack` is huge.
+**File:** `tethys-engine/src/stages/crust.rs:335-348`; `tethys-engine/src/pipeline.rs:225-233`, `247-261`
+**Issue:** WR-02 is a parameter-validation failure, but it is raised from inside the stage. That has two consequences:
+1. **Stray file on rejection.** `generate` validates world and stage parameters, then runs `create_dir_all(&dir)` and `write_atomic(&continent_path, ..)` (`pipeline.rs:225-233`). Only after that does it enter the stage loop. A run rejected by the new check therefore leaves a `continent-{key16}.json` on disk for a configuration that is reported as invalid. Every other parameter error (`ParamError` from `validate`) is raised before anything is written.
+2. **Result depends on cache state.** The stage loop serves an existing `crust-{key16}.tmap` without calling `stage.run` (`pipeline.rs:247-261`). `code_version` stayed at 4, so the cache key did not change. A crust file cached before f50b811 for a now-rejected combination is still returned as `Ok` with an all-ocean continent, while the same input in a fresh directory, or with `--no-cache`, returns `Err`. The fix report acknowledges this caveat but does not resolve it.
 
-The land fraction is printed (line 421) but never asserted. `every_continent_of_the_3x3_grid_is_closed_by_ocean` bounds the land fraction only for the nine seed-42 default-size cases. The three 4096-block cases (seeds 1, 2, 3) have no land-fraction guard anywhere in these tests. A regression that drowns the footprint, for example through the falloff or guard terms, would pass all three coast tests.
-**Fix:** Assert that land exists before the coast metrics, either in `coast_cases` or in each test:
-```rust
-let frac = land.iter().filter(|&&l| l).count() as f64 / land.len() as f64;
-if !(0.10..=0.75).contains(&frac) {
-    failures.push(format!("{}: land fraction {frac:.3}", c.label));
-    continue;
-}
-let coarse_coast = coast_cells(&coarse, bw, bh);
-assert!(coarse_coast > 0, "{}: no coarse coast", c.label);
-```
-In `land_stays_clear_of_the_edge_margin`, also fail when `nearest == usize::MAX`.
-
-### WR-02: Validation accepts margin widths that silently produce a continent with no land
-
-**File:** `tethys-engine/src/stages/crust.rs:216-224`, `669-676`
-**Issue:** `validate` lets `shelf_width_m` and `slope_width_m` each go up to 50 000 m. `edge_margin_frac` can go up to 0.30. These limits are checked against nothing domain-relative.
-
-At the 4096-block size (side 81 920 m), `shelf_width_m = slope_width_m = 50 000` gives:
-- `margins_m / side_m = 1.22`, so `r_safe` is clamped to `MIN_SAFE_RADIUS = 0.05`. The falloff then starts at rho 0.035, a few cells from the centre.
-- `guard = 100 000 / (0.25 * 81 920) ≈ 4.9`.
-
-Every cell is driven to abyss, and the stage returns `Ok` with a valid but empty continent. Defaults are safe, but `edge_margin_frac = 0.30` with the default widths already shrinks `r_safe` to about 0.115, which leaves almost no room for land. `MIN_SAFE_RADIUS` (T-01-33) only keeps the math finite. It does not tell the user that the output is degenerate. These parameters are user-facing through `--set crust.*`.
-**Fix:** In `run`, where `side_m` is known, reject combinations whose computed safe radius falls below a working minimum. Return a named error:
-```rust
-let margins_m = f64::from(p.shelf_width_m) + f64::from(p.slope_width_m);
-if 0.5 - f64::from(p.edge_margin_frac) - margins_m / side_m < 0.15 {
-    return Err(EngineError::Stage {
-        stage: "crust",
-        message: format!(
-            "crust.shelf_width_m + crust.slope_width_m + edge margin leave no room for land at side {side_m} m"
-        ),
-    });
-}
-```
-Alternatively, document the behaviour explicitly and lower `MAX_WIDTH_M` for the two margin widths.
+The error type is also inconsistent: it is a `Stage` error, not a `ParamError` naming a field, so callers that map parameter errors to fields (as `param_field` does in the tests) cannot attribute it.
+**Fix:** Move the cross-parameter check ahead of any I/O and the cache lookup. `side_m` depends only on the continent spec, which `generate` already knows at `pipeline.rs:223`. Either add a hook to `Stage`, for example `fn check_spec(&self, spec: &ContinentSpec, params: &[u8]) -> Result<(), EngineError>` (default `Ok(())`), and call it for every stage up to `last`, right after `continent_spec(...)` and before `create_dir_all`. Or return a `ParamError` naming `crust.shelf_width_m` from there. The cache-hit path is then covered too, because the check runs before the loop.
 
 ## Info
 
-### IN-01: `boundary_type` spec advertises code 3 (transform), which uplift no longer emits
+### IN-01: `boundary_type` spec advertises code 3 (transform), which uplift no longer emits (carried forward)
 
 **File:** `tethys-engine/src/stages/uplift.rs:24-31`, `150-156`
-**Issue:** 01-08 replaced `class[i]` (which could be 3) with a belt/rift comparison that only writes 0, 1 or 2. The `LayerSpec` still declares `"code: 0 none, 1 convergent, 2 divergent, 3 transform"` and `valid: (0.0, 3.0)`. `layers.json` and the categorical legend therefore advertise a class that never appears.
-**Fix:** Change units to `"code: 0 none, 1 convergent, 2 divergent"` and `valid` to `(0.0, 2.0)`, then bump `code_version`. Or note in `meaning` that transform segments contribute nothing and are never labelled.
+**Issue:** This is unchanged since the last review. `LayerSpec` still declares `"code: 0 none, 1 convergent, 2 divergent, 3 transform"` and `valid: (0.0, 3.0)`, but uplift only writes 0, 1 or 2.
+**Fix:** Drop code 3 from the units string and set `valid` to `(0.0, 2.0)`, then bump `code_version`. Alternatively, document that transform segments are never labelled.
 
-### IN-02: Tests hardcode `CrustParams` and `ReliefParams` defaults that are publicly reachable
+### IN-02: Tests hardcode `CrustParams` and `ReliefParams` defaults that are publicly reachable (carried forward)
 
-**File:** `tethys-engine/tests/continent.rs:240`, `455-457`; `tethys-engine/tests/uplift_relief.rs:247`, `309`
-**Issue:** `margin = 0.12`, `shelf = 4000.0`, `slope = 3000.0` and `amplitude = 150.0` duplicate the defaults with a comment. `tethys_engine::stages::crust` is `pub mod` (`stages.rs:6`) and `CrustParams` is `pub` with `pub` fields. Tuning a default, as 01-09 just did for the coast parameters, silently desynchronises these tests.
-**Fix:** Use `tethys_engine::stages::crust::CrustParams::default().edge_margin_frac` and the equivalent fields. Do the same for `ReliefParams` if it is exported.
+**File:** `tethys-engine/tests/continent.rs:260`, `487-489`; `tethys-engine/tests/uplift_relief.rs:247`, `309`
+**Issue:** This is unchanged. `margin = 0.12`, `shelf = 4000.0` and `slope = 3000.0` duplicate the `CrustParams::default()` values with a comment, and `amplitude = 150.0` duplicates the `ReliefParams` default.
+**Fix:** Read `tethys_engine::stages::crust::CrustParams::default()` fields instead, and do the same for `ReliefParams`.
 
-### IN-03: Edge-margin clearance is verified only on crust `base_height`, not on the final height
+### IN-03: Edge-margin clearance is verified only on crust `base_height`, not on the final height (carried forward)
 
-**File:** `tethys-engine/tests/continent.rs:453-480`; `tethys-engine/src/stages/uplift.rs:148`
-**Issue:** Uplift is weighted by `smoothstep((base - (sea - 1000)) / 1000)`. That weight is about 0.94 on the -150 m shelf and stays above 0 down to -1000 m on the slope, so a convergent belt can raise shelf and slope cells above sea level, seaward of the crust coastline. `land_stays_clear_of_the_edge_margin` checks only crust output. `ocean_ring_holds_on_final_height` checks only the inner `edge_margin_frac` band. Neither test bounds how close land in the final relief height may get to the edge.
-**Fix:** If the "land clear of margin plus shelf plus slope" property is meant for the final map, run the same slack check on `relief/height`. Otherwise, document that it is a crust-only property.
+**File:** `tethys-engine/tests/continent.rs:486-512`; `tethys-engine/src/stages/uplift.rs:148`
+**Issue:** This is unchanged. Uplift can raise shelf and slope cells above sea level, seaward of the crust coastline, and no test bounds how close land in the final height may get to the domain edge.
+**Fix:** Run the same slack check on `relief/height`, or document that this is a crust-only property.
 
-### IN-04: Misleading field name when `speed_max` is NaN
+### IN-04: Misleading field name when `speed_max` is NaN (carried forward)
 
-**File:** `tethys-engine/src/stages/crust.rs:254-262`
-**Issue:** When `speed_max` is NaN, `speed_min <= speed_max` is false, so the error names `crust.speed_min`, which is valid, rather than `crust.speed_max`.
+**File:** `tethys-engine/src/stages/crust.rs:256-264`
+**Issue:** This is unchanged; the lines moved by +2. When `speed_max` is NaN, `speed_min <= speed_max` is false, so the error names `crust.speed_min` instead of `crust.speed_max`.
 **Fix:** Validate `speed_max` before the `speed_min <= speed_max` comparison.
+
+### IN-05: The regression test only covers an extreme far below the cutoff
+
+**File:** `tethys-engine/tests/continent.rs:207-225`
+**Issue:** `margins_that_leave_no_room_for_land_are_rejected` uses widths of 50 000 m, which gives a radius of about -0.84. That is nowhere near `MIN_LAND_RADIUS`. Several regressions would still pass it:
+- an off-by-one in the comparison;
+- a wrong term in `r_safe`, such as dropping `edge_margin_frac`;
+- a cutoff that also rejects the defaults.
+
+No test pins a value just below the cutoff, such as `edge_margin_frac = 0.30` at 4096 blocks (radius 0.115), as rejected. No test pins a value just above it, such as 0.264 (radius about 0.154), as accepted.
+**Fix:** Add both boundary cases: `edge_margin_frac = 0.30` at 4096 blocks expects the crust error, and `edge_margin_frac = 0.26` at 4096 blocks expects `Ok`.
+
+### IN-06: The 0.15 cutoff guarantees some land, not plausible land
+
+**File:** `tethys-engine/src/stages/crust.rs:40-41`
+**Issue:** Measured with seeds 1-4 at 4096 blocks: accepted inputs near the cutoff give 4.2% to 5.2% land at `edge_margin_frac` 0.26 to 0.264, and 6.6% to 7.6% at 0.22. This is below the `0.10` floor that `coast_cases` (`continent.rs:364`) treats as a plausible continent. The doc comment ("below it the continent has no room for land") is accurate, but users can still get a near-empty continent without a warning. The fix report already flags the cutoff as a judgement call for the human.
+**Fix:** Decide whether the cutoff should mean "non-empty" or "plausible". If plausible, raise `MIN_LAND_RADIUS` to roughly 0.19-0.20 (check that every default size stays accepted) and document the resulting land-fraction floor next to the constant.
 
 ---
 
-_Reviewed: 2026-11-18T19:27:32Z_
+_Reviewed: 2026-11-18T20:16:11Z_
 _Reviewer: Claude (gsd-code-reviewer)_
 _Depth: quick_
