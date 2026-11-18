@@ -1,6 +1,8 @@
 //! The control state behind the left panel and how it becomes a `View` (D-06, D-11,
 //! VWR-03). Stage and layer lists come from PIPELINE; no names are written here.
 
+use std::path::Path;
+
 use eframe::egui;
 use tethys_engine::pipeline::Stage;
 use tethys_engine::stages::PIPELINE;
@@ -169,6 +171,20 @@ pub fn cell_at(p: egui::Pos2, w: usize, h: usize) -> Option<(u32, u32)> {
     Some(cell)
 }
 
+/// The `tethys serve` URL of `v` on port `port` (D-15).
+pub fn agent_url(_port: u16, _v: &View) -> String {
+    String::new()
+}
+
+/// The `tethys render` command that draws `v` from cache `cache`.
+pub fn render_command(_v: &View, _cache: &Path) -> String {
+    String::new()
+}
+
+fn sh(_v: &str) -> String {
+    String::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,6 +335,82 @@ mod tests {
         );
         assert_eq!(next_scene_rect(zoomed, None, [512, 256]), full);
         assert_eq!(next_scene_rect(zoomed, Some([256, 256]), [512, 256]), full);
+    }
+
+    fn relief_view() -> View {
+        View {
+            seed: 42,
+            k: (0, 0),
+            stage: "relief",
+            layer: "height",
+            render: RenderOpts {
+                cmap: Some(Cmap::Vik),
+                range: None,
+                log: false,
+                hillshade: false,
+            },
+            overrides_flat: vec![
+                ("world.size_max_blocks".to_owned(), "4096".to_owned()),
+                ("world.size_min_blocks".to_owned(), "4096".to_owned()),
+            ],
+        }
+    }
+
+    #[test]
+    fn agent_url_is_the_serve_canonical_url() {
+        assert_eq!(
+            agent_url(8787, &relief_view()),
+            "http://127.0.0.1:8787/?seed=42&k=0,0&stage=relief&layer=height&cmap=vik&hs=0\
+             &p.world.size_max_blocks=4096&p.world.size_min_blocks=4096"
+        );
+    }
+
+    #[test]
+    fn render_command_reproduces_the_view() {
+        let base = "tethys render --seed 42 --k=0,0 --stage relief --layer height --out renders";
+        let sets = "--set world.size_max_blocks=4096 --set world.size_min_blocks=4096";
+        let v = relief_view();
+        assert_eq!(
+            render_command(&v, Path::new("tethys-cache")),
+            format!("{base} --cmap vik --no-hillshade {sets}")
+        );
+
+        let mut ranged = relief_view();
+        ranged.render.range = Some((-50.0, 50.0));
+        ranged.render.log = true;
+        assert_eq!(
+            render_command(&ranged, Path::new("tethys-cache")),
+            format!("{base} --cmap vik --min=-50 --max=50 --log --no-hillshade {sets}")
+        );
+
+        assert_eq!(
+            render_command(&v, Path::new("my cache")),
+            format!("{base} --cache 'my cache' --cmap vik --no-hillshade {sets}")
+        );
+
+        let mut plain = relief_view();
+        plain.k = (-1, 2);
+        plain.render = RenderOpts {
+            cmap: None,
+            range: None,
+            log: false,
+            hillshade: true,
+        };
+        plain.overrides_flat.clear();
+        assert_eq!(
+            render_command(&plain, Path::new("tethys-cache")),
+            "tethys render --seed 42 --k=-1,2 --stage relief --layer height --out renders"
+        );
+    }
+
+    #[test]
+    fn sh_quotes_anything_outside_the_safe_set() {
+        assert_eq!(sh("relief.noise_amplitude_m=0"), "relief.noise_amplitude_m=0");
+        assert_eq!(sh(""), "''");
+        assert_eq!(
+            sh("world.note=x'; rm -rf ~"),
+            "'world.note=x'\\''; rm -rf ~'"
+        );
     }
 
     #[test]
