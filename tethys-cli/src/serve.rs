@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::Router;
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Response};
@@ -27,8 +27,6 @@ use tethys_render::view::{canonical_query, parse_k};
 use tethys_render::{self as render, Cmap, RenderError, RenderOpts, Resolved};
 
 const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self'";
-const JS: &str = "text/javascript; charset=utf-8";
-const CSS: &str = "text/css; charset=utf-8";
 
 struct AppState {
     cache: PathBuf,
@@ -136,7 +134,6 @@ pub fn run(port: u16, cache: PathBuf) -> Result<(), String> {
             .route("/map.png", get(map_png))
             .route("/legend.png", get(legend_png))
             .route("/cell", get(cell))
-            .route("/assets/{name}", get(asset))
             .fallback(not_found)
             .layer(middleware::from_fn_with_state(state.clone(), guard))
             .with_state(state);
@@ -639,19 +636,6 @@ async fn cell(
         Ok(value) => Json(value).into_response(),
         Err(f) => f.respond(true),
     }
-}
-
-/// Fixed list of embedded assets; the filesystem is never consulted (T-01-18).
-async fn asset(Path(name): Path<String>) -> Response {
-    let (body, content_type): (&'static [u8], &str) = match name.as_str() {
-        "leaflet.js" => (include_bytes!("../assets/leaflet.js"), JS),
-        "leaflet.css" => (include_bytes!("../assets/leaflet.css"), CSS),
-        "htmx.min.js" => (include_bytes!("../assets/htmx.min.js"), JS),
-        "app.js" => (include_bytes!("../assets/app.js"), JS),
-        "app.css" => (include_bytes!("../assets/app.css"), CSS),
-        _ => return not_found().await,
-    };
-    ([(header::CONTENT_TYPE, content_type)], body).into_response()
 }
 
 async fn not_found() -> Response {

@@ -1,6 +1,6 @@
-//! VWR-02 contract for `tethys serve`, exercised through the real binary over a raw
-//! `TcpStream` client: page HTML, JSON twin, bare map PNG, Host allow-list, headers,
-//! query validation and serialised generation.
+//! VWR-02/VWR-04 contract for `tethys serve`, exercised through the real binary over a
+//! raw `TcpStream` client: JSON twin, cell JSON, bare map PNG, legend, Host allow-list,
+//! cross-site guard, headers, query validation and serialised generation.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -248,10 +248,13 @@ fn foreign_host_or_wrong_port_gets_421() {
     let ok = get_with_host(
         server.port,
         &format!("localhost:{}", server.port),
-        "/assets/app.css",
+        "/?seed=abc",
         &[],
     );
-    assert_eq!(ok.status, 200);
+    assert_eq!(
+        ok.status, 400,
+        "the guard let localhost through to the handler"
+    );
 }
 
 #[test]
@@ -278,8 +281,8 @@ fn cross_site_requests_get_403_and_generate_nothing() {
         [("Sec-Fetch-Site", "none")],
         [("Origin", own.as_str())],
     ] {
-        let resp = server.get("/assets/app.css", &extra);
-        assert_eq!(resp.status, 200, "{extra:?}");
+        let resp = server.get("/?seed=abc", &extra);
+        assert_eq!(resp.status, 400, "{extra:?}: {}", resp.text());
     }
 }
 
@@ -325,7 +328,7 @@ fn error_responses_carry_security_headers() {
     let server = Server::start("headers");
     let bad = server.get("/?seed=abc", &[]);
     let missing = server.get("/nope", &[]);
-    let unknown_asset = server.get("/assets/evil.js", &[]);
+    let unknown_asset = server.get("/assets/app.js", &[]);
     let misdirected = get_with_host(server.port, "evil.example", "/", &[]);
     for (resp, status) in [
         (&bad, 400),
