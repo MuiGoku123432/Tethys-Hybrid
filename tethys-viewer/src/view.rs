@@ -171,18 +171,52 @@ pub fn cell_at(p: egui::Pos2, w: usize, h: usize) -> Option<(u32, u32)> {
     Some(cell)
 }
 
-/// The `tethys serve` URL of `v` on port `port` (D-15).
-pub fn agent_url(_port: u16, _v: &View) -> String {
-    String::new()
+/// The `tethys serve` URL of `v` on port `port` (D-15): the query is serve's own
+/// `canonical_query`, so an agent loads exactly this view.
+pub fn agent_url(port: u16, v: &View) -> String {
+    format!(
+        "http://127.0.0.1:{port}/?{}",
+        tethys_render::view::canonical_query(v)
+    )
 }
 
-/// The `tethys render` command that draws `v` from cache `cache`.
-pub fn render_command(_v: &View, _cache: &Path) -> String {
-    String::new()
+/// The `tethys render` command that draws `v` from cache `cache`, every override
+/// shell-quoted (Pitfall 9). Numbers that may be negative use `--flag=value`.
+pub fn render_command(v: &View, cache: &Path) -> String {
+    let mut parts = vec![
+        format!("tethys render --seed {}", v.seed),
+        format!("--k={},{}", v.k.0, v.k.1),
+        format!("--stage {} --layer {} --out renders", v.stage, v.layer),
+    ];
+    if cache != Path::new("tethys-cache") {
+        parts.push(format!("--cache {}", sh(&cache.to_string_lossy())));
+    }
+    if let Some(cmap) = v.render.cmap {
+        parts.push(format!("--cmap {}", cmap.as_str()));
+    }
+    if let Some((lo, hi)) = v.render.range {
+        parts.push(format!("--min={lo} --max={hi}"));
+    }
+    if v.render.log {
+        parts.push("--log".to_owned());
+    }
+    if !v.render.hillshade {
+        parts.push("--no-hillshade".to_owned());
+    }
+    for (key, value) in &v.overrides_flat {
+        parts.push(format!("--set {}", sh(&format!("{key}={value}"))));
+    }
+    parts.join(" ")
 }
 
-fn sh(_v: &str) -> String {
-    String::new()
+/// POSIX shell quoting: values made only of ASCII letters, digits and `_.,:/=+-` stay
+/// as they are; anything else is single-quoted with each `'` written as `'\''`.
+fn sh(v: &str) -> String {
+    let safe = |b: u8| b.is_ascii_alphanumeric() || b"_.,:/=+-".contains(&b);
+    if !v.is_empty() && v.bytes().all(safe) {
+        return v.to_owned();
+    }
+    format!("'{}'", v.replace('\'', "'\\''"))
 }
 
 #[cfg(test)]
@@ -405,7 +439,10 @@ mod tests {
 
     #[test]
     fn sh_quotes_anything_outside_the_safe_set() {
-        assert_eq!(sh("relief.noise_amplitude_m=0"), "relief.noise_amplitude_m=0");
+        assert_eq!(
+            sh("relief.noise_amplitude_m=0"),
+            "relief.noise_amplitude_m=0"
+        );
         assert_eq!(sh(""), "''");
         assert_eq!(
             sh("world.note=x'; rm -rf ~"),

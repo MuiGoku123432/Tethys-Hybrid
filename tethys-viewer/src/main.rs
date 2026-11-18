@@ -27,6 +27,10 @@ struct Args {
     /// Map-file cache root, shared with `tethys serve` and `tethys generate`.
     #[arg(long, default_value = "tethys-cache")]
     cache: PathBuf,
+    /// Port of a `tethys serve` the copied agent URLs point at (the viewer itself
+    /// opens no socket).
+    #[arg(long, default_value_t = 8787)]
+    agent_port: u16,
 }
 
 fn main() -> ExitCode {
@@ -42,7 +46,13 @@ fn main() -> ExitCode {
         "tethys-viewer",
         options,
         Box::new(|cc| {
-            let app = app::App::new(cc.egui_ctx.clone(), args.seed, args.k, args.cache)?;
+            let app = app::App::new(
+                cc.egui_ctx.clone(),
+                args.seed,
+                args.k,
+                args.cache,
+                args.agent_port,
+            )?;
             Ok(Box::new(app))
         }),
     );

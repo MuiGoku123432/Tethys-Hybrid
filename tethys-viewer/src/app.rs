@@ -16,7 +16,7 @@ use tethys_render::cell::CellValues;
 use tethys_render::view::View;
 
 use crate::params::ParamForm;
-use crate::view::{Controls, cell_at, next_scene_rect};
+use crate::view::{Controls, agent_url, cell_at, next_scene_rect, render_command};
 use crate::worker::{self, CellJob, FieldError, Frame, Job, Outcome, ViewJob, gen_key};
 use crate::{inspector, legend};
 
@@ -62,7 +62,11 @@ pub struct App {
     scene_rect: egui::Rect,
     error: Option<String>,
     worker_stopped: bool,
+    cache: PathBuf,
     cache_text: String,
+    agent_port: u16,
+    /// The text last put on the clipboard.
+    copied: Option<String>,
 }
 
 impl App {
@@ -71,6 +75,7 @@ impl App {
         seed: u64,
         k: (i32, i32),
         cache: PathBuf,
+        agent_port: u16,
     ) -> std::io::Result<App> {
         ctx.set_visuals(egui::Visuals::dark());
         let form = ParamForm::from_defaults().map_err(std::io::Error::other)?;
@@ -78,7 +83,7 @@ impl App {
             .unwrap_or_else(|_| cache.clone())
             .display()
             .to_string();
-        let (jobs, outcomes) = worker::spawn(ctx, cache)?;
+        let (jobs, outcomes) = worker::spawn(ctx, cache.clone())?;
         let mut app = App {
             jobs,
             outcomes,
@@ -102,7 +107,10 @@ impl App {
             scene_rect: egui::Rect::ZERO,
             error: None,
             worker_stopped: false,
+            cache,
             cache_text,
+            agent_port,
+            copied: None,
         };
         app.request_view();
         Ok(app)
@@ -224,6 +232,30 @@ impl App {
         }
     }
 
+    /// Copies the view on screen as a `tethys serve` URL or a `tethys render` command
+    /// (D-15); the viewer itself serves nothing.
+    fn copy_group(&mut self, ui: &mut egui::Ui) {
+        let Some(s) = &self.shown else { return };
+        ui.separator();
+        ui.heading("Copy");
+        let mut text = None;
+        ui.horizontal(|ui| {
+            if ui.button("Copy agent URL").clicked() {
+                text = Some(agent_url(self.agent_port, &s.view));
+            }
+            if ui.button("Copy render command").clicked() {
+                text = Some(render_command(&s.view, &self.cache));
+            }
+        });
+        if let Some(text) = text {
+            ui.ctx().copy_text(text.clone());
+            self.copied = Some(text);
+        }
+        if let Some(t) = &self.copied {
+            ui.label(egui::RichText::new(t.as_str()).monospace().small());
+        }
+    }
+
     fn status_bar(&self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             if self.worker_stopped {
@@ -327,7 +359,10 @@ impl eframe::App for App {
             .resizable(true)
             .default_size(300.0)
             .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| changed |= self.controls_panel(ui));
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    changed |= self.controls_panel(ui);
+                    self.copy_group(ui);
+                });
             });
         if let Some(s) = &self.shown {
             egui::Panel::right("legend")
