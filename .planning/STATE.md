@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: 01
 current_phase_name: Deterministic Engine and First Look
 status: executing
-stopped_at: Phase 1 context gathered (assumptions mode)
-last_updated: "2026-11-18T16:28:52.825Z"
+stopped_at: Completed 01-01-PLAN.md
+last_updated: "2026-11-18T16:48:20.778Z"
 last_activity: 2026-11-18
-last_activity_desc: Project initialised from ingested docs; roadmap created (46/46 v1 requirements mapped)
-state_head: 8a3f33f6ad51df71e8fe38e250ac6730b5321039
+last_activity_desc: Phase 01 execution started
+state_head: f256b6c02aa4b8d1ae198ac3b89ec902bd2b89ed
 progress:
   total_phases: 6
   completed_phases: 0
   total_plans: 7
-  completed_plans: 0
+  completed_plans: 1
 milestone_name: POC
 ---
 
@@ -24,14 +24,14 @@ milestone_name: POC
 See: .planning/PROJECT.md (updated 2026-11-18)
 
 **Core value:** Geography first, terrain second: a seed becomes a whole continent whose landforms are consequences of simulated processes, and what the viewer inspects is exactly what Minecraft builds.
-**Current focus:** Phase 1 - Deterministic Engine and First Look
+**Current focus:** Phase 01 — Deterministic Engine and First Look
 
 ## Current Position
 
-Phase: 01 (Deterministic Engine and First Look) — READY TO EXECUTE
-Plan: 0 of TBD in current phase
+Phase: 01 (Deterministic Engine and First Look) — EXECUTING
+Plan: 2 of 7
 Status: Ready to execute
-Last activity: 2026-11-18 - Project initialised from ingested docs; roadmap created (46/46 v1 requirements mapped)
+Last activity: 2026-11-18 — Phase 01 execution started
 
 Progress: [░░░░░░░░░░] 0%
 
@@ -53,6 +53,11 @@ Progress: [░░░░░░░░░░] 0%
 - Trend: -
 
 *Updated after each plan completion*
+**Per-Plan Metrics:**
+
+| Plan | Duration | Tasks | Files |
+|------|----------|-------|-------|
+| Phase 01 P01 | 7 min | 2 tasks | 14 files |
 
 ## Accumulated Context
 
@@ -64,6 +69,9 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Init]: Rust builds block columns; viewer block zoom calls the same column function; all water explicit, no vanilla aquifers (DEC-06)
 - [Init]: POC is the first real slice: built-for-real items from day one, no scene-specific code, no cherry-picked seed (DEC-05, DEC-A13, DEC-A14)
 - [Init]: Speed check is measure-first (4k/8k/16k, no threshold); target set after Phase 3 (DEC-08)
+- [Phase 01]: Default world params: metres_per_block 20.0, sea_level_m 0.0, size 4096..=16384 blocks, spacing 20480, jitter_frac 0.8
+- [Phase 01]: WorldParams::validate caps spacing_blocks at 2^20 and rejects size_min > size_max (overflow and inverted-range guards)
+- [Phase 01]: tethys generate --out defaults to tethys-cache; all cargo runs use ~/.cargo/bin/cargo on the 1.98.1 pin (rustup proxy link repaired)
 
 ### Pending Todos
 
@@ -91,6 +99,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-18T15:10:16.095Z
-Stopped at: Phase 1 context gathered (assumptions mode)
-Resume file: .planning/phases/01-deterministic-engine-and-first-look/01-CONTEXT.md
+Last session: 2026-11-18T16:48:20.760Z
+Stopped at: Completed 01-01-PLAN.md
+Resume file: None
