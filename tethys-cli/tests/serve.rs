@@ -4,7 +4,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 
 use serde_json::Value;
@@ -19,6 +19,7 @@ struct Server {
     child: Child,
     _stdout: BufReader<ChildStdout>,
     port: u16,
+    cache: PathBuf,
 }
 
 impl Server {
@@ -46,6 +47,7 @@ impl Server {
             child,
             _stdout: stdout,
             port,
+            cache,
         }
     }
 
@@ -234,4 +236,146 @@ fn foreign_host_or_wrong_port_gets_421() {
         &[],
     );
     assert_eq!(ok.status, 200);
+}
+
+#[test]
+fn empty_query_falls_back_to_defaults() {
+    let server = Server::start("defaults");
+    let resp = server.get_json("/");
+    assert_eq!(resp.status, 200, "{}", resp.text());
+    let twin = resp.json();
+    assert_eq!(twin["seed"], "1");
+    assert_eq!(twin["k"], serde_json::json!([0, 0]));
+    assert_eq!(twin["stage"], "relief");
+    assert_eq!(twin["layer"], "height");
+}
+
+#[test]
+fn bad_query_values_return_400_naming_the_field() {
+    let server = Server::start("bad");
+    let cases = [
+        ("seed=abc", "seed"),
+        ("seed=18446744073709551616", "seed"),
+        ("k=1", "k"),
+        ("k=1,x", "k"),
+        ("stage=nope", "stage"),
+        ("stage=relief&layer=nope", "layer"),
+        ("zoom=3", "zoom"),
+        (
+            "p.relief.noise_amplitude_m=99999",
+            "relief.noise_amplitude_m",
+        ),
+    ];
+    for (query, field) in cases {
+        let resp = server.get_json(&format!("/?{query}"));
+        assert_eq!(resp.status, 400, "{query}: {}", resp.text());
+        let body = resp.json();
+        assert_eq!(body["field"], field, "{query}: {body}");
+        assert!(body["error"].as_str().is_some_and(|e| !e.is_empty()));
+    }
+}
+
+#[test]
+fn error_responses_carry_security_headers_and_page_has_no_inline_script() {
+    let server = Server::start("headers");
+    let bad = server.get("/?seed=abc", &[]);
+    let missing = server.get("/nope", &[]);
+    let unknown_asset = server.get("/assets/evil.js", &[]);
+    let misdirected = get_with_host(server.port, "evil.example", "/", &[]);
+    for (resp, status) in [
+        (&bad, 400),
+        (&missing, 404),
+        (&unknown_asset, 404),
+        (&misdirected, 421),
+    ] {
+        assert_eq!(resp.status, status);
+        assert_eq!(resp.header("content-security-policy"), Some(CSP));
+        assert_eq!(resp.header("x-content-type-options"), Some("nosniff"));
+    }
+    let html = server.get(&format!("/?seed=42&{SIZE_4096}"), &[]).text();
+    for tag in html.split("<script").skip(1) {
+        let open = tag.split('>').next().unwrap_or("");
+        assert!(
+            open.contains("src=\"/assets/") || open.contains("type=\"application/json\""),
+            "inline script tag: <script{open}>"
+        );
+    }
+}
+
+#[test]
+fn catalogue_lists_stages_and_page_url_reproduces_the_view() {
+    let server = Server::start("roundtrip");
+    let twin = server
+        .get_json(&format!(
+            "/?seed=42&k=0,0&stage=uplift&layer=uplift&{SIZE_4096}"
+        ))
+        .json();
+    let names: Vec<&str> = twin["catalogue"]["stages"]
+        .as_array()
+        .expect("catalogue stages")
+        .iter()
+        .filter_map(|s| s["name"].as_str())
+        .collect();
+    for stage in ["crust", "uplift", "relief"] {
+        assert!(names.contains(&stage), "catalogue lacks {stage}: {names:?}");
+    }
+    let page_url = twin["page_url"].as_str().expect("page_url");
+    let again = server.get_json(page_url).json();
+    assert_eq!(again, twin);
+}
+
+#[test]
+fn twin_carries_sorted_overrides_flat_and_canonical_urls() {
+    let server = Server::start("canonical");
+    let twin = server.get_json(&format!("/?{SIZE_4096}&seed=42")).json();
+    assert_eq!(
+        twin["overrides_flat"],
+        serde_json::json!([
+            ["world.size_max_blocks", "4096"],
+            ["world.size_min_blocks", "4096"]
+        ])
+    );
+    let query = "seed=42&k=0,0&stage=relief&layer=height\
+                 &p.world.size_max_blocks=4096&p.world.size_min_blocks=4096";
+    assert_eq!(twin["page_url"], format!("/?{query}"));
+    assert_eq!(twin["map_url"], format!("/map.png?{query}"));
+}
+
+#[test]
+fn concurrent_map_requests_return_identical_png_and_one_cache_file() {
+    let server = Server::start("concurrent");
+    let target = format!("/map.png?seed=43&{SIZE_4096}");
+    let host = server.host();
+    let (a, b) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| get_with_host(server.port, &host, &target, &[]));
+        let second = scope.spawn(|| get_with_host(server.port, &host, &target, &[]));
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    assert_eq!(
+        (a.status, b.status),
+        (200, 200),
+        "{} / {}",
+        a.text(),
+        b.text()
+    );
+    assert!(a.body == b.body, "concurrent PNG bodies differ");
+    let dir = server.cache.join("43").join("k0_0");
+    let names: Vec<String> = std::fs::read_dir(&dir)
+        .expect("continent dir")
+        .map(|e| {
+            e.expect("dir entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    let relief = names
+        .iter()
+        .filter(|n| n.starts_with("relief-") && n.ends_with(".tmap"))
+        .count();
+    assert_eq!(relief, 1, "relief files in {names:?}");
+    assert!(
+        !names.iter().any(|n| n.contains(".tmp-")),
+        "temp file left in {names:?}"
+    );
 }
