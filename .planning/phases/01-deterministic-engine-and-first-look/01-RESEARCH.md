@@ -490,14 +490,20 @@ enc.write_header()?.write_image_data(&rgba)?;   // verified in probe
 | A8 | Per continent generation at default size takes about 0.5-3 s release single-threaded | Pitfall 4 | Low: measurement is PERF-01 in Phase 3 |
 | A9 | Leaflet's CSSOM inline styles and htmx with `allowEval:false`, `includeIndicatorStyles:false` work under a strict CSP | Security | Low: relax CSP if something breaks |
 
-## Open Questions
+## Open Questions (RESOLVED)
 
-1. **Install rustup toolchain 1.98.1 now, or record "pin enforced in CI only"?**
+All four questions are resolved: Q1-Q3 by user decisions recorded in CONTEXT.md (2026-11-18), Q4 by the planner adopting the recommendation.
+
+1. **Install rustup toolchain 1.98.1 now, or record "pin enforced in CI only"?** (RESOLVED: D-16)
    - What we know: Homebrew rustc is 1.98.1 today; rustup's only toolchain is 1.89.0; the install needs network and about 300 MB `[ASSUMED size]`.
    - Recommendation: install it in Wave 0 and use `~/.cargo/bin/cargo` in plan commands. This is the user's call because it changes their machine.
-2. **Size override floor for tests:** whether `world.size_min` may go below about 4096 via override (for tests and previews) while defaults stay at 4k-16k. Recommendation: allow 256..=16384 via validated override; defaults 4096..16384.
-3. **`param_hash` in the sidecar:** the hash of the resolved full param document, or the stage cache key? Recommendation: emit both (`param_hash` = blake3 of the full resolved params JSON, `cache_key` = the stage key).
-4. **Seed-string format on the CLI:** decimal u64 only, or also arbitrary strings hashed to u64? Recommendation: decimal u64 only in Phase 1.
+   - Resolution: D-16. The user chose to install 1.98.1 via rustup and run every plan command through `~/.cargo/bin/cargo`; plan 01-01 Task 1 does the install and repairs the broken proxy link.
+2. **Size override floor for tests:** whether `world.size_min` may go below about 4096 via override (for tests and previews) while defaults stay at 4k-16k. Recommendation: allow 256..=16384 via validated override; defaults 4096..16384. (RESOLVED: D-17)
+   - Resolution: D-17. Defaults and every acceptance check, including the ENG-05 grid, keep the 4096-block minimum. A clearly labelled experimental/test-only override (`world.experimental_small_sizes`, floor 256) may exist, but no success criterion or acceptance test depends on it; full-size tests may run in release mode.
+3. **`param_hash` in the sidecar:** the hash of the resolved full param document, or the stage cache key? Recommendation: emit both (`param_hash` = blake3 of the full resolved params JSON, `cache_key` = the stage key). (RESOLVED: D-18)
+   - Resolution: D-18. The render sidecar carries both `param_hash` and `cache_key` (plan 01-05).
+4. **Seed-string format on the CLI:** decimal u64 only, or also arbitrary strings hashed to u64? Recommendation: decimal u64 only in Phase 1. (RESOLVED: decimal u64)
+   - Resolution: decimal u64 only in Phase 1. Seeds are parsed as strict decimal `u64` on the CLI (plan 01-01) and in viewer URLs (plan 01-06), and written as decimal strings in JSON (Pitfall 5). Exact seed format was left open in CONTEXT.md, so the planner adopted the recommendation.
 
 ## Environment Availability
 
