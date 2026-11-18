@@ -74,7 +74,7 @@ Plans:
 **Requirements**: VWR-02, VWR-03, VWR-04 (refined for the human-facing native UI)
 **Depends on:** Phase 1, including the continent-base gap closure from 01-UAT.md
 **UI hint**: yes
-**Plans:** 3/5 plans executed
+**Plans:** 4/5 plans executed
 
 Plans:
 **Wave 1**
@@ -85,7 +85,7 @@ Plans:
 - [x] 01.1-03-PLAN.md — `tethys-viewer` on eframe 0.37: worker-fed map with smooth pan/zoom, catalogue-driven stage/layer stepping, heat-map controls and a native legend (wave 2)
 
 **Wave 3** *(blocked on Wave 2 completion)*
-- [ ] 01.1-04-PLAN.md — Viewer cell inspector, override editor generated from engine defaults, and copy affordances (agent URL, `tethys render` command) (wave 3)
+- [x] 01.1-04-PLAN.md — Viewer cell inspector, override editor generated from engine defaults, and copy affordances (agent URL, `tethys render` command) (wave 3)
 
 **Wave 4** *(blocked on Wave 3 completion)*
 - [ ] 01.1-05-PLAN.md — README, REQUIREMENTS (VWR-02/04) and PROJECT decision records, full phase gate and end-of-phase human check of the viewer (wave 4)
@@ -169,7 +169,7 @@ Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 3 → 4 → 5 → 6
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Deterministic Engine and First Look | 9/9 | Complete    | 2026-11-18 |
-| 01.1. Native Viewer Application (INSERTED) | 3/5 | In Progress | - |
+| 01.1. Native Viewer Application (INSERTED) | 4/5 | In Progress | - |
 | 01.2. Tectonic Continent Base (INSERTED) | 0/TBD | Not started | - |
 | 2. Native Bridge and First Chunks | 0/TBD | Not started | - |
 | 3. Rivers Drain the Continent | 0/TBD | Not started | - |
