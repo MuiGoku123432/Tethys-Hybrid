@@ -21,9 +21,9 @@ Scope of milestone v1.0 (the POC, DEC-05). Each maps to exactly one roadmap phas
 ### Viewer and AI tooling
 
 - [x] **VWR-01**: `tethys render --seed S --k K --stage X --layer Y --out dir/` writes a PNG with legend and scale burned in plus a JSON sidecar (layer, units, range, colour map, stage, seed, k, parameter hash, engine version); a generated `layers.json` gives every layer's name, units, meaning and valid range.
-- [x] **VWR-02**: A local viewer (axum server linking the engine as a library, using the same render code as the CLI) lets the user step through stages and pan and zoom a map canvas of PNG layer tiles in the browser; every view is addressable by a URL naming seed, k, stage, layer and parameters, and each endpoint returns HTML for people and JSON when asked with `Accept: application/json`.
+- [x] **VWR-02**: A native desktop viewer (`tethys-viewer`, egui/eframe, linking the engine and the shared `tethys-render` core the CLI uses) lets the user step through stages and layers and pan and zoom the continent map; every view is addressable: the viewer copies its agent URL (naming seed, k, stage, layer, render options and parameters) and the equivalent `tethys render` command, and `tethys serve` (axum, 127.0.0.1 only) answers those URLs with JSON for agents, plus PNG map and legend images.
 - [x] **VWR-03**: Any scalar layer can be shown as a heat map with a legend (perceptual colour map for magnitudes, diverging for signed values), adjustable range, log scale for flow, and a hillshade base (sun from the NW at 45 degrees).
-- [x] **VWR-04**: Clicking a cell shows that cell's values at every stage, as an HTML fragment in the viewer and as JSON for agents.
+- [x] **VWR-04**: Clicking a cell shows that cell's values at every stage, as a table in the native viewer and as JSON from `tethys serve` `/cell` for agents; both come from one shared per-cell reader.
 - [ ] **VWR-05**: The user can follow water downhill from any cell, drawn as an overlay on the map.
 - [ ] **VWR-06**: The user can change a stage's parameters in the viewer, rerun from that stage, and compare before and after with a swipe.
 - [ ] **VWR-07**: The viewer shows difference maps (run A minus run B) and check overlays (leaks, unreached rivers, determinism diffs as markers).
@@ -101,7 +101,7 @@ These are not v1 requirements and have no IDs. Promoting any of them needs an ex
 | Structures and structure compatibility | "No structures and no compatibility work yet" (DEC-05) |
 | A hundreds-entry landform library as explicit generators | Scope risk; most landforms should emerge from a few processes (DEC-A13) |
 | Real Earth reproduction, a perfect Earth simulator | Vision non-goals |
-| egui viewer, Tauri-first | Rejected for now (DEC-A07) |
+| Tauri-first | Rejected for now (DEC-A07; its egui part is superseded by DEC-P11-01, Phase 01.1) |
 | Vanilla aquifers, Rust values into vanilla's noise pipeline, Java realising from map files | Rejected (DEC-06, DEC-07) |
 | GPL-3 code copied into natives | Licence rule; GPL projects are algorithm references only |
 
@@ -158,6 +158,8 @@ Which phases cover which requirements. Each requirement maps to exactly one phas
 | PERF-02 | Phase 6 | Pending |
 | POC-01 | Phase 6 | Pending |
 
+VWR-02, VWR-03 and VWR-04 were refined for the native viewer in Phase 01.1 (D-14).
+
 **Coverage:**
 - v1 requirements: 46 total
 - Mapped to phases: 46
@@ -165,4 +167,4 @@ Which phases cover which requirements. Each requirement maps to exactly one phas
 
 ---
 *Requirements defined: 2026-11-18*
-*Last updated: 2026-11-18 after initial roadmap (traceability populated)*
+*Last updated: 2026-11-18 in Phase 01.1 (VWR-02..04 refined for the native viewer)*
