@@ -18,7 +18,7 @@ Post-POC direction lives in `.planning/PROJECT.md` (Long-term Direction). No lat
 
 Decimal phases appear between their surrounding integers in numeric order.
 
-- [ ] **Phase 1: Deterministic Engine and First Look** - A bounded, byte-reproducible continent for any `(seed, k)`, viewable stage by stage from the CLI and a local viewer
+- [x] **Phase 1: Deterministic Engine and First Look** - A bounded, byte-reproducible continent for any `(seed, k)`, viewable stage by stage from the CLI and a local viewer (completed 2026-11-18)
 - [ ] **Phase 01.1: Native Viewer Application** (INSERTED) - A native Rust desktop viewer replaces the browser page as the human-facing UI; the HTTP JSON twin stays for agents
 - [ ] **Phase 01.2: Tectonic Continent Base** (INSERTED) - Research-grounded crust and uplift: plausible continent, plates and curving, tapering mountain belts before Phase 3 erosion is tuned on them
 - [ ] **Phase 2: Native Bridge and First Chunks** - Sable-style packaged Rust natives, JNI, Tethys terrain in a NeoForge world up to y 1024, and the TerraBlender spike
@@ -39,7 +39,7 @@ Decimal phases appear between their surrounding integers in numeric order.
   3. `tethys render --seed S --k K --stage X --layer Y --out dir/` writes a PNG with legend and scale plus a JSON sidecar (layer, units, range, colour map, stage, seed, k, parameter hash, engine version), and `layers.json` lists every layer's name, units, meaning and valid range.
   4. In the local viewer the user can step through stages, pan and zoom the map, switch any scalar layer to a heat map with legend, range, log scale and hillshade, and click a cell to see its values at every stage; the same address with `Accept: application/json` returns the machine-readable twin.
   5. Heights appear in metres in layers and legends, and the first continent's ranges follow its uplift belts: with noise amplitude set to zero the ranges are still there, and changing uplift parameters and rerunning moves them.
-**Plans**: 9/9 plans executed (7 executed; 2 gap-closure plans from 01-UAT.md test 2)
+**Plans**: 9/9 plans complete (7 executed; 2 gap-closure plans from 01-UAT.md test 2)
 **UI hint**: yes
 
 Plans:
@@ -81,7 +81,7 @@ Plans:
 
 ### Phase 01.2: Tectonic Continent Base (INSERTED)
 
-**Goal:** A research-grounded rebuild of the crust and uplift stages, so the continental base that Phase 3 erodes reads as a plausible continent. The continent's outline, plates and crust types relate to one another. Mountain belts curve, taper and branch along margins and collision zones instead of being straight, constant-width tubes with round end caps. Interior water is either explained (rift basin, inland sea) or absent, never random ocean pockets from a below-zero footprint field. Research (plate and continent formation, and how procedural generators model it) and discuss-phase decide how much physical accuracy the POC needs. Determinism, per-stage map files and the criterion-5 behaviour (ranges follow uplift parameters) still hold.
+**Goal:** A research-grounded rebuild of the crust and uplift stages, so the continental base that Phase 3 erodes reads as a plausible continent. The continent's outline, plates and crust types relate to one another. Mountain belts curve, taper and branch along margins and collision zones instead of being straight, constant-width tubes with round end caps. Interior water is either explained (rift basin, inland sea) or absent, never random ocean pockets from a below-zero footprint field. The continental margin is continuous: no multi-kilometre height cliffs between adjacent cells where a belt meets the coast (today up to 5.9 km; see 01-VERIFICATION.md advisory). Review findings WR-03, IN-05 and IN-06 on the crust margin cutoff are closed here. Research (plate and continent formation, and how procedural generators model it) and discuss-phase decide how much physical accuracy the POC needs. Determinism, per-stage map files and the criterion-5 behaviour (ranges follow uplift parameters) still hold.
 **Requirements**: TBD (refines ENG-03 to ENG-07)
 **Source:** 01-UAT.md test 2, deferred follow-up (2026-11-18)
 **Depends on:** Phase 1; Phase 01.1 viewer recommended for judging the look
@@ -157,7 +157,7 @@ Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 3 → 4 → 5 → 6
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Deterministic Engine and First Look | 9/9 | In Progress | - |
+| 1. Deterministic Engine and First Look | 9/9 | Complete    | 2026-11-18 |
 | 01.1. Native Viewer Application (INSERTED) | 0/TBD | Not started | - |
 | 01.2. Tectonic Continent Base (INSERTED) | 0/TBD | Not started | - |
 | 2. Native Bridge and First Chunks | 0/TBD | Not started | - |

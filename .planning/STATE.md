@@ -1,19 +1,20 @@
 ---
 gsd_state_version: "1.0"
 milestone: v1.0
-current_phase: 01
-current_phase_name: Deterministic Engine and First Look
-status: verifying
-stopped_at: Completed 01-09-PLAN.md
-last_updated: "2026-11-18T20:01:56.741Z"
+current_phase: "01.1"
+current_phase_name: Native Viewer Application
+status: planning
+stopped_at: Phase 01 complete, ready to plan Phase 01.1
+last_updated: "2026-11-18T20:25:36.144Z"
 last_activity: 2026-11-18
-last_activity_desc: Phase 01 execution started
-state_head: 5a96fd594858a9c20258de59515e796c756435fa
+last_activity_desc: Phase 01 complete, transitioned to Phase 01.1
+state_head: 6689cfcf7323af92df10be7968b64120e81befcc
 progress:
   total_phases: 8
-  completed_phases: 0
+  completed_phases: 1
   total_plans: 9
   completed_plans: 9
+  percent: 13
 milestone_name: POC
 ---
 
@@ -24,21 +25,21 @@ milestone_name: POC
 See: .planning/PROJECT.md (updated 2026-11-18)
 
 **Core value:** Geography first, terrain second: a seed becomes a whole continent whose landforms are consequences of simulated processes, and what the viewer inspects is exactly what Minecraft builds.
-**Current focus:** Phase 01 — Deterministic Engine and First Look
+**Current focus:** Phase 01.1 — Native Viewer Application (then 01.2 Tectonic Continent Base)
 
 ## Current Position
 
-Phase: 01 (Deterministic Engine and First Look) — EXECUTING
-Plan: 9 of 9
-Status: Phase complete — ready for verification
-Last activity: 2026-11-18 — Phase 01 execution started
+Phase: 01.1 — Native Viewer Application
+Plan: Not started
+Status: Ready to plan
+Last activity: 2026-11-18 — Phase 01 complete, transitioned to Phase 01.1
 
-Progress: [░░░░░░░░░░] 0%
+Progress: [█░░░░░░░░░] 13%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 0
+- Total plans completed: 9
 - Average duration: -
 - Total execution time: 0.0 hours
 
@@ -46,7 +47,7 @@ Progress: [░░░░░░░░░░] 0%
 
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
-| - | - | - | - |
+| 01 | 9 | - | - |
 
 **Recent Trend:**
 - Last 5 plans: -
@@ -101,6 +102,7 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01]: Plate boundaries are exact Voronoi segments (crust v3); uplift v2 reads continuous convergent/divergent distance and blended-rate fields, so belts have no seams (land step <= 130 m); no defaults tuned, crust.rate_blend_m 4000
 - [Phase 01]: 01-09: coast defaults tuned to coast_noise 2.5, coast_warp_frac 0.25, coast_wavelength_frac 0.15 after renders showed a squircle footprint at the planned values; FALLOFF_START kept at 0.7 (0.55 broke the closure land-fraction floor)
 - [Phase 01]: 01-09: residual risk for UAT - at 4096 blocks the outline is still bounded by the rounded-square falloff on parts of W/E coasts; a real fix needs ellipse sizes scaled to r_safe or a tighter |fbm| bound (plan revision)
+- [Phase 01 UAT]: Continent outline accepted as a working base (G-01-2 resolved by 01-08/01-09); plates and belts judged placeholders, so research-grounded rebuild inserted as Phase 01.2 before Phase 3 (DEC-P1-01)
 
 ### Pending Todos
 
@@ -112,6 +114,7 @@ None yet.
 - [Phase 2] Whether the column function reads map files or in-memory continent data at chunk time is undecided; record the choice in Phase 2
 - [Phase 3] oxscape's erosion path records no lakes and has no coast mask; own code needed. Speed estimates are unmeasured (no (M) data)
 - [Phase 5] At 8 blocks per cell, fjords, estuary channels and islets are only a few cells wide; chunk-time refinement needed
+- [Phase 01.2] Crust margin: final height cliffs up to 5.9 km where belts meet the coast; review WR-03 (margin rejection after continent JSON write, skipped on cache hit), IN-05, IN-06 open in 01-REVIEW-DISPOSITION.md
 - New crates (oxscape, rayon, `libm`, blake3 and others) are candidates, not pre-approved; confirm at plan time per iterative-delivery
 
 ### Roadmap Evolution
@@ -133,6 +136,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-18T19:24:10.722Z
-Stopped at: Completed 01-09-PLAN.md
+Last session: 2026-11-18T23:10:00Z
+Stopped at: Phase 01 complete, ready to plan Phase 01.1
 Resume file: None
