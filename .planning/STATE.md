@@ -3,17 +3,17 @@ gsd_state_version: "1.0"
 milestone: v1.0
 current_phase: "01.1"
 current_phase_name: Native Viewer Application (INSERTED)
-status: executing
-stopped_at: Completed 01.1-04-PLAN.md
-last_updated: "2026-11-18T22:56:00.856Z"
+status: verifying
+stopped_at: Completed 01.1-05-PLAN.md
+last_updated: "2026-11-18T23:02:57.809Z"
 last_activity: 2026-11-18
 last_activity_desc: Phase 01.1 execution started
-state_head: 7c53a3e69ed94537fb24fdb462c2af9b11f941f6
+state_head: 3816e2acfe6828eda995017b9c3db0b2946c95cf
 progress:
   total_phases: 8
   completed_phases: 1
   total_plans: 14
-  completed_plans: 13
+  completed_plans: 14
 milestone_name: POC
 ---
 
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 
 Phase: 01.1 (Native Viewer Application (INSERTED)) — EXECUTING
 Plan: 5 of 5
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-11-18 — Phase 01.1 execution started
 
 Progress: [█░░░░░░░░░] 13%
@@ -70,6 +70,7 @@ Progress: [█░░░░░░░░░] 13%
 | Phase 01.1 P02 | 4 min | 2 tasks | 9 files |
 | Phase 01.1 P03 | 10min | 3 tasks | 8 files |
 | Phase 01.1 P04 | 10min | 3 tasks | 10 files |
+| Phase 01.1 P05 | 5min | 2 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -114,6 +115,8 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01.1]: 01.1-04: parameter overrides apply only on Regenerate, like seed and k (App keeps the applied overrides_flat)
 - [Phase 01.1]: 01.1-04: worker errors naming a parameter section or field go to the Parameters group (under the field, or at its top for a section)
 - [Phase 01.1]: 01.1-04: controls panel moved to app/panel.rs (impl App) and the inspector to inspector.rs to keep app.rs readable
+- [Phase 01.1]: DEC-A15 got an additive Phase 01.1 note (people: native viewer; agents: JSON from tethys serve) instead of reworded text
+- [Phase 01.1]: README documents tethys-viewer flags as a table copied from --help so drift is checkable against the binary
 
 ### Pending Todos
 
@@ -147,6 +150,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-18T22:56:00.773Z
-Stopped at: Completed 01.1-04-PLAN.md
+Last session: 2026-11-18T23:02:57.736Z
+Stopped at: Completed 01.1-05-PLAN.md
 Resume file: None
