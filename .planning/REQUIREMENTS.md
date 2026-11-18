@@ -20,9 +20,9 @@ Scope of milestone v1.0 (the POC, DEC-05). Each maps to exactly one roadmap phas
 
 ### Viewer and AI tooling
 
-- [ ] **VWR-01**: `tethys render --seed S --k K --stage X --layer Y --out dir/` writes a PNG with legend and scale burned in plus a JSON sidecar (layer, units, range, colour map, stage, seed, k, parameter hash, engine version); a generated `layers.json` gives every layer's name, units, meaning and valid range.
+- [x] **VWR-01**: `tethys render --seed S --k K --stage X --layer Y --out dir/` writes a PNG with legend and scale burned in plus a JSON sidecar (layer, units, range, colour map, stage, seed, k, parameter hash, engine version); a generated `layers.json` gives every layer's name, units, meaning and valid range.
 - [ ] **VWR-02**: A local viewer (axum server linking the engine as a library, using the same render code as the CLI) lets the user step through stages and pan and zoom a map canvas of PNG layer tiles in the browser; every view is addressable by a URL naming seed, k, stage, layer and parameters, and each endpoint returns HTML for people and JSON when asked with `Accept: application/json`.
-- [ ] **VWR-03**: Any scalar layer can be shown as a heat map with a legend (perceptual colour map for magnitudes, diverging for signed values), adjustable range, log scale for flow, and a hillshade base (sun from the NW at 45 degrees).
+- [x] **VWR-03**: Any scalar layer can be shown as a heat map with a legend (perceptual colour map for magnitudes, diverging for signed values), adjustable range, log scale for flow, and a hillshade base (sun from the NW at 45 degrees).
 - [ ] **VWR-04**: Clicking a cell shows that cell's values at every stage, as an HTML fragment in the viewer and as JSON for agents.
 - [ ] **VWR-05**: The user can follow water downhill from any cell, drawn as an overlay on the map.
 - [ ] **VWR-06**: The user can change a stage's parameters in the viewer, rerun from that stage, and compare before and after with a swipe.
@@ -118,9 +118,9 @@ Which phases cover which requirements. Each requirement maps to exactly one phas
 | ENG-05 | Phase 1 | Complete |
 | ENG-06 | Phase 1 | Complete |
 | ENG-07 | Phase 1 | Complete |
-| VWR-01 | Phase 1 | Pending |
+| VWR-01 | Phase 1 | Complete |
 | VWR-02 | Phase 1 | Pending |
-| VWR-03 | Phase 1 | Pending |
+| VWR-03 | Phase 1 | Complete |
 | VWR-04 | Phase 1 | Pending |
 | ENG-08 | Phase 2 | Pending |
 | PKG-01 | Phase 2 | Pending |

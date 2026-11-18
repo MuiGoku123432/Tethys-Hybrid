@@ -4,11 +4,11 @@ milestone: v1.0
 current_phase: 01
 current_phase_name: Deterministic Engine and First Look
 status: executing
-stopped_at: Completed 01-04-PLAN.md
-last_updated: "2026-11-18T17:12:00.681Z"
+stopped_at: Completed 01-05-PLAN.md
+last_updated: "2026-11-18T17:23:01.812Z"
 last_activity: 2026-11-18
 last_activity_desc: Phase 01 execution started
-state_head: 55f87fca3e91ca1e6690b631acf00b73f523df91
+state_head: bd9174c728163e1613438a2c1616e239400e337f
 progress:
   total_phases: 6
   completed_phases: 0
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 ## Current Position
 
 Phase: 01 (Deterministic Engine and First Look) — EXECUTING
-Plan: 5 of 7
+Plan: 6 of 7
 Status: Ready to execute
 Last activity: 2026-11-18 — Phase 01 execution started
 
@@ -61,6 +61,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01 P02 | 9 min | 3 tasks | 7 files |
 | Phase 01 P03 | 5min | 2 tasks | 4 files |
 | Phase 01 P04 | 6min | 2 tasks | 5 files |
+| Phase 01 P05 | 9min | 3 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -83,6 +84,10 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01]: check-determinism prints differences before the final 'differences: N' line; work dir {out}/determinism-{seed} removed on success, kept on failure
 - [Phase 01]: 01-04: plate-lite defaults kept untuned (4x4 plates, 3000 m peak, 6000 m half-width, 150 m noise); seeds 1, 2, 3 pass criterion 5 first time
 - [Phase 01]: 01-04: relief noise lattice in f64 (floor/mul/add only) for precision at 16k blocks x 8 octaves; closing_rate clamped to [-4, 4]
+- [Phase 01]: 01-05: Render core lives only in tethys-cli/src/render.rs (png + serde_json in the CLI crate; engine has no image/text deps); viewer must call find_layer/load_layer/resolve/render_layer/hillshade/legend/compose_with_legend/encode_png/sidecar
+- [Phase 01]: 01-05: Legend strip is LEGEND_WIDTH = 240 px (not ~200) so 14-char layer names fit at text scale 2; text scale 2 when map height >= 1024
+- [Phase 01]: 01-05: Hillshade always from relief/height (A7), AMBIENT 0.35, VERTICAL_EXAGGERATION 2.0, edge slopes divided by the real neighbour distance; render generates through relief unless --no-hillshade
+- [Phase 01]: 01-05: Embedded tables converted with round-half-up(v x 255) on the source decimal text; categorical palette is a hand-picked 16-colour list (no third-party provenance)
 
 ### Pending Todos
 
@@ -110,6 +115,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-18T17:12:00.661Z
-Stopped at: Completed 01-04-PLAN.md
+Last session: 2026-11-18T17:23:01.792Z
+Stopped at: Completed 01-05-PLAN.md
 Resume file: None
