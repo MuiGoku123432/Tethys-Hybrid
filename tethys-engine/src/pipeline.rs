@@ -58,8 +58,10 @@ pub fn continent_dir(out: &Path, seed: u64, k: (i32, i32)) -> PathBuf {
 
 /// Places the continent for `(seed, k)` and writes `continent-{key16}.json`.
 pub fn generate(req: &Request) -> Result<Run, EngineError> {
+    req.overrides.check_sections(&["world"])?;
     let (world, world_bytes): (WorldParams, Vec<u8>) =
         resolve_section(req.overrides.section("world"), "world")?;
+    world.validate()?;
     let continent = continent_spec(req.seed, req.k, &world);
 
     let dir = continent_dir(req.out_dir, req.seed, req.k);

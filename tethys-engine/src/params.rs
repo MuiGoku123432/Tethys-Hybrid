@@ -71,11 +71,81 @@ impl Default for WorldParams {
     }
 }
 
+/// Largest continent domain side, in blocks.
+const SIZE_MAX_BLOCKS: i64 = 16384;
+/// Smallest size without the experimental override (D-17).
+const SIZE_FLOOR_BLOCKS: i64 = 4096;
+/// Smallest size with `experimental_small_sizes` (D-17, test-only).
+const SIZE_FLOOR_EXPERIMENTAL_BLOCKS: i64 = 256;
+/// Ocean margin every grid cell keeps beyond its largest continent.
+const SPACING_MARGIN_BLOCKS: i64 = 512;
+/// Upper bound on grid spacing; keeps `cell * spacing` far from i64 overflow.
+const SPACING_MAX_BLOCKS: i64 = 1 << 20;
+
 impl WorldParams {
-    /// Checks every field against its allowed range.
+    /// Checks every field against its allowed range, naming the first bad field.
     pub fn validate(&self) -> Result<(), ParamError> {
+        let floor = if self.experimental_small_sizes {
+            SIZE_FLOOR_EXPERIMENTAL_BLOCKS
+        } else {
+            SIZE_FLOOR_BLOCKS
+        };
+        let size_rule = if self.experimental_small_sizes {
+            format!(
+                "must be a multiple of 8 in {floor}..={SIZE_MAX_BLOCKS} \
+                 (experimental/test-only floor)"
+            )
+        } else {
+            format!(
+                "must be a multiple of 8 in {floor}..={SIZE_MAX_BLOCKS} (smaller sizes need \
+                 world.experimental_small_sizes, which is experimental/test-only)"
+            )
+        };
+        for (field, size) in [
+            ("size_min_blocks", self.size_min_blocks),
+            ("size_max_blocks", self.size_max_blocks),
+        ] {
+            if !(floor..=SIZE_MAX_BLOCKS).contains(&size) || size % 8 != 0 {
+                return Err(world_error(field, &size_rule));
+            }
+        }
+        if self.size_min_blocks > self.size_max_blocks {
+            return Err(world_error(
+                "size_min_blocks",
+                "must not exceed world.size_max_blocks",
+            ));
+        }
+        let spacing_min = self.size_max_blocks + SPACING_MARGIN_BLOCKS;
+        if !(spacing_min..=SPACING_MAX_BLOCKS).contains(&self.spacing_blocks) {
+            return Err(world_error(
+                "spacing_blocks",
+                &format!(
+                    "must be in {spacing_min}..={SPACING_MAX_BLOCKS} \
+                     (world.size_max_blocks + {SPACING_MARGIN_BLOCKS} at least)"
+                ),
+            ));
+        }
+        if !(0.0..=0.95).contains(&self.jitter_frac) {
+            return Err(world_error("jitter_frac", "must be in 0..=0.95"));
+        }
+        if !(1.0..=100.0).contains(&self.metres_per_block) {
+            return Err(world_error(
+                "metres_per_block",
+                "must be finite and in 1..=100",
+            ));
+        }
+        if !(-1000.0..=1000.0).contains(&self.sea_level_m) {
+            return Err(world_error(
+                "sea_level_m",
+                "must be finite and in -1000..=1000",
+            ));
+        }
         Ok(())
     }
+}
+
+fn world_error(field: &str, message: &str) -> ParamError {
+    ParamError::new(format!("world.{field}"), message)
 }
 
 /// Parameter overrides: a JSON object of section objects.
@@ -110,13 +180,35 @@ impl Overrides {
     }
 
     /// Sets `section.field` from a raw value: parsed as JSON, else taken as a string.
-    pub fn set(&mut self, _path: &str, _raw: &str) -> Result<(), ParamError> {
+    pub fn set(&mut self, path: &str, raw: &str) -> Result<(), ParamError> {
+        let Some((section, field)) = path
+            .split_once('.')
+            .filter(|(s, f)| !s.is_empty() && !f.is_empty())
+        else {
+            return Err(ParamError::new(path, "expected SECTION.FIELD"));
+        };
+        let value = serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_owned()));
+        let entry = self
+            .sections
+            .entry(section)
+            .or_insert_with(|| Value::Object(Map::new()));
+        let Value::Object(fields) = entry else {
+            return Err(ParamError::new(section, "section must be a JSON object"));
+        };
+        fields.insert(field.to_owned(), value);
         Ok(())
     }
 
     /// Rejects any section not in `allowed`, naming it.
-    pub fn check_sections(&self, _allowed: &[&str]) -> Result<(), ParamError> {
-        Ok(())
+    pub fn check_sections(&self, allowed: &[&str]) -> Result<(), ParamError> {
+        match self
+            .sections
+            .keys()
+            .find(|name| !allowed.contains(&name.as_str()))
+        {
+            Some(name) => Err(ParamError::new(name.as_str(), "unknown parameter section")),
+            None => Ok(()),
+        }
     }
 }
 

@@ -31,6 +31,13 @@ struct GenerateArgs {
     /// Output root directory.
     #[arg(long, default_value = "tethys-cache")]
     out: PathBuf,
+    /// JSON parameter overrides file: {"section": {"field": value}}.
+    #[arg(long, value_name = "FILE")]
+    params: Option<PathBuf>,
+    /// Override one parameter (repeatable, applied after --params). Sizes below 4096
+    /// blocks need world.experimental_small_sizes=true (experimental/test-only).
+    #[arg(long = "set", value_name = "SECTION.FIELD=VALUE")]
+    set: Vec<String>,
 }
 
 fn parse_k(s: &str) -> Result<(i32, i32), String> {
@@ -51,8 +58,32 @@ fn main() -> ExitCode {
     }
 }
 
+fn build_overrides(args: &GenerateArgs) -> Result<Overrides, String> {
+    let mut overrides = match &args.params {
+        Some(path) => {
+            let bytes = std::fs::read(path)
+                .map_err(|e| format!("cannot read --params {}: {e}", path.display()))?;
+            Overrides::from_json_bytes(&bytes).map_err(|e| e.to_string())?
+        }
+        None => Overrides::default(),
+    };
+    for item in &args.set {
+        let (path, raw) = item
+            .split_once('=')
+            .ok_or_else(|| format!("invalid --set {item:?}: expected SECTION.FIELD=VALUE"))?;
+        overrides.set(path, raw).map_err(|e| e.to_string())?;
+    }
+    Ok(overrides)
+}
+
 fn run_generate(args: &GenerateArgs) -> ExitCode {
-    let overrides = Overrides::default();
+    let overrides = match build_overrides(args) {
+        Ok(overrides) => overrides,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
     let req = Request {
         seed: args.seed,
         k: args.k,
