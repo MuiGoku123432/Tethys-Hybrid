@@ -61,8 +61,8 @@
   var overlay = L.imageOverlay(state.map_url, bounds, { className: 'pixelated' }).addTo(map);
   map.fitBounds(bounds);
 
-  // ---- control panel ----
-  var panel = document.getElementById('panel');
+  // ---- control panel (#controls; the server's #inspector sits below it) ----
+  var panel = document.getElementById('controls');
   function el(tag, cls, text) {
     var node = document.createElement(tag);
     if (cls) node.className = cls;
@@ -179,6 +179,18 @@
 
   overlay.on('error', function () {
     status.textContent = 'Map image failed to load.';
+  });
+
+  // VWR-04: a click on cell (x, z) asks the server for that cell at every stage and
+  // swaps the returned table into #inspector. Row z is lat -z (Pitfall 10).
+  map.on('click', function (e) {
+    var x = Math.floor(e.latlng.lng);
+    var z = Math.floor(-e.latlng.lat);
+    if (x < 0 || x >= W || z < 0 || z >= H) return;
+    htmx.ajax('GET', '/cell?' + query(view) + '&x=' + x + '&z=' + z, {
+      target: '#inspector',
+      swap: 'innerHTML'
+    });
   });
 
   stageSelect.value = view.stage;

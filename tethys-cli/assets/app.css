@@ -93,3 +93,45 @@ body {
   color: #a01818;
   font-size: 13px;
 }
+
+/* ---- cell inspector (VWR-04) ---- */
+#inspector {
+  margin-top: 12px;
+}
+
+.cell {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.cell caption {
+  margin-bottom: 4px;
+  text-align: left;
+  font-weight: 600;
+}
+
+.cell th,
+.cell td {
+  padding: 2px 4px;
+  border-bottom: 1px solid #ddd;
+  text-align: left;
+  vertical-align: top;
+}
+
+.cell th {
+  color: #555;
+  font-weight: normal;
+}
+
+.cell td.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+body.cell-page {
+  display: block;
+  height: auto;
+  padding: 12px;
+}

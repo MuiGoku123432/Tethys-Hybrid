@@ -15,16 +15,22 @@ use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::get;
 use serde_json::{Value, json};
-use tethys_engine::SCHEMA_VERSION;
-use tethys_engine::mapfile::{Header, Layer, LayerData};
+use tethys_engine::continent::BLOCKS_PER_CELL;
+use tethys_engine::mapfile::{self, Header, Layer, LayerData};
 use tethys_engine::params::Overrides;
 use tethys_engine::pipeline::{EngineError, LayerSpec, Request as GenRequest, Run, generate};
+use tethys_engine::stages::PIPELINE;
+use tethys_engine::{SCHEMA_VERSION, hex};
 
 use crate::render::{self, RenderError, RenderOpts, Resolved};
 
 const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self'";
 const JS: &str = "text/javascript; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
+/// htmx never evaluates strings or runs scripts from swapped content, and injects no
+/// inline indicator styles (which the CSP would refuse anyway; T-01-22).
+const HTMX_CONFIG: &str =
+    r#"{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false}"#;
 
 /// The viewer renders with the layer defaults and hillshade on, matching the CLI default.
 const VIEW_OPTS: RenderOpts = RenderOpts {
@@ -53,6 +59,9 @@ struct ViewQuery {
     /// `section.field` -> raw value, sorted by key (the canonical URL order).
     overrides_flat: Vec<(String, String)>,
 }
+
+/// Decoded query-string pairs, in request order.
+type Pairs = Vec<(String, String)>;
 
 /// A 400: `field` names the offending query key or parameter.
 struct BadRequest {
@@ -138,6 +147,7 @@ pub fn run(port: u16, cache: PathBuf) -> Result<(), String> {
         let app = Router::new()
             .route("/", get(page))
             .route("/map.png", get(map_png))
+            .route("/cell", get(cell))
             .route("/assets/{name}", get(asset))
             .fallback(not_found)
             .layer(middleware::from_fn_with_state(state.clone(), guard))
@@ -307,21 +317,24 @@ struct View {
     resolved: Resolved,
 }
 
-/// Generates (or finds cached) the whole pipeline under the generation lock, then loads
-/// and resolves the requested layer. Blocking: call inside `spawn_blocking`.
+/// Generates (or finds cached) the whole pipeline under the generation lock.
+/// Blocking: call inside `spawn_blocking`.
+fn generate_run(st: &AppState, q: &ViewQuery) -> Result<Run, Failure> {
+    let _guard = st.gen_lock.lock().unwrap_or_else(PoisonError::into_inner);
+    generate(&GenRequest {
+        seed: q.seed,
+        k: q.k,
+        overrides: &q.overrides,
+        out_dir: &st.cache,
+        through: None,
+        no_cache: false,
+    })
+    .map_err(engine_failure)
+}
+
+/// Generates the pipeline, then loads and resolves the requested layer. Blocking.
 fn load_view(st: &AppState, q: &ViewQuery) -> Result<View, Failure> {
-    let run = {
-        let _guard = st.gen_lock.lock().unwrap_or_else(PoisonError::into_inner);
-        generate(&GenRequest {
-            seed: q.seed,
-            k: q.k,
-            overrides: &q.overrides,
-            out_dir: &st.cache,
-            through: None,
-            no_cache: false,
-        })
-        .map_err(engine_failure)?
-    };
+    let run = generate_run(st, q)?;
     let (header, layer, spec) =
         render::load_layer(&run, q.stage, q.layer).map_err(render_failure)?;
     let resolved = render::resolve(spec, &layer.data, &VIEW_OPTS).map_err(render_failure)?;
@@ -394,11 +407,14 @@ fn page_html(q: &ViewQuery, state: &Value) -> String {
     format!(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
          <title>{title}</title>\n\
+         <meta name=\"htmx-config\" content='{HTMX_CONFIG}'>\n\
          <link rel=\"stylesheet\" href=\"/assets/leaflet.css\">\n\
          <link rel=\"stylesheet\" href=\"/assets/app.css\">\n\
-         </head>\n<body>\n<div id=\"map\"></div>\n<div id=\"panel\"></div>\n\
+         </head>\n<body>\n<div id=\"map\"></div>\n\
+         <div id=\"panel\"><div id=\"controls\"></div><div id=\"inspector\"></div></div>\n\
          <script type=\"application/json\" id=\"state\">{state_json}</script>\n\
          <script src=\"/assets/leaflet.js\"></script>\n\
+         <script src=\"/assets/htmx.min.js\"></script>\n\
          <script src=\"/assets/app.js\"></script>\n</body>\n</html>\n"
     )
 }
@@ -478,11 +494,210 @@ async fn map_png(
     result.unwrap_or_else(|f| f.respond(json))
 }
 
+/// htmx marks its requests with `HX-Request: true` (Pitfall 11).
+fn is_htmx(headers: &HeaderMap) -> bool {
+    headers.get("hx-request").is_some_and(|v| v == "true")
+}
+
+/// Strict u32 cell index for the `/cell` key `name` (`x` or `z`).
+fn parse_coord(name: &str, value: Option<String>) -> Result<u32, Failure> {
+    let Some(s) = value else {
+        return Err(Failure::bad(
+            name,
+            format!("missing required query parameter {name}"),
+        ));
+    };
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Failure::bad(
+            name,
+            format!("expected a non-negative integer cell index, got {s:?}"),
+        ));
+    }
+    s.parse::<u32>()
+        .map_err(|e| Failure::bad(name, format!("bad {name} {s:?}: {e}")))
+}
+
+/// Splits the required `x` and `z` keys off a `/cell` query; the rest is the view.
+fn split_cell(pairs: Pairs) -> Result<(Pairs, u32, u32), Failure> {
+    let mut x = None;
+    let mut z = None;
+    let mut rest = Vec::with_capacity(pairs.len());
+    for (key, value) in pairs {
+        let slot = match key.as_str() {
+            "x" => &mut x,
+            "z" => &mut z,
+            _ => {
+                rest.push((key, value));
+                continue;
+            }
+        };
+        if slot.replace(value).is_some() {
+            return Err(Failure::bad(key, "query parameter given more than once"));
+        }
+    }
+    Ok((rest, parse_coord("x", x)?, parse_coord("z", z)?))
+}
+
+/// An f32 as the shortest decimal that reads back to the same f32, so JSON shows
+/// `123.4` rather than the widened `123.40000152587891`.
+fn f32_json(v: f32) -> Value {
+    format!("{v}")
+        .parse::<f64>()
+        .ok()
+        .and_then(serde_json::Number::from_f64)
+        .map_or(Value::Null, Value::Number)
+}
+
+/// The values of cell (x, z) in every layer of every stage, read from the stage map
+/// files this run produced (DEC-A15): stages in PIPELINE order, layers in declared
+/// output order.
+fn cell_json(run: &Run, q: &ViewQuery, x: u32, z: u32) -> Result<Value, Failure> {
+    let c = &run.continent;
+    if x >= c.width_cells {
+        return Err(Failure::bad(
+            "x",
+            format!("x {x} is outside the domain; valid 0..{}", c.width_cells),
+        ));
+    }
+    if z >= c.height_cells {
+        return Err(Failure::bad(
+            "z",
+            format!("z {z} is outside the domain; valid 0..{}", c.height_cells),
+        ));
+    }
+    let index = usize::try_from(u64::from(z) * u64::from(c.width_cells) + u64::from(x))
+        .map_err(|e| Failure::Internal(e.to_string()))?;
+    let mut stages = Vec::with_capacity(PIPELINE.len());
+    for stage in PIPELINE {
+        let Some(record) = run.stages.iter().find(|r| r.name == stage.name()) else {
+            return Err(Failure::Internal(format!(
+                "stage {} was not generated in this run",
+                stage.name()
+            )));
+        };
+        let file = mapfile::read(&record.path).map_err(|e| engine_failure(e.into()))?;
+        if (file.header.width, file.header.height) != (c.width_cells, c.height_cells) {
+            return Err(Failure::Internal(format!(
+                "stage {} dimensions differ from the continent",
+                stage.name()
+            )));
+        }
+        let mut layers = Vec::with_capacity(stage.outputs().len());
+        for spec in stage.outputs() {
+            let value = file
+                .layers
+                .iter()
+                .find(|l| l.name == spec.name)
+                .and_then(|l| match &l.data {
+                    LayerData::F32(v) => v.get(index).map(|&v| f32_json(v)),
+                    LayerData::U8(v) => v.get(index).map(|&b| Value::from(b)),
+                });
+            let Some(value) = value else {
+                return Err(Failure::Internal(format!(
+                    "map file for {} lacks layer {} at cell ({x}, {z})",
+                    stage.name(),
+                    spec.name
+                )));
+            };
+            layers.push(json!({ "name": spec.name, "units": spec.units, "value": value }));
+        }
+        stages.push(json!({
+            "stage": stage.name(),
+            "code_version": file.header.stage_code_version,
+            "cache_key": hex(&record.cache_key),
+            "layers": layers,
+        }));
+    }
+    // Block coordinates of the cell centre.
+    let block_x = c.origin_x + i64::from(x) * BLOCKS_PER_CELL + BLOCKS_PER_CELL / 2;
+    let block_z = c.origin_z + i64::from(z) * BLOCKS_PER_CELL + BLOCKS_PER_CELL / 2;
+    Ok(json!({
+        "schema_version": SCHEMA_VERSION,
+        "seed": q.seed.to_string(),
+        "k": [q.k.0, q.k.1],
+        "x": x,
+        "z": z,
+        "block_x": block_x,
+        "block_z": block_z,
+        "stages": stages,
+    }))
+}
+
+/// The inspector table, built from the `/cell` JSON so HTML and JSON list the same
+/// values in the same order. Every interpolated string is escaped (T-01-21).
+fn cell_table(cell: &Value) -> String {
+    let mut out = format!(
+        "<table class=\"cell\">\n<caption>cell ({}, {}), block ({}, {})</caption>\n\
+         <thead><tr><th>stage</th><th>layer</th><th>value</th><th>units</th></tr></thead>\n\
+         <tbody>\n",
+        html_escape(&cell["x"].to_string()),
+        html_escape(&cell["z"].to_string()),
+        html_escape(&cell["block_x"].to_string()),
+        html_escape(&cell["block_z"].to_string()),
+    );
+    let text = |v: &Value| html_escape(v.as_str().unwrap_or(""));
+    for stage in cell["stages"].as_array().into_iter().flatten() {
+        for layer in stage["layers"].as_array().into_iter().flatten() {
+            out.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td><td class=\"num\">{}</td><td>{}</td></tr>\n",
+                text(&stage["stage"]),
+                text(&layer["name"]),
+                html_escape(&layer["value"].to_string()),
+                text(&layer["units"]),
+            ));
+        }
+    }
+    out.push_str("</tbody>\n</table>\n");
+    out
+}
+
+/// `/cell` opened directly (no htmx, no JSON): a minimal standalone page.
+fn cell_page(cell: &Value) -> String {
+    let title = html_escape(&format!(
+        "Tethys cell ({}, {}) seed {}",
+        cell["x"],
+        cell["z"],
+        cell["seed"].as_str().unwrap_or("")
+    ));
+    format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <title>{title}</title>\n\
+         <link rel=\"stylesheet\" href=\"/assets/app.css\">\n\
+         </head>\n<body class=\"cell-page\">\n{}</body>\n</html>\n",
+        cell_table(cell)
+    )
+}
+
+/// VWR-04: one cell's values at every stage, as JSON, an htmx fragment or a page.
+async fn cell(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let json = wants_json(&headers);
+    let htmx = is_htmx(&headers);
+    let result = async {
+        let (pairs, x, z) = split_cell(pairs)?;
+        let q = parse_view(pairs)?;
+        let value = blocking(move || cell_json(&generate_run(&st, &q)?, &q, x, z)).await?;
+        Ok::<_, Failure>(if json {
+            Json(value).into_response()
+        } else if htmx {
+            Html(cell_table(&value)).into_response()
+        } else {
+            Html(cell_page(&value)).into_response()
+        })
+    }
+    .await;
+    result.unwrap_or_else(|f| f.respond(json))
+}
+
 /// Fixed list of embedded assets; the filesystem is never consulted (T-01-18).
 async fn asset(Path(name): Path<String>) -> Response {
     let (body, content_type): (&'static [u8], &str) = match name.as_str() {
         "leaflet.js" => (include_bytes!("../assets/leaflet.js"), JS),
         "leaflet.css" => (include_bytes!("../assets/leaflet.css"), CSS),
+        "htmx.min.js" => (include_bytes!("../assets/htmx.min.js"), JS),
         "app.js" => (include_bytes!("../assets/app.js"), JS),
         "app.css" => (include_bytes!("../assets/app.css"), CSS),
         _ => return not_found().await,

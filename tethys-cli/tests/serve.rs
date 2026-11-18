@@ -379,3 +379,156 @@ fn concurrent_map_requests_return_identical_png_and_one_cache_file() {
         "temp file left in {names:?}"
     );
 }
+
+// ---- VWR-04: cell inspector ----
+
+/// The JSON twin of the default 4096-block view for seed 42.
+fn twin_42(server: &Server) -> Value {
+    server.get_json(&format!("/?seed=42&{SIZE_4096}")).json()
+}
+
+#[test]
+fn cell_fragment_lists_every_stage_in_pipeline_order_with_units() {
+    let server = Server::start("cell-fragment");
+    let resp = server.get(
+        &format!("/cell?seed=42&{SIZE_4096}&x=10&z=20"),
+        &[("HX-Request", "true")],
+    );
+    assert_eq!(resp.status, 200, "{}", resp.text());
+    assert!(
+        resp.header("content-type")
+            .is_some_and(|v| v.starts_with("text/html"))
+    );
+    let html = resp.text();
+    assert!(!html.contains("<html"), "fragment is a full page: {html}");
+    assert!(html.contains(r#"<table class="cell">"#), "{html}");
+    let at = |needle: &str| {
+        html.find(needle)
+            .unwrap_or_else(|| panic!("fragment lacks {needle}: {html}"))
+    };
+    let (crust, uplift, relief) = (
+        at("<td>crust</td>"),
+        at("<td>uplift</td>"),
+        at("<td>relief</td>"),
+    );
+    assert!(crust < uplift && uplift < relief, "stage order: {html}");
+    assert!(html.contains("<td>m</td>"), "no metre units: {html}");
+    assert!(html.contains("cell (10, 20)"), "caption: {html}");
+}
+
+#[test]
+fn cell_json_lists_stages_and_layers_in_catalogue_order() {
+    let server = Server::start("cell-json");
+    let twin = twin_42(&server);
+    let cell = server
+        .get_json(&format!("/cell?seed=42&{SIZE_4096}&x=10&z=20"))
+        .json();
+    assert_eq!(cell["seed"], "42");
+    assert_eq!(
+        (cell["x"].as_u64(), cell["z"].as_u64()),
+        (Some(10), Some(20))
+    );
+    let catalogue = twin["catalogue"]["stages"].as_array().expect("catalogue");
+    let stages = cell["stages"].as_array().expect("cell stages");
+    assert_eq!(stages.len(), catalogue.len());
+    for (got, want) in stages.iter().zip(catalogue) {
+        assert_eq!(got["stage"], want["name"]);
+        assert_eq!(got["code_version"], want["code_version"]);
+        assert!(got["cache_key"].as_str().is_some_and(|k| k.len() == 64));
+        let names: Vec<&Value> = got["layers"]
+            .as_array()
+            .expect("layers")
+            .iter()
+            .map(|l| &l["name"])
+            .collect();
+        let expected: Vec<&Value> = want["layers"]
+            .as_array()
+            .expect("catalogue layers")
+            .iter()
+            .map(|l| &l["name"])
+            .collect();
+        assert_eq!(names, expected, "layer order of {}", got["stage"]);
+        for (layer, spec) in got["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(want["layers"].as_array().unwrap())
+        {
+            assert_eq!(layer["units"], spec["units"]);
+            assert!(layer["value"].is_number(), "{layer}");
+        }
+    }
+    // The relief stage's cache key is the one the twin reports for relief/height.
+    assert_eq!(stages[stages.len() - 1]["cache_key"], twin["cache_key"]);
+}
+
+#[test]
+fn cell_accepts_last_column_and_rejects_one_past_naming_the_axis() {
+    let server = Server::start("cell-bounds");
+    let twin = twin_42(&server);
+    let (w, h) = (
+        twin["width"].as_u64().unwrap(),
+        twin["height"].as_u64().unwrap(),
+    );
+    let base = format!("/cell?seed=42&{SIZE_4096}");
+    let last = server.get_json(&format!("{base}&x={}&z={}", w - 1, h - 1));
+    assert_eq!(last.status, 200, "{}", last.text());
+    for (query, field) in [(format!("x={w}&z=0"), "x"), (format!("x=0&z={h}"), "z")] {
+        let resp = server.get_json(&format!("{base}&{query}"));
+        assert_eq!(resp.status, 400, "{query}: {}", resp.text());
+        assert_eq!(resp.json()["field"], field, "{query}");
+    }
+}
+
+#[test]
+fn cell_missing_or_malformed_coordinates_return_400_naming_the_field() {
+    let server = Server::start("cell-bad");
+    let cases = [
+        ("x=1", "z"),
+        ("z=1", "x"),
+        ("x=abc&z=1", "x"),
+        ("x=-1&z=1", "x"),
+        ("x=1&z=1.5", "z"),
+        ("x=1&z=", "z"),
+        ("x=1&x=2&z=1", "x"),
+    ];
+    for (query, field) in cases {
+        let resp = server.get_json(&format!("/cell?seed=42&{SIZE_4096}&{query}"));
+        assert_eq!(resp.status, 400, "{query}: {}", resp.text());
+        assert_eq!(resp.json()["field"], field, "{query}");
+    }
+}
+
+#[test]
+fn cell_without_htmx_or_json_is_a_standalone_page() {
+    let server = Server::start("cell-page");
+    let resp = server.get(&format!("/cell?seed=42&{SIZE_4096}&x=0&z=0"), &[]);
+    assert_eq!(resp.status, 200, "{}", resp.text());
+    let html = resp.text();
+    assert!(html.starts_with("<!doctype html>"), "{html}");
+    assert!(html.contains(r#"<link rel="stylesheet" href="/assets/app.css">"#));
+    assert!(html.contains(r#"<table class="cell">"#));
+}
+
+#[test]
+fn htmx_is_served_as_javascript_and_configured_without_eval() {
+    let server = Server::start("htmx");
+    let resp = server.get("/assets/htmx.min.js", &[]);
+    assert_eq!(resp.status, 200);
+    assert_eq!(
+        resp.header("content-type"),
+        Some("text/javascript; charset=utf-8")
+    );
+    assert!(resp.text().contains(r#"version:"2.0.11""#));
+    let html = server.get(&format!("/?seed=42&{SIZE_4096}"), &[]).text();
+    assert!(
+        html.contains(
+            r#"<meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false}'>"#
+        ),
+        "{html}"
+    );
+    let htmx = html.find("/assets/htmx.min.js").expect("htmx script tag");
+    let app = html.find("/assets/app.js").expect("app script tag");
+    assert!(htmx < app, "htmx must load before app.js");
+    assert!(html.contains(r#"<div id="inspector"></div>"#));
+}

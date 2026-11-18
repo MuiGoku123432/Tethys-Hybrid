@@ -85,7 +85,7 @@ SOFTWARE.
 
 Front-end files are committed verbatim under `tethys-cli/assets/` and embedded in the
 `tethys` binary with `include_bytes!`; the viewer serves them only from a fixed list of
-names. htmx (0BSD) arrives with plan 01-07 and is recorded here when it lands.
+names.
 
 ### Leaflet 1.9.4
 
@@ -132,4 +132,37 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### htmx 2.0.11
+
+- **Used in:** `tethys-cli/assets/htmx.min.js` (unmodified minified build), served at
+  `/assets/htmx.min.js` by `tethys serve` and configured by the page's `htmx-config`
+  meta tag with `allowEval`, `allowScriptTags` and `includeIndicatorStyles` all false.
+- **Upstream:** <https://unpkg.com/htmx.org@2.0.11/dist/htmx.min.js> and the licence
+  from <https://unpkg.com/htmx.org@2.0.11/LICENSE>. Repository:
+  <https://github.com/bigskysoftware/htmx>.
+- **Version seen:** npm `htmx.org@2.0.11` (the `latest` 2.x tag), downloaded
+  2026-11-18. The file contains `version:"2.0.11"`, is 52,182 bytes, and matches the
+  sha256 integrity value unpkg publishes for it (`?meta`).
+- **Licence:** 0BSD (Zero-Clause BSD).
+- **sha256 of committed file:**
+  - `htmx.min.js`: `d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717`
+
+Licence notice, verbatim from the upstream `LICENSE` file:
+
+```
+Zero-Clause BSD
+=============
+
+Permission to use, copy, modify, and/or distribute this software for
+any purpose with or without fee is hereby granted.
+
+THE SOFTWARE IS PROVIDED “AS IS” AND THE AUTHOR DISCLAIMS ALL
+WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE
+FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY
+DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
+AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
+OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
