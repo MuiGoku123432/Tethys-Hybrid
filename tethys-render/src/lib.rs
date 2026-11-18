@@ -2,6 +2,7 @@
 //! per cell -> PNG, plus the JSON sidecar. The CLI and the viewer both call these
 //! functions; there is no second render path.
 
+pub mod catalogue;
 mod tables;
 pub mod view;
 
@@ -410,6 +411,28 @@ pub fn hillshade(height: &[f32], w: u32, h: u32, metres_per_cell: f64) -> Vec<f3
         }
     }
     out
+}
+
+/// The hillshade for a `width` x `height` render of `run`, computed from the
+/// `HILLSHADE_SOURCE` pair (relief/height). The one setup shared by `tethys render`,
+/// `tethys serve` and the native viewer.
+pub fn hillshade_for(run: &Run, width: u32, height: u32) -> Result<Vec<f32>, RenderError> {
+    let (hh, layer, _) = load_layer(run, "relief", "height")?;
+    let relief_error = |message: &str| {
+        RenderError::Engine(EngineError::Stage {
+            stage: "relief",
+            message: message.to_owned(),
+        })
+    };
+    let LayerData::F32(values) = &layer.data else {
+        return Err(relief_error("relief/height is not an f32 layer"));
+    };
+    if (hh.width, hh.height) != (width, height) {
+        return Err(relief_error(
+            "relief/height dimensions differ from the rendered layer",
+        ));
+    }
+    Ok(hillshade(values, hh.width, hh.height, hh.metres_per_cell))
 }
 
 /// Compact number for legend labels; never prints "-0".

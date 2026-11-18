@@ -1,6 +1,6 @@
 //! `tethys serve`: the local viewer (VWR-02, D-14). One stage layer is shown as a
 //! full-domain PNG in a Leaflet `CRS.Simple` map. Every view is a GET URL; the same URL
-//! answers JSON for `Accept: application/json`. Rendering goes through `crate::render`
+//! answers JSON for `Accept: application/json`. Rendering goes through `tethys_render`
 //! exactly as `tethys render` does (DEC-A15), so what is inspected is what is generated.
 
 use std::collections::BTreeMap;
@@ -22,6 +22,7 @@ use tethys_engine::pipeline::{EngineError, LayerSpec, Request as GenRequest, Run
 use tethys_engine::stages::PIPELINE;
 use tethys_engine::{SCHEMA_VERSION, hex};
 
+use tethys_render::view::{canonical_query, parse_k};
 use tethys_render::{self as render, Cmap, RenderError, RenderOpts, Resolved};
 
 const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self'";
@@ -40,19 +41,11 @@ struct AppState {
     gen_lock: Mutex<()>,
 }
 
-/// One view parsed from the query string. Stage and layer are validated PIPELINE names.
+/// One view parsed from the query string, with its parsed parameter overrides.
 #[derive(Clone)]
 struct ViewQuery {
-    seed: u64,
-    k: (i32, i32),
-    stage: &'static str,
-    layer: &'static str,
+    view: render::view::View,
     overrides: Overrides,
-    /// `section.field` -> raw value, sorted by key (the canonical URL order).
-    overrides_flat: Vec<(String, String)>,
-    /// Requested render options (`cmap`, `min`/`max`, `log`, `hs`); `None` and the
-    /// defaults (log off, hillshade on) match `tethys render`.
-    render: RenderOpts,
 }
 
 /// Decoded query-string pairs, in request order.
@@ -284,7 +277,7 @@ fn parse_view(pairs: Vec<(String, String)>) -> Result<ViewQuery, Failure> {
         }
         match key.as_str() {
             "seed" => seed = parse_seed(&value)?,
-            "k" => k = crate::parse_k(&value).map_err(|m| Failure::bad("k", m))?,
+            "k" => k = parse_k(&value).map_err(|m| Failure::bad("k", m))?,
             "stage" => stage = Some(value),
             "layer" => layer = Some(value),
             "cmap" => {
@@ -326,57 +319,16 @@ fn parse_view(pairs: Vec<(String, String)>) -> Result<ViewQuery, Failure> {
     let layer_name = layer.unwrap_or_else(|| first_layer(stage_name).to_owned());
     let (s, spec) = render::find_layer(stage_name, &layer_name).map_err(render_failure)?;
     Ok(ViewQuery {
-        seed,
-        k,
-        stage: s.name(),
-        layer: spec.name,
+        view: render::view::View {
+            seed,
+            k,
+            stage: s.name(),
+            layer: spec.name,
+            render,
+            overrides_flat: flat.into_iter().collect(),
+        },
         overrides,
-        overrides_flat: flat.into_iter().collect(),
-        render,
     })
-}
-
-/// Percent-encodes like JavaScript's `encodeURIComponent`, but keeps `,` literal so
-/// `k=-1,0` stays readable. app.js mirrors this.
-fn pct(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.!~*'(),".contains(&b) {
-            out.push(char::from(b));
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
-/// seed, k, stage, layer, cmap, min, max, log, hs, then `p.*` pairs sorted by key.
-/// Render keys appear only when they differ from the default (cmap and the range when
-/// set, log only when on, hs only when off). app.js mirrors this order.
-fn canonical_query(q: &ViewQuery) -> String {
-    let mut parts = vec![
-        format!("seed={}", q.seed),
-        format!("k={},{}", q.k.0, q.k.1),
-        format!("stage={}", q.stage),
-        format!("layer={}", q.layer),
-    ];
-    if let Some(cmap) = q.render.cmap {
-        parts.push(format!("cmap={}", cmap.as_str()));
-    }
-    if let Some((lo, hi)) = q.render.range {
-        parts.push(format!("min={lo}"));
-        parts.push(format!("max={hi}"));
-    }
-    if q.render.log {
-        parts.push("log=1".to_owned());
-    }
-    if !q.render.hillshade {
-        parts.push("hs=0".to_owned());
-    }
-    for (key, value) in &q.overrides_flat {
-        parts.push(format!("p.{}={}", pct(key), pct(value)));
-    }
-    parts.join("&")
 }
 
 fn html_escape(s: &str) -> String {
@@ -407,8 +359,8 @@ struct View {
 fn generate_run(st: &AppState, q: &ViewQuery) -> Result<Run, Failure> {
     let _guard = st.gen_lock.lock().unwrap_or_else(PoisonError::into_inner);
     generate(&GenRequest {
-        seed: q.seed,
-        k: q.k,
+        seed: q.view.seed,
+        k: q.view.k,
         overrides: &q.overrides,
         out_dir: &st.cache,
         through: None,
@@ -421,8 +373,8 @@ fn generate_run(st: &AppState, q: &ViewQuery) -> Result<Run, Failure> {
 fn load_view(st: &AppState, q: &ViewQuery) -> Result<View, Failure> {
     let run = generate_run(st, q)?;
     let (header, layer, spec) =
-        render::load_layer(&run, q.stage, q.layer).map_err(render_failure)?;
-    let resolved = render::resolve(spec, &layer.data, &q.render).map_err(render_failure)?;
+        render::load_layer(&run, q.view.stage, q.view.layer).map_err(render_failure)?;
+    let resolved = render::resolve(spec, &layer.data, &q.view.render).map_err(render_failure)?;
     Ok(View {
         run,
         header,
@@ -442,7 +394,7 @@ async fn blocking<T: Send + 'static>(
 
 /// The page state and JSON twin of `/`.
 fn twin(q: &ViewQuery, view: &View) -> Value {
-    let query = canonical_query(q);
+    let query = canonical_query(&q.view);
     let map_url = format!("/map.png?{query}");
     let sidecar = render::sidecar(
         &view.run,
@@ -453,18 +405,19 @@ fn twin(q: &ViewQuery, view: &View) -> Value {
         false,
     );
     let overrides: serde_json::Map<String, Value> = q
+        .view
         .overrides_flat
         .iter()
         .map(|(k, v)| (k.clone(), Value::from(v.as_str())))
         .collect();
     json!({
         "schema_version": SCHEMA_VERSION,
-        "seed": q.seed.to_string(),
-        "k": [q.k.0, q.k.1],
-        "stage": q.stage,
-        "layer": q.layer,
+        "seed": q.view.seed.to_string(),
+        "k": [q.view.k.0, q.view.k.1],
+        "stage": q.view.stage,
+        "layer": q.view.layer,
         "overrides": overrides,
-        "overrides_flat": q.overrides_flat,
+        "overrides_flat": q.view.overrides_flat,
         "param_hash": sidecar["param_hash"],
         "cache_key": sidecar["cache_key"],
         "width": view.header.width,
@@ -479,7 +432,7 @@ fn twin(q: &ViewQuery, view: &View) -> Value {
             "log": view.resolved.log,
             "hillshade": view.resolved.hillshade,
         },
-        "catalogue": crate::layers_json(),
+        "catalogue": render::catalogue::layers_json(),
         "sidecar": sidecar,
     })
 }
@@ -494,7 +447,7 @@ fn page_html(q: &ViewQuery, state: &Value) -> String {
         .replace('&', "\\u0026");
     let title = html_escape(&format!(
         "Tethys {}/{} seed {} k {},{}",
-        q.stage, q.layer, q.seed, q.k.0, q.k.1
+        q.view.stage, q.view.layer, q.view.seed, q.view.k.0, q.view.k.1
     ));
     format!(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
@@ -535,7 +488,7 @@ async fn page(
 fn map_body(st: &AppState, q: &ViewQuery, json: bool) -> Result<Response, Failure> {
     let view = load_view(st, q)?;
     if json {
-        let map_url = format!("/map.png?{}", canonical_query(q));
+        let map_url = format!("/map.png?{}", canonical_query(&q.view));
         let sidecar = render::sidecar(
             &view.run,
             &view.header,
@@ -547,26 +500,10 @@ fn map_body(st: &AppState, q: &ViewQuery, json: bool) -> Result<Response, Failur
         return Ok(Json(sidecar).into_response());
     }
     let shade = if view.resolved.hillshade {
-        // note: same relief/height hillshade glue as main.rs run_render (two uses, kept
-        // separate deliberately); both call render::hillshade.
-        let (hh, height, _) =
-            render::load_layer(&view.run, "relief", "height").map_err(render_failure)?;
-        let LayerData::F32(values) = &height.data else {
-            return Err(Failure::Internal(
-                "relief/height is not an f32 layer".to_owned(),
-            ));
-        };
-        if (hh.width, hh.height) != (view.header.width, view.header.height) {
-            return Err(Failure::Internal(
-                "relief/height dimensions differ from the rendered layer".to_owned(),
-            ));
-        }
-        Some(render::hillshade(
-            values,
-            hh.width,
-            hh.height,
-            hh.metres_per_cell,
-        ))
+        Some(
+            render::hillshade_for(&view.run, view.header.width, view.header.height)
+                .map_err(render_failure)?,
+        )
     } else {
         None
     };
@@ -586,7 +523,7 @@ fn map_body(st: &AppState, q: &ViewQuery, json: bool) -> Result<Response, Failur
 fn legend_body(st: &AppState, q: &ViewQuery, json: bool) -> Result<Response, Failure> {
     let view = load_view(st, q)?;
     if json {
-        let legend_url = format!("/legend.png?{}", canonical_query(q));
+        let legend_url = format!("/legend.png?{}", canonical_query(&q.view));
         let sidecar = render::sidecar(
             &view.run,
             &view.header,
@@ -600,7 +537,7 @@ fn legend_body(st: &AppState, q: &ViewQuery, json: bool) -> Result<Response, Fai
     let img = render::legend(
         &view.resolved,
         view.spec,
-        q.stage,
+        q.view.stage,
         view.header.metres_per_cell,
         view.header.height,
     );
@@ -760,8 +697,8 @@ fn cell_json(run: &Run, q: &ViewQuery, x: u32, z: u32) -> Result<Value, Failure>
     let block_z = c.origin_z + i64::from(z) * BLOCKS_PER_CELL + BLOCKS_PER_CELL / 2;
     Ok(json!({
         "schema_version": SCHEMA_VERSION,
-        "seed": q.seed.to_string(),
-        "k": [q.k.0, q.k.1],
+        "seed": q.view.seed.to_string(),
+        "k": [q.view.k.0, q.view.k.1],
         "x": x,
         "z": z,
         "block_x": block_x,
@@ -866,10 +803,5 @@ mod tests {
             html_escape(r#"<a href="x">'&'</a>"#),
             "&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;"
         );
-    }
-
-    #[test]
-    fn pct_matches_encode_uri_component_except_comma() {
-        assert_eq!(pct("a b+c/é,-_.!~*'()"), "a%20b%2Bc%2F%C3%A9,-_.!~*'()");
     }
 }

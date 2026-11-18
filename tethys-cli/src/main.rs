@@ -8,12 +8,10 @@ use std::process::{Command, ExitCode};
 use clap::{Args, Parser, Subcommand};
 use tethys_engine::determinism::{GRID, check_determinism};
 use tethys_engine::hex;
-use tethys_engine::mapfile::{DType, LayerData};
 use tethys_engine::params::Overrides;
 use tethys_engine::pipeline::{Request, continent_dir, generate};
-use tethys_engine::stages::PIPELINE;
-use tethys_engine::{ENGINE_VERSION, SCHEMA_VERSION};
 use tethys_render as render;
+use tethys_render::view::parse_k;
 
 #[derive(Parser)]
 #[command(name = "tethys", version, about = "Tethys deterministic world engine")]
@@ -148,18 +146,6 @@ fn parse_cmap(s: &str) -> Result<render::Cmap, String> {
     render::Cmap::parse(s).ok_or_else(|| format!("expected viridis, vik or categorical, got {s:?}"))
 }
 
-fn parse_k(s: &str) -> Result<(i32, i32), String> {
-    let (x, z) = s
-        .split_once(',')
-        .ok_or_else(|| format!("expected X,Z, got {s:?}"))?;
-    let parse = |v: &str| {
-        v.trim()
-            .parse::<i32>()
-            .map_err(|e| format!("bad coordinate {v:?}: {e}"))
-    };
-    Ok((parse(x)?, parse(z)?))
-}
-
 fn main() -> ExitCode {
     match Cli::parse().cmd {
         Cmd::Generate(args) => run_generate(&args),
@@ -243,51 +229,9 @@ fn run_generate(args: &GenerateArgs) -> ExitCode {
     }
 }
 
-/// Every stage in PIPELINE order with its inputs and output layer specs, in declared
-/// order (D-05). The viewer's serve module reuses this as `crate::layers_json()`.
-fn layers_json() -> serde_json::Value {
-    let stages: Vec<serde_json::Value> = PIPELINE
-        .iter()
-        .map(|stage| {
-            let inputs: Vec<serde_json::Value> = stage
-                .inputs()
-                .iter()
-                .map(|(s, l)| serde_json::json!({ "stage": s, "layer": l }))
-                .collect();
-            let layers: Vec<serde_json::Value> = stage
-                .outputs()
-                .iter()
-                .map(|spec| {
-                    serde_json::json!({
-                        "name": spec.name,
-                        "units": spec.units,
-                        "meaning": spec.meaning,
-                        "valid_range": [spec.valid.0, spec.valid.1],
-                        "dtype": match spec.dtype {
-                            DType::F32 => "f32",
-                            DType::U8 => "u8",
-                        },
-                        "signed": spec.signed,
-                    })
-                })
-                .collect();
-            serde_json::json!({
-                "name": stage.name(),
-                "code_version": stage.code_version(),
-                "inputs": inputs,
-                "layers": layers,
-            })
-        })
-        .collect();
-    serde_json::json!({
-        "schema_version": SCHEMA_VERSION,
-        "engine_version": ENGINE_VERSION,
-        "stages": stages,
-    })
-}
-
 fn run_layers(args: &LayersArgs) -> Result<(), String> {
-    let mut json = serde_json::to_vec_pretty(&layers_json()).map_err(|e| e.to_string())?;
+    let mut json =
+        serde_json::to_vec_pretty(&render::catalogue::layers_json()).map_err(|e| e.to_string())?;
     json.push(b'\n');
     std::fs::create_dir_all(&args.out)
         .map_err(|e| format!("cannot create {}: {e}", args.out.display()))?;
@@ -324,20 +268,7 @@ fn run_render(args: &RenderArgs) -> Result<(), String> {
     };
     let resolved = render::resolve(spec, &layer.data, &opts).map_err(|e| e.to_string())?;
     let shade = if hillshade {
-        let (hh, height, _) =
-            render::load_layer(&run, "relief", "height").map_err(|e| e.to_string())?;
-        let LayerData::F32(values) = &height.data else {
-            return Err("relief/height is not an f32 layer".to_owned());
-        };
-        if (hh.width, hh.height) != (header.width, header.height) {
-            return Err("relief/height dimensions differ from the rendered layer".to_owned());
-        }
-        Some(render::hillshade(
-            values,
-            hh.width,
-            hh.height,
-            hh.metres_per_cell,
-        ))
+        Some(render::hillshade_for(&run, header.width, header.height).map_err(|e| e.to_string())?)
     } else {
         None
     };
@@ -471,22 +402,5 @@ fn run_check_determinism(args: &CheckArgs) -> ExitCode {
     } else {
         eprintln!("trees kept for inspection in {}", work.display());
         ExitCode::FAILURE
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_k_accepts_negative_cells() {
-        assert_eq!(parse_k("-1,0"), Ok((-1, 0)));
-        assert_eq!(parse_k("3,-7"), Ok((3, -7)));
-    }
-
-    #[test]
-    fn parse_k_rejects_malformed_input() {
-        assert!(parse_k("1").is_err());
-        assert!(parse_k("a,1").is_err());
     }
 }
