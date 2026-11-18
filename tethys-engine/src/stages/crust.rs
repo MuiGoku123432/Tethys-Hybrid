@@ -55,10 +55,56 @@ impl Default for CrustParams {
     }
 }
 
+/// Upper bound on every width and on `land_rise_m`, in metres.
+const MAX_WIDTH_M: f32 = 50_000.0;
+
 impl CrustParams {
-    /// Range checks naming `crust.{field}`. Not yet implemented.
+    /// Range checks naming `crust.{field}` (bounded inputs, RESEARCH Pitfall 12).
+    /// NaN fails every range check.
     fn validate(&self) -> Result<(), ParamError> {
+        if !(1..=8).contains(&self.shape_count) {
+            return Err(crust_error("shape_count", "must be in 1..=8"));
+        }
+        if !(0.05..=0.30).contains(&self.edge_margin_frac) {
+            return Err(crust_error("edge_margin_frac", "must be in 0.05..=0.30"));
+        }
+        for (field, value) in [
+            ("land_rise_m", self.land_rise_m),
+            ("shelf_width_m", self.shelf_width_m),
+            ("slope_width_m", self.slope_width_m),
+        ] {
+            if !(value > 0.0 && value <= MAX_WIDTH_M) {
+                return Err(crust_error(field, "must be finite and in (0, 50000]"));
+            }
+        }
+        let (lo, hi) = OUTPUTS[0].valid;
+        let (land, shelf, abyss) = (self.land_height_m, self.shelf_depth_m, self.abyss_depth_m);
+        if !(land > 0.0 && land <= hi) {
+            return Err(crust_error(
+                "land_height_m",
+                &format!("must be finite, above 0 and at most {hi}"),
+            ));
+        }
+        if !(shelf < 0.0 && shelf >= lo) {
+            return Err(crust_error(
+                "shelf_depth_m",
+                &format!("must be finite, below 0 and at least {lo}"),
+            ));
+        }
+        if !(abyss < shelf && abyss >= lo) {
+            return Err(crust_error(
+                "abyss_depth_m",
+                &format!("must be finite, below crust.shelf_depth_m and at least {lo}"),
+            ));
+        }
         Ok(())
+    }
+}
+
+fn crust_error(field: &str, message: &str) -> ParamError {
+    ParamError {
+        field: format!("crust.{field}"),
+        message: message.to_owned(),
     }
 }
 
