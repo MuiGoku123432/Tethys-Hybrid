@@ -83,5 +83,53 @@ SOFTWARE.
 
 ## Front-end assets
 
-Leaflet (BSD-2-Clause) and htmx (0BSD) are vendored by the viewer plans (01-06, 01-07)
-and are recorded here when they land.
+Front-end files are committed verbatim under `tethys-cli/assets/` and embedded in the
+`tethys` binary with `include_bytes!`; the viewer serves them only from a fixed list of
+names. htmx (0BSD) arrives with plan 01-07 and is recorded here when it lands.
+
+### Leaflet 1.9.4
+
+- **Used in:** `tethys-cli/assets/leaflet.js` and `tethys-cli/assets/leaflet.css`
+  (unmodified UMD build), served at `/assets/leaflet.js` and `/assets/leaflet.css` by
+  `tethys serve`.
+- **Upstream:** <https://unpkg.com/leaflet@1.9.4/dist/leaflet.js>,
+  <https://unpkg.com/leaflet@1.9.4/dist/leaflet.css> and the licence from
+  <https://unpkg.com/leaflet@1.9.4/LICENSE>. Repository: <https://github.com/Leaflet/Leaflet>.
+- **Version seen:** npm `leaflet@1.9.4` (released 2023-05-18), downloaded 2026-11-18.
+  The leaflet.js banner reads "Leaflet 1.9.4"; both files match the sha256 integrity
+  values unpkg publishes for the package (`?meta`).
+- **Licence:** BSD-2-Clause.
+- **sha256 of committed files:**
+  - `leaflet.js`: `db49d009c841f5ca34a888c96511ae936fd9f5533e90d8b2c4d57596f4e5641a`
+  - `leaflet.css`: `a7837102824184820dfa198d1ebcd109ff6d0ff9a2672a074b9a1b4d147d04c6`
+
+Licence notice, verbatim from the upstream `LICENSE` file:
+
+```
+BSD 2-Clause License
+
+Copyright (c) 2010-2023, Volodymyr Agafonkin
+Copyright (c) 2010-2011, CloudMade
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```

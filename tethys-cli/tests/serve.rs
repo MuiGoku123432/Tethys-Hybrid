@@ -1,0 +1,237 @@
+//! VWR-02 contract for `tethys serve`, exercised through the real binary over a raw
+//! `TcpStream` client: page HTML, JSON twin, bare map PNG, Host allow-list, headers,
+//! query validation and serialised generation.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::Path;
+use std::process::{Child, ChildStdout, Command, Stdio};
+
+use serde_json::Value;
+
+/// Pins the continent to 4096 blocks, inside the default size range (D-17).
+const SIZE_4096: &str = "p.world.size_min_blocks=4096&p.world.size_max_blocks=4096";
+
+const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self'";
+
+/// A running `tethys serve --port 0`, killed on drop.
+struct Server {
+    child: Child,
+    _stdout: BufReader<ChildStdout>,
+    port: u16,
+}
+
+impl Server {
+    fn start(name: &str) -> Server {
+        let cache = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("serve-{name}"));
+        if cache.exists() {
+            std::fs::remove_dir_all(&cache).expect("clear cache dir");
+        }
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tethys"))
+            .args(["serve", "--port", "0", "--cache"])
+            .arg(&cache)
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn tethys serve");
+        let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+        let mut line = String::new();
+        stdout.read_line(&mut line).expect("read listening line");
+        let port = line
+            .trim()
+            .strip_prefix("listening on http://127.0.0.1:")
+            .and_then(|rest| rest.strip_suffix('/'))
+            .and_then(|p| p.parse().ok())
+            .unwrap_or_else(|| panic!("unexpected first line {line:?}"));
+        Server {
+            child,
+            _stdout: stdout,
+            port,
+        }
+    }
+
+    fn host(&self) -> String {
+        format!("127.0.0.1:{}", self.port)
+    }
+
+    fn get(&self, target: &str, extra: &[(&str, &str)]) -> Resp {
+        get_with_host(self.port, &self.host(), target, extra)
+    }
+
+    fn get_json(&self, target: &str) -> Resp {
+        self.get(target, &[("Accept", "application/json")])
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+struct Resp {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl Resp {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap_or_else(|e| {
+            panic!(
+                "body is not JSON ({e}): {}",
+                String::from_utf8_lossy(&self.body)
+            )
+        })
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+}
+
+/// One HTTP/1.1 GET with `Connection: close`; asserts the body length equals
+/// Content-Length.
+fn get_with_host(port: u16, host: &str, target: &str, extra: &[(&str, &str)]) -> Resp {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    let mut req = format!("GET {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
+    for (name, value) in extra {
+        req.push_str(&format!("{name}: {value}\r\n"));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).expect("send request");
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).expect("read response");
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("header terminator");
+    let head = String::from_utf8(raw[..split].to_vec()).expect("ascii head");
+    let body = raw[split + 4..].to_vec();
+    let mut lines = head.split("\r\n");
+    let status = lines
+        .next()
+        .and_then(|l| l.split(' ').nth(1))
+        .and_then(|s| s.parse().ok())
+        .expect("status line");
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(n, v)| (n.trim().to_ascii_lowercase(), v.trim().to_owned()))
+        .collect();
+    let resp = Resp {
+        status,
+        headers,
+        body,
+    };
+    let length: usize = resp
+        .header("content-length")
+        .and_then(|v| v.parse().ok())
+        .expect("content-length header");
+    assert_eq!(resp.body.len(), length, "body length vs Content-Length");
+    resp
+}
+
+fn png_size(bytes: &[u8]) -> (u32, u32) {
+    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    let reader = decoder.read_info().expect("valid PNG");
+    let info = reader.info();
+    (info.width, info.height)
+}
+
+#[test]
+fn page_is_html_with_map_div_and_csp() {
+    let server = Server::start("page");
+    let resp = server.get(&format!("/?seed=42&{SIZE_4096}"), &[]);
+    assert_eq!(resp.status, 200, "{}", resp.text());
+    assert!(
+        resp.header("content-type")
+            .is_some_and(|v| v.starts_with("text/html")),
+        "content-type {:?}",
+        resp.header("content-type")
+    );
+    let html = resp.text();
+    assert!(html.starts_with("<!doctype html>"));
+    assert!(html.contains(r#"id="map""#));
+    assert!(html.contains(r#"<script src="/assets/app.js"></script>"#));
+    assert_eq!(resp.header("content-security-policy"), Some(CSP));
+    assert_eq!(resp.header("x-content-type-options"), Some("nosniff"));
+}
+
+#[test]
+fn json_twin_has_string_seed_and_dimensions() {
+    let server = Server::start("twin");
+    let resp = server.get_json(&format!("/?seed=42&{SIZE_4096}"));
+    assert_eq!(resp.status, 200, "{}", resp.text());
+    assert!(
+        resp.header("content-type")
+            .is_some_and(|v| v.starts_with("application/json"))
+    );
+    let twin = resp.json();
+    assert_eq!(twin["seed"], "42");
+    assert_eq!(twin["stage"], "relief");
+    assert_eq!(twin["layer"], "height");
+    assert!(twin["width"].as_u64().is_some_and(|w| w > 0));
+    assert!(twin["height"].as_u64().is_some_and(|h| h > 0));
+    for key in [
+        "schema_version",
+        "k",
+        "overrides",
+        "param_hash",
+        "cache_key",
+        "metres_per_cell",
+        "map_url",
+        "page_url",
+        "catalogue",
+        "sidecar",
+    ] {
+        assert!(twin.get(key).is_some(), "twin lacks {key}");
+    }
+}
+
+#[test]
+fn map_png_matches_twin_dimensions_and_has_json_sidecar() {
+    let server = Server::start("map");
+    let twin = server.get_json(&format!("/?seed=42&{SIZE_4096}")).json();
+    let map_url = twin["map_url"].as_str().expect("map_url");
+    let resp = server.get(map_url, &[]);
+    assert_eq!(resp.status, 200, "{}", resp.text());
+    assert_eq!(resp.header("content-type"), Some("image/png"));
+    let size = png_size(&resp.body);
+    assert_eq!(
+        (u64::from(size.0), u64::from(size.1)),
+        (
+            twin["width"].as_u64().unwrap(),
+            twin["height"].as_u64().unwrap()
+        )
+    );
+    let sidecar = server.get_json(map_url).json();
+    assert_eq!(sidecar["legend"], false);
+    assert_eq!(sidecar["cache_key"], twin["cache_key"]);
+}
+
+#[test]
+fn foreign_host_or_wrong_port_gets_421() {
+    let server = Server::start("host");
+    for host in [
+        format!("evil.example:{}", server.port),
+        format!("127.0.0.1:{}", server.port + 1),
+    ] {
+        let resp = get_with_host(server.port, &host, "/", &[]);
+        assert_eq!(resp.status, 421, "Host {host}");
+        assert_eq!(resp.header("content-security-policy"), Some(CSP));
+    }
+    let ok = get_with_host(
+        server.port,
+        &format!("localhost:{}", server.port),
+        "/assets/app.css",
+        &[],
+    );
+    assert_eq!(ok.status, 200);
+}

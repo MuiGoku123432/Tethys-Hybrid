@@ -1,6 +1,7 @@
 //! `tethys`: command-line front door to the Tethys engine.
 
 mod render;
+mod serve;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -33,6 +34,19 @@ enum Cmd {
     Render(RenderArgs),
     /// Write OUT/layers.json describing every stage and layer (from the stage specs).
     Layers(LayersArgs),
+    /// Serve the viewer on 127.0.0.1 only: one stage layer as a pannable map, with an
+    /// `Accept: application/json` twin for every URL.
+    Serve(ServeArgs),
+}
+
+#[derive(Args)]
+struct ServeArgs {
+    /// Port on 127.0.0.1 (0 picks a free port; the actual one is printed).
+    #[arg(long, default_value_t = 8787)]
+    port: u16,
+    /// Map-file cache root (same layout as `generate --out`).
+    #[arg(long, default_value = "tethys-cache")]
+    cache: PathBuf,
 }
 
 #[derive(Args)]
@@ -151,6 +165,13 @@ fn main() -> ExitCode {
         Cmd::Generate(args) => run_generate(&args),
         Cmd::CheckDeterminism(args) => run_check_determinism(&args),
         Cmd::Layers(args) => match run_layers(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("error: {message}");
+                ExitCode::FAILURE
+            }
+        },
+        Cmd::Serve(args) => match serve::run(args.port, args.cache) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("error: {message}");
