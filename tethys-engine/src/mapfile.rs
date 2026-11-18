@@ -235,6 +235,16 @@ pub fn write(path: &Path, file: &MapFile, specs: &[LayerSpec]) -> Result<[u8; 32
     Ok(*blake3::hash(&bytes).as_bytes())
 }
 
+/// Decodes and validates a map file. Not yet implemented.
+pub fn decode(_bytes: &[u8]) -> Result<MapFile, MapFileError> {
+    Err(MapFileError::BadHeader("decode not implemented".to_owned()))
+}
+
+/// Reads and decodes the map file at `path`.
+pub fn read(path: &Path) -> Result<MapFile, MapFileError> {
+    decode(&std::fs::read(path)?)
+}
+
 fn check_header(h: &Header) -> Result<(), MapFileError> {
     let strings = [h.engine_version.as_str(), h.stage.as_str()]
         .into_iter()
@@ -317,4 +327,223 @@ fn check_layer(
 fn put_str(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(&(s.len() as u16).to_le_bytes());
     out.extend_from_slice(s.as_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    const SPECS: &[LayerSpec] = &[
+        LayerSpec {
+            name: "h",
+            units: "m",
+            meaning: "test height",
+            valid: (-10.0, 10.0),
+            dtype: DType::F32,
+            signed: true,
+        },
+        LayerSpec {
+            name: "id",
+            units: "",
+            meaning: "test category",
+            valid: (0.0, 9.0),
+            dtype: DType::U8,
+            signed: false,
+        },
+    ];
+
+    fn sample() -> MapFile {
+        MapFile {
+            header: Header {
+                schema_version: crate::SCHEMA_VERSION,
+                engine_version: "0.1.0".to_owned(),
+                stage: "test".to_owned(),
+                stage_code_version: 3,
+                seed: u64::MAX,
+                k: (-1, 2),
+                metres_per_cell: 160.0,
+                origin_x: -20_000,
+                origin_z: 40_000,
+                width: 3,
+                height: 2,
+                param_hash: [7; 32],
+                cache_key: [9; 32],
+                inputs: vec![InputRef {
+                    stage: "up".to_owned(),
+                    layer: "base".to_owned(),
+                    hash: [5; 32],
+                }],
+            },
+            layers: vec![
+                Layer {
+                    name: "h".to_owned(),
+                    data: LayerData::F32(vec![-1.5, 0.0, 1.0, 2.0, 3.0, 9.5]),
+                },
+                Layer {
+                    name: "id".to_owned(),
+                    data: LayerData::U8(vec![0, 1, 2, 3, 4, 9]),
+                },
+            ],
+        }
+    }
+
+    fn sample_bytes() -> Vec<u8> {
+        encode(&sample(), SPECS).expect("sample encodes")
+    }
+
+    /// Byte position of the n_layers field in `sample_bytes()`.
+    fn layer_table_pos() -> usize {
+        let h = sample().header;
+        let fixed = 8 + 4 + 4 + 8 + 4 + 4 + 8 + 8 + 8 + 4 + 4 + 32 + 32;
+        let strs = 2 + h.engine_version.len() + 2 + h.stage.len();
+        let inputs: usize = h
+            .inputs
+            .iter()
+            .map(|i| 2 + i.stage.len() + 2 + i.layer.len() + 32)
+            .sum();
+        fixed + strs + 2 + inputs
+    }
+
+    fn temp_dir(test: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("tethys-mapfile-{}-{test}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    /// Writes `file`, expects an error, and checks the directory stayed empty.
+    fn rejected(file: &MapFile, test: &str) -> MapFileError {
+        let dir = temp_dir(test);
+        let err = write(&dir.join("x.tmap"), file, SPECS).expect_err("write must fail");
+        let left = std::fs::read_dir(&dir).expect("read dir").count();
+        assert_eq!(left, 0, "no final or temp file may remain");
+        let _ = std::fs::remove_dir_all(&dir);
+        err
+    }
+
+    fn set_h(file: &mut MapFile, index: usize, value: f32) {
+        if let LayerData::F32(v) = &mut file.layers[0].data {
+            v[index] = value;
+        }
+    }
+
+    #[test]
+    fn encode_then_decode_round_trips() {
+        let decoded = decode(&sample_bytes()).expect("decodes");
+        assert_eq!(decoded, sample());
+    }
+
+    #[test]
+    fn write_then_read_round_trips_and_returns_blake3() {
+        let dir = temp_dir("round-trip");
+        let path = dir.join("x.tmap");
+        let hash = write(&path, &sample(), SPECS).expect("writes");
+        let bytes = std::fs::read(&path).expect("file exists");
+        assert_eq!(&bytes[..8], b"TETHYSMF");
+        assert_eq!(hash, *blake3::hash(&bytes).as_bytes());
+        assert_eq!(read(&path).expect("reads"), sample());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nan_is_rejected_naming_stage_layer_and_index() {
+        let mut file = sample();
+        set_h(&mut file, 2, f32::NAN);
+        match rejected(&file, "nan") {
+            MapFileError::NonFinite {
+                stage,
+                layer,
+                index,
+            } => assert_eq!((stage.as_str(), layer.as_str(), index), ("test", "h", 2)),
+            other => panic!("expected NonFinite, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn infinity_is_rejected() {
+        let mut file = sample();
+        set_h(&mut file, 4, f32::INFINITY);
+        assert!(matches!(
+            rejected(&file, "inf"),
+            MapFileError::NonFinite { index: 4, .. }
+        ));
+    }
+
+    #[test]
+    fn out_of_range_values_are_rejected() {
+        let mut file = sample();
+        set_h(&mut file, 1, 10.5);
+        assert!(matches!(
+            rejected(&file, "range-f32"),
+            MapFileError::OutOfRange { index: 1, .. }
+        ));
+        let mut file = sample();
+        file.layers[1].data = LayerData::U8(vec![0, 1, 2, 3, 4, 10]);
+        match rejected(&file, "range-u8") {
+            MapFileError::OutOfRange { layer, index, .. } => {
+                assert_eq!((layer.as_str(), index), ("id", 5));
+            }
+            other => panic!("expected OutOfRange, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn empty_bad_magic_and_wrong_schema_are_rejected() {
+        assert!(matches!(decode(&[]), Err(MapFileError::Truncated)));
+        let mut bytes = sample_bytes();
+        bytes[0] = b'X';
+        assert!(matches!(decode(&bytes), Err(MapFileError::BadMagic)));
+        let mut bytes = sample_bytes();
+        bytes[8..12].copy_from_slice(&2u32.to_le_bytes());
+        assert!(matches!(decode(&bytes), Err(MapFileError::BadSchema(2))));
+
+        let dir = temp_dir("empty");
+        let path = dir.join("empty.tmap");
+        std::fs::write(&path, b"").expect("write empty");
+        assert!(read(&path).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn truncated_files_are_rejected() {
+        let bytes = sample_bytes();
+        // Valid prefix first, so a stub that always errors cannot pass vacuously.
+        assert!(decode(&bytes).is_ok());
+        for cut in [5, 11, 60, layer_table_pos() + 1, bytes.len() - 1] {
+            assert!(
+                matches!(decode(&bytes[..cut]), Err(MapFileError::Truncated)),
+                "cut at {cut}"
+            );
+        }
+    }
+
+    #[test]
+    fn oversized_layer_table_is_rejected() {
+        let mut bytes = sample_bytes();
+        let pos = layer_table_pos();
+        assert_eq!(&bytes[pos..pos + 2], &2u16.to_le_bytes());
+        bytes[pos..pos + 2].copy_from_slice(&65u16.to_le_bytes());
+        assert!(matches!(
+            decode(&bytes),
+            Err(MapFileError::BadLayerTable(_))
+        ));
+    }
+
+    #[test]
+    fn wrong_layer_length_or_offset_past_end_is_rejected() {
+        // First layer entry: n_layers u16, name str "h", dtype u8, offset u64, len u64.
+        let entry = layer_table_pos() + 2 + 2 + 1 + 1;
+        let mut bytes = sample_bytes();
+        bytes[entry + 8..entry + 16].copy_from_slice(&28u64.to_le_bytes());
+        assert!(matches!(
+            decode(&bytes),
+            Err(MapFileError::BadLayerTable(_))
+        ));
+        let mut bytes = sample_bytes();
+        bytes[entry..entry + 8].copy_from_slice(&(u64::MAX - 4).to_le_bytes());
+        assert!(decode(&bytes).is_err());
+    }
 }

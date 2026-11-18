@@ -1,10 +1,11 @@
-//! generate: override sections, override key order and the continent file path.
+//! generate: override sections, override key order, the continent file path and
+//! stage map files reused from the cache.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tethys_engine::params::Overrides;
-use tethys_engine::pipeline::{EngineError, Request, generate};
+use tethys_engine::pipeline::{EngineError, Request, Run, StageRecord, generate};
 
 fn fresh_dir(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -89,4 +90,96 @@ fn override_key_order_does_not_change_the_path() {
     );
     assert_eq!(a, b);
     assert_ne!(a, c);
+}
+
+fn generate_in(overrides: &Overrides, out: &Path, no_cache: bool) -> Run {
+    let req = Request {
+        seed: 42,
+        k: (0, 0),
+        overrides,
+        out_dir: out,
+        through: None,
+        no_cache,
+    };
+    generate(&req).expect("generate succeeds")
+}
+
+fn crust(run: &Run) -> &StageRecord {
+    run.stages
+        .iter()
+        .find(|s| s.name == "crust")
+        .expect("crust stage ran")
+}
+
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .expect("continent dir exists")
+        .map(|e| {
+            e.expect("dir entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn second_identical_run_reuses_the_cached_crust_file() {
+    let out = fresh_dir("cache-reuse");
+    let first = generate_in(&Overrides::default(), &out, false);
+    let second = generate_in(&Overrides::default(), &out, false);
+    let (a, b) = (crust(&first), crust(&second));
+    assert!(!a.cached, "first run computes");
+    assert!(b.cached, "second identical run is a cache hit");
+    assert_eq!(a.path, b.path);
+    assert_eq!(a.file_hash, b.file_hash);
+    let bytes = std::fs::read(&b.path).expect("crust file");
+    assert_eq!(*blake3::hash(&bytes).as_bytes(), b.file_hash);
+}
+
+#[test]
+fn no_cache_recomputes_a_byte_identical_file() {
+    let out = fresh_dir("no-cache");
+    let first = generate_in(&Overrides::default(), &out, false);
+    let before = std::fs::read(&crust(&first).path).expect("crust file");
+    let again = generate_in(&Overrides::default(), &out, true);
+    let rec = crust(&again);
+    assert!(!rec.cached, "no_cache recomputes");
+    assert_eq!(rec.file_hash, crust(&first).file_hash);
+    assert_eq!(std::fs::read(&rec.path).expect("crust file"), before);
+}
+
+#[test]
+fn changed_crust_parameter_adds_a_second_file_beside_the_first() {
+    let out = fresh_dir("variant");
+    let default = generate_in(&Overrides::default(), &out, false);
+    let variant = generate_in(
+        &overrides(r#"{"crust":{"land_height_m":300}}"#),
+        &out,
+        false,
+    );
+    let (a, b) = (crust(&default), crust(&variant));
+    assert_ne!(a.cache_key, b.cache_key);
+    assert!(a.path.exists() && b.path.exists());
+    let dir = a.path.parent().expect("continent dir");
+    let crust_files = names_in(dir)
+        .into_iter()
+        .filter(|n| n.starts_with("crust-") && n.ends_with(".tmap"))
+        .count();
+    assert_eq!(crust_files, 2);
+}
+
+#[test]
+fn continent_dir_holds_only_continent_json_and_map_files() {
+    let out = fresh_dir("only-outputs");
+    let run = generate_in(&Overrides::default(), &out, false);
+    generate_in(&Overrides::default(), &out, false);
+    let dir = run.continent_path.parent().expect("continent dir");
+    for name in names_in(dir) {
+        let ok =
+            (name.starts_with("continent-") && name.ends_with(".json")) || name.ends_with(".tmap");
+        assert!(ok, "unexpected file {name}");
+    }
 }
