@@ -1,5 +1,7 @@
 //! `tethys`: command-line front door to the Tethys engine.
 
+mod render;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -24,6 +26,8 @@ enum Cmd {
     /// Generate the 3x3 grid k in {-1,0,1}^2 in shuffled visit orders plus a
     /// fresh-process rerun and compare the blake3 of every file (ENG-05).
     CheckDeterminism(CheckArgs),
+    /// Render one stage layer as a heat-map PNG plus a JSON sidecar in OUT/.
+    Render(RenderArgs),
 }
 
 /// Parameter override flags shared by every subcommand that generates.
@@ -75,6 +79,37 @@ struct CheckArgs {
     overrides: OverrideArgs,
 }
 
+#[derive(Args)]
+struct RenderArgs {
+    /// World seed (decimal u64).
+    #[arg(long)]
+    seed: u64,
+    /// Continent grid cell as X,Z, e.g. 0,0 or -1,2.
+    #[arg(long, value_parser = parse_k, allow_hyphen_values = true)]
+    k: (i32, i32),
+    /// Stage name (see `tethys layers`).
+    #[arg(long)]
+    stage: String,
+    /// Layer name within the stage.
+    #[arg(long)]
+    layer: String,
+    /// Directory for the PNG and its sidecar.
+    #[arg(long)]
+    out: PathBuf,
+    /// Map-file cache root (same layout as `generate --out`).
+    #[arg(long, default_value = "tethys-cache")]
+    cache: PathBuf,
+    #[command(flatten)]
+    overrides: OverrideArgs,
+    /// Colour map: viridis, vik or categorical (default chosen from the layer spec).
+    #[arg(long, value_parser = parse_cmap)]
+    cmap: Option<render::Cmap>,
+}
+
+fn parse_cmap(s: &str) -> Result<render::Cmap, String> {
+    render::Cmap::parse(s).ok_or_else(|| format!("expected viridis, vik or categorical, got {s:?}"))
+}
+
 fn parse_k(s: &str) -> Result<(i32, i32), String> {
     let (x, z) = s
         .split_once(',')
@@ -91,6 +126,13 @@ fn main() -> ExitCode {
     match Cli::parse().cmd {
         Cmd::Generate(args) => run_generate(&args),
         Cmd::CheckDeterminism(args) => run_check_determinism(&args),
+        Cmd::Render(args) => match run_render(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("error: {message}");
+                ExitCode::FAILURE
+            }
+        },
     }
 }
 
@@ -147,6 +189,56 @@ fn run_generate(args: &GenerateArgs) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn run_render(args: &RenderArgs) -> Result<(), String> {
+    // Names are validated against PIPELINE before anything is generated or written,
+    // and the file names below use only integers and those validated names (T-01-12).
+    let (stage, spec) = render::find_layer(&args.stage, &args.layer).map_err(|e| e.to_string())?;
+    let overrides = build_overrides(&args.overrides)?;
+    let req = Request {
+        seed: args.seed,
+        k: args.k,
+        overrides: &overrides,
+        out_dir: &args.cache,
+        through: Some(stage.name()),
+        no_cache: false,
+    };
+    let run = generate(&req).map_err(|e| e.to_string())?;
+    let (header, layer, _) =
+        render::load_layer(&run, stage.name(), spec.name).map_err(|e| e.to_string())?;
+    let opts = render::RenderOpts {
+        cmap: args.cmap,
+        range: None,
+        log: false,
+        hillshade: false,
+    };
+    let resolved = render::resolve(spec, &layer.data, &opts).map_err(|e| e.to_string())?;
+    let img = render::render_layer(&layer.data, header.width, header.height, &resolved, None);
+    let png = render::encode_png(&img).map_err(|e| e.to_string())?;
+    let base = format!(
+        "s{}_k{}_{}_{}_{}",
+        args.seed,
+        args.k.0,
+        args.k.1,
+        stage.name(),
+        spec.name
+    );
+    let png_name = format!("{base}.png");
+    let sidecar = render::sidecar(&run, &header, spec, &resolved, &png_name, false);
+    let mut json = serde_json::to_vec_pretty(&sidecar).map_err(|e| e.to_string())?;
+    json.push(b'\n');
+    std::fs::create_dir_all(&args.out)
+        .map_err(|e| format!("cannot create {}: {e}", args.out.display()))?;
+    let png_path = args.out.join(&png_name);
+    let json_path = args.out.join(format!("{base}.json"));
+    std::fs::write(&png_path, &png)
+        .map_err(|e| format!("cannot write {}: {e}", png_path.display()))?;
+    std::fs::write(&json_path, &json)
+        .map_err(|e| format!("cannot write {}: {e}", json_path.display()))?;
+    println!("{}", png_path.display());
+    println!("{}", json_path.display());
+    Ok(())
 }
 
 /// Spawns this executable as `generate` for every k in GRID into `out`, forwarding the
