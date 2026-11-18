@@ -672,4 +672,74 @@ mod tests {
             "crust.slope_width_m"
         );
     }
+
+    #[test]
+    fn rate_blend_m_outside_bounds_is_rejected() {
+        for bad in [499.0, 50_001.0, f32::NAN] {
+            assert_eq!(
+                invalid_field(&with(|p| p.rate_blend_m = bad)),
+                "crust.rate_blend_m"
+            );
+        }
+        assert_eq!(CrustParams::default().validate(), Ok(()));
+    }
+
+    fn plate(x: f64, z: f64) -> Plate {
+        Plate {
+            x,
+            z,
+            vx: 0.0,
+            vz: 0.0,
+        }
+    }
+
+    fn near(a: (f64, f64), b: (f64, f64)) -> bool {
+        (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9
+    }
+
+    #[test]
+    fn segment_dist_beyond_an_end_is_the_endpoint_distance() {
+        let e = Edge {
+            ax: 0.0,
+            az: 0.0,
+            bx: 10.0,
+            bz: 0.0,
+            closing: 0.0,
+            class: TRANSFORM,
+        };
+        assert_eq!(segment_dist(&e, 13.0, 4.0), 5.0);
+        assert_eq!(segment_dist(&e, 5.0, -3.0), 3.0);
+        assert_eq!(segment_dist(&e, -6.0, 8.0), 10.0);
+    }
+
+    #[test]
+    fn two_seeds_share_one_edge_across_the_domain() {
+        let plates = [plate(25.0, 50.0), plate(75.0, 50.0)];
+        let e = edges(&plates, 100.0, 100.0, &CrustParams::default());
+        assert_eq!(e.len(), 1);
+        let (a, b) = ((e[0].ax, e[0].az), (e[0].bx, e[0].bz));
+        let (top, bottom) = ((50.0, 0.0), (50.0, 100.0));
+        assert!(
+            (near(a, top) && near(b, bottom)) || (near(a, bottom) && near(b, top)),
+            "{a:?} - {b:?}"
+        );
+    }
+
+    #[test]
+    fn three_seeds_meet_at_their_circumcentre() {
+        let plates = [plate(20.0, 20.0), plate(80.0, 20.0), plate(50.0, 80.0)];
+        let e = edges(&plates, 100.0, 100.0, &CrustParams::default());
+        assert_eq!(e.len(), 3);
+        let centre = (50.0, 42.5);
+        for s in &e {
+            assert!(
+                near((s.ax, s.az), centre) || near((s.bx, s.bz), centre),
+                "({}, {}) - ({}, {})",
+                s.ax,
+                s.az,
+                s.bx,
+                s.bz
+            );
+        }
+    }
 }

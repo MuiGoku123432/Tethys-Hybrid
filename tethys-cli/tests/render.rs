@@ -138,14 +138,32 @@ fn height_like_layers_are_in_metres() {
     for stage in doc["stages"].as_array().expect("stages") {
         for layer in stage["layers"].as_array().expect("layers") {
             let name = layer["name"].as_str().unwrap();
-            if matches!(name, "base_height" | "boundary_dist" | "uplift" | "height") {
+            if matches!(
+                name,
+                "base_height"
+                    | "boundary_dist"
+                    | "convergent_dist"
+                    | "divergent_dist"
+                    | "uplift"
+                    | "height"
+            ) {
                 assert_eq!(layer["units"], "m", "{name}");
                 seen.push(name.to_owned());
             }
         }
     }
     seen.sort();
-    assert_eq!(seen, ["base_height", "boundary_dist", "height", "uplift"]);
+    assert_eq!(
+        seen,
+        [
+            "base_height",
+            "boundary_dist",
+            "convergent_dist",
+            "divergent_dist",
+            "height",
+            "uplift"
+        ]
+    );
 }
 
 #[test]

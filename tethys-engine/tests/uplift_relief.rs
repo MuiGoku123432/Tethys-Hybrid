@@ -339,12 +339,31 @@ fn metre_layers_declare_units_m() {
     let mut seen = Vec::new();
     for stage in PIPELINE {
         for spec in stage.outputs() {
-            if ["base_height", "boundary_dist", "uplift", "height"].contains(&spec.name) {
+            if [
+                "base_height",
+                "boundary_dist",
+                "convergent_dist",
+                "divergent_dist",
+                "uplift",
+                "height",
+            ]
+            .contains(&spec.name)
+            {
                 assert_eq!(spec.units, "m", "{}/{}", stage.name(), spec.name);
                 seen.push(spec.name);
             }
         }
     }
     seen.sort_unstable();
-    assert_eq!(seen, ["base_height", "boundary_dist", "height", "uplift"]);
+    assert_eq!(
+        seen,
+        [
+            "base_height",
+            "boundary_dist",
+            "convergent_dist",
+            "divergent_dist",
+            "height",
+            "uplift"
+        ]
+    );
 }
