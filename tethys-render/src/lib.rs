@@ -12,11 +12,12 @@ use tethys_engine::pipeline::{EngineError, LayerSpec, Run, Stage};
 use tethys_engine::stages::{self, PIPELINE};
 use tethys_engine::{ENGINE_VERSION, SCHEMA_VERSION, hex};
 
-use tables::{FONT8X8_BASIC, VIK, VIRIDIS};
+use tables::FONT8X8_BASIC;
+pub use tables::{VIK, VIRIDIS};
 
 /// Fixed palette for u8 code layers, indexed by `value % 16`. Hand-picked, not derived
 /// from any third-party palette.
-const CATEGORICAL: [[u8; 3]; 16] = [
+pub const CATEGORICAL: [[u8; 3]; 16] = [
     [60, 60, 60],
     [220, 50, 50],
     [50, 110, 220],
@@ -257,7 +258,7 @@ pub fn resolve(
 
 /// Colour-table index for `v`: the range minimum maps to 0, the maximum to 255,
 /// values outside clamp to the ends (log10 scaling when `r.log`).
-fn colour_index(v: f32, r: &Resolved) -> u8 {
+pub fn colour_index(v: f32, r: &Resolved) -> u8 {
     let (lo, hi) = (f64::from(r.range.0), f64::from(r.range.1));
     let v = f64::from(v);
     let t = if r.log {
@@ -277,7 +278,7 @@ fn colour_index(v: f32, r: &Resolved) -> u8 {
     i
 }
 
-fn categorical(v: f32) -> [u8; 3] {
+pub fn categorical(v: f32) -> [u8; 3] {
     if !v.is_finite() {
         return CATEGORICAL[0];
     }
@@ -411,7 +412,7 @@ pub fn hillshade(height: &[f32], w: u32, h: u32, metres_per_cell: f64) -> Vec<f3
 }
 
 /// Compact number for legend labels; never prints "-0".
-fn format_value(v: f32) -> String {
+pub fn format_value(v: f32) -> String {
     let v = if v == 0.0 { 0.0 } else { v };
     let a = v.abs();
     if a >= 100.0 || v.fract() == 0.0 {
@@ -425,7 +426,7 @@ fn format_value(v: f32) -> String {
 
 /// "{value} {units}" label used at the colour-bar ends; long unit descriptions (code
 /// tables) are shown in the wrapped units text instead.
-fn value_label(v: f32, units: &str) -> String {
+pub fn value_label(v: f32, units: &str) -> String {
     let value = format_value(v);
     if units.is_empty() || units.len() > 6 || units.contains(char::is_whitespace) {
         value

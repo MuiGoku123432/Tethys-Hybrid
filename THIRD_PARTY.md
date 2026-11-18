@@ -9,7 +9,7 @@ Allowed licences: MIT, Apache-2.0, BSD, ISC, Zlib, CC0, 0BSD or public domain.
 
 ## viridis colour map
 
-- **Used in:** `tethys-cli/src/render/tables.rs` as `VIRIDIS` (256 RGB entries, each
+- **Used in:** `tethys-render/src/tables.rs` as `VIRIDIS` (256 RGB entries, each
   channel = round-half-up(v x 255) of the source floats).
 - **Upstream:** <https://raw.githubusercontent.com/BIDS/colormap/master/option_d.py>
   (`cm_data`, 256 rows). Repository: <https://github.com/BIDS/colormap>.
@@ -22,7 +22,7 @@ Allowed licences: MIT, Apache-2.0, BSD, ISC, Zlib, CC0, 0BSD or public domain.
 
 ## vik colour map (Scientific colour maps)
 
-- **Used in:** `tethys-cli/src/render/tables.rs` as `VIK` (256 RGB entries, each
+- **Used in:** `tethys-render/src/tables.rs` as `VIK` (256 RGB entries, each
   channel = round-half-up(v x 255) of the source floats).
 - **Upstream:** <https://raw.githubusercontent.com/callumrollo/cmcrameri/master/cmcrameri/cmaps/vik.txt>
   (256 lines of three floats). Repository: <https://github.com/callumrollo/cmcrameri>;
@@ -67,7 +67,7 @@ SOFTWARE.
 
 ## font8x8_basic bitmap font
 
-- **Used in:** `tethys-cli/src/render/tables.rs` as `FONT8X8_BASIC` (128 glyphs for
+- **Used in:** `tethys-render/src/tables.rs` as `FONT8X8_BASIC` (128 glyphs for
   U+0000..=U+007F, 8 row bytes each, least significant bit = leftmost pixel). Legend
   text is drawn with it; characters outside ASCII are drawn as `?`.
 - **Upstream:** <https://raw.githubusercontent.com/dhepper/font8x8/master/font8x8_basic.h>.

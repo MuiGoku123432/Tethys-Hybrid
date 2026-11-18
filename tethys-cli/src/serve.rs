@@ -22,7 +22,7 @@ use tethys_engine::pipeline::{EngineError, LayerSpec, Request as GenRequest, Run
 use tethys_engine::stages::PIPELINE;
 use tethys_engine::{SCHEMA_VERSION, hex};
 
-use crate::render::{self, Cmap, RenderError, RenderOpts, Resolved};
+use tethys_render::{self as render, Cmap, RenderError, RenderOpts, Resolved};
 
 const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self'";
 const JS: &str = "text/javascript; charset=utf-8";

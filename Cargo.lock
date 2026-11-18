@@ -629,6 +629,7 @@ dependencies = [
  "png",
  "serde_json",
  "tethys-engine",
+ "tethys-render",
  "tokio",
 ]
 
@@ -639,6 +640,15 @@ dependencies = [
  "blake3",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "tethys-render"
+version = "0.1.0"
+dependencies = [
+ "png",
+ "serde_json",
+ "tethys-engine",
 ]
 
 [[package]]

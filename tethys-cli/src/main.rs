@@ -1,6 +1,5 @@
 //! `tethys`: command-line front door to the Tethys engine.
 
-mod render;
 mod serve;
 
 use std::path::{Path, PathBuf};
@@ -14,6 +13,7 @@ use tethys_engine::params::Overrides;
 use tethys_engine::pipeline::{Request, continent_dir, generate};
 use tethys_engine::stages::PIPELINE;
 use tethys_engine::{ENGINE_VERSION, SCHEMA_VERSION};
+use tethys_render as render;
 
 #[derive(Parser)]
 #[command(name = "tethys", version, about = "Tethys deterministic world engine")]
