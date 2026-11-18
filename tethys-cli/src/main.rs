@@ -43,6 +43,9 @@ struct GenerateArgs {
     /// Stop after this stage (default: run the whole pipeline).
     #[arg(long, value_name = "STAGE")]
     through: Option<String>,
+    /// Recompute every stage even when its cached map file exists.
+    #[arg(long)]
+    no_cache: bool,
 }
 
 fn parse_k(s: &str) -> Result<(i32, i32), String> {
@@ -95,7 +98,7 @@ fn run_generate(args: &GenerateArgs) -> ExitCode {
         overrides: &overrides,
         out_dir: &args.out,
         through: args.through.as_deref(),
-        no_cache: false,
+        no_cache: args.no_cache,
     };
     match generate(&req) {
         Ok(run) => {

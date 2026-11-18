@@ -244,6 +244,21 @@ pub fn generate(req: &Request) -> Result<Run, EngineError> {
         let (inputs, input_refs) = gather_inputs(*stage, &done)?;
         let key = cache_key(*stage, &world_bytes, params, req.seed, req.k, &input_refs);
         let path = dir.join(format!("{}-{}.tmap", stage.name(), &hex(&key)[..16]));
+        if !req.no_cache && path.exists() {
+            let bytes = std::fs::read(&path)?;
+            let file_hash = *blake3::hash(&bytes).as_bytes();
+            let file = mapfile::decode(&bytes)?;
+            records.push(StageRecord {
+                name: stage.name(),
+                cache_key: key,
+                path,
+                file_hash,
+                cached: true,
+                elapsed_ms: start.elapsed().as_millis(),
+            });
+            done.push((stage.name(), file.layers, file_hash));
+            continue;
+        }
         let layers = stage.run(&ctx, &inputs, params)?;
         let file = MapFile {
             header: Header {

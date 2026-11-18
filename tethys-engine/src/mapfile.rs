@@ -14,7 +14,7 @@ use std::fmt;
 use std::path::Path;
 
 use crate::pipeline::LayerSpec;
-use crate::write_atomic;
+use crate::{SCHEMA_VERSION, write_atomic};
 
 pub const MAGIC: [u8; 8] = *b"TETHYSMF";
 
@@ -235,9 +235,122 @@ pub fn write(path: &Path, file: &MapFile, specs: &[LayerSpec]) -> Result<[u8; 32
     Ok(*blake3::hash(&bytes).as_bytes())
 }
 
-/// Decodes and validates a map file. Not yet implemented.
-pub fn decode(_bytes: &[u8]) -> Result<MapFile, MapFileError> {
-    Err(MapFileError::BadHeader("decode not implemented".to_owned()))
+/// Decodes a map file, validating magic, schema, string lengths, entry counts,
+/// dims and every layer's length and offset before allocating any payload.
+/// Hostile or truncated input gives an error, never a panic.
+pub fn decode(bytes: &[u8]) -> Result<MapFile, MapFileError> {
+    let mut r = Reader { bytes, pos: 0 };
+    if r.take(8)? != MAGIC {
+        return Err(MapFileError::BadMagic);
+    }
+    let schema_version = r.u32()?;
+    if schema_version != SCHEMA_VERSION {
+        return Err(MapFileError::BadSchema(schema_version));
+    }
+    let engine_version = r.str()?;
+    let stage = r.str()?;
+    let stage_code_version = r.u32()?;
+    let seed = r.u64()?;
+    let k = (r.i32()?, r.i32()?);
+    let metres_per_cell = f64::from_le_bytes(r.array()?);
+    let origin_x = r.i64()?;
+    let origin_z = r.i64()?;
+    let width = r.u32()?;
+    let height = r.u32()?;
+    check_dims(width, height)?;
+    let param_hash = r.array()?;
+    let cache_key = r.array()?;
+    let n_inputs = usize::from(r.u16()?);
+    if n_inputs > MAX_ENTRIES {
+        return Err(MapFileError::BadHeader(format!(
+            "{n_inputs} inputs, at most {MAX_ENTRIES}"
+        )));
+    }
+    let mut inputs = Vec::with_capacity(n_inputs);
+    for _ in 0..n_inputs {
+        inputs.push(InputRef {
+            stage: r.str()?,
+            layer: r.str()?,
+            hash: r.array()?,
+        });
+    }
+
+    let n_layers = usize::from(r.u16()?);
+    if n_layers > MAX_ENTRIES {
+        return Err(MapFileError::BadLayerTable(format!(
+            "{n_layers} layers, at most {MAX_ENTRIES}"
+        )));
+    }
+    let cells = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or_else(|| MapFileError::BadHeader("dims overflow".to_owned()))?;
+    let mut table = Vec::with_capacity(n_layers);
+    for _ in 0..n_layers {
+        let name = r.str()?;
+        let dtype = match r.u8()? {
+            0 => DType::F32,
+            1 => DType::U8,
+            other => {
+                return Err(MapFileError::BadLayerTable(format!(
+                    "layer {name}: unknown dtype {other}"
+                )));
+            }
+        };
+        let offset = r.u64()?;
+        let len = r.u64()?;
+        let expected = cells
+            .checked_mul(dtype.size())
+            .ok_or_else(|| MapFileError::BadLayerTable("layer size overflow".to_owned()))?;
+        if usize::try_from(len).ok() != Some(expected) {
+            return Err(MapFileError::BadLayerTable(format!(
+                "layer {name}: {len} bytes, expected {expected}"
+            )));
+        }
+        let end = offset
+            .checked_add(len)
+            .ok_or_else(|| MapFileError::BadLayerTable(format!("layer {name}: offset overflow")))?;
+        if end > bytes.len() as u64 {
+            return Err(MapFileError::Truncated);
+        }
+        table.push((name, dtype, offset as usize, expected));
+    }
+
+    let layers = table
+        .into_iter()
+        .map(|(name, dtype, offset, len)| {
+            let raw = &bytes[offset..offset + len];
+            let data = match dtype {
+                DType::F32 => LayerData::F32(
+                    raw.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|c| f32::from_le_bytes(*c))
+                        .collect(),
+                ),
+                DType::U8 => LayerData::U8(raw.to_vec()),
+            };
+            Layer { name, data }
+        })
+        .collect();
+    Ok(MapFile {
+        header: Header {
+            schema_version,
+            engine_version,
+            stage,
+            stage_code_version,
+            seed,
+            k,
+            metres_per_cell,
+            origin_x,
+            origin_z,
+            width,
+            height,
+            param_hash,
+            cache_key,
+            inputs,
+        },
+        layers,
+    })
 }
 
 /// Reads and decodes the map file at `path`.
@@ -327,6 +440,65 @@ fn check_layer(
 fn put_str(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(&(s.len() as u16).to_le_bytes());
     out.extend_from_slice(s.as_bytes());
+}
+
+/// Bounds-checked little-endian cursor; every short read is `Truncated`.
+struct Reader<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], MapFileError> {
+        let end = self.pos.checked_add(n).ok_or(MapFileError::Truncated)?;
+        let slice = self
+            .bytes
+            .get(self.pos..end)
+            .ok_or(MapFileError::Truncated)?;
+        self.pos = end;
+        Ok(slice)
+    }
+
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], MapFileError> {
+        let mut out = [0; N];
+        out.copy_from_slice(self.take(N)?);
+        Ok(out)
+    }
+
+    fn u8(&mut self) -> Result<u8, MapFileError> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn u16(&mut self) -> Result<u16, MapFileError> {
+        Ok(u16::from_le_bytes(self.array()?))
+    }
+
+    fn u32(&mut self) -> Result<u32, MapFileError> {
+        Ok(u32::from_le_bytes(self.array()?))
+    }
+
+    fn u64(&mut self) -> Result<u64, MapFileError> {
+        Ok(u64::from_le_bytes(self.array()?))
+    }
+
+    fn i32(&mut self) -> Result<i32, MapFileError> {
+        Ok(i32::from_le_bytes(self.array()?))
+    }
+
+    fn i64(&mut self) -> Result<i64, MapFileError> {
+        Ok(i64::from_le_bytes(self.array()?))
+    }
+
+    fn str(&mut self) -> Result<String, MapFileError> {
+        let len = usize::from(self.u16()?);
+        if len > MAX_STR {
+            return Err(MapFileError::BadHeader(format!(
+                "string of {len} bytes, at most {MAX_STR}"
+            )));
+        }
+        String::from_utf8(self.take(len)?.to_vec())
+            .map_err(|_| MapFileError::BadHeader("string is not UTF-8".to_owned()))
+    }
 }
 
 #[cfg(test)]
