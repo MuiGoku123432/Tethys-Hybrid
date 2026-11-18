@@ -1,6 +1,6 @@
 ---
 phase: 01-deterministic-engine-and-first-look
-fixed_at: 2026-11-18T18:05:00Z
+fixed_at: 2026-11-18T20:00:00Z
 review_path: .planning/phases/01-deterministic-engine-and-first-look/01-REVIEW.md
 iteration: 1
 findings_in_scope: 2
@@ -11,45 +11,52 @@ status: all_fixed
 
 # Phase 01: Code Review Fix Report
 
-**Fixed at:** 2026-11-18T18:05:00Z
-**Source review:** .planning/phases/01-deterministic-engine-and-first-look/01-REVIEW.md
+**Fixed at:** 2026-11-18T20:00:00Z
+**Source review:** .planning/phases/01-deterministic-engine-and-first-look/01-REVIEW.md (incremental review of 01-08 and 01-09)
 **Iteration:** 1
 
 **Summary:**
-- Findings in scope: 2 (fix_scope critical_warning: WR-01, WR-02; IN-01 and IN-02 are out of scope)
+- Findings in scope: 2 (WR-01, WR-02; scope critical_warning)
 - Fixed: 2
 - Skipped: 0
+- Out of scope: IN-01 to IN-04 (Info, not attempted)
 
 ## Fixed Issues
 
-### WR-01: Any website the user visits can drive unbounded generation and cache growth on the local viewer
+### WR-01: Coast acceptance tests pass on a continent with no land
 
-**Files modified:** `tethys-cli/src/serve.rs`, `tethys-cli/tests/serve.rs`
-**Commit:** 0ed5cd1
-**Applied fix:** Added `same_origin(headers, port)` to `serve.rs`. `guard` now returns 403 ("forbidden: cross-site requests are refused") in two cases: `Sec-Fetch-Site` is present and is neither `same-origin` nor `none`, or `Origin` is present and is neither `http://127.0.0.1:{port}` nor `http://localhost:{port}`. A Host that fails the check still gets 421, and that check runs first. Every response, including the 403, still carries the security headers. `same-site` is refused too, so another dev server on localhost cannot drive generation either. Clients that send neither header (curl, the test client) still pass. New test `cross_site_requests_get_403_and_generate_nothing`:
-- `Sec-Fetch-Site: cross-site`, `Sec-Fetch-Site: same-site`, `Origin: http://evil.example` and `Origin: null` on `/map.png` each get 403 with the CSP header.
-- No continent directory is written to the cache.
-- `same-origin`, `none` and the server's own Origin get 200.
+**Files modified:** `tethys-engine/tests/continent.rs`
+**Commit:** bf25717
+**Applied fix:**
+- `coast_cases` now checks that every one of the 12 fixed coast continents has a land fraction in `0.10..=0.75`. This covers all three coast tests, including the three 4096-block cases that had no land guard before.
+- `coast_is_fractal_not_smooth_lobes` asserts that the coarse coast is non-empty before it computes the ratio. This rules out both the NaN and the infinite ratio.
+- `land_stays_clear_of_the_edge_margin` fails when `nearest == usize::MAX`.
 
-I confirmed the test fails on the pre-fix `serve.rs`.
+### WR-02: Validation accepts margin widths that silently produce a continent with no land
 
-### WR-02: Empty catch hides why the map failed to load
-
-**Files modified:** `tethys-cli/assets/app.js`
-**Commit:** 5aca4ee
-**Applied fix:** In the overlay `error` handler, `resp.json()` now has its own `.catch` that returns `{ error: 'HTTP ' + status }`, so plain-text 403/404/421 bodies show their status. The empty final `.catch(function () {})` now writes `Map image failed to load: <err>` to the status line, but only if the view has not changed since the request. I kept the server error paths unchanged.
+**Files modified:** `tethys-engine/src/stages/crust.rs`, `tethys-engine/tests/continent.rs`
+**Commit:** f50b811
+**Status:** fixed: requires human verification (the cutoff is a judgement call, see below)
+**Applied fix:**
+- `Crust::run` computes `r_safe = 0.5 - edge_margin_frac - (shelf_width_m + slope_width_m) / side_m` once `side_m` is known. This is the falloff radius before the `MIN_SAFE_RADIUS` floor.
+- If `r_safe` is below the new `MIN_LAND_RADIUS = 0.15`, `run` returns `EngineError::Stage { stage: "crust", .. }`. The message names the three parameters and gives the side, the computed radius and the minimum.
+- New regression test `margins_that_leave_no_room_for_land_are_rejected`: a 4096-block world with both widths at 50 000 m returns the crust stage error.
+- **Valid defaults are unchanged.** The smallest default radius is 0.295 (4096 blocks at 20 m per block). The rejection branch exits before any computation, so every accepted input produces the same output bytes as before. `code_version` stays at 4, and the determinism suite passes unchanged.
+- **For the human reviewer, behaviour changes for some combinations that were accepted before:**
+  - `edge_margin_frac = 0.30` with default widths at small sizes, e.g. a radius of 0.115 at 4096 blocks. It is still accepted at 16384 blocks (radius 0.179).
+  - `world.experimental_small_sizes` worlds (256 blocks, side 5120 m) with default widths. Before, these returned an all-ocean continent. Now they need smaller `crust.shelf_width_m` / `crust.slope_width_m`.
+  - Please confirm that the 0.15 cutoff, taken from the review's suggestion, is the threshold you want.
+- **Caveat:** the check runs inside `run`. A crust file cached before this change for a now-rejected combination would still be served on a cache hit. Bumping `code_version` would change the output bytes, so it was not bumped, as the task instructed.
 
 ## Verification
 
-All checks ran in the isolated worktree (`.claude/worktrees/rf-01-73626-*`, branch `gsd-reviewfix/01-73626`), using an APFS clone of the main `target/`. The worktree source equals `main` at 5aca4ee after the fast-forward, so the results can be reproduced from the main checkout.
-- `cargo fmt --all -- --check`: clean (after WR-01).
-- `cargo clippy --workspace --all-targets -- -D warnings`: clean after each fix.
-- `cargo test --workspace`: all suites pass after each fix (serve suite 23 passed, including the new test).
-- `node --check tethys-cli/assets/app.js`: OK.
-- WR-02 has no automated browser test. The error-path display was checked by inspection only.
+All gates ran twice: first in the isolated review-fix worktree (sharing the main `target/` dir), then again in the main checkout at f50b811 after the fast-forward. The results below can be reproduced from the main checkout.
+- `cargo fmt --check`: clean.
+- `cargo clippy --workspace --all-targets -- -D warnings`: clean.
+- `cargo test --workspace`: all suites pass. The continent suite went from 18 to 19 tests.
 
 ---
 
-_Fixed: 2026-11-18T18:05:00Z_
+_Fixed: 2026-11-18T20:00:00Z_
 _Fixer: Claude (gsd-code-fixer)_
 _Iteration: 1_
