@@ -1,7 +1,7 @@
 # Tethys roadmap
 
 <p align="center">
-  <img src="assets/roadmap.svg" alt="Tethys roadmap: phase 1 built, phase 1.1 next, phases 2 to 6 planned" width="100%">
+  <img src="assets/roadmap.svg" alt="Tethys roadmap: phase 1 built, phase 1.1 next, phases 1.2 and 2 to 6 planned" width="100%">
 </p>
 
 This page is the public summary. The working plan, with requirement IDs and
@@ -56,6 +56,8 @@ cell, and look at it stage by stage.
 - Clippy bans non-deterministic APIs in the engine crate.
 
 **Status:** all 9 plans executed; the end-of-phase look check is in progress.
+The look check accepted the reshaped continent as a working base but found the
+tectonics too simple to carry forward, so that work moves to Phase 1.2.
 
 ## ⏭️ Phase 1.1: Native desktop viewer
 
@@ -65,6 +67,21 @@ continents in, built on the same render core and engine as the CLI.
 **Will deliver:** stage and layer stepping, smooth pan and zoom, heat-map
 controls with a legible legend, a cell inspector, and parameter overrides. The
 HTTP server stays as the machine interface for agents.
+
+## Phase 1.2: Tectonic continent base
+
+**Goal:** a continental base that reads as a plausible continent before Phase 3
+erodes it. Today's plates are random cells unrelated to the continent, mountain
+belts are straight tubes of constant width with round ends, and stray ocean
+pockets sit inside the land.
+
+**Will deliver:** research into how plates and continents form and how
+procedural generators model them, then a rebuilt `crust` and `uplift` stage.
+The outline, plates and crust types relate to one another. Mountain belts curve,
+taper and branch along margins and collision zones. Interior water is explained
+(a rift basin or inland sea) or absent. Determinism, per-stage map files and
+"ranges follow the uplift parameters" still hold. Fjords, bays and deltas still
+come later, from glaciers, sea level and sediment in Phase 4.
 
 ## Phase 2: Native bridge and first chunks
 

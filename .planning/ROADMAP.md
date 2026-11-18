@@ -19,6 +19,8 @@ Post-POC direction lives in `.planning/PROJECT.md` (Long-term Direction). No lat
 Decimal phases appear between their surrounding integers in numeric order.
 
 - [ ] **Phase 1: Deterministic Engine and First Look** - A bounded, byte-reproducible continent for any `(seed, k)`, viewable stage by stage from the CLI and a local viewer
+- [ ] **Phase 01.1: Native Viewer Application** (INSERTED) - A native Rust desktop viewer replaces the browser page as the human-facing UI; the HTTP JSON twin stays for agents
+- [ ] **Phase 01.2: Tectonic Continent Base** (INSERTED) - Research-grounded crust and uplift: plausible continent, plates and curving, tapering mountain belts before Phase 3 erosion is tuned on them
 - [ ] **Phase 2: Native Bridge and First Chunks** - Sable-style packaged Rust natives, JNI, Tethys terrain in a NeoForge world up to y 1024, and the TerraBlender spike
 - [ ] **Phase 3: Rivers Drain the Continent** - Lake-aware drainage and implicit erosion over rock strata, with leak and sink checks, tracing, tuning, reports and first measured speeds
 - [ ] **Phase 4: Climate and Coasts, Scenes Emerge** - Climate, glaciation, sea-level change and sediment produce Scene A and Scene C found by seed survey, with biomes in game
@@ -77,6 +79,17 @@ Plans:
 Plans:
 - [ ] TBD (run /gsd-plan-phase 01.1 to break down)
 
+### Phase 01.2: Tectonic Continent Base (INSERTED)
+
+**Goal:** A research-grounded rebuild of the crust and uplift stages, so the continental base that Phase 3 erodes reads as a plausible continent. The continent's outline, plates and crust types relate to one another. Mountain belts curve, taper and branch along margins and collision zones instead of being straight, constant-width tubes with round end caps. Interior water is either explained (rift basin, inland sea) or absent, never random ocean pockets from a below-zero footprint field. Research (plate and continent formation, and how procedural generators model it) and discuss-phase decide how much physical accuracy the POC needs. Determinism, per-stage map files and the criterion-5 behaviour (ranges follow uplift parameters) still hold.
+**Requirements**: TBD (refines ENG-03 to ENG-07)
+**Source:** 01-UAT.md test 2, deferred follow-up (2026-11-18)
+**Depends on:** Phase 1; Phase 01.1 viewer recommended for judging the look
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 01.2 to break down)
+
 ### Phase 2: Native Bridge and First Chunks
 **Goal**: A NeoForge 1.21.1 world generates Tethys terrain: chunks are built from the Rust column function through a Sable-style packaged native, up to y 1024, and the TerraBlender biome-source route is proven or its fallback chosen.
 **Depends on**: Phase 1
@@ -91,7 +104,7 @@ Plans:
 
 ### Phase 3: Rivers Drain the Continent
 **Goal**: On a simulated continent every river reaches the sea or a lake, lakes keep their outlets, rock hardness shapes the erosion, and the developer can trace, tune, compare and review all of it.
-**Depends on**: Phase 1 (sequenced after Phase 2 to retire native and biome risk first; no technical dependency on Phase 2)
+**Depends on**: Phase 1 and Phase 01.2 (erosion is tuned on the tectonic base; sequenced after Phase 2 to retire native and biome risk first; no technical dependency on Phase 2)
 **Requirements**: GEO-01, WAT-01, WAT-02, WAT-03, WAT-04, PERF-01, VWR-05, VWR-06, VWR-07, VWR-08, VWR-09
 **Success Criteria** (what must be TRUE):
   1. In the viewer the water layers show lakes with a recorded level and outlet, and rivers cut into the land branching from headwaters to the sea or a lake; a lake sets the level of rivers passing through it, and a closed basin ends in a terminal lake rather than disappearing.
@@ -140,11 +153,13 @@ Plans:
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6
+Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 3 → 4 → 5 → 6
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Deterministic Engine and First Look | 9/9 | In Progress | - |
+| 01.1. Native Viewer Application (INSERTED) | 0/TBD | Not started | - |
+| 01.2. Tectonic Continent Base (INSERTED) | 0/TBD | Not started | - |
 | 2. Native Bridge and First Chunks | 0/TBD | Not started | - |
 | 3. Rivers Drain the Continent | 0/TBD | Not started | - |
 | 4. Climate and Coasts, Scenes Emerge | 0/TBD | Not started | - |

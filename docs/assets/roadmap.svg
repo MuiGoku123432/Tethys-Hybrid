@@ -1,69 +1,77 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 420" width="1240" height="420" role="img" aria-labelledby="t d">
 <title id="t">Tethys roadmap to the v1.0 POC</title>
-<desc id="d">Seven phases on a line. Phase 1, the deterministic engine and first look, is built. Phase 1.1, a native desktop viewer, is next. Phases 2 to 6 are planned: native bridge and first chunks, rivers, climate and coasts, block-scale world, and the blocky 3D view with POC sign-off.</desc>
+<desc id="d">Eight phases on a line. Phase 1, the deterministic engine and first look, is built. Phase 1.1, a native desktop viewer, is next. Phase 1.2, a research-grounded tectonic continent base, and phases 2 to 6 are planned: native bridge and first chunks, rivers, climate and coasts, block-scale world, and the blocky 3D view with POC sign-off.</desc>
 <style>.serif{font-family:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif}.mono{font-family:"SF Mono",Menlo,Consolas,monospace}
 .h{font-size:26px;font-weight:700;fill:#1b2a3a;letter-spacing:.5px}.sub{font-size:15px;fill:#4a5866}
-.num{font-size:15px;font-weight:700}.n{font-size:16px;font-weight:700;fill:#1b2a3a}.s{font-size:13.5px;fill:#3d4b59}
-.chip{font-size:11.5px;font-weight:700;letter-spacing:1.4px}</style>
+.num{font-size:15px;font-weight:700}.n{font-size:15px;font-weight:700;fill:#1b2a3a}.s{font-size:12.5px;fill:#3d4b59}
+.chip{font-size:11px;font-weight:700;letter-spacing:1.3px}</style>
 <rect width="1240" height="420" rx="18" fill="#f6f0e1"/><rect x="6" y="6" width="1228" height="408" rx="14" fill="none" stroke="#b8862b" stroke-width="1.5"/>
 <text class="serif h" x="40" y="50">ROADMAP · v1.0 POC</text>
 <text class="serif sub" x="40" y="74">The first real slice of Tethys: one ~8k continent, simulated whole, inspected, checked and built in game.</text>
-<path d="M100 140H273" stroke="#1b2a3a" stroke-width="4"/>
-<path d="M273 140H1138" stroke="#7a8794" stroke-width="2.5" stroke-dasharray="8 6"/>
-<circle cx="100" cy="140" r="22" fill="#1b2a3a"/><text class="serif num" x="100" y="145" text-anchor="middle" fill="#f6f0e1">1</text>
-<rect x="68.5" y="178" width="63" height="22" rx="11" fill="#1b2a3a"/><text class="serif chip" x="100" y="193" text-anchor="middle" fill="#f6f0e1">BUILT</text>
-<text class="serif n" x="100" y="232" text-anchor="middle">Engine and</text><text class="serif n" x="100" y="252" text-anchor="middle">first look</text>
-<path d="M40 268H160" stroke="#b8862b" stroke-width="1"/>
-<text class="serif s" x="100" y="292" text-anchor="middle">closed continents</text>
-<text class="serif s" x="100" y="313" text-anchor="middle">per-stage map files</text>
-<text class="serif s" x="100" y="334" text-anchor="middle">render · viewer</text>
-<text class="serif s" x="100" y="355" text-anchor="middle">determinism check</text>
-<circle cx="273" cy="140" r="28" fill="none" stroke="#b8862b" stroke-width="2" opacity=".6"/><circle cx="273" cy="140" r="22" fill="#b8862b"/><text class="serif num" x="273" y="145" text-anchor="middle" fill="#1b2a3a">1.1</text>
-<rect x="246.0" y="178" width="54" height="22" rx="11" fill="#b8862b"/><text class="serif chip" x="273" y="193" text-anchor="middle" fill="#1b2a3a">NEXT</text>
-<text class="serif n" x="273" y="232" text-anchor="middle">Native</text><text class="serif n" x="273" y="252" text-anchor="middle">desktop viewer</text>
-<path d="M213 268H333" stroke="#b8862b" stroke-width="1"/>
-<text class="serif s" x="273" y="292" text-anchor="middle">Rust desktop app</text>
-<text class="serif s" x="273" y="313" text-anchor="middle">stages · heat maps</text>
-<text class="serif s" x="273" y="334" text-anchor="middle">cell inspector</text>
-<text class="serif s" x="273" y="355" text-anchor="middle">HTTP stays for agents</text>
-<circle cx="446" cy="140" r="22" fill="#fffaf0" stroke="#7a8794" stroke-width="2" stroke-dasharray="5 4"/><text class="serif num" x="446" y="145" text-anchor="middle" fill="#4a5866">2</text>
-<rect x="405.5" y="178" width="81" height="22" rx="11" fill="#e3dac3"/><text class="serif chip" x="446" y="193" text-anchor="middle" fill="#4a5866">PLANNED</text>
-<text class="serif n" x="446" y="232" text-anchor="middle">Native bridge,</text><text class="serif n" x="446" y="252" text-anchor="middle">first chunks</text>
-<path d="M386 268H506" stroke="#b8862b" stroke-width="1"/>
-<text class="serif s" x="446" y="292" text-anchor="middle">6-target natives</text>
-<text class="serif s" x="446" y="313" text-anchor="middle">JNI · 1 call/chunk</text>
-<text class="serif s" x="446" y="334" text-anchor="middle">terrain to y 1024</text>
-<text class="serif s" x="446" y="355" text-anchor="middle">TerraBlender spike</text>
-<circle cx="619" cy="140" r="22" fill="#fffaf0" stroke="#7a8794" stroke-width="2" stroke-dasharray="5 4"/><text class="serif num" x="619" y="145" text-anchor="middle" fill="#4a5866">3</text>
-<rect x="578.5" y="178" width="81" height="22" rx="11" fill="#e3dac3"/><text class="serif chip" x="619" y="193" text-anchor="middle" fill="#4a5866">PLANNED</text>
-<text class="serif n" x="619" y="232" text-anchor="middle">Rivers drain</text><text class="serif n" x="619" y="252" text-anchor="middle">the continent</text>
-<path d="M559 268H679" stroke="#b8862b" stroke-width="1"/>
-<text class="serif s" x="619" y="292" text-anchor="middle">lakes with outlets</text>
-<text class="serif s" x="619" y="313" text-anchor="middle">implicit erosion</text>
-<text class="serif s" x="619" y="334" text-anchor="middle">rock strata</text>
-<text class="serif s" x="619" y="355" text-anchor="middle">trace · diff · speed</text>
-<circle cx="792" cy="140" r="22" fill="#fffaf0" stroke="#7a8794" stroke-width="2" stroke-dasharray="5 4"/><text class="serif num" x="792" y="145" text-anchor="middle" fill="#4a5866">4</text>
-<rect x="751.5" y="178" width="81" height="22" rx="11" fill="#e3dac3"/><text class="serif chip" x="792" y="193" text-anchor="middle" fill="#4a5866">PLANNED</text>
-<text class="serif n" x="792" y="232" text-anchor="middle">Climate and</text><text class="serif n" x="792" y="252" text-anchor="middle">coasts</text>
-<path d="M732 268H852" stroke="#b8862b" stroke-width="1"/>
-<text class="serif s" x="792" y="292" text-anchor="middle">rain shadows</text>
-<text class="serif s" x="792" y="313" text-anchor="middle">glaciers · fjords</text>
-<text class="serif s" x="792" y="334" text-anchor="middle">sea level · deltas</text>
-<text class="serif s" x="792" y="355" text-anchor="middle">biomes in game</text>
-<circle cx="965" cy="140" r="22" fill="#fffaf0" stroke="#7a8794" stroke-width="2" stroke-dasharray="5 4"/><text class="serif num" x="965" y="145" text-anchor="middle" fill="#4a5866">5</text>
-<rect x="924.5" y="178" width="81" height="22" rx="11" fill="#e3dac3"/><text class="serif chip" x="965" y="193" text-anchor="middle" fill="#4a5866">PLANNED</text>
-<text class="serif n" x="965" y="232" text-anchor="middle">Block-scale</text><text class="serif n" x="965" y="252" text-anchor="middle">world</text>
-<path d="M905 268H1025" stroke="#b8862b" stroke-width="1"/>
-<text class="serif s" x="965" y="292" text-anchor="middle">explicit water</text>
-<text class="serif s" x="965" y="313" text-anchor="middle">strata blocks</text>
-<text class="serif s" x="965" y="334" text-anchor="middle">cave water safety</text>
-<text class="serif s" x="965" y="355" text-anchor="middle">0 leaking rivers</text>
-<circle cx="1138" cy="140" r="22" fill="#fffaf0" stroke="#7a8794" stroke-width="2" stroke-dasharray="5 4"/><text class="serif num" x="1138" y="145" text-anchor="middle" fill="#4a5866">6</text>
-<rect x="1097.5" y="178" width="81" height="22" rx="11" fill="#e3dac3"/><text class="serif chip" x="1138" y="193" text-anchor="middle" fill="#4a5866">PLANNED</text>
-<text class="serif n" x="1138" y="232" text-anchor="middle">Blocky 3D view,</text><text class="serif n" x="1138" y="252" text-anchor="middle">POC sign-off</text>
-<path d="M1078 268H1198" stroke="#b8862b" stroke-width="1"/>
-<text class="serif s" x="1138" y="292" text-anchor="middle">fly-over 3D view</text>
-<text class="serif s" x="1138" y="313" text-anchor="middle">agent snapshots</text>
-<text class="serif s" x="1138" y="334" text-anchor="middle">pregen timing</text>
-<text class="serif s" x="1138" y="355" text-anchor="middle">Scenes A and C</text>
+<path d="M95.0 140H245.0" stroke="#1b2a3a" stroke-width="4"/>
+<path d="M245.0 140H1145.0" stroke="#7a8794" stroke-width="2.5" stroke-dasharray="8 6"/>
+<circle cx="95.0" cy="140" r="22" fill="#1b2a3a"/><text class="serif num" x="95.0" y="145" text-anchor="middle" fill="#f6f0e1">1</text>
+<rect x="65.0" y="178" width="60" height="22" rx="11" fill="#1b2a3a"/><text class="serif chip" x="95.0" y="193" text-anchor="middle" fill="#f6f0e1">BUILT</text>
+<text class="serif n" x="95.0" y="232" text-anchor="middle">Engine and</text><text class="serif n" x="95.0" y="252" text-anchor="middle">first look</text>
+<path d="M40.0 268H150.0" stroke="#b8862b" stroke-width="1"/>
+<text class="serif s" x="95.0" y="292" text-anchor="middle">closed continents</text>
+<text class="serif s" x="95.0" y="313" text-anchor="middle">per-stage map files</text>
+<text class="serif s" x="95.0" y="334" text-anchor="middle">render · viewer</text>
+<text class="serif s" x="95.0" y="355" text-anchor="middle">determinism check</text>
+<circle cx="245.0" cy="140" r="28" fill="none" stroke="#b8862b" stroke-width="2" opacity=".6"/><circle cx="245.0" cy="140" r="22" fill="#b8862b"/><text class="serif num" x="245.0" y="145" text-anchor="middle" fill="#1b2a3a">1.1</text>
+<rect x="219.0" y="178" width="52" height="22" rx="11" fill="#b8862b"/><text class="serif chip" x="245.0" y="193" text-anchor="middle" fill="#1b2a3a">NEXT</text>
+<text class="serif n" x="245.0" y="232" text-anchor="middle">Native</text><text class="serif n" x="245.0" y="252" text-anchor="middle">desktop viewer</text>
+<path d="M190.0 268H300.0" stroke="#b8862b" stroke-width="1"/>
+<text class="serif s" x="245.0" y="292" text-anchor="middle">Rust desktop app</text>
+<text class="serif s" x="245.0" y="313" text-anchor="middle">stages · heat maps</text>
+<text class="serif s" x="245.0" y="334" text-anchor="middle">cell inspector</text>
+<text class="serif s" x="245.0" y="355" text-anchor="middle">HTTP stays for agents</text>
+<circle cx="395.0" cy="140" r="22" fill="#fffaf0" stroke="#7a8794" stroke-width="2" stroke-dasharray="5 4"/><text class="serif num" x="395.0" y="145" text-anchor="middle" fill="#4a5866">1.2</text>
+<rect x="357.0" y="178" width="76" height="22" rx="11" fill="#e3dac3"/><text class="serif chip" x="395.0" y="193" text-anchor="middle" fill="#4a5866">PLANNED</text>
+<text class="serif n" x="395.0" y="232" text-anchor="middle">Tectonic</text><text class="serif n" x="395.0" y="252" text-anchor="middle">continent base</text>
+<path d="M340.0 268H450.0" stroke="#b8862b" stroke-width="1"/>
+<text class="serif s" x="395.0" y="292" text-anchor="middle">research first</text>
+<text class="serif s" x="395.0" y="313" text-anchor="middle">plates · crust types</text>
+<text class="serif s" x="395.0" y="334" text-anchor="middle">curving belts</text>
+<text class="serif s" x="395.0" y="355" text-anchor="middle">no stray seas</text>
+<circle cx="545.0" cy="140" r="22" fill="#fffaf0" stroke="#7a8794" stroke-width="2" stroke-dasharray="5 4"/><text class="serif num" x="545.0" y="145" text-anchor="middle" fill="#4a5866">2</text>
+<rect x="507.0" y="178" width="76" height="22" rx="11" fill="#e3dac3"/><text class="serif chip" x="545.0" y="193" text-anchor="middle" fill="#4a5866">PLANNED</text>
+<text class="serif n" x="545.0" y="232" text-anchor="middle">Native bridge,</text><text class="serif n" x="545.0" y="252" text-anchor="middle">first chunks</text>
+<path d="M490.0 268H600.0" stroke="#b8862b" stroke-width="1"/>
+<text class="serif s" x="545.0" y="292" text-anchor="middle">6-target natives</text>
+<text class="serif s" x="545.0" y="313" text-anchor="middle">JNI · 1 call/chunk</text>
+<text class="serif s" x="545.0" y="334" text-anchor="middle">terrain to y 1024</text>
+<text class="serif s" x="545.0" y="355" text-anchor="middle">TerraBlender spike</text>
+<circle cx="695.0" cy="140" r="22" fill="#fffaf0" stroke="#7a8794" stroke-width="2" stroke-dasharray="5 4"/><text class="serif num" x="695.0" y="145" text-anchor="middle" fill="#4a5866">3</text>
+<rect x="657.0" y="178" width="76" height="22" rx="11" fill="#e3dac3"/><text class="serif chip" x="695.0" y="193" text-anchor="middle" fill="#4a5866">PLANNED</text>
+<text class="serif n" x="695.0" y="232" text-anchor="middle">Rivers drain</text><text class="serif n" x="695.0" y="252" text-anchor="middle">the continent</text>
+<path d="M640.0 268H750.0" stroke="#b8862b" stroke-width="1"/>
+<text class="serif s" x="695.0" y="292" text-anchor="middle">lakes with outlets</text>
+<text class="serif s" x="695.0" y="313" text-anchor="middle">implicit erosion</text>
+<text class="serif s" x="695.0" y="334" text-anchor="middle">rock strata</text>
+<text class="serif s" x="695.0" y="355" text-anchor="middle">trace · diff · speed</text>
+<circle cx="845.0" cy="140" r="22" fill="#fffaf0" stroke="#7a8794" stroke-width="2" stroke-dasharray="5 4"/><text class="serif num" x="845.0" y="145" text-anchor="middle" fill="#4a5866">4</text>
+<rect x="807.0" y="178" width="76" height="22" rx="11" fill="#e3dac3"/><text class="serif chip" x="845.0" y="193" text-anchor="middle" fill="#4a5866">PLANNED</text>
+<text class="serif n" x="845.0" y="232" text-anchor="middle">Climate and</text><text class="serif n" x="845.0" y="252" text-anchor="middle">coasts</text>
+<path d="M790.0 268H900.0" stroke="#b8862b" stroke-width="1"/>
+<text class="serif s" x="845.0" y="292" text-anchor="middle">rain shadows</text>
+<text class="serif s" x="845.0" y="313" text-anchor="middle">glaciers · fjords</text>
+<text class="serif s" x="845.0" y="334" text-anchor="middle">sea level · deltas</text>
+<text class="serif s" x="845.0" y="355" text-anchor="middle">biomes in game</text>
+<circle cx="995.0" cy="140" r="22" fill="#fffaf0" stroke="#7a8794" stroke-width="2" stroke-dasharray="5 4"/><text class="serif num" x="995.0" y="145" text-anchor="middle" fill="#4a5866">5</text>
+<rect x="957.0" y="178" width="76" height="22" rx="11" fill="#e3dac3"/><text class="serif chip" x="995.0" y="193" text-anchor="middle" fill="#4a5866">PLANNED</text>
+<text class="serif n" x="995.0" y="232" text-anchor="middle">Block-scale</text><text class="serif n" x="995.0" y="252" text-anchor="middle">world</text>
+<path d="M940.0 268H1050.0" stroke="#b8862b" stroke-width="1"/>
+<text class="serif s" x="995.0" y="292" text-anchor="middle">explicit water</text>
+<text class="serif s" x="995.0" y="313" text-anchor="middle">strata blocks</text>
+<text class="serif s" x="995.0" y="334" text-anchor="middle">cave water safety</text>
+<text class="serif s" x="995.0" y="355" text-anchor="middle">0 leaking rivers</text>
+<circle cx="1145.0" cy="140" r="22" fill="#fffaf0" stroke="#7a8794" stroke-width="2" stroke-dasharray="5 4"/><text class="serif num" x="1145.0" y="145" text-anchor="middle" fill="#4a5866">6</text>
+<rect x="1107.0" y="178" width="76" height="22" rx="11" fill="#e3dac3"/><text class="serif chip" x="1145.0" y="193" text-anchor="middle" fill="#4a5866">PLANNED</text>
+<text class="serif n" x="1145.0" y="232" text-anchor="middle">Blocky 3D view,</text><text class="serif n" x="1145.0" y="252" text-anchor="middle">POC sign-off</text>
+<path d="M1090.0 268H1200.0" stroke="#b8862b" stroke-width="1"/>
+<text class="serif s" x="1145.0" y="292" text-anchor="middle">fly-over 3D view</text>
+<text class="serif s" x="1145.0" y="313" text-anchor="middle">agent snapshots</text>
+<text class="serif s" x="1145.0" y="334" text-anchor="middle">pregen timing</text>
+<text class="serif s" x="1145.0" y="355" text-anchor="middle">Scenes A and C</text>
 </svg>

@@ -5,12 +5,12 @@ current_phase: 01
 current_phase_name: Deterministic Engine and First Look
 status: verifying
 stopped_at: Completed 01-09-PLAN.md
-last_updated: "2026-11-18T19:24:10.787Z"
+last_updated: "2026-11-18T20:01:56.741Z"
 last_activity: 2026-11-18
 last_activity_desc: Phase 01 execution started
-state_head: 1ab83c3149891fac83f208620b4c153c65fe4aec
+state_head: 5a96fd594858a9c20258de59515e796c756435fa
 progress:
-  total_phases: 7
+  total_phases: 8
   completed_phases: 0
   total_plans: 9
   completed_plans: 9
@@ -117,6 +117,7 @@ None yet.
 ### Roadmap Evolution
 
 - Phase 1.1 inserted after Phase 1: Native Rust desktop viewer (egui/eframe, user's recommendation) replacing the browser page as the human UI: stage/layer stepping, pan/zoom, heat-map controls, cell inspector, overrides, same render core; the axum JSON twin stays for agents (VWR-02). Runs after the Phase 1 continent gap closure. (URGENT)
+- Phase 01.2 inserted after Phase 1: Tectonic Continent Base: research-grounded crust and uplift rebuild before Phase 3 erosion (from 01-UAT.md test 2 deferred follow-up) (URGENT)
 
 ## Deferred Items
 
