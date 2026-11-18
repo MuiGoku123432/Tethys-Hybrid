@@ -1,7 +1,9 @@
-//! `tethys serve`: the local viewer (VWR-02, D-14). One stage layer is shown as a
-//! full-domain PNG in a Leaflet `CRS.Simple` map. Every view is a GET URL; the same URL
-//! answers JSON for `Accept: application/json`. Rendering goes through `tethys_render`
-//! exactly as `tethys render` does (DEC-A15), so what is inspected is what is generated.
+//! `tethys serve`: the agent twin (VWR-02, VWR-04, D-12, D-13, D-14). Every view is a GET
+//! URL: `/` returns the view twin as JSON, `/cell` one cell at every stage as JSON, and
+//! `/map.png` and `/legend.png` return PNG, or their JSON sidecar with
+//! `Accept: application/json`. Rendering goes through `tethys_render` exactly as
+//! `tethys render` and the native viewer do (DEC-A15), so what is inspected is what is
+//! generated.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -12,7 +14,7 @@ use axum::Router;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
-use axum::response::{Html, IntoResponse, Json, Response};
+use axum::response::{IntoResponse, Json, Response};
 use axum::routing::get;
 use serde_json::{Value, json};
 use tethys_engine::mapfile::{Header, Layer};
@@ -27,10 +29,6 @@ use tethys_render::{self as render, Cmap, RenderError, RenderOpts, Resolved};
 const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self'";
 const JS: &str = "text/javascript; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
-/// htmx never evaluates strings or runs scripts from swapped content, and injects no
-/// inline indicator styles (which the CSP would refuse anyway; T-01-22).
-const HTMX_CONFIG: &str =
-    r#"{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false}"#;
 
 struct AppState {
     cache: PathBuf,
@@ -208,11 +206,11 @@ async fn guard(State(st): State<Arc<AppState>>, req: Request, next: Next) -> Res
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    h.insert(header::VARY, HeaderValue::from_static("Accept, HX-Request"));
+    h.insert(header::VARY, HeaderValue::from_static("Accept"));
     resp
 }
 
-/// JSON only when asked for explicitly; htmx sends no Accept header (Pitfall 11).
+/// True when the client asks for JSON; the image routes answer PNG unless it does.
 fn wants_json(headers: &HeaderMap) -> bool {
     headers
         .get(header::ACCEPT)
@@ -330,21 +328,6 @@ fn parse_view(pairs: Vec<(String, String)>) -> Result<ViewQuery, Failure> {
     })
 }
 
-fn html_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
 struct View {
     run: Run,
     header: Header,
@@ -391,7 +374,7 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| Failure::Internal(format!("generation task failed: {e}")))?
 }
 
-/// The page state and JSON twin of `/`.
+/// The JSON twin of `/`.
 fn twin(q: &ViewQuery, view: &View) -> Value {
     let query = canonical_query(&q.view);
     let map_url = format!("/map.png?{query}");
@@ -436,54 +419,23 @@ fn twin(q: &ViewQuery, view: &View) -> Value {
     })
 }
 
-fn page_html(q: &ViewQuery, state: &Value) -> String {
-    // The state sits in a non-executed script element; escaping < > & keeps any value
-    // from closing it (T-01-19).
-    let state_json = state
-        .to_string()
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e")
-        .replace('&', "\\u0026");
-    let title = html_escape(&format!(
-        "Tethys {}/{} seed {} k {},{}",
-        q.view.stage, q.view.layer, q.view.seed, q.view.k.0, q.view.k.1
-    ));
-    format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
-         <title>{title}</title>\n\
-         <meta name=\"htmx-config\" content='{HTMX_CONFIG}'>\n\
-         <link rel=\"stylesheet\" href=\"/assets/leaflet.css\">\n\
-         <link rel=\"stylesheet\" href=\"/assets/app.css\">\n\
-         </head>\n<body>\n<div id=\"map\"></div>\n\
-         <div id=\"panel\"><div id=\"controls\"></div><div id=\"inspector\"></div></div>\n\
-         <script type=\"application/json\" id=\"state\">{state_json}</script>\n\
-         <script src=\"/assets/leaflet.js\"></script>\n\
-         <script src=\"/assets/htmx.min.js\"></script>\n\
-         <script src=\"/assets/app.js\"></script>\n</body>\n</html>\n"
-    )
-}
-
+/// `/`: the view twin as JSON, with or without an `Accept` header (D-13).
 async fn page(
     State(st): State<Arc<AppState>>,
-    headers: HeaderMap,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
-    let json = wants_json(&headers);
     let result = async {
         let q = parse_view(pairs)?;
-        let q2 = q.clone();
-        let state = blocking(move || load_view(&st, &q2).map(|view| twin(&q2, &view))).await?;
-        Ok::<_, Failure>(if json {
-            Json(state).into_response()
-        } else {
-            Html(page_html(&q, &state)).into_response()
-        })
+        blocking(move || load_view(&st, &q).map(|view| twin(&q, &view))).await
     }
     .await;
-    result.unwrap_or_else(|f| f.respond(json))
+    match result {
+        Ok(state) => Json(state).into_response(),
+        Err(f) => f.respond(true),
+    }
 }
 
-/// The bare map: one pixel per cell, no legend, so Leaflet bounds map cells exactly.
+/// The bare map: one pixel per cell, no legend, so image pixels map to cells exactly.
 fn map_body(st: &AppState, q: &ViewQuery, json: bool) -> Result<Response, Failure> {
     let view = load_view(st, q)?;
     if json {
@@ -577,11 +529,6 @@ async fn legend_png(
     image_route(st, &headers, pairs, legend_body).await
 }
 
-/// htmx marks its requests with `HX-Request: true` (Pitfall 11).
-fn is_htmx(headers: &HeaderMap) -> bool {
-    headers.get("hx-request").is_some_and(|v| v == "true")
-}
-
 /// Strict u32 cell index for the `/cell` key `name` (`x` or `z`).
 fn parse_coord(name: &str, value: Option<String>) -> Result<u32, Failure> {
     let Some(s) = value else {
@@ -669,80 +616,29 @@ fn cell_to_json(cell: &CellValues) -> Value {
     })
 }
 
-/// The inspector table, built from the `/cell` JSON so HTML and JSON list the same
-/// values in the same order. Every interpolated string is escaped (T-01-21).
-fn cell_table(cell: &Value) -> String {
-    let mut out = format!(
-        "<table class=\"cell\">\n<caption>cell ({}, {}), block ({}, {})</caption>\n\
-         <thead><tr><th>stage</th><th>layer</th><th>value</th><th>units</th></tr></thead>\n\
-         <tbody>\n",
-        html_escape(&cell["x"].to_string()),
-        html_escape(&cell["z"].to_string()),
-        html_escape(&cell["block_x"].to_string()),
-        html_escape(&cell["block_z"].to_string()),
-    );
-    let text = |v: &Value| html_escape(v.as_str().unwrap_or(""));
-    for stage in cell["stages"].as_array().into_iter().flatten() {
-        for layer in stage["layers"].as_array().into_iter().flatten() {
-            out.push_str(&format!(
-                "<tr><td>{}</td><td>{}</td><td class=\"num\">{}</td><td>{}</td></tr>\n",
-                text(&stage["stage"]),
-                text(&layer["name"]),
-                html_escape(&layer["value"].to_string()),
-                text(&layer["units"]),
-            ));
-        }
-    }
-    out.push_str("</tbody>\n</table>\n");
-    out
-}
-
-/// `/cell` opened directly (no htmx, no JSON): a minimal standalone page.
-fn cell_page(cell: &Value) -> String {
-    let title = html_escape(&format!(
-        "Tethys cell ({}, {}) seed {}",
-        cell["x"],
-        cell["z"],
-        cell["seed"].as_str().unwrap_or("")
-    ));
-    format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
-         <title>{title}</title>\n\
-         <link rel=\"stylesheet\" href=\"/assets/app.css\">\n\
-         </head>\n<body class=\"cell-page\">\n{}</body>\n</html>\n",
-        cell_table(cell)
-    )
-}
-
-/// VWR-04: one cell's values at every stage, as JSON, an htmx fragment or a page.
+/// VWR-04: one cell's values at every stage, as JSON with or without an `Accept`
+/// header (D-13).
 async fn cell(
     State(st): State<Arc<AppState>>,
-    headers: HeaderMap,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
-    let json = wants_json(&headers);
-    let htmx = is_htmx(&headers);
     let result = async {
         let (pairs, x, z) = split_cell(pairs)?;
         let q = parse_view(pairs)?;
-        let value = blocking(move || {
+        blocking(move || {
             let cell = read_cell(&generate_run(&st, &q)?, x, z).map_err(|e| match e {
                 CellError::OutOfDomain { axis, message } => Failure::bad(axis, message),
                 CellError::Internal(m) => Failure::Internal(m),
             })?;
             Ok(cell_to_json(&cell))
         })
-        .await?;
-        Ok::<_, Failure>(if json {
-            Json(value).into_response()
-        } else if htmx {
-            Html(cell_table(&value)).into_response()
-        } else {
-            Html(cell_page(&value)).into_response()
-        })
+        .await
     }
     .await;
-    result.unwrap_or_else(|f| f.respond(json))
+    match result {
+        Ok(value) => Json(value).into_response(),
+        Err(f) => f.respond(true),
+    }
 }
 
 /// Fixed list of embedded assets; the filesystem is never consulted (T-01-18).
@@ -760,17 +656,4 @@ async fn asset(Path(name): Path<String>) -> Response {
 
 async fn not_found() -> Response {
     (StatusCode::NOT_FOUND, "not found\n").into_response()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn html_escape_covers_the_five_characters() {
-        assert_eq!(
-            html_escape(r#"<a href="x">'&'</a>"#),
-            "&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;"
-        );
-    }
 }

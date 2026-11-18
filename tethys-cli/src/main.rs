@@ -32,8 +32,8 @@ enum Cmd {
     Render(RenderArgs),
     /// Write OUT/layers.json describing every stage and layer (from the stage specs).
     Layers(LayersArgs),
-    /// Serve the viewer on 127.0.0.1 only: one stage layer as a pannable map, with an
-    /// `Accept: application/json` twin for every URL.
+    /// Serve the agent twin on 127.0.0.1 only: JSON for every view and cell, PNG map and
+    /// legend images (people use tethys-viewer).
     Serve(ServeArgs),
 }
 
