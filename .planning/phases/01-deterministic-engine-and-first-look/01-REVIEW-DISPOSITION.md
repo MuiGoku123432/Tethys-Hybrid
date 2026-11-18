@@ -27,9 +27,21 @@ findings:
     severity: info
     disposition: open
     title: "Misleading field name when `speed_max` is NaN"
-open: 4
-total: 6
-recorded: 2026-11-18T19:42:47.160Z
+  - id: WR-03
+    severity: warning
+    disposition: open
+    title: "The margin rejection runs inside `Crust::run`, after `continent-*.json` is written, and a cache hit skips it"
+  - id: IN-05
+    severity: info
+    disposition: open
+    title: "The regression test only covers an extreme far below the cutoff"
+  - id: IN-06
+    severity: info
+    disposition: open
+    title: "The 0.15 cutoff guarantees some land, not plausible land"
+open: 7
+total: 9
+recorded: 2026-11-18T22:55:00.000Z
 ---
 
 # Phase 01: Code Review Disposition
@@ -42,6 +54,9 @@ recorded: 2026-11-18T19:42:47.160Z
 | IN-02 | info | open | - |
 | IN-03 | info | open | - |
 | IN-04 | info | open | - |
+| WR-03 | warning | open | - |
+| IN-05 | info | open | - |
+| IN-06 | info | open | - |
 
 Dispositions: `open` (recorded, not yet triaged), `fixed`, `skipped`, `deferred`.
 Set `deferred` by hand and put the reason in the Source cell; both are preserved. A `|` in the reason is kept as prose and escaped on the next run.
