@@ -62,6 +62,11 @@ reference implementations) should Tethys build on?
   - Good: viewer pattern, grid/RNG conventions.
   - Not a fit: no erosion, no lakes, D8 straight rivers, wrapping planet, no LICENSE file.
   - Details are in the brainstorm note.
+- **JonathanCRH/Undiscovered_Worlds_Classic** (C++, GPL-3.0; cloned at
+  `~/repos/mine/cppApps/undiscovered-worlds-reference/`).
+  - Reference for ideas only (GPL). Rule-based painter: no erosion, random lakes.
+  - Useful for phase 4 climate and phase 5 refinement. Details are in
+    `2026-11-18-undiscovered-worlds-assessment.md`.
 
 ## Deliverable
 
