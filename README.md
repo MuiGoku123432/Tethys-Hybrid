@@ -1,10 +1,288 @@
-# Tethys
+<p align="center">
+  <img src="docs/assets/tethys-banner.jpg" alt="Tethys: a new approach to world generation" width="100%">
+</p>
 
-An endless Minecraft world made of a never-ending ocean scattered with finite,
-fully simulated continents and islands.
+<p align="center">
+  <b>An endless ocean of finite, fully simulated continents for Minecraft.</b><br>
+  <i>Geography first, terrain second.</i>
+</p>
 
-Each landmass is generated whole (plates, erosion, real downhill drainage), so
-rivers and lakes are correct by construction. The world itself never ends: new
-landmasses are simulated in the background as players approach them.
+<p align="center">
+  <img alt="Minecraft 1.21.1" src="https://img.shields.io/badge/Minecraft-1.21.1-62B47A?style=for-the-badge">
+  <img alt="NeoForge" src="https://img.shields.io/badge/NeoForge-Java%2021-E04E14?style=for-the-badge">
+  <img alt="Rust engine" src="https://img.shields.io/badge/Engine-Rust%201.98-B7410E?style=for-the-badge&logo=rust&logoColor=white">
+  <img alt="Build height" src="https://img.shields.io/badge/Build%20height-y%201024-3B6EA5?style=for-the-badge">
+  <img alt="Status: pre-alpha" src="https://img.shields.io/badge/Status-pre--alpha-8A6D3B?style=for-the-badge">
+</p>
 
-**Status:** brainstorming. No code yet. See `docs/brainstorm/`.
+<p align="center">
+  <a href="#what-is-tethys">About</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#getting-started">Getting started</a> ·
+  <a href="#the-viewer">Viewer</a> ·
+  <a href="#roadmap">Roadmap</a> ·
+  <a href="#compatibility">Compatibility</a>
+</p>
+
+---
+
+> [!WARNING]
+> **Tethys is pre-alpha.** The Rust engine and its inspection tools exist and
+> work today. **There is no Minecraft mod jar yet:** the NeoForge integration
+> arrives in phase 2 of the [roadmap](#roadmap). Everything below marked
+> *planned* is designed but not built.
+
+## What is Tethys?
+
+Most Minecraft world generators work one block column at a time. They ask a
+stack of noise functions "how high is the ground here?", and they never see the
+landscape as a whole. That works for hills. It cannot make a river that truly
+runs downhill to the sea, a lake that spills through its outlet, or a desert
+that sits in the rain shadow of the range beside it.
+
+Tethys does it the other way round. The world is an **endless ocean** dotted
+with **finite continents and islands**. Each landmass is **simulated whole**
+before any chunk exists: plate boundaries raise mountain belts, rock layers
+resist or give way, rivers carve valleys and fill lakes, climate follows the
+mountains, glaciers cut fjords, and the sea rises into drowned valleys. Only
+then does Minecraft build the blocks, straight from the simulation.
+
+> *What if Minecraft generated not just terrain, but the geographical systems
+> responsible for that terrain?*
+
+The goal is not taller mountains or more biomes. It is **relationships**: a
+river that belongs to its basin, a fjord that belongs to its glaciated coast, a
+green river corridor crossing a dry plain like the Nile. Earth is a library of
+analogues, never a template to copy.
+
+## Features
+
+| | Feature | Status |
+|---|---|---|
+| 🌊 | **Endless ocean, finite continents.** Continents sit on a jittered grid, each one closed: every drop of rain ends at its own coast or in a lake. | ✅ engine |
+| 🎲 | **Byte-identical determinism.** The same seed gives the same files on any machine, in any generation order. Checked on a 3×3 grid of continents. | ✅ engine |
+| 🏔️ | **Tectonic mountain belts.** Plate-lite crust with convergent and divergent boundaries; ranges follow uplift, not noise. | ✅ engine |
+| 🔬 | **Every stage inspectable.** Each stage writes its own versioned map file, viewable as a heat map with legend, scale and per-cell values. | ✅ engine + viewer |
+| 🤖 | **Built for AI co-working.** Every image has a JSON sidecar, every viewer URL has a JSON twin, and `layers.json` documents every layer. | ✅ engine + viewer |
+| 🏞️ | **Rivers and lakes that are correct by construction.** Lake-aware drainage and implicit stream-power erosion, with zero leaking rivers as a counted check. | 🔜 phase 3 |
+| 🪨 | **Real rock strata.** Hard bands stand as ridges and headlands, soft rock wears into valleys, and cliffs show their layers in game. | 🔜 phases 3, 5 |
+| ☁️ | **Simulated climate.** Wet windward coasts, rain-shadow steppes and green river corridors, mapped onto Minecraft's own climate parameters. | 🔜 phase 4 |
+| 🧊 | **Glaciers and sea-level change.** U-valleys, hanging valleys, fjords, skerries, rias and estuaries emerge from processes. | 🔜 phase 4 |
+| 🏗️ | **Terrain to y 1024.** Huge ranges well above vanilla's 320, built from the same Rust column function the viewer shows. | 🔜 phase 2 |
+| 🧱 | **Blocky 3D view.** Fly over exactly what Minecraft will build, before you ever launch the game. | 🔜 phase 6 |
+
+**No scene is hand-authored.** Nothing in the code knows what a "fjord" or a
+"delta" is. Landscapes emerge from a few processes, a seed and a climate band,
+and good seeds are found by surveying many, never by special-casing one.
+
+## How it works
+
+```text
+            seed ─┐
+                  ▼
+  ┌──────────────────────────────────────────────────────────────┐
+  │  tethys-engine (Rust)          one continent, simulated whole │
+  │                                                              │
+  │  crust ─▶ uplift ─▶ relief ─▶ drainage ─▶ erosion ─▶ climate │
+  │    │        │         │       + lakes     + strata   + ice    │
+  │    ▼        ▼         ▼          ▼           ▼       + sea    │
+  │  versioned map file per stage (~8 blocks per cell, metres)    │
+  └──────────────┬───────────────────────────────┬───────────────┘
+                 │                               │
+                 ▼                               ▼
+     tethys CLI + viewer                NeoForge mod (planned)
+     render · serve · check             one batched JNI call per chunk
+     PNG + JSON for humans & AI         Rust builds the block columns
+                                        vanilla carvers, features,
+                                        structures and lighting stay
+```
+
+**Implemented stages today:** `crust` (continent footprint, plates and
+boundaries), `uplift` (mountain belts from convergent boundaries) and `relief`
+(height in metres). The later stages are on the roadmap.
+
+**Design rules the engine holds to:**
+
+- **One continent, one simulation.** Each continent is simulated in full, with
+  closed drainage, then cached. The world never ends: new continents are
+  simulated as players approach.
+- **Determinism is enforced, not hoped for.** Pure-Rust maths, no fused
+  multiply-add, fixed-order reductions. Clippy bans the non-deterministic APIs
+  in the engine crate, and `tethys check-determinism` compares blake3 hashes
+  across shuffled generation orders and a fresh process.
+- **Metres are the engine unit.** Heights in layers and legends are real
+  metres; the mod maps them to blocks.
+- **Stages are additive.** A new process is a new stage file and one pipeline
+  entry. No existing stage changes.
+- **What you inspect is what you get.** The viewer's block zoom and the game
+  call the same column function.
+
+## Getting started
+
+### Requirements
+
+- [rustup](https://rustup.rs/). The toolchain (Rust 1.98.1, with clippy and
+  rustfmt) is pinned in `rust-toolchain.toml` and installs itself on first build.
+- macOS, Linux or Windows.
+
+### Build
+
+```sh
+git clone <this repo> tethys
+cd tethys
+cargo build --release
+```
+
+The binary is `target/release/tethys`.
+
+### Generate your first continent
+
+```sh
+# Simulate the continent in grid cell (0,0) for seed 42.
+tethys generate --seed 42 --k 0,0
+# crust  c21a95503c1c9112  870 ms computed
+# uplift 1251d89055b46856   59 ms computed
+# relief 6f3f952fd1c07cf6  111 ms computed
+```
+
+Stage outputs land in `tethys-cache/42/k0_0/`. A rerun reuses the cache; pass
+`--no-cache` to recompute, or `--through <stage>` to stop after a stage.
+
+### Render a layer
+
+```sh
+tethys render --seed 42 --k 0,0 --stage relief --layer height --out renders/
+# renders/s42_k0_0_relief_height.png   heat map with legend, scale and hillshade
+# renders/s42_k0_0_relief_height.json  layer, units, range, colour map, seed, k,
+#                                      parameter hash, engine version
+```
+
+Options include `--cmap viridis|vik|categorical`, `--min`/`--max`, `--log` and
+`--no-hillshade`.
+
+### Check determinism
+
+```sh
+tethys check-determinism --seed 42
+```
+
+Generates the 3×3 grid of continents around (0,0) in several shuffled orders
+plus a fresh-process rerun, and reports any file whose hash differs.
+
+### List every layer
+
+```sh
+tethys layers --out docs-out/   # writes docs-out/layers.json
+```
+
+### Tune parameters
+
+Every generating command takes overrides:
+
+```sh
+tethys generate --seed 42 --k 0,0 --params my-world.json   # {"section": {"field": value}}
+tethys generate --seed 42 --k 0,0 --set relief.noise_amplitude_m=0
+# uplift 1251d89055b46856  24 ms cached
+# relief 8dfc59a7a34a5093  27 ms computed     only the changed stage reruns
+```
+
+`--set` is repeatable and applies after `--params`. With the noise amplitude at
+zero the mountain ranges are still there, because they come from uplift, not
+noise. Continent sizes below 4096
+blocks need `world.experimental_small_sizes=true`.
+
+## The viewer
+
+```sh
+tethys serve              # http://127.0.0.1:8787
+tethys serve --port 0     # pick a free port (printed on start)
+```
+
+A local, dependency-light viewer (axum, htmx, plain CSS, Leaflet):
+
+- Step through the stages and switch between layers.
+- Pan and zoom the continent map.
+- Turn any scalar layer into a heat map with legend, range, log scale and
+  hillshade.
+- Click any cell to see its values at every stage.
+- Every view has a shareable URL, and the same URL requested with
+  `Accept: application/json` returns its machine-readable twin.
+
+The server binds to `127.0.0.1` only and refuses cross-site requests.
+
+> [!NOTE]
+> Phase 1.1 adds a **native Rust desktop viewer** for people. The HTTP server
+> stays as the machine interface for agents.
+
+## Roadmap
+
+The first milestone, **v1.0 POC**, is a real first slice of Tethys rather than a
+throwaway: one ~8k-block continent simulated whole, inspected stage by stage,
+verified by counted checks, and built in game.
+
+| Phase | What it delivers | Status |
+|---|---|---|
+| **1** | Deterministic engine and first look: closed continents, per-stage map files, render, viewer, determinism check | ✅ built, final check in progress |
+| **1.1** | Native desktop viewer application | 🗓️ next |
+| **2** | Native bridge and first chunks: Sable-style packaged natives for 6 targets, JNI, terrain to y 1024, TerraBlender spike | 🗓️ planned |
+| **3** | Rivers drain the continent: lakes with outlets, implicit erosion over rock strata, tracing, diffing, first measured speeds | 🗓️ planned |
+| **4** | Climate and coasts: rain shadows, glaciation, sea-level change, sediment; fjord coasts and deltas emerge; biomes in game | 🗓️ planned |
+| **5** | Block-scale world: explicit water, rock-strata blocks, cave water safety, 0 leaking river blocks | 🗓️ planned |
+| **6** | Blocky 3D view and POC sign-off | 🗓️ planned |
+
+**The POC succeeds when** a glaciated fjord coast and a river basin ending in a
+delta or estuary both appear on survey-chosen seeds, and these checks pass:
+
+- 0 leaking rivers.
+- Every river ends at the sea or a lake.
+- Files are byte-identical in any order on a 3×3 grid.
+- Time and peak memory are recorded at 4k, 8k and 16k blocks.
+
+## Compatibility
+
+Tethys targets **Minecraft Java 1.21.1 on NeoForge (Java 21)** and is
+developed against the *F&F Terra* modpack, where it replaces FreeTerraForged in
+the overworld.
+
+- **Structure mods:** carvers, features, structures and lighting stay vanilla,
+  so structure mods keep working.
+- **Biome mods:** biomes come from Tethys climate fed into Minecraft's
+  multi-noise biome source. Whether TerraBlender packs such as Regions
+  Unexplored work without per-biome mapping is the phase-2 spike.
+- **Servers:** the native engine is needed only where the world is generated.
+  Clients joining a dedicated server need no native library (*planned*).
+- **Native packaging:** one jar carrying natives for {macOS, Linux, Windows} ×
+  {x86_64, aarch64}, extracted and loaded at startup, with Rust panics turned
+  into Java exceptions (*planned*).
+
+## Repository layout
+
+```text
+tethys-engine/   Rust library: continent grid, stage pipeline, map files, determinism
+tethys-cli/      `tethys` binary: generate, render, layers, serve, check-determinism
+docs/vision/     The full Tethys vision (v0.1)
+docs/brainstorm/ Origin and engine/POC decisions
+docs/research/   Survey of existing Rust world engines, crates and datasets
+.planning/       Project, requirements, roadmap and per-phase plans
+THIRD_PARTY.md   Every embedded third-party asset, with source, licence and sha256
+```
+
+## Acknowledgements
+
+Tethys stands on published research rather than borrowed code:
+
+- Braun & Willett (2013), implicit stream-power erosion (the FastScape approach).
+- Barnes et al. (2014) and Cordonnier et al. (2016, 2019), priority-flood
+  drainage and large-scale terrain with lakes.
+- Portolan, for showing what whole-continent generation can feel like.
+- Colour maps: viridis (CC0) and Fabio Crameri's Scientific colour maps (MIT).
+  See [THIRD_PARTY.md](THIRD_PARTY.md).
+
+## Licence
+
+Not yet chosen. Until a licence is added, all rights are reserved.
+
+<p align="center">
+  <img src="docs/assets/tethys-logo.png" alt="Tethys logo" width="420">
+</p>
