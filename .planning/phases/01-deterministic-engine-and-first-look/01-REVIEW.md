@@ -1,151 +1,128 @@
 ---
 phase: 01-deterministic-engine-and-first-look
-reviewed: 2026-11-18T00:00:00Z
+reviewed: 2026-11-18T19:27:32Z
 depth: quick
-files_reviewed: 29
+scope: incremental (gap-closure plans 01-08, 01-09; diff_base daaaa0f)
+files_reviewed: 5
 files_reviewed_list:
-  - .gitignore
-  - Cargo.toml
-  - rust-toolchain.toml
-  - THIRD_PARTY.md
-  - tethys-cli/Cargo.toml
-  - tethys-cli/assets/app.css
-  - tethys-cli/assets/app.js
-  - tethys-cli/src/main.rs
-  - tethys-cli/src/render.rs
-  - tethys-cli/src/render/tables.rs
-  - tethys-cli/src/serve.rs
-  - tethys-cli/tests/determinism.rs
   - tethys-cli/tests/render.rs
-  - tethys-cli/tests/serve.rs
-  - tethys-engine/Cargo.toml
-  - tethys-engine/clippy.toml
-  - tethys-engine/src/continent.rs
-  - tethys-engine/src/determinism.rs
-  - tethys-engine/src/hash.rs
-  - tethys-engine/src/lib.rs
-  - tethys-engine/src/mapfile.rs
-  - tethys-engine/src/params.rs
-  - tethys-engine/src/pipeline.rs
-  - tethys-engine/src/stages.rs
   - tethys-engine/src/stages/crust.rs
-  - tethys-engine/src/stages/relief.rs
   - tethys-engine/src/stages/uplift.rs
   - tethys-engine/tests/continent.rs
   - tethys-engine/tests/uplift_relief.rs
 findings:
   critical: 0
   warning: 2
-  info: 2
-  total: 4
+  info: 4
+  total: 6
 status: issues_found
 ---
 
-# Phase 01: Code Review Report
+# Phase 01: Code Review Report (incremental: 01-08, 01-09)
 
-**Reviewed:** 2026-11-18T00:00:00Z
+**Reviewed:** 2026-11-18T19:27:32Z
 **Depth:** quick
-**Files Reviewed:** 29
+**Files Reviewed:** 5
 **Status:** issues_found
-
-## Narrative Findings (AI reviewer)
 
 ## Summary
 
-This was a quick-depth review: I ran pattern scans for hardcoded secrets, dangerous sinks (`eval`, `innerHTML`, `Command::new`, `unsafe`), debug artifacts (`console.log`, `TODO`/`FIXME`, `dbg!`, `todo!`), empty catch blocks, ignored `Result`s, `unwrap`/`expect`/`panic!` in non-test code, `#[allow]` attributes, network binds and narrowing casts. Then I read the code around each hit. The vendored bundles (leaflet.js, leaflet.css, htmx.min.js) and Cargo.lock were out of scope. Call chains were not traced across files, so logic bugs that need deep tracing may remain.
+This is an incremental review of the gap-closure changes since `daaaa0f`. Plan 01-08 added continuous convergent/divergent distance and rate fields to crust and made uplift belts seamless. Plan 01-09 added the continent-shaped footprint: domain warp, fractal coast and a rounded-square edge falloff.
 
-Checks that came back clean:
+The quick-depth pattern scan found nothing serious:
 - No hardcoded secrets.
-- No `unsafe` blocks.
-- No debug artifacts or TODO markers.
-- `/assets/{name}` uses an allow-list, so it cannot be used for path traversal.
-- The server binds only to 127.0.0.1 and checks the Host header against DNS rebinding.
-- The HTML builders escape their output: `html_escape` covers the five special characters, and the state JSON escapes `<`, `>` and `&` before going into a `<script type="application/json">`.
-- htmx runs with `allowEval:false` and `allowScriptTags:false`.
-- `Command::new` in `main.rs` re-runs the current executable with separate arguments, with no shell involved.
-- `clippy.toml` bans the non-deterministic f32/f64 transcendental functions, `mul_add`, wall-clock reads and HashMap/HashSet. The one `#[allow(clippy::disallowed_methods)]` is only for a timing value that goes to stderr.
-- World params are bounds-checked in `WorldParams::validate`.
+- No `unsafe`, `eval`, `exec` or shell calls.
+- No TODO, FIXME or HACK markers.
+- The only discarded results are the expected `let _ = remove_dir_all` calls in the test fixtures.
+- The `println!` calls in `continent.rs` are intentional diagnostics in tests.
 
-The main concern: the Host-header guard does not stop other websites from sending requests to the viewer, and every distinct URL starts an expensive generation that is cached with no limit.
+The files were also read in full. Checks that passed:
+- **Ocean-ring guarantee in `footprint_s`.** mass <= 1. |fbm| <= ~0.71, because the gradients are unit vectors. When rho >= 1 the falloff term reaches `SHAPE_WEIGHT + noise + guard`, so s <= -(shelf + slope) and `profile` returns exactly `abyss_depth_m`. `max(|u-0.5|,|v-0.5|) > 0.5 - margin >= r_safe` holds even when the `MIN_SAFE_RADIUS` floor applies.
+- **Voronoi half-plane clipping in `edges`.** The sign of `rhs` and the `coef == 0` case are correct.
+- **Division by zero.** Segments of length 1e-6 or less are dropped, which protects `segment_dist`. `seed_jitter <= 0.95` keeps `sep` above zero.
+- **Gradient-noise lattice packing.** Indices stay non-negative and far below 2^24.
+- **Cache invalidation.** `code_version` went from 2 to 4 for crust and from 1 to 2 for uplift.
+- **Square-domain assumption in `plates`.** `width_cells == height_cells` by construction in `continent.rs:67-68`.
+
+No blockers. The two warnings: three new coast acceptance tests can pass on a continent with no land, and validation accepts parameter combinations that silently produce a continent with no land.
+
+## Narrative Findings (AI reviewer)
 
 ## Warnings
 
-### WR-01: Any website the user visits can drive unbounded generation and cache growth on the local viewer
+### WR-01: Coast acceptance tests pass on a continent with no land
 
-**File:** `tethys-cli/src/serve.rs:159-198` (guard), `tethys-cli/src/serve.rs:126-150` (routes), `tethys-cli/src/main.rs:45` (fixed default port 8787)
+**File:** `tethys-engine/tests/continent.rs:415-431`, `434-449`, `453-480`
+**Issue:** The three UAT gap tests added in 01-09 all pass on an all-ocean continent:
+- `coast_is_fractal_not_smooth_lobes` computes `coast_cells(&land) as f64 / (4 * coast_cells(&coarse)) as f64`. With no land this is `0.0 / 0.0 = NaN`, and `NaN < 1.05` is `false`, so no failure is recorded (line 426).
+- `coast_never_runs_straight_along_a_domain_side` gets `longest_side_run == 0` from `longest_equal_run`, because every line is `None`.
+- `land_stays_clear_of_the_edge_margin` keeps `nearest = usize::MAX`, so `slack` is huge.
 
-**Issue:** `host_ok` only defends against DNS rebinding. Suppose a cross-site page embeds `<img src="http://127.0.0.1:8787/map.png?seed=N&k=0,0&p.relief.noise_amplitude_m=X">`. The browser sends `Host: 127.0.0.1:8787`, so the request passes `guard`. Nothing checks `Origin` or `Sec-Fetch-Site`.
-
-Each distinct seed, k or override value runs the full pipeline (`generate_run`, under `gen_lock`). The resulting `.tmap` and continent files are written permanently into `tethys-cache`, with no eviction. While `tethys serve` is running, a malicious or compromised page can:
-- burn CPU,
-- fill the disk under the cache root,
-- and, because `gen_lock` runs one generation at a time, starve the user's own requests.
-
-The port is easy to guess because the default is fixed at 8787. The page cannot read the responses (no CORS, and the images are tainted), so the impact is denial of service and disk exhaustion, not data leakage.
-
-**Fix:** In `guard`, refuse any request that a browser marks as cross-site. Optionally, also check `Origin` when it is present:
+The land fraction is printed (line 421) but never asserted. `every_continent_of_the_3x3_grid_is_closed_by_ocean` bounds the land fraction only for the nine seed-42 default-size cases. The three 4096-block cases (seeds 1, 2, 3) have no land-fraction guard anywhere in these tests. A regression that drowns the footprint, for example through the falloff or guard terms, would pass all three coast tests.
+**Fix:** Assert that land exists before the coast metrics, either in `coast_cases` or in each test:
 ```rust
-fn same_origin(headers: &HeaderMap, port: u16) -> bool {
-    // Browsers send Sec-Fetch-Site on every request; "none" = typed URL / bookmark.
-    if let Some(site) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
-        if site != "same-origin" && site != "none" {
-            return false;
-        }
-    }
-    match headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        None => true,
-        Some(o) => o == format!("http://127.0.0.1:{port}") || o == format!("http://localhost:{port}"),
-    }
+let frac = land.iter().filter(|&&l| l).count() as f64 / land.len() as f64;
+if !(0.10..=0.75).contains(&frac) {
+    failures.push(format!("{}: land fraction {frac:.3}", c.label));
+    continue;
 }
-// in guard: if host_ok(..) && same_origin(req.headers(), st.port) { next.run(req).await } else { 403/421 }
+let coarse_coast = coast_cells(&coarse, bw, bh);
+assert!(coarse_coast > 0, "{}: no coarse coast", c.label);
 ```
-Add a test to `tethys-cli/tests/serve.rs` that sends `Sec-Fetch-Site: cross-site` with a valid Host and expects a refusal.
+In `land_stays_clear_of_the_edge_margin`, also fail when `nearest == usize::MAX`.
 
-### WR-02: Empty catch hides why the map failed to load
+### WR-02: Validation accepts margin widths that silently produce a continent with no land
 
-**File:** `tethys-cli/assets/app.js:341-354`
+**File:** `tethys-engine/src/stages/crust.rs:216-224`, `669-676`
+**Issue:** `validate` lets `shelf_width_m` and `slope_width_m` each go up to 50 000 m. `edge_margin_frac` can go up to 0.30. These limits are checked against nothing domain-relative.
 
-**Issue:** When the overlay image fails, the handler fetches the same URL as JSON to show the server's reason. Two cases end up in the empty `.catch(function () {})`:
-- the follow-up response is not JSON. A 500 from `Failure::Internal`, a 421 from `guard` and a 404 from `not_found` all return plain text, so `resp.json()` rejects;
-- the network fetch itself fails.
+At the 4096-block size (side 81 920 m), `shelf_width_m = slope_width_m = 50 000` gives:
+- `margins_m / side_m = 1.22`, so `r_safe` is clamped to `MIN_SAFE_RADIUS = 0.05`. The falloff then starts at rho 0.035, a few cells from the centre.
+- `guard = 100 000 / (0.25 * 81 920) ≈ 4.9`.
 
-The user only ever sees "Map image failed to load." with no reason and no console trace. This makes internal errors (for example the panics in IN-02) invisible in the UI.
-
-**Fix:** At least show the status, and log the error:
-```js
-fetch(url, { headers: { Accept: 'application/json' } })
-  .then(function (resp) {
-    return resp.json().catch(function () {
-      return { error: 'HTTP ' + resp.status };
+Every cell is driven to abyss, and the stage returns `Ok` with a valid but empty continent. Defaults are safe, but `edge_margin_frac = 0.30` with the default widths already shrinks `r_safe` to about 0.115, which leaves almost no room for land. `MIN_SAFE_RADIUS` (T-01-33) only keeps the math finite. It does not tell the user that the output is degenerate. These parameters are user-facing through `--set crust.*`.
+**Fix:** In `run`, where `side_m` is known, reject combinations whose computed safe radius falls below a working minimum. Return a named error:
+```rust
+let margins_m = f64::from(p.shelf_width_m) + f64::from(p.slope_width_m);
+if 0.5 - f64::from(p.edge_margin_frac) - margins_m / side_m < 0.15 {
+    return Err(EngineError::Stage {
+        stage: "crust",
+        message: format!(
+            "crust.shelf_width_m + crust.slope_width_m + edge margin leave no room for land at side {side_m} m"
+        ),
     });
-  })
-  .then(function (body) { /* existing */ })
-  .catch(function (err) {
-    if (url === '/map.png?' + query(view)) status.textContent = 'Map image failed to load: ' + err;
-  });
+}
 ```
-Alternatively, make every server error path (`not_found`, the 421 from `guard`, `Failure::Internal`) honour `Accept: application/json`.
+Alternatively, document the behaviour explicitly and lower `MAX_WIDTH_M` for the two margin widths.
 
 ## Info
 
-### IN-01: CSP does not stop the viewer being framed by another site
+### IN-01: `boundary_type` spec advertises code 3 (transform), which uplift no longer emits
 
-**File:** `tethys-cli/src/serve.rs:27`
+**File:** `tethys-engine/src/stages/uplift.rs:24-31`, `150-156`
+**Issue:** 01-08 replaced `class[i]` (which could be 3) with a belt/rift comparison that only writes 0, 1 or 2. The `LayerSpec` still declares `"code: 0 none, 1 convergent, 2 divergent, 3 transform"` and `valid: (0.0, 3.0)`. `layers.json` and the categorical legend therefore advertise a class that never appears.
+**Fix:** Change units to `"code: 0 none, 1 convergent, 2 divergent"` and `valid` to `(0.0, 2.0)`, then bump `code_version`. Or note in `meaning` that transform segments contribute nothing and are never labelled.
 
-**Issue:** `default-src` does not cover `frame-ancestors`, and no `X-Frame-Options` header is sent. Any site can therefore load the viewer in an iframe. The impact is low (clickjacking onto the override controls), but it is a cheap fix.
+### IN-02: Tests hardcode `CrustParams` and `ReliefParams` defaults that are publicly reachable
 
-**Fix:** `const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self'; frame-ancestors 'none'";`
+**File:** `tethys-engine/tests/continent.rs:240`, `455-457`; `tethys-engine/tests/uplift_relief.rs:247`, `309`
+**Issue:** `margin = 0.12`, `shelf = 4000.0`, `slope = 3000.0` and `amplitude = 150.0` duplicate the defaults with a comment. `tethys_engine::stages::crust` is `pub mod` (`stages.rs:6`) and `CrustParams` is `pub` with `pub` fields. Tuning a default, as 01-09 just did for the coast parameters, silently desynchronises these tests.
+**Fix:** Use `tethys_engine::stages::crust::CrustParams::default().edge_margin_frac` and the equivalent fields. Do the same for `ReliefParams` if it is exported.
 
-### IN-02: Panics in the engine's public `Inputs` API
+### IN-03: Edge-margin clearance is verified only on crust `base_height`, not on the final height
 
-**File:** `tethys-engine/src/pipeline.rs:122-143`
+**File:** `tethys-engine/tests/continent.rs:453-480`; `tethys-engine/src/stages/uplift.rs:148`
+**Issue:** Uplift is weighted by `smoothstep((base - (sea - 1000)) / 1000)`. That weight is about 0.94 on the -150 m shelf and stays above 0 down to -1000 m on the slope, so a convergent belt can raise shelf and slope cells above sea level, seaward of the crust coastline. `land_stays_clear_of_the_edge_margin` checks only crust output. `ocean_ring_holds_on_final_height` checks only the inner `edge_margin_frac` band. Neither test bounds how close land in the final relief height may get to the edge.
+**Fix:** If the "land clear of margin plus shelf plus slope" property is meant for the final map, run the same slack check on `relief/height`. Otherwise, document that it is a crust-only property.
 
-**Issue:** `Inputs::f32`, `Inputs::u8` and `Inputs::get` panic when an input was not declared or has the wrong type. These are programmer errors and are documented, but the API is public. In the server, such a panic happens inside `spawn_blocking`. It comes back as a `JoinError` and is turned into an opaque 500 ("generation task failed"), and WR-02 then hides that 500 in the UI. The tests currently cover all declared inputs, so this is a robustness note, not a live bug.
+### IN-04: Misleading field name when `speed_max` is NaN
 
-**Fix:** Either keep the panics and add a test that every stage's `inputs()` declaration matches its reads, or make these accessors return `Result<_, StageError>` and propagate the error.
+**File:** `tethys-engine/src/stages/crust.rs:254-262`
+**Issue:** When `speed_max` is NaN, `speed_min <= speed_max` is false, so the error names `crust.speed_min`, which is valid, rather than `crust.speed_max`.
+**Fix:** Validate `speed_max` before the `speed_min <= speed_max` comparison.
 
 ---
 
-_Reviewed: 2026-11-18T00:00:00Z_
+_Reviewed: 2026-11-18T19:27:32Z_
 _Reviewer: Claude (gsd-code-reviewer)_
 _Depth: quick_
