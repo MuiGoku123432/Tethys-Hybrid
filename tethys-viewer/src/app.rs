@@ -9,11 +9,13 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 
 use eframe::egui;
+use tethys_engine::params::ParamError;
 use tethys_engine::pipeline::LayerSpec;
 use tethys_render::Resolved;
 use tethys_render::cell::CellValues;
 use tethys_render::view::View;
 
+use crate::params::ParamForm;
 use crate::view::{Controls, cell_at, next_scene_rect};
 use crate::worker::{self, CellJob, FieldError, Frame, Job, Outcome, ViewJob, gen_key};
 use crate::{inspector, legend};
@@ -48,9 +50,12 @@ pub struct App {
     inspected: Option<Result<CellValues, FieldError>>,
     hover: Option<(u32, u32)>,
     controls: Controls,
-    /// Seed and k of the last Regenerate (the text fields apply only on Regenerate).
+    /// Seed, k and overrides of the last Regenerate (the fields apply only on
+    /// Regenerate).
     seed: u64,
     k: (i32, i32),
+    overrides_flat: Vec<(String, String)>,
+    form: ParamForm,
     field_errors: BTreeMap<String, String>,
     shown: Option<Shown>,
     tex: Option<egui::TextureHandle>,
@@ -68,6 +73,7 @@ impl App {
         cache: PathBuf,
     ) -> std::io::Result<App> {
         ctx.set_visuals(egui::Visuals::dark());
+        let form = ParamForm::from_defaults().map_err(std::io::Error::other)?;
         let cache_text = std::path::absolute(&cache)
             .unwrap_or_else(|_| cache.clone())
             .display()
@@ -88,6 +94,8 @@ impl App {
             controls: Controls::new(seed, k),
             seed,
             k,
+            overrides_flat: Vec::new(),
+            form,
             field_errors: BTreeMap::new(),
             shown: None,
             tex: None,
@@ -105,7 +113,10 @@ impl App {
     fn request_view(&mut self) {
         self.field_errors.clear();
         self.error = None;
-        let view = match self.controls.view(self.seed, self.k, Vec::new()) {
+        let view = match self
+            .controls
+            .view(self.seed, self.k, self.overrides_flat.clone())
+        {
             Ok(view) => view,
             Err(e) => return self.place_error(e),
         };
@@ -152,25 +163,34 @@ impl App {
         }
     }
 
+    /// Applies seed, k and the parameter form; a bad field is shown and nothing is
+    /// sent.
     fn regenerate(&mut self) {
-        match self.controls.seed_k() {
-            Ok((seed, k)) => {
-                (self.seed, self.k) = (seed, k);
-                self.request_view();
-            }
-            Err(e) => {
-                self.field_errors.clear();
-                self.place_error(e);
-            }
-        }
+        self.field_errors.clear();
+        self.form.clear_errors();
+        let (seed, k) = match self.controls.seed_k() {
+            Ok(seed_k) => seed_k,
+            Err(e) => return self.place_error(e),
+        };
+        let flat = match self.form.overrides() {
+            Ok((_, flat)) => flat,
+            Err(e) => return self.form.place_error(e),
+        };
+        (self.seed, self.k, self.overrides_flat) = (seed, k, flat);
+        self.request_view();
     }
 
-    /// Under its control when the field names one, otherwise in the status bar.
+    /// Under its control or parameter field when the field names one, otherwise in the
+    /// status bar.
     fn place_error(&mut self, e: FieldError) {
         match e.field {
             Some(f) if CONTROL_FIELDS.contains(&f.as_str()) => {
                 self.field_errors.insert(f, e.message);
             }
+            Some(field) if self.form.owns(&field) => self.form.place_error(ParamError {
+                field,
+                message: e.message,
+            }),
             _ => self.error = Some(e.message),
         }
     }
@@ -274,6 +294,7 @@ impl eframe::App for App {
                     match (result, self.pending.take()) {
                         (Ok(frame), Some(view)) => {
                             self.error = None;
+                            self.form.clear_errors();
                             self.apply_frame(ctx, frame, view);
                         }
                         (Ok(_), None) => self.error = Some("frame without a view".to_owned()),
@@ -305,7 +326,9 @@ impl eframe::App for App {
         egui::Panel::left("controls")
             .resizable(true)
             .default_size(300.0)
-            .show(ui, |ui| changed |= self.controls_panel(ui));
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| changed |= self.controls_panel(ui));
+            });
         if let Some(s) = &self.shown {
             egui::Panel::right("legend")
                 .resizable(true)

@@ -132,6 +132,19 @@ impl App {
         self.field_error(ui, "log");
         let c = &mut self.controls;
         changed |= ui.checkbox(&mut c.hillshade, "hillshade").changed();
+        ui.separator();
+
+        egui::CollapsingHeader::new("Parameters").show(ui, |ui| {
+            ui.label(
+                egui::RichText::new("Edits apply on Regenerate.")
+                    .small()
+                    .weak(),
+            );
+            self.form.ui(ui);
+            if ui.button("Regenerate").clicked() {
+                self.regenerate();
+            }
+        });
         changed
     }
 

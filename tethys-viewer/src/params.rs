@@ -4,8 +4,10 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::Value;
-use tethys_engine::params::{Overrides, ParamError};
+use eframe::egui;
+use serde_json::{Map, Value};
+use tethys_engine::params::{Overrides, ParamError, WorldParams, resolve_section};
+use tethys_engine::stages::PIPELINE;
 
 /// Sections with their default field values, the edited fields (`section.field` ->
 /// raw text) and errors placed under a field or at the top.
@@ -20,37 +22,180 @@ impl ParamForm {
     /// `world` from `resolve_section::<WorldParams>(None, "world")`, then each PIPELINE
     /// stage from its `resolve_params(None)`. Fields come out in key order.
     pub fn from_defaults() -> Result<ParamForm, String> {
+        let (_, world): (WorldParams, Vec<u8>) =
+            resolve_section(None, "world").map_err(|e| e.to_string())?;
+        let mut sections = vec![("world".to_owned(), fields_of(&world)?)];
+        for stage in PIPELINE {
+            let bytes = stage.resolve_params(None).map_err(|e| e.to_string())?;
+            sections.push((stage.name().to_owned(), fields_of(&bytes)?));
+        }
         Ok(ParamForm {
-            sections: Vec::new(),
+            sections,
             edits: BTreeMap::new(),
             errors: BTreeMap::new(),
             top_error: None,
         })
     }
 
-    /// Sets the raw text of field `key`; the default's text removes the edit.
-    pub fn edit(&mut self, _key: &str, _text: &str) {}
+    fn default_of(&self, key: &str) -> Option<&Value> {
+        let (section, field) = key.split_once('.')?;
+        let (_, fields) = self.sections.iter().find(|(s, _)| s == section)?;
+        fields.iter().find(|(f, _)| f == field).map(|(_, v)| v)
+    }
 
-    pub fn reset(&mut self, _key: &str) {}
+    /// True when `field` names a section of the form or one of its fields.
+    pub fn owns(&self, field: &str) -> bool {
+        let section = field.split_once('.').map_or(field, |(s, _)| s);
+        self.sections.iter().any(|(s, _)| s == section)
+    }
+
+    /// Sets the raw text of field `key`; the default's text removes the edit.
+    pub fn edit(&mut self, key: &str, text: &str) {
+        let Some(default) = self.default_of(key) else {
+            return;
+        };
+        if text == default_text(default) {
+            self.edits.remove(key);
+        } else {
+            self.edits.insert(key.to_owned(), text.to_owned());
+        }
+    }
+
+    pub fn reset(&mut self, key: &str) {
+        self.edits.remove(key);
+        self.errors.remove(key);
+    }
 
     /// The edits through `Overrides::set`, with the sorted `overrides_flat`.
     pub fn overrides(&self) -> Result<(Overrides, Vec<(String, String)>), ParamError> {
-        Ok((Overrides::default(), Vec::new()))
+        let mut overrides = Overrides::default();
+        for (path, raw) in &self.edits {
+            overrides.set(path, raw)?;
+        }
+        let flat = self
+            .edits
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        Ok((overrides, flat))
     }
 
     /// Under the field when `e.field` is a `section.field` of the form, else at the top.
     pub fn place_error(&mut self, e: ParamError) {
-        self.top_error = Some(e.message);
+        if self.default_of(&e.field).is_some() {
+            self.errors.insert(e.field, e.message);
+        } else {
+            self.top_error = Some(e.message);
+        }
     }
 
-    pub fn clear_errors(&mut self) {}
+    pub fn clear_errors(&mut self) {
+        self.errors.clear();
+        self.top_error = None;
+    }
+
+    /// One collapsible section per parameter section; editing only records the text
+    /// (Regenerate applies it).
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
+        if let Some(e) = &self.top_error {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                egui::RichText::new(e.as_str()).small(),
+            );
+        }
+        // (key, new text) or (key, None) for a reset, applied after drawing.
+        let mut actions: Vec<(String, Option<String>)> = Vec::new();
+        for (section, fields) in &self.sections {
+            egui::CollapsingHeader::new(section.as_str()).show(ui, |ui| {
+                egui::Grid::new(("params", section.as_str()))
+                    .num_columns(3)
+                    .show(ui, |ui| {
+                        for (field, default) in fields {
+                            let key = format!("{section}.{field}");
+                            if let Some(action) = self.field_row(ui, &key, field, default) {
+                                actions.push((key, action));
+                            }
+                        }
+                    });
+            });
+        }
+        for (key, action) in actions {
+            match action {
+                Some(text) => self.edit(&key, &text),
+                None => self.reset(&key),
+            }
+        }
+    }
+
+    /// One grid row: name (highlighted when edited), value widget, reset; the field's
+    /// error goes on the next row. Returns the new text, or `Some(None)` for a reset.
+    fn field_row(
+        &self,
+        ui: &mut egui::Ui,
+        key: &str,
+        field: &str,
+        default: &Value,
+    ) -> Option<Option<String>> {
+        let edited = self.edits.get(key);
+        let name = egui::RichText::new(field);
+        ui.label(if edited.is_some() {
+            name.strong().color(ui.visuals().warn_fg_color)
+        } else {
+            name
+        });
+        let mut action = None;
+        if let Value::Bool(d) = default {
+            let mut on = edited.map_or(*d, |t| t == "true");
+            if ui.checkbox(&mut on, "").changed() {
+                action = Some(Some(on.to_string()));
+            }
+        } else {
+            let mut text = edited.cloned().unwrap_or_else(|| default_text(default));
+            if ui
+                .add(egui::TextEdit::singleline(&mut text).desired_width(90.0))
+                .changed()
+            {
+                action = Some(Some(text));
+            }
+        }
+        if edited.is_some()
+            && ui
+                .small_button("reset")
+                .on_hover_text(format!("default {}", default_text(default)))
+                .clicked()
+        {
+            action = Some(None);
+        }
+        ui.end_row();
+        if let Some(m) = self.errors.get(key) {
+            ui.label("");
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                egui::RichText::new(m.as_str()).small(),
+            );
+            ui.end_row();
+        }
+        action
+    }
+}
+
+fn fields_of(bytes: &[u8]) -> Result<Vec<(String, Value)>, String> {
+    let map: Map<String, Value> = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    Ok(map.into_iter().collect())
+}
+
+/// A string default shows bare (`Overrides::set` keeps unparsable text as a string);
+/// anything else shows as its JSON text.
+fn default_text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tethys_engine::params::WorldParams;
-    use tethys_engine::stages::PIPELINE;
 
     fn form() -> ParamForm {
         ParamForm::from_defaults().unwrap()
@@ -84,7 +229,11 @@ mod tests {
 
         let world = serde_json::to_vec(&WorldParams::default()).unwrap();
         let mut sources = vec![keys_of(&world)];
-        sources.extend(PIPELINE.iter().map(|s| keys_of(&s.resolve_params(None).unwrap())));
+        sources.extend(
+            PIPELINE
+                .iter()
+                .map(|s| keys_of(&s.resolve_params(None).unwrap())),
+        );
         for ((name, fields), keys) in f.sections.iter().zip(sources) {
             let got: Vec<_> = fields.iter().map(|(k, _)| k.clone()).collect();
             assert_eq!(got, keys, "{name}");
@@ -156,7 +305,10 @@ mod tests {
         f.edit("world.experimental_small_sizes", "true");
         assert_eq!(
             f.overrides().unwrap().1,
-            vec![("world.experimental_small_sizes".to_owned(), "true".to_owned())]
+            vec![(
+                "world.experimental_small_sizes".to_owned(),
+                "true".to_owned()
+            )]
         );
         f.edit("world.experimental_small_sizes", "false");
         assert!(f.overrides().unwrap().1.is_empty());
