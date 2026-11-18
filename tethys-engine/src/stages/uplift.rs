@@ -1,18 +1,16 @@
-//! Uplift stage (D-11): convergent plate boundaries become mountain belts whose
-//! peak height and half-width scale with closing rate; divergent boundaries give a
-//! shallow rift; transform boundaries give nothing. Uplift fades to zero offshore,
-//! so the abyss edge band (the ocean ring) is untouched. This `uplift` layer, in
-//! metres, is the contract Phase 3 erosion consumes.
+//! Uplift stage (D-11): convergent plate-boundary segments become mountain belts
+//! whose peak height and half-width scale with the blended closing rate;
+//! divergent segments give a shallow rift; transform segments give nothing. Both
+//! terms come from the continuous crust distance and rate fields, so belts taper
+//! with no seams, and round off beyond a segment end. Uplift fades to zero
+//! offshore, so the abyss edge band (the ocean ring) is untouched. This `uplift`
+//! layer, in metres, is the contract Phase 3 erosion consumes.
 
 use serde::{Deserialize, Serialize};
 
 use crate::mapfile::{DType, Layer, LayerData};
 use crate::params::{ParamError, resolve_section};
 use crate::pipeline::{EngineError, Inputs, LayerSpec, Stage, StageCtx};
-
-/// `crust/boundary_class` codes.
-const CONVERGENT: u8 = 1;
-const DIVERGENT: u8 = 2;
 
 const OUTPUTS: &[LayerSpec] = &[
     LayerSpec {
@@ -26,7 +24,7 @@ const OUTPUTS: &[LayerSpec] = &[
     LayerSpec {
         name: "boundary_type",
         units: "code: 0 none, 1 convergent, 2 divergent, 3 transform",
-        meaning: "boundary class wherever uplift exceeds 1 m in magnitude, else 0",
+        meaning: "dominant boundary contribution wherever it exceeds 1 m",
         valid: (0.0, 3.0),
         dtype: DType::U8,
         signed: false,
@@ -96,15 +94,16 @@ impl Stage for Uplift {
     }
 
     fn code_version(&self) -> u32 {
-        1
+        2
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
         &[
             ("crust", "base_height"),
-            ("crust", "boundary_dist"),
-            ("crust", "closing_rate"),
-            ("crust", "boundary_class"),
+            ("crust", "convergent_dist"),
+            ("crust", "convergent_rate"),
+            ("crust", "divergent_dist"),
+            ("crust", "divergent_rate"),
         ]
     }
 
@@ -130,33 +129,31 @@ impl Stage for Uplift {
                 message: format!("bad resolved parameters: {e}"),
             })?;
         let base = inputs.f32("crust", "base_height");
-        let dist = inputs.f32("crust", "boundary_dist");
-        let closing = inputs.f32("crust", "closing_rate");
-        let class = inputs.u8("crust", "boundary_class");
+        let conv_dist = inputs.f32("crust", "convergent_dist");
+        let conv_rate = inputs.f32("crust", "convergent_rate");
+        let div_dist = inputs.f32("crust", "divergent_dist");
+        let div_rate = inputs.f32("crust", "divergent_rate");
         let sea = f64::from(ctx.spec.sea_level_m);
         let (peak, half_width) = (f64::from(p.peak_uplift_m), f64::from(p.belt_half_width_m));
-        let (rift, rate_ref) = (f64::from(p.rift_depth_m), f64::from(p.closing_ref));
+        let (rift_depth, rate_ref) = (f64::from(p.rift_depth_m), f64::from(p.closing_ref));
 
         let mut uplift = Vec::with_capacity(base.len());
         let mut boundary_type = Vec::with_capacity(base.len());
         for i in 0..base.len() {
-            let (d, rate) = (f64::from(dist[i]), f64::from(closing[i]));
-            let u = match class[i] {
-                CONVERGENT => {
-                    let c = (rate / rate_ref).clamp(0.0, 1.0);
-                    let w = half_width * (0.5 + 0.5 * c);
-                    peak * c * bump(d / w)
-                }
-                DIVERGENT => {
-                    let c = (-rate / rate_ref).clamp(0.0, 1.0);
-                    -rift * c * bump(d / (0.5 * half_width))
-                }
-                _ => 0.0,
-            };
+            let c = (f64::from(conv_rate[i]) / rate_ref).clamp(0.0, 1.0);
+            let w = half_width * (0.5 + 0.5 * c);
+            let belt = peak * c * bump(f64::from(conv_dist[i]) / w);
+            let cd = (f64::from(div_rate[i]) / rate_ref).clamp(0.0, 1.0);
+            let rift = -rift_depth * cd * bump(f64::from(div_dist[i]) / (0.5 * half_width));
             let land = smoothstep((f64::from(base[i]) - (sea - 1000.0)) / 1000.0);
-            let u = (u * land) as f32;
-            uplift.push(u);
-            boundary_type.push(if u.abs() > 1.0 { class[i] } else { 0 });
+            uplift.push(((belt + rift) * land) as f32);
+            boundary_type.push(if belt * land > 1.0 && belt >= -rift {
+                1
+            } else if -rift * land > 1.0 && -rift > belt {
+                2
+            } else {
+                0
+            });
         }
         Ok(vec![
             Layer {

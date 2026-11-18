@@ -1,8 +1,11 @@
 //! Crust stage (D-11): the continental footprint from a few hashed ellipses plus a
 //! margin profile giving shelf, slope and abyss, in metres relative to the
 //! sea-level datum (D-10, ENG-03); and plate-lite crustal blocks, Voronoi cells of
-//! a hashed jittered seed grid with hashed motion vectors, whose nearest boundary
-//! is classed convergent, divergent or transform.
+//! a hashed jittered seed grid with hashed motion vectors. The Voronoi boundary
+//! segments are built exactly and each is classed convergent, divergent or
+//! transform. Every cell records its distance to the nearest segment, plus
+//! distance and distance-blended rate fields for the convergent and the divergent
+//! segments; these are continuous, so belts built from them have no seams.
 
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +21,9 @@ const SALT_PLATE: u64 = 0x504c_4154; // "PLAT"
 const CONVERGENT: u8 = 1;
 const DIVERGENT: u8 = 2;
 const TRANSFORM: u8 = 3;
+
+/// Distance written when a boundary class has no segment, in metres.
+const NO_BOUNDARY_M: f64 = 1.0e7;
 
 const OUTPUTS: &[LayerSpec] = &[
     LayerSpec {
@@ -39,7 +45,7 @@ const OUTPUTS: &[LayerSpec] = &[
     LayerSpec {
         name: "boundary_dist",
         units: "m",
-        meaning: "distance to the bisector between the nearest and second-nearest plate seeds",
+        meaning: "distance to the nearest plate-boundary segment",
         valid: (0.0, 1.0e7),
         dtype: DType::F32,
         signed: false,
@@ -47,7 +53,7 @@ const OUTPUTS: &[LayerSpec] = &[
     LayerSpec {
         name: "closing_rate",
         units: "relative speed",
-        meaning: "closing speed across the nearest plate boundary (positive converges)",
+        meaning: "closing speed across the nearest plate-boundary segment (positive converges)",
         valid: (-4.0, 4.0),
         dtype: DType::F32,
         signed: true,
@@ -55,9 +61,41 @@ const OUTPUTS: &[LayerSpec] = &[
     LayerSpec {
         name: "boundary_class",
         units: "code: 1 convergent, 2 divergent, 3 transform",
-        meaning: "class of the nearest plate boundary from closing rate versus shear",
+        meaning: "class of the nearest plate-boundary segment from closing rate versus shear",
         valid: (1.0, 3.0),
         dtype: DType::U8,
+        signed: false,
+    },
+    LayerSpec {
+        name: "convergent_dist",
+        units: "m",
+        meaning: "distance to the nearest convergent plate-boundary segment (1.0e7 when there is none)",
+        valid: (0.0, 1.0e7),
+        dtype: DType::F32,
+        signed: false,
+    },
+    LayerSpec {
+        name: "convergent_rate",
+        units: "relative speed",
+        meaning: "closing rate of nearby convergent segments, blended by distance",
+        valid: (0.0, 4.0),
+        dtype: DType::F32,
+        signed: false,
+    },
+    LayerSpec {
+        name: "divergent_dist",
+        units: "m",
+        meaning: "distance to the nearest divergent plate-boundary segment (1.0e7 when there is none)",
+        valid: (0.0, 1.0e7),
+        dtype: DType::F32,
+        signed: false,
+    },
+    LayerSpec {
+        name: "divergent_rate",
+        units: "relative speed",
+        meaning: "opening rate of nearby divergent segments, blended by distance",
+        valid: (0.0, 4.0),
+        dtype: DType::F32,
         signed: false,
     },
 ];
@@ -89,6 +127,8 @@ pub struct CrustParams {
     pub speed_max: f32,
     /// A boundary is transform when |closing| < transform_ratio x shear.
     pub transform_ratio: f32,
+    /// Along-strike length over which nearby segment rates blend, in metres.
+    pub rate_blend_m: f32,
 }
 
 impl Default for CrustParams {
@@ -107,6 +147,7 @@ impl Default for CrustParams {
             speed_min: 0.2,
             speed_max: 1.0,
             transform_ratio: 0.5,
+            rate_blend_m: 4000.0,
         }
     }
 }
@@ -174,6 +215,10 @@ impl CrustParams {
         if !(0.0..=4.0).contains(&self.transform_ratio) {
             return Err(crust_error("transform_ratio", "must be in 0..=4"));
         }
+        // A floor keeps the rate-blend weights finite and nonzero (T-01-29).
+        if !(500.0..=50_000.0).contains(&self.rate_blend_m) {
+            return Err(crust_error("rate_blend_m", "must be in 500..=50000"));
+        }
         Ok(())
     }
 }
@@ -191,7 +236,7 @@ impl Stage for Crust {
     }
 
     fn code_version(&self) -> u32 {
-        2
+        3
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -225,12 +270,23 @@ impl Stage for Crust {
         let side_m = f64::from(spec.width_cells) * spec.metres_per_cell;
         let sea = f64::from(spec.sea_level_m);
 
-        let plates = plates(spec.seed, spec.k, &p, f64::from(spec.width_cells));
+        let (wc, hc) = (f64::from(spec.width_cells), f64::from(spec.height_cells));
+        let plates = plates(spec.seed, spec.k, &p, wc);
+        let edges = edges(&plates, wc, hc, &p);
+        let blend2 = f64::from(p.rate_blend_m) * f64::from(p.rate_blend_m);
+        let weight = |d: f64| {
+            let q = blend2 / (d * d + blend2);
+            q * q
+        };
         let mut out = Vec::with_capacity(w * h);
         let mut plate_id = Vec::with_capacity(w * h);
         let mut boundary_dist = Vec::with_capacity(w * h);
         let mut closing_rate = Vec::with_capacity(w * h);
         let mut boundary_class = Vec::with_capacity(w * h);
+        let mut convergent_dist = Vec::with_capacity(w * h);
+        let mut convergent_rate = Vec::with_capacity(w * h);
+        let mut divergent_dist = Vec::with_capacity(w * h);
+        let mut divergent_rate = Vec::with_capacity(w * h);
         for z in 0..h {
             let v = (z as f64 + 0.5) / h as f64;
             for x in 0..w {
@@ -246,11 +302,57 @@ impl Stage for Crust {
                 let s = (f * 0.25 * side_m).min(cap);
                 out.push((sea + profile(s, &p)) as f32);
 
-                let b = boundary(&plates, x as f64 + 0.5, z as f64 + 0.5, &p);
-                plate_id.push(b.plate as u8);
-                boundary_dist.push((b.dist_cells * spec.metres_per_cell) as f32);
-                closing_rate.push(b.closing as f32);
-                boundary_class.push(b.class);
+                // Nearest seed and nearest segment: ascending index, strict
+                // less-than, so exact ties go to the lower index (ENG-04).
+                let (px, pz) = (x as f64 + 0.5, z as f64 + 0.5);
+                let (mut nearest, mut nearest_d2) = (0usize, f64::INFINITY);
+                for (i, s) in plates.iter().enumerate() {
+                    let d2 = (px - s.x) * (px - s.x) + (pz - s.z) * (pz - s.z);
+                    if d2 < nearest_d2 {
+                        (nearest, nearest_d2) = (i, d2);
+                    }
+                }
+                plate_id.push(nearest as u8);
+
+                let (mut dist, mut closing, mut class) = (NO_BOUNDARY_M, 0.0, TRANSFORM);
+                let (mut conv_d, mut conv_w, mut conv_wr) = (NO_BOUNDARY_M, 0.0, 0.0);
+                let (mut div_d, mut div_w, mut div_wr) = (NO_BOUNDARY_M, 0.0, 0.0);
+                for e in &edges {
+                    let d = segment_dist(e, px, pz) * spec.metres_per_cell;
+                    if d < dist {
+                        (dist, closing, class) = (d, e.closing, e.class);
+                    }
+                    match e.class {
+                        CONVERGENT => {
+                            let wd = weight(d);
+                            conv_d = conv_d.min(d);
+                            conv_w += wd;
+                            conv_wr += wd * e.closing;
+                        }
+                        DIVERGENT => {
+                            let wd = weight(d);
+                            div_d = div_d.min(d);
+                            div_w += wd;
+                            div_wr += wd * -e.closing;
+                        }
+                        _ => {}
+                    }
+                }
+                // A class with no segment has zero weight: sentinel distance, rate 0.
+                let blend = |wr: f64, w: f64| {
+                    if w > 0.0 {
+                        (wr / w).clamp(0.0, 4.0)
+                    } else {
+                        0.0
+                    }
+                };
+                boundary_dist.push(dist as f32);
+                closing_rate.push(closing as f32);
+                boundary_class.push(class);
+                convergent_dist.push(conv_d as f32);
+                convergent_rate.push(blend(conv_wr, conv_w) as f32);
+                divergent_dist.push(div_d as f32);
+                divergent_rate.push(blend(div_wr, div_w) as f32);
             }
         }
         Ok(vec![
@@ -273,6 +375,22 @@ impl Stage for Crust {
             Layer {
                 name: "boundary_class".to_owned(),
                 data: LayerData::U8(boundary_class),
+            },
+            Layer {
+                name: "convergent_dist".to_owned(),
+                data: LayerData::F32(convergent_dist),
+            },
+            Layer {
+                name: "convergent_rate".to_owned(),
+                data: LayerData::F32(convergent_rate),
+            },
+            Layer {
+                name: "divergent_dist".to_owned(),
+                data: LayerData::F32(divergent_dist),
+            },
+            Layer {
+                name: "divergent_rate".to_owned(),
+                data: LayerData::F32(divergent_rate),
             },
         ])
     }
@@ -368,49 +486,96 @@ fn plates(seed: u64, k: (i32, i32), p: &CrustParams, side_cells: f64) -> Vec<Pla
         .collect()
 }
 
-/// The nearest plate boundary seen from one cell centre.
-struct Boundary {
-    plate: usize,
-    dist_cells: f64,
+/// One Voronoi boundary segment, endpoints in cell units, with the closing rate
+/// across it and its class.
+struct Edge {
+    ax: f64,
+    az: f64,
+    bx: f64,
+    bz: f64,
     closing: f64,
     class: u8,
 }
 
-/// Nearest seed `a` and second-nearest `b` (ascending index, strict less-than, so
-/// exact ties go to the lower index, ENG-04), the exact distance to their
-/// bisector, and the class of the a|b boundary from closing rate versus shear.
-fn boundary(plates: &[Plate], px: f64, pz: f64, p: &CrustParams) -> Boundary {
-    let (mut a, mut da) = (0usize, f64::INFINITY);
-    let (mut b, mut db) = (0usize, f64::INFINITY);
-    for (i, s) in plates.iter().enumerate() {
-        let d = (px - s.x) * (px - s.x) + (pz - s.z) * (pz - s.z);
-        if d < da {
-            (b, db) = (a, da);
-            (a, da) = (i, d);
-        } else if d < db {
-            (b, db) = (i, d);
+/// The Voronoi boundary segments of `plates` inside the box [0, width] x
+/// [0, height]: for each seed pair i < j in ascending order, their bisector
+/// clipped by the box and by every other seed, classed from closing rate versus
+/// shear. Segments of length 1e-6 cells or less are dropped (T-01-29).
+fn edges(plates: &[Plate], width: f64, height: f64, p: &CrustParams) -> Vec<Edge> {
+    let mut out = Vec::new();
+    for (i, a) in plates.iter().enumerate() {
+        for (j, b) in plates.iter().enumerate().skip(i + 1) {
+            let (ex, ez) = (b.x - a.x, b.z - a.z);
+            let sep = (ex * ex + ez * ez).sqrt();
+            let (nx, nz) = (ex / sep, ez / sep);
+            // Bisector m + t s, with t the unit direction along it.
+            let (mx, mz) = (0.5 * (a.x + b.x), 0.5 * (a.z + b.z));
+            let (tx, tz) = (-nz, nx);
+            let (mut lo, mut hi) = (f64::NEG_INFINITY, f64::INFINITY);
+            for (m, t, max) in [(mx, tx, width), (mz, tz, height)] {
+                if t == 0.0 {
+                    if !(0.0..=max).contains(&m) {
+                        hi = f64::NEG_INFINITY;
+                    }
+                } else {
+                    let (s0, s1) = (-m / t, (max - m) / t);
+                    lo = lo.max(s0.min(s1));
+                    hi = hi.min(s0.max(s1));
+                }
+            }
+            // Stay nearer to a than to every other seed c: with q the a|c
+            // midpoint, (m + t s - q).(c - a) <= 0 is linear in s.
+            for (k, c) in plates.iter().enumerate() {
+                if k == i || k == j {
+                    continue;
+                }
+                let (cx, cz) = (c.x - a.x, c.z - a.z);
+                let coef = tx * cx + tz * cz;
+                let rhs = (0.5 * (a.x + c.x) - mx) * cx + (0.5 * (a.z + c.z) - mz) * cz;
+                if coef > 0.0 {
+                    hi = hi.min(rhs / coef);
+                } else if coef < 0.0 {
+                    lo = lo.max(rhs / coef);
+                } else if rhs < 0.0 {
+                    hi = f64::NEG_INFINITY;
+                }
+            }
+            // The box clip always leaves lo finite (t is a unit vector), so this
+            // difference is never NaN.
+            if hi - lo <= 1e-6 {
+                continue;
+            }
+            let (dvx, dvz) = (b.vx - a.vx, b.vz - a.vz);
+            let closing = (-(dvx * nx + dvz * nz)).clamp(-4.0, 4.0);
+            let shear = (dvx * nz - dvz * nx).abs();
+            let class = if closing.abs() < f64::from(p.transform_ratio) * shear {
+                TRANSFORM
+            } else if closing > 0.0 {
+                CONVERGENT
+            } else {
+                DIVERGENT
+            };
+            out.push(Edge {
+                ax: mx + tx * lo,
+                az: mz + tz * lo,
+                bx: mx + tx * hi,
+                bz: mz + tz * hi,
+                closing,
+                class,
+            });
         }
     }
-    let (pa, pb) = (&plates[a], &plates[b]);
-    let (ex, ez) = (pb.x - pa.x, pb.z - pa.z);
-    let sep = (ex * ex + ez * ez).sqrt();
-    let (nx, nz) = (ex / sep, ez / sep);
-    let (dvx, dvz) = (pb.vx - pa.vx, pb.vz - pa.vz);
-    let closing = (-(dvx * nx + dvz * nz)).clamp(-4.0, 4.0);
-    let shear = (dvx * nz - dvz * nx).abs();
-    let class = if closing.abs() < f64::from(p.transform_ratio) * shear {
-        TRANSFORM
-    } else if closing > 0.0 {
-        CONVERGENT
-    } else {
-        DIVERGENT
-    };
-    Boundary {
-        plate: a,
-        dist_cells: (db - da) / (2.0 * sep),
-        closing,
-        class,
-    }
+    out
+}
+
+/// Distance in cells from (px, pz) to segment `e`; beyond an end it is the
+/// distance to that endpoint.
+fn segment_dist(e: &Edge, px: f64, pz: f64) -> f64 {
+    let (ex, ez) = (e.bx - e.ax, e.bz - e.az);
+    let (qx, qz) = (px - e.ax, pz - e.az);
+    let t = ((qx * ex + qz * ez) / (ex * ex + ez * ez)).clamp(0.0, 1.0);
+    let (dx, dz) = (qx - t * ex, qz - t * ez);
+    (dx * dx + dz * dz).sqrt()
 }
 
 /// Height relative to sea level at signed pseudo-distance `s` metres from the

@@ -100,6 +100,77 @@ fn belts_rise_on_convergent_boundaries() {
     }
 }
 
+/// Largest |v[a] - v[b]| over 4-adjacent cells a, b that both pass `keep`, with a.
+fn max_adjacent_step(v: &[f32], w: usize, keep: impl Fn(usize) -> bool) -> (f32, usize) {
+    let mut worst = (0.0f32, 0usize);
+    for a in 0..v.len() {
+        for b in [a + 1, a + w] {
+            let wraps = b == a + 1 && b % w == 0;
+            if wraps || b >= v.len() || !keep(a) || !keep(b) {
+                continue;
+            }
+            let step = (v[a] - v[b]).abs();
+            if step > worst.0 {
+                worst = (step, a);
+            }
+        }
+    }
+    worst
+}
+
+/// UAT gap (test 2, item 3): belts are continuous across plate cells, so no land
+/// cell pair steps by more than 250 m in uplift (about 3000 m before the fix).
+#[test]
+fn uplift_has_no_seams_on_land() {
+    let out = fresh_dir("seams");
+    let continents = [
+        (1, at_4096("")),
+        (2, at_4096("")),
+        (3, at_4096("")),
+        (42, Overrides::default()),
+    ];
+    for (seed, overrides) in &continents {
+        let run = generate_at(*seed, (0, 0), overrides, &out);
+        let sea = run.continent.sea_level_m;
+        let w = run.continent.width_cells as usize;
+        let base = f32_layer(&run, "crust", "base_height");
+        let uplift = f32_layer(&run, "uplift", "uplift");
+        let (step, cell) = max_adjacent_step(&uplift, w, |i| base[i] >= sea);
+        assert!(
+            step <= 250.0,
+            "seed {seed}: land uplift steps {step} m at cell ({}, {})",
+            cell % w,
+            cell / w
+        );
+    }
+}
+
+/// D-11: the plate distance fields are distances to boundary segments, so they
+/// are 1-Lipschitz: 4-adjacent cells differ by at most one cell width.
+#[test]
+fn plate_distance_layers_are_continuous() {
+    let out = fresh_dir("plate-distances");
+    for seed in [1, 2, 3] {
+        let run = generate_at(seed, (0, 0), &at_4096(""), &out);
+        let w = run.continent.width_cells as usize;
+        let bound = (run.continent.metres_per_cell + 0.5) as f32;
+        let all = f32_layer(&run, "crust", "boundary_dist");
+        let (step, cell) = max_adjacent_step(&all, w, |_| true);
+        assert!(
+            step <= bound,
+            "seed {seed}: boundary_dist steps {step} m at cell {cell}"
+        );
+        for layer in ["convergent_dist", "divergent_dist"] {
+            let d = f32_layer(&run, "crust", layer);
+            let (step, cell) = max_adjacent_step(&d, w, |i| d[i] < 1.0e7);
+            assert!(
+                step <= bound,
+                "seed {seed}: {layer} steps {step} m at cell {cell}"
+            );
+        }
+    }
+}
+
 /// Criterion 5 / D-11: with zero noise every height is exactly base + uplift, and
 /// the ranges remain.
 #[test]
