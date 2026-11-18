@@ -37,7 +37,7 @@ Decimal phases appear between their surrounding integers in numeric order.
   3. `tethys render --seed S --k K --stage X --layer Y --out dir/` writes a PNG with legend and scale plus a JSON sidecar (layer, units, range, colour map, stage, seed, k, parameter hash, engine version), and `layers.json` lists every layer's name, units, meaning and valid range.
   4. In the local viewer the user can step through stages, pan and zoom the map, switch any scalar layer to a heat map with legend, range, log scale and hillshade, and click a cell to see its values at every stage; the same address with `Accept: application/json` returns the machine-readable twin.
   5. Heights appear in metres in layers and legends, and the first continent's ranges follow its uplift belts: with noise amplitude set to zero the ranges are still there, and changing uplift parameters and rerunning moves them.
-**Plans**: 2/7 plans executed
+**Plans**: 3/7 plans executed
 **UI hint**: yes
 
 Plans:
@@ -48,7 +48,7 @@ Plans:
 - [x] 01-02-PLAN.md — Map-file format, cached stage pipeline and crust footprint stage: per-stage versioned map files, restart from cache, closed continent with ocean ring (wave 2)
 
 **Wave 3** *(blocked on Wave 2 completion)*
-- [ ] 01-03-PLAN.md — `tethys check-determinism` + release integration test: 3x3 grid, shuffled orders, fresh-process rerun (wave 3)
+- [x] 01-03-PLAN.md — `tethys check-determinism` + release integration test: 3x3 grid, shuffled orders, fresh-process rerun (wave 3)
 - [ ] 01-04-PLAN.md — Plate-lite crust, uplift and relief stages; criterion-5 and restart-from-stage tests (wave 3)
 
 **Wave 4** *(blocked on Wave 3 completion)*
@@ -127,7 +127,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Deterministic Engine and First Look | 2/7 | In Progress | - |
+| 1. Deterministic Engine and First Look | 3/7 | In Progress | - |
 | 2. Native Bridge and First Chunks | 0/TBD | Not started | - |
 | 3. Rivers Drain the Continent | 0/TBD | Not started | - |
 | 4. Climate and Coasts, Scenes Emerge | 0/TBD | Not started | - |

@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: 01
 current_phase_name: Deterministic Engine and First Look
 status: executing
-stopped_at: Completed 01-02-PLAN.md
-last_updated: "2026-11-18T16:59:10.873Z"
+stopped_at: Completed 01-03-PLAN.md
+last_updated: "2026-11-18T17:05:00.349Z"
 last_activity: 2026-11-18
 last_activity_desc: Phase 01 execution started
-state_head: d5fe252204c600c18f5fe42bd0a68fabfb89c73e
+state_head: d7471ae3d431c04884b3b223146da6d3e3bd8397
 progress:
   total_phases: 6
   completed_phases: 0
   total_plans: 7
-  completed_plans: 2
+  completed_plans: 3
 milestone_name: POC
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 ## Current Position
 
 Phase: 01 (Deterministic Engine and First Look) — EXECUTING
-Plan: 3 of 7
+Plan: 4 of 7
 Status: Ready to execute
 Last activity: 2026-11-18 — Phase 01 execution started
 
@@ -59,6 +59,7 @@ Progress: [░░░░░░░░░░] 0%
 |------|----------|-------|-------|
 | Phase 01 P01 | 7 min | 2 tasks | 14 files |
 | Phase 01 P02 | 9 min | 3 tasks | 7 files |
+| Phase 01 P03 | 5min | 2 tasks | 4 files |
 
 ## Accumulated Context
 
@@ -77,6 +78,8 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01]: 01-02: Stage cache key = blake3 over tethys-cache-v1, schema, stage name, code_version, world bytes, stage bytes, seed, k, input refs; files at {out}/{seed}/k{X}_{Z}/{stage}-{key16}.tmap; all stage params resolved and validated up front
 - [Phase 01]: 01-02: CrustParams defaults unchanged from plan (shape_count 4, edge_margin_frac 0.12, land 250 m, rise 8000 m, shelf -150 m/4000 m, slope 3000 m, abyss -3500 m); 3x3 closure passed without tuning
 - [Phase 01]: 01-02: A corrupt cached map file is an error (rerun with --no-cache), not a silent recompute
+- [Phase 01]: check_determinism compares every order and fresh-process tree to order-0 by path set plus blake3; hash_tree rejects non-regular entries and non-UTF-8 names
+- [Phase 01]: check-determinism prints differences before the final 'differences: N' line; work dir {out}/determinism-{seed} removed on success, kept on failure
 
 ### Pending Todos
 
@@ -104,6 +107,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-18T16:59:10.854Z
-Stopped at: Completed 01-02-PLAN.md
+Last session: 2026-11-18T17:05:00.329Z
+Stopped at: Completed 01-03-PLAN.md
 Resume file: None
