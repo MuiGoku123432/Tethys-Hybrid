@@ -5,11 +5,11 @@ titles: json
 findings:
   - id: WR-01
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Any website the user visits can drive unbounded generation and cache growth on the local viewer"
   - id: WR-02
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Empty catch hides why the map failed to load"
   - id: IN-01
     severity: info
@@ -19,17 +19,17 @@ findings:
     severity: info
     disposition: open
     title: "Panics in the engine's public `Inputs` API"
-open: 4
+open: 2
 total: 4
-recorded: 2026-11-18T17:57:13.761Z
+recorded: 2026-11-18T18:04:27.220Z
 ---
 
 # Phase 01: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| WR-01 | warning | open | - |
-| WR-02 | warning | open | - |
+| WR-01 | warning | fixed | 01-REVIEW-FIX.md |
+| WR-02 | warning | fixed | 01-REVIEW-FIX.md |
 | IN-01 | info | open | - |
 | IN-02 | info | open | - |
 
