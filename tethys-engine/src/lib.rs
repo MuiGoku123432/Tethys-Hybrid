@@ -6,8 +6,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub mod continent;
 pub mod hash;
+pub mod mapfile;
 pub mod params;
 pub mod pipeline;
+pub mod stages;
 
 /// Version of every on-disk format this crate writes. Bump when output bytes change.
 pub const SCHEMA_VERSION: u32 = 1;

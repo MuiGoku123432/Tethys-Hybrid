@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
+use tethys_engine::hex;
 use tethys_engine::params::Overrides;
 use tethys_engine::pipeline::{Request, continent_dir, generate};
 
@@ -16,7 +17,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Place the continent for (seed, k) and write its outputs under OUT/SEED/kX_Z/.
+    /// Place the continent for (seed, k) and run the stage pipeline, writing outputs
+    /// under OUT/SEED/kX_Z/. Per-stage timings go to stderr.
     Generate(GenerateArgs),
 }
 
@@ -38,6 +40,9 @@ struct GenerateArgs {
     /// blocks need world.experimental_small_sizes=true (experimental/test-only).
     #[arg(long = "set", value_name = "SECTION.FIELD=VALUE")]
     set: Vec<String>,
+    /// Stop after this stage (default: run the whole pipeline).
+    #[arg(long, value_name = "STAGE")]
+    through: Option<String>,
 }
 
 fn parse_k(s: &str) -> Result<(i32, i32), String> {
@@ -89,9 +94,20 @@ fn run_generate(args: &GenerateArgs) -> ExitCode {
         k: args.k,
         overrides: &overrides,
         out_dir: &args.out,
+        through: args.through.as_deref(),
+        no_cache: false,
     };
     match generate(&req) {
-        Ok(_) => {
+        Ok(run) => {
+            for stage in &run.stages {
+                eprintln!(
+                    "{} {} {} ms {}",
+                    stage.name,
+                    &hex(&stage.cache_key)[..16],
+                    stage.elapsed_ms,
+                    if stage.cached { "cached" } else { "computed" }
+                );
+            }
             println!("{}", continent_dir(&args.out, args.seed, args.k).display());
             ExitCode::SUCCESS
         }

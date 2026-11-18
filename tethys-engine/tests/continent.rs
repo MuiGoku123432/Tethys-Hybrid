@@ -25,6 +25,8 @@ fn run(overrides: &Overrides, dir_name: &str) -> Result<PathBuf, EngineError> {
         k: (0, 0),
         overrides,
         out_dir: &out,
+        through: None,
+        no_cache: false,
     };
     generate(&req).map(|run| run.continent_path)
 }
