@@ -152,6 +152,23 @@ pub fn next_scene_rect(
     egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32))
 }
 
+/// The cell under scene point `p` on a `w` x `h` map: x = floor(px), z = floor(py), so
+/// a point on a cell's left or top edge belongs to that cell. None when either
+/// coordinate is not finite or the cell is outside `[0, w) x [0, h)`.
+pub fn cell_at(p: egui::Pos2, w: usize, h: usize) -> Option<(u32, u32)> {
+    if !p.x.is_finite() || !p.y.is_finite() {
+        return None;
+    }
+    let (x, z) = (p.x.floor(), p.y.floor());
+    if x < 0.0 || z < 0.0 || x >= w as f32 || z >= h as f32 {
+        return None;
+    }
+    // Finite, non-negative and below a map side (at most 16384 cells), so both fit.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let cell = (x as u32, z as u32);
+    Some(cell)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,5 +319,24 @@ mod tests {
         );
         assert_eq!(next_scene_rect(zoomed, None, [512, 256]), full);
         assert_eq!(next_scene_rect(zoomed, Some([256, 256]), [512, 256]), full);
+    }
+
+    #[test]
+    fn cell_at_floors_inside_the_map_and_rejects_the_rest() {
+        let at = |x: f32, y: f32| cell_at(egui::pos2(x, y), 64, 64);
+        assert_eq!(at(10.0, 20.0), Some((10, 20)));
+        assert_eq!(at(10.5, 20.999), Some((10, 20)));
+        assert_eq!(at(0.0, 0.0), Some((0, 0)));
+        assert_eq!(at(63.999, 63.999), Some((63, 63)));
+        for (x, y) in [
+            (64.0, 0.0),
+            (0.0, 64.0),
+            (-0.001, 0.0),
+            (0.0, -0.001),
+            (f32::NAN, 1.0),
+            (1.0, f32::INFINITY),
+        ] {
+            assert_eq!(at(x, y), None, "({x}, {y})");
+        }
     }
 }

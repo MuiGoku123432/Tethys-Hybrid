@@ -1,6 +1,7 @@
 //! The background worker (D-08): one thread owns the generated run and does every
-//! generate, layer load, hillshade and render, so the UI thread never blocks. Queued
-//! view jobs collapse to the newest; each outcome carries its request id.
+//! generate, layer load, hillshade, render and cell read, so the UI thread never
+//! blocks. Queued jobs collapse to the newest view job and the newest cell job; each
+//! outcome carries its request id.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ use std::time::Instant;
 use eframe::egui;
 use tethys_engine::params::Overrides;
 use tethys_engine::pipeline::{EngineError, LayerSpec, Request, Run, generate};
+use tethys_render::cell::{CellError, CellValues};
 use tethys_render::view::View;
 use tethys_render::{RenderError, Resolved};
 
@@ -34,8 +36,17 @@ pub struct ViewJob {
     pub view: View,
 }
 
+/// Read cell (x, z) of the run that `view` names (seed, k and overrides).
+pub struct CellJob {
+    pub id: u64,
+    pub view: View,
+    pub x: u32,
+    pub z: u32,
+}
+
 pub enum Job {
     View(ViewJob),
+    Cell(CellJob),
 }
 
 /// One rendered map, ready to upload as a texture.
@@ -54,10 +65,20 @@ pub enum Outcome {
         id: u64,
         result: Result<Frame, FieldError>,
     },
+    /// `key` names the run the values were read from.
+    Cell {
+        id: u64,
+        key: GenKey,
+        result: Result<CellValues, FieldError>,
+    },
 }
 
 /// What decides whether a new generate is needed: seed, k and the sorted overrides.
-type GenKey = (u64, (i32, i32), Vec<(String, String)>);
+pub type GenKey = (u64, (i32, i32), Vec<(String, String)>);
+
+pub fn gen_key(v: &View) -> GenKey {
+    (v.seed, v.k, v.overrides_flat.clone())
+}
 
 struct Cached {
     key: GenKey,
@@ -81,72 +102,70 @@ pub fn spawn(
 fn work(jobs: &Receiver<Job>, outcomes: &Sender<Outcome>, ctx: &egui::Context, cache: &Path) {
     let mut cached: Option<Cached> = None;
     while let Ok(first) = jobs.recv() {
-        let Some(job) = coalesce(std::iter::once(first).chain(jobs.try_iter())) else {
-            continue;
-        };
-        let result = match catch_unwind(AssertUnwindSafe(|| run_view(&job, &mut cached, cache))) {
-            Ok(result) => result,
-            Err(panic) => {
-                // The run may be half-updated; drop it so the next job regenerates.
-                cached = None;
-                let what = panic
-                    .downcast_ref::<&str>()
-                    .map(|s| (*s).to_owned())
-                    .or_else(|| panic.downcast_ref::<String>().cloned())
-                    .unwrap_or_else(|| "unknown panic".to_owned());
-                Err(FieldError {
-                    field: None,
-                    message: format!("worker panicked: {what}"),
-                })
+        let (view, cell) = coalesce(std::iter::once(first).chain(jobs.try_iter()));
+        // The view first, so a cell read in the same batch reuses its run.
+        if let Some(job) = view {
+            let result = guarded(&mut cached, |c| run_view(&job, c, cache));
+            if outcomes.send(Outcome::View { id: job.id, result }).is_err() {
+                return;
             }
-        };
-        if outcomes.send(Outcome::View { id: job.id, result }).is_err() {
-            return;
+            ctx.request_repaint();
         }
-        ctx.request_repaint();
+        if let Some(job) = cell {
+            let result = guarded(&mut cached, |c| run_cell(&job, c, cache));
+            let outcome = Outcome::Cell {
+                id: job.id,
+                key: gen_key(&job.view),
+                result,
+            };
+            if outcomes.send(outcome).is_err() {
+                return;
+            }
+            ctx.request_repaint();
+        }
     }
 }
 
-/// The newest view job of a drained batch (latest wins).
-fn coalesce(jobs: impl IntoIterator<Item = Job>) -> Option<ViewJob> {
-    jobs.into_iter().map(|Job::View(v)| v).last()
+/// Runs `f`, turning a panic into an error.
+fn guarded<T>(
+    cached: &mut Option<Cached>,
+    f: impl FnOnce(&mut Option<Cached>) -> Result<T, FieldError>,
+) -> Result<T, FieldError> {
+    match catch_unwind(AssertUnwindSafe(|| f(cached))) {
+        Ok(result) => result,
+        Err(panic) => {
+            // The run may be half-updated; drop it so the next job regenerates.
+            *cached = None;
+            let what = panic
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic".to_owned());
+            Err(FieldError {
+                field: None,
+                message: format!("worker panicked: {what}"),
+            })
+        }
+    }
+}
+
+/// The newest view job and the newest cell job of a drained batch (latest wins).
+fn coalesce(jobs: impl IntoIterator<Item = Job>) -> (Option<ViewJob>, Option<CellJob>) {
+    let (mut view, mut cell) = (None, None);
+    for job in jobs {
+        match job {
+            Job::View(v) => view = Some(v),
+            Job::Cell(c) => cell = Some(c),
+        }
+    }
+    (view, cell)
 }
 
 /// Generates when the generation key changed, then renders the requested layer.
 fn run_view(job: &ViewJob, cached: &mut Option<Cached>, cache: &Path) -> Result<Frame, FieldError> {
     let start = Instant::now();
     let v = &job.view;
-    let key: GenKey = (v.seed, v.k, v.overrides_flat.clone());
-    if cached.as_ref().is_none_or(|c| c.key != key) {
-        *cached = None;
-        let mut overrides = Overrides::default();
-        for (path, raw) in &v.overrides_flat {
-            overrides
-                .set(path, raw)
-                .map_err(|e| engine_error(e.into()))?;
-        }
-        let run = generate(&Request {
-            seed: v.seed,
-            k: v.k,
-            overrides: &overrides,
-            out_dir: cache,
-            // Every stage, so the inspector can read any of them.
-            through: None,
-            no_cache: false,
-        })
-        .map_err(engine_error)?;
-        *cached = Some(Cached {
-            key,
-            run,
-            shade: None,
-        });
-    }
-    let Some(c) = cached.as_mut() else {
-        return Err(FieldError {
-            field: None,
-            message: "no generated run".to_owned(),
-        });
-    };
+    let c = ensure_run(v, cached, cache)?;
     let (header, layer, spec) =
         tethys_render::load_layer(&c.run, v.stage, v.layer).map_err(render_error)?;
     let resolved = tethys_render::resolve(spec, &layer.data, &v.render).map_err(render_error)?;
@@ -172,6 +191,59 @@ fn run_view(job: &ViewJob, cached: &mut Option<Cached>, cache: &Path) -> Result<
         stage: v.stage,
         metres_per_cell: header.metres_per_cell,
         elapsed_ms: start.elapsed().as_millis(),
+    })
+}
+
+/// Reads cell (x, z) of the run `job.view` names through the shared reader (D-10).
+fn run_cell(
+    job: &CellJob,
+    cached: &mut Option<Cached>,
+    cache: &Path,
+) -> Result<CellValues, FieldError> {
+    let c = ensure_run(&job.view, cached, cache)?;
+    tethys_render::cell::read_cell(&c.run, job.x, job.z).map_err(|e| match e {
+        CellError::OutOfDomain { axis, message } => FieldError::new(axis, message),
+        CellError::Internal(message) => FieldError {
+            field: None,
+            message,
+        },
+    })
+}
+
+/// The cached run for `v`'s generation key, generating every stage when it changed.
+fn ensure_run<'a>(
+    v: &View,
+    cached: &'a mut Option<Cached>,
+    cache: &Path,
+) -> Result<&'a mut Cached, FieldError> {
+    let key = gen_key(v);
+    if cached.as_ref().is_none_or(|c| c.key != key) {
+        *cached = None;
+        let mut overrides = Overrides::default();
+        for (path, raw) in &v.overrides_flat {
+            overrides
+                .set(path, raw)
+                .map_err(|e| engine_error(e.into()))?;
+        }
+        let run = generate(&Request {
+            seed: v.seed,
+            k: v.k,
+            overrides: &overrides,
+            out_dir: cache,
+            // Every stage, so the inspector can read any of them.
+            through: None,
+            no_cache: false,
+        })
+        .map_err(engine_error)?;
+        *cached = Some(Cached {
+            key,
+            run,
+            shade: None,
+        });
+    }
+    cached.as_mut().ok_or_else(|| FieldError {
+        field: None,
+        message: "no generated run".to_owned(),
     })
 }
 
@@ -257,11 +329,57 @@ mod tests {
         ("world.size_min_blocks", "4096"),
     ];
 
+    fn cell(id: u64, overrides: &[(&str, &str)], x: u32, z: u32) -> CellJob {
+        CellJob {
+            id,
+            view: job(id, overrides, true).view,
+            x,
+            z,
+        }
+    }
+
+    fn ids(batch: (Option<ViewJob>, Option<CellJob>)) -> (Option<u64>, Option<u64>) {
+        (batch.0.map(|j| j.id), batch.1.map(|j| j.id))
+    }
+
     #[test]
     fn coalesce_keeps_the_newest_view_job() {
         let jobs = [1, 2, 3].map(|id| Job::View(job(id, &[], true)));
-        assert_eq!(coalesce(jobs).map(|j| j.id), Some(3));
-        assert!(coalesce(Vec::new()).is_none());
+        assert_eq!(ids(coalesce(jobs)), (Some(3), None));
+        assert_eq!(ids(coalesce(Vec::new())), (None, None));
+    }
+
+    #[test]
+    fn coalesce_keeps_the_newest_view_and_the_newest_cell_job() {
+        let jobs = vec![
+            Job::View(job(1, &[], true)),
+            Job::Cell(cell(2, &[], 0, 0)),
+            Job::View(job(3, &[], true)),
+            Job::Cell(cell(4, &[], 0, 0)),
+        ];
+        assert_eq!(ids(coalesce(jobs)), (Some(3), Some(4)));
+        assert_eq!(
+            ids(coalesce(vec![Job::Cell(cell(1, &[], 0, 0))])),
+            (None, Some(1))
+        );
+    }
+
+    #[test]
+    fn run_cell_reads_every_stage_and_names_the_axis_outside_the_map() {
+        let cache = TempCache::new("worker-cell");
+        let mut cached = None;
+        let values = run_cell(&cell(1, &SIZE_4K, 10, 20), &mut cached, &cache.0).unwrap();
+        assert_eq!((values.x, values.z), (10, 20));
+        let stages: Vec<_> = values.stages.iter().map(|s| s.stage).collect();
+        let pipeline: Vec<_> = PIPELINE.iter().map(|s| s.name()).collect();
+        assert_eq!(stages, pipeline);
+        for (got, stage) in values.stages.iter().zip(PIPELINE) {
+            assert_eq!(got.layers.len(), stage.outputs().len(), "{}", got.stage);
+        }
+
+        let width = cached.as_ref().unwrap().run.continent.width_cells;
+        let e = run_cell(&cell(2, &SIZE_4K, width, 0), &mut cached, &cache.0).unwrap_err();
+        assert_eq!(e.field.as_deref(), Some("x"), "{}", e.message);
     }
 
     #[test]

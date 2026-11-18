@@ -8,11 +8,13 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use eframe::egui;
 use tethys_engine::pipeline::LayerSpec;
 use tethys_engine::stages::PIPELINE;
+use tethys_render::cell::{CellValue, CellValues};
+use tethys_render::view::View;
 use tethys_render::{Cmap, Resolved};
 
 use crate::legend;
-use crate::view::{Controls, next_scene_rect, step};
-use crate::worker::{self, FieldError, Frame, Job, Outcome, ViewJob};
+use crate::view::{Controls, cell_at, next_scene_rect, step};
+use crate::worker::{self, CellJob, FieldError, Frame, Job, Outcome, ViewJob, gen_key};
 
 /// Errors whose field names one of these controls are shown under it.
 const CONTROL_FIELDS: [&str; 7] = ["seed", "k", "stage", "layer", "min", "max", "log"];
@@ -25,6 +27,7 @@ const CMAPS: [Option<Cmap>; 4] = [
 
 /// The map metadata kept after its image went to the GPU.
 struct Shown {
+    view: View,
     size: [usize; 2],
     resolved: Resolved,
     spec: &'static LayerSpec,
@@ -40,6 +43,14 @@ pub struct App {
     /// Id of the newest view request, and of the one the map currently shows.
     latest: u64,
     applied: u64,
+    /// The view of the newest request; it moves into `shown` with its frame.
+    pending: Option<View>,
+    /// Id of the newest cell request, and of the one the inspector shows.
+    latest_cell: u64,
+    applied_cell: u64,
+    selected: Option<(u32, u32)>,
+    inspected: Option<Result<CellValues, FieldError>>,
+    hover: Option<(u32, u32)>,
     controls: Controls,
     /// Seed and k of the last Regenerate (the text fields apply only on Regenerate).
     seed: u64,
@@ -72,6 +83,12 @@ impl App {
             next_id: 0,
             latest: 0,
             applied: 0,
+            pending: None,
+            latest_cell: 0,
+            applied_cell: 0,
+            selected: None,
+            inspected: None,
+            hover: None,
             controls: Controls::new(seed, k),
             seed,
             k,
@@ -98,12 +115,44 @@ impl App {
         };
         self.next_id += 1;
         self.latest = self.next_id;
+        self.pending = Some(view.clone());
         let job = Job::View(ViewJob {
             id: self.latest,
             view,
         });
         if self.jobs.send(job).is_err() {
             self.worker_stopped = true;
+        }
+    }
+
+    /// Selects cell (x, z) of the map on screen and asks the worker for its values.
+    fn request_cell(&mut self, x: u32, z: u32) {
+        let Some(s) = &self.shown else { return };
+        self.next_id += 1;
+        self.latest_cell = self.next_id;
+        self.selected = Some((x, z));
+        let job = Job::Cell(CellJob {
+            id: self.latest_cell,
+            view: s.view.clone(),
+            x,
+            z,
+        });
+        if self.jobs.send(job).is_err() {
+            self.worker_stopped = true;
+        }
+    }
+
+    /// After a new run: read the selected cell again, or drop it if the map shrank.
+    fn reinspect(&mut self) {
+        let (Some((x, z)), Some(s)) = (self.selected, &self.shown) else {
+            return;
+        };
+        let [w, h] = s.size;
+        if (x as usize) < w && (z as usize) < h {
+            self.request_cell(x, z);
+        } else {
+            self.selected = None;
+            self.inspected = None;
         }
     }
 
@@ -270,7 +319,7 @@ impl App {
         (c.stage, c.layer) != (stage, layer)
     }
 
-    fn apply_frame(&mut self, ctx: &egui::Context, frame: Frame) {
+    fn apply_frame(&mut self, ctx: &egui::Context, frame: Frame, view: View) {
         let opts = egui::TextureOptions {
             // Crisp cells when zoomed in (D-05); smooth when zoomed out (no shimmer).
             magnification: egui::TextureFilter::Nearest,
@@ -283,13 +332,68 @@ impl App {
         }
         let old = self.shown.as_ref().map(|s| s.size);
         self.scene_rect = next_scene_rect(self.scene_rect, old, frame.size);
+        let old_key = self.shown.as_ref().map(|s| gen_key(&s.view));
+        let new_run = old_key != Some(gen_key(&view));
         self.shown = Some(Shown {
+            view,
             size: frame.size,
             resolved: frame.resolved,
             spec: frame.spec,
             stage: frame.stage,
             metres_per_cell: frame.metres_per_cell,
             elapsed_ms: frame.elapsed_ms,
+        });
+        if new_run {
+            self.reinspect();
+        }
+    }
+
+    /// The selected cell's values at every stage, read on the worker (D-10).
+    fn inspector(&self, ui: &mut egui::Ui) {
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.heading("Cell");
+            if self.latest_cell != self.applied_cell {
+                ui.spinner();
+            }
+        });
+        let Some((x, z)) = self.selected else {
+            ui.label("Click the map to inspect a cell.");
+            return;
+        };
+        let values = match &self.inspected {
+            Some(Ok(v)) => v,
+            Some(Err(e)) => {
+                ui.label(format!("cell ({x}, {z})"));
+                ui.colored_label(ui.visuals().error_fg_color, &e.message);
+                return;
+            }
+            None => {
+                ui.label(format!("cell ({x}, {z})"));
+                return;
+            }
+        };
+        ui.label(format!(
+            "cell ({}, {}), block ({}, {})",
+            values.x, values.z, values.block_x, values.block_z
+        ));
+        egui::Grid::new("inspector").striped(true).show(ui, |ui| {
+            for heading in ["stage", "layer", "value", "units"] {
+                ui.strong(heading);
+            }
+            ui.end_row();
+            for stage in &values.stages {
+                for layer in &stage.layers {
+                    ui.label(stage.stage);
+                    ui.label(layer.name);
+                    ui.monospace(match layer.value {
+                        CellValue::F32(v) => format!("{v}"),
+                        CellValue::U8(v) => v.to_string(),
+                    });
+                    ui.label(layer.units);
+                    ui.end_row();
+                }
+            }
         });
     }
 
@@ -314,6 +418,9 @@ impl App {
                     s.elapsed_ms
                 ));
             }
+            if let Some((x, z)) = self.hover {
+                ui.label(format!("cell ({x}, {z})"));
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.weak(format!("cache: {}", self.cache_text));
             });
@@ -327,7 +434,7 @@ impl App {
         };
         let [w, h] = shown.size;
         let size = egui::vec2(w as f32, h as f32);
-        egui::Scene::new()
+        let resp = egui::Scene::new()
             .zoom_range(0.05..=64.0)
             .max_inner_size(size)
             .scroll_zooms(true)
@@ -335,7 +442,15 @@ impl App {
                 let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
                 let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
                 ui.painter().image(tex.id(), rect, uv, egui::Color32::WHITE);
-            });
+            })
+            .response;
+        // Scene positions are cell coordinates (RESEARCH Pattern 2).
+        self.hover = resp.hover_pos().and_then(|p| cell_at(p, w, h));
+        if resp.clicked()
+            && let Some((x, z)) = resp.interact_pointer_pos().and_then(|p| cell_at(p, w, h))
+        {
+            self.request_cell(x, z);
+        }
     }
 }
 
@@ -349,14 +464,24 @@ impl eframe::App for App {
                         continue;
                     }
                     self.applied = id;
-                    match result {
-                        Ok(frame) => {
+                    match (result, self.pending.take()) {
+                        (Ok(frame), Some(view)) => {
                             self.error = None;
-                            self.apply_frame(ctx, frame);
+                            self.apply_frame(ctx, frame, view);
                         }
+                        (Ok(_), None) => self.error = Some("frame without a view".to_owned()),
                         // The previous map stays visible.
-                        Err(e) => self.place_error(e),
+                        (Err(e), _) => self.place_error(e),
                     }
+                }
+                Ok(Outcome::Cell { id, key, result }) => {
+                    // Only the newest read, and only of the run on screen (Pitfall 4).
+                    let current = self.shown.as_ref().map(|s| gen_key(&s.view));
+                    if id != self.latest_cell || current != Some(key) {
+                        continue;
+                    }
+                    self.applied_cell = id;
+                    self.inspected = Some(result);
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
@@ -378,7 +503,10 @@ impl eframe::App for App {
             egui::Panel::right("legend")
                 .resizable(true)
                 .default_size(260.0)
-                .show(ui, |ui| legend::show(ui, &s.resolved, s.spec, s.stage));
+                .show(ui, |ui| {
+                    legend::show(ui, &s.resolved, s.spec, s.stage);
+                    self.inspector(ui);
+                });
         }
         if changed {
             self.request_view();
