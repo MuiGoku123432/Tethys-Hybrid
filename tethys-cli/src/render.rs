@@ -12,7 +12,7 @@ use tethys_engine::pipeline::{EngineError, LayerSpec, Run, Stage};
 use tethys_engine::stages::{self, PIPELINE};
 use tethys_engine::{ENGINE_VERSION, SCHEMA_VERSION, hex};
 
-use tables::{VIK, VIRIDIS};
+use tables::{FONT8X8_BASIC, VIK, VIRIDIS};
 
 /// Fixed palette for u8 code layers, indexed by `value % 16`. Hand-picked, not derived
 /// from any third-party palette.
@@ -326,6 +326,52 @@ fn scale_channel(c: u8, s: f32) -> u8 {
     out
 }
 
+/// Width in pixels of the legend strip that `legend` draws.
+pub const LEGEND_WIDTH: u32 = 240;
+/// Share of light that reaches a surface facing away from the sun.
+const AMBIENT: f64 = 0.35;
+/// Heights are exaggerated this much before shading so gentle relief still reads.
+const VERTICAL_EXAGGERATION: f64 = 2.0;
+
+/// Draws `text` with the embedded 8x8 font at `scale`; chars outside ASCII draw '?'.
+fn draw_text(img: &mut Rgba, x: u32, y: u32, scale: u32, text: &str, rgb: [u8; 3]) {
+    let _ = (img, x, y, scale, text, rgb, FONT8X8_BASIC);
+}
+
+/// Per-cell shade factor from a NW sun at 45 degrees (Lambert, D-13).
+pub fn hillshade(height: &[f32], w: u32, h: u32, metres_per_cell: f64) -> Vec<f32> {
+    let _ = (w, h, metres_per_cell, AMBIENT, VERTICAL_EXAGGERATION);
+    vec![1.0; height.len()]
+}
+
+/// "{value} {units}" label used at the colour-bar ends.
+fn value_label(v: f32, units: &str) -> String {
+    let _ = (v, units);
+    String::new()
+}
+
+/// The legend strip: names, units, colour bar with max/min labels, and a km scale bar.
+pub fn legend(
+    r: &Resolved,
+    spec: &LayerSpec,
+    stage: &str,
+    metres_per_cell: f64,
+    map_height: u32,
+) -> Rgba {
+    let _ = (r, spec, stage, metres_per_cell, map_height);
+    Rgba {
+        width: 0,
+        height: 0,
+        pixels: Vec::new(),
+    }
+}
+
+/// `map` with `legend` placed to its right.
+pub fn compose_with_legend(map: &Rgba, legend: &Rgba) -> Rgba {
+    let _ = legend;
+    map.clone()
+}
+
 /// Encodes `img` as an 8-bit RGBA PNG.
 pub fn encode_png(img: &Rgba) -> Result<Vec<u8>, RenderError> {
     let png_err = |e: png::EncodingError| RenderError::Png(e.to_string());
@@ -378,4 +424,141 @@ pub fn sidecar(
         "metres_per_cell": header.metres_per_cell,
         "png": png_name,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tethys_engine::mapfile::DType;
+
+    fn spec(signed: bool, dtype: DType, units: &'static str) -> LayerSpec {
+        LayerSpec {
+            name: "test",
+            units,
+            meaning: "test layer",
+            valid: (-10_000.0, 10_000.0),
+            dtype,
+            signed,
+        }
+    }
+
+    fn resolved(cmap: Cmap, range: (f32, f32), log: bool) -> Resolved {
+        Resolved {
+            cmap,
+            range,
+            data_range: range,
+            log,
+            hillshade: false,
+        }
+    }
+
+    const NO_OPTS: RenderOpts = RenderOpts {
+        cmap: None,
+        range: None,
+        log: false,
+        hillshade: false,
+    };
+
+    #[test]
+    fn scaling_maps_range_ends_and_clamps() {
+        let r = resolved(Cmap::Viridis, (0.0, 10.0), false);
+        assert_eq!(colour_index(0.0, &r), 0);
+        assert_eq!(colour_index(10.0, &r), 255);
+        assert_eq!(colour_index(-5.0, &r), 0);
+        assert_eq!(colour_index(15.0, &r), 255);
+        let r = resolved(Cmap::Viridis, (1.0, 100.0), true);
+        assert!(matches!(colour_index(10.0, &r), 127 | 128));
+    }
+
+    #[test]
+    fn signed_default_range_is_symmetric_vik_centred_on_zero() {
+        let data = LayerData::F32(vec![-300.0, 1200.0, 0.0, 5.0]);
+        let r = resolve(&spec(true, DType::F32, "m"), &data, &NO_OPTS).unwrap();
+        assert_eq!(r.range, (-1200.0, 1200.0));
+        assert_eq!(r.data_range, (-300.0, 1200.0));
+        assert_eq!(r.cmap, Cmap::Vik);
+        assert!(matches!(colour_index(0.0, &r), 127 | 128));
+    }
+
+    #[test]
+    fn flat_layer_widens_range_and_renders() {
+        let data = LayerData::F32(vec![5.0; 6]);
+        let r = resolve(&spec(false, DType::F32, "m"), &data, &NO_OPTS).unwrap();
+        assert_eq!(r.range, (5.0, 6.0));
+        let img = render_layer(&data, 3, 2, &r, None);
+        assert_eq!(img.pixels.len(), 3 * 2 * 4);
+        assert_eq!(&img.pixels[..3], &VIRIDIS[0]);
+        let zeros = LayerData::F32(vec![0.0; 4]);
+        let r = resolve(&spec(true, DType::F32, "m"), &zeros, &NO_OPTS).unwrap();
+        assert_eq!(r.range, (-1.0, 1.0));
+    }
+
+    #[test]
+    fn log_is_refused_for_nonpositive_ranges_and_code_layers() {
+        let log = RenderOpts {
+            log: true,
+            ..NO_OPTS
+        };
+        let height = LayerData::F32(vec![-300.0, 1200.0]);
+        let e = resolve(&spec(true, DType::F32, "m"), &height, &log).unwrap_err();
+        assert!(matches!(e, RenderError::LogNotAllowed(_)), "{e}");
+        let codes = LayerData::U8(vec![1, 2, 3]);
+        let e = resolve(&spec(false, DType::U8, "code"), &codes, &log).unwrap_err();
+        assert!(matches!(e, RenderError::LogNotAllowed(_)), "{e}");
+        let positive = LayerData::F32(vec![1.0, 100.0]);
+        assert!(resolve(&spec(false, DType::F32, "m"), &positive, &log).is_ok());
+    }
+
+    #[test]
+    fn draw_text_maps_non_ascii_to_question_mark() {
+        let blank = || Rgba {
+            width: 16,
+            height: 16,
+            pixels: vec![0; 16 * 16 * 4],
+        };
+        let mut accented = blank();
+        let mut question = blank();
+        draw_text(&mut accented, 0, 0, 1, "\u{e9}", [255, 255, 255]);
+        draw_text(&mut question, 0, 0, 1, "?", [255, 255, 255]);
+        assert_eq!(accented.pixels, question.pixels);
+        assert_ne!(question.pixels, blank().pixels, "? glyph drew nothing");
+    }
+
+    #[test]
+    fn hillshade_lights_north_west_facing_slopes() {
+        let (w, h) = (5_u32, 5_u32);
+        let plane = |sign: f32| -> Vec<f32> {
+            (0..h)
+                .flat_map(|z| (0..w).map(move |x| sign * 10.0 * (x + z) as f32))
+                .collect()
+        };
+        // Rising toward the south-east = slope facing north-west, toward the sun.
+        let lit = hillshade(&plane(1.0), w, h, 20.0);
+        let dark = hillshade(&plane(-1.0), w, h, 20.0);
+        assert!(lit[12] > dark[12], "lit {} dark {}", lit[12], dark[12]);
+        let flat = hillshade(&[0.0; 25], w, h, 20.0);
+        let expected = 0.35 + (1.0 - 0.35) * 0.707_106_78;
+        for s in flat {
+            assert!((f64::from(s) - expected).abs() < 1e-6, "flat shade {s}");
+        }
+    }
+
+    #[test]
+    fn legend_matches_map_height_and_compose_appends_strip() {
+        let r = resolved(Cmap::Vik, (-1200.0, 1200.0), false);
+        let s = spec(true, DType::F32, "m");
+        let strip = legend(&r, &s, "relief", 160.0, 300);
+        assert_eq!((strip.width, strip.height), (LEGEND_WIDTH, 300));
+        assert_eq!(strip.pixels.len(), (LEGEND_WIDTH * 300 * 4) as usize);
+        let map = render_layer(&LayerData::F32(vec![0.0; 50 * 300]), 50, 300, &r, None);
+        let both = compose_with_legend(&map, &strip);
+        assert_eq!((both.width, both.height), (50 + LEGEND_WIDTH, 300));
+        assert_eq!(both.pixels.len(), ((50 + LEGEND_WIDTH) * 300 * 4) as usize);
+    }
+
+    #[test]
+    fn height_legend_labels_show_metres() {
+        assert_eq!(value_label(1200.0, "m"), "1200 m");
+        assert_eq!(value_label(-3571.96, "m"), "-3572 m");
+    }
 }
