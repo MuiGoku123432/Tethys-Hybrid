@@ -3,17 +3,17 @@ gsd_state_version: "1.0"
 milestone: v1.0
 current_phase: 01
 current_phase_name: Deterministic Engine and First Look
-status: executing
-stopped_at: Completed 01-08-PLAN.md
-last_updated: "2026-11-18T19:08:41.555Z"
+status: verifying
+stopped_at: Completed 01-09-PLAN.md
+last_updated: "2026-11-18T19:24:10.787Z"
 last_activity: 2026-11-18
 last_activity_desc: Phase 01 execution started
-state_head: 403d4cd5efb85f5183c3c666b5f9be5b0326585f
+state_head: 1ab83c3149891fac83f208620b4c153c65fe4aec
 progress:
   total_phases: 7
   completed_phases: 0
   total_plans: 9
-  completed_plans: 8
+  completed_plans: 9
 milestone_name: POC
 ---
 
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 
 Phase: 01 (Deterministic Engine and First Look) — EXECUTING
 Plan: 9 of 9
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-11-18 — Phase 01 execution started
 
 Progress: [░░░░░░░░░░] 0%
@@ -65,6 +65,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01 P06 | 8min | 2 tasks | 10 files |
 | Phase 01 P07 | 15min | 2 tasks | 6 files |
 | Phase 01 P08 | 7min | 2 tasks | 4 files |
+| Phase 01 P09 | 13min | 2 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -98,6 +99,8 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01]: 01-07: Render keys cmap/min/max/log/hs appear in the canonical URL only when non-default; BadRange names min, a half range names the missing key
 - [Phase 01]: 01-07: Legend (map-height image) is shown at native size below the inspector; changing stage or layer resets cmap/range/log, keeps hillshade
 - [Phase 01]: Plate boundaries are exact Voronoi segments (crust v3); uplift v2 reads continuous convergent/divergent distance and blended-rate fields, so belts have no seams (land step <= 130 m); no defaults tuned, crust.rate_blend_m 4000
+- [Phase 01]: 01-09: coast defaults tuned to coast_noise 2.5, coast_warp_frac 0.25, coast_wavelength_frac 0.15 after renders showed a squircle footprint at the planned values; FALLOFF_START kept at 0.7 (0.55 broke the closure land-fraction floor)
+- [Phase 01]: 01-09: residual risk for UAT - at 4096 blocks the outline is still bounded by the rounded-square falloff on parts of W/E coasts; a real fix needs ellipse sizes scaled to r_safe or a tighter |fbm| bound (plan revision)
 
 ### Pending Todos
 
@@ -129,6 +132,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-18T19:08:41.492Z
-Stopped at: Completed 01-08-PLAN.md
+Last session: 2026-11-18T19:24:10.722Z
+Stopped at: Completed 01-09-PLAN.md
 Resume file: None
