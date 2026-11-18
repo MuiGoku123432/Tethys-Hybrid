@@ -4,6 +4,7 @@
 mod app;
 mod inspector;
 mod legend;
+mod params;
 mod view;
 mod worker;
 
