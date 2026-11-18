@@ -3,24 +3,117 @@
 
 use eframe::egui;
 use tethys_engine::pipeline::LayerSpec;
-use tethys_render::Resolved;
+use tethys_render::{Cmap, Resolved, VIK, VIRIDIS, categorical, format_value, value_label};
+
+/// Height of the colour bar in points.
+const BAR_HEIGHT: f32 = 256.0;
+const BAR_WIDTH: f32 = 20.0;
+/// The categorical palette size; codes beyond it repeat colours.
+const MAX_SWATCHES: usize = 16;
 
 /// The value that `colour_index` maps to fraction `t` of the colour bar.
-pub fn value_at(_t: f64, _r: &Resolved) -> f64 {
-    0.0
+pub fn value_at(t: f64, r: &Resolved) -> f64 {
+    let (lo, hi) = (f64::from(r.range.0), f64::from(r.range.1));
+    if r.log {
+        10_f64.powf(lo.log10() + t * (hi.log10() - lo.log10()))
+    } else {
+        lo + t * (hi - lo)
+    }
 }
 
 /// Five ticks from the bottom (t = 0) to the top (t = 1): `(t, label)`.
-pub fn ticks(_r: &Resolved, _units: &str) -> Vec<(f64, String)> {
-    Vec::new()
+pub fn ticks(r: &Resolved, units: &str) -> Vec<(f64, String)> {
+    [0.0, 0.25, 0.5, 0.75, 1.0]
+        .into_iter()
+        .map(|t| {
+            // Range ends are f32, so values between them are too.
+            #[allow(clippy::cast_possible_truncation)]
+            let v = value_at(t, r) as f32;
+            (t, value_label(v, units))
+        })
+        .collect()
 }
 
 /// Integer codes in the range, ascending, at most one palette's worth (16).
-pub fn swatches(_r: &Resolved) -> Vec<(i64, [u8; 3])> {
-    Vec::new()
+pub fn swatches(r: &Resolved) -> Vec<(i64, [u8; 3])> {
+    // Code layers are u8, so the rounded range ends fit in i64.
+    #[allow(clippy::cast_possible_truncation)]
+    let (lo, hi) = (r.range.0.ceil() as i64, r.range.1.floor() as i64);
+    (lo..=hi)
+        .take(MAX_SWATCHES)
+        .map(|code| {
+            // |code| is at most 2^24 here, exact in f32.
+            #[allow(clippy::cast_precision_loss)]
+            let v = code as f32;
+            (code, categorical(v))
+        })
+        .collect()
 }
 
-pub fn show(_ui: &mut egui::Ui, _r: &Resolved, _spec: &LayerSpec, _stage: &str) {}
+fn colour([r, g, b]: [u8; 3]) -> egui::Color32 {
+    egui::Color32::from_rgb(r, g, b)
+}
+
+/// Draws the legend for the shown layer.
+pub fn show(ui: &mut egui::Ui, r: &Resolved, spec: &LayerSpec, stage: &str) {
+    ui.heading(format!("{stage}/{}", spec.name));
+    ui.label(egui::RichText::new(spec.meaning).small());
+    ui.label(format!("units: {}", spec.units));
+    ui.add_space(8.0);
+    match r.cmap {
+        Cmap::Categorical => {
+            for (code, rgb) in swatches(r) {
+                ui.horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                    ui.painter().rect_filled(rect, 2.0, colour(rgb));
+                    ui.label(code.to_string());
+                });
+            }
+        }
+        Cmap::Viridis | Cmap::Vik => {
+            let table = if r.cmap == Cmap::Vik { &VIK } else { &VIRIDIS };
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let text = ui.visuals().text_color();
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), BAR_HEIGHT),
+                egui::Sense::hover(),
+            );
+            let painter = ui.painter_at(rect.expand(8.0));
+            let slice = BAR_HEIGHT / 256.0;
+            // Index 0 at the bottom, 255 at the top, like the render core's legend.
+            for (i, rgb) in (0_u16..).zip(table) {
+                let bottom = rect.bottom() - f32::from(i) * slice;
+                let band = egui::Rect::from_min_max(
+                    egui::pos2(rect.left(), bottom - slice),
+                    egui::pos2(rect.left() + BAR_WIDTH, bottom),
+                );
+                painter.rect_filled(band.expand2(egui::vec2(0.0, 0.5)), 0.0, colour(*rgb));
+            }
+            for (t, label) in ticks(r, spec.units) {
+                // t is in [0, 1].
+                #[allow(clippy::cast_possible_truncation)]
+                let y = rect.bottom() - t as f32 * (BAR_HEIGHT - slice) - slice / 2.0;
+                let x = rect.left() + BAR_WIDTH;
+                painter.line_segment([egui::pos2(x, y), egui::pos2(x + 4.0, y)], (1.0, text));
+                painter.text(
+                    egui::pos2(x + 8.0, y),
+                    egui::Align2::LEFT_CENTER,
+                    label,
+                    font.clone(),
+                    text,
+                );
+            }
+            if r.log {
+                ui.label("log10 scale");
+            }
+        }
+    }
+    ui.add_space(8.0);
+    let range = |(lo, hi): (f32, f32)| format!("{} to {}", format_value(lo), format_value(hi));
+    ui.label(format!("range: {}", range(r.range)));
+    ui.label(format!("data: {}", range(r.data_range)));
+}
 
 #[cfg(test)]
 mod tests {

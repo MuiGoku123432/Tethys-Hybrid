@@ -10,6 +10,7 @@ use tethys_engine::pipeline::LayerSpec;
 use tethys_engine::stages::PIPELINE;
 use tethys_render::{Cmap, Resolved};
 
+use crate::legend;
 use crate::view::{Controls, next_scene_rect, step};
 use crate::worker::{self, FieldError, Frame, Job, Outcome, ViewJob};
 
@@ -373,6 +374,12 @@ impl eframe::App for App {
             .resizable(true)
             .default_size(300.0)
             .show(ui, |ui| changed |= self.controls_panel(ui));
+        if let Some(s) = &self.shown {
+            egui::Panel::right("legend")
+                .resizable(true)
+                .default_size(260.0)
+                .show(ui, |ui| legend::show(ui, &s.resolved, s.spec, s.stage));
+        }
         if changed {
             self.request_view();
         }
