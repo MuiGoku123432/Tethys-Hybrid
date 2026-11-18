@@ -23,6 +23,7 @@
   <a href="#getting-started">Getting started</a> ·
   <a href="#the-viewer">Viewer</a> ·
   <a href="#roadmap">Roadmap</a> ·
+  <a href="#how-ai-is-used">AI use</a> ·
   <a href="#compatibility">Compatibility</a>
 </p>
 
@@ -33,6 +34,10 @@
 > work today. **There is no Minecraft mod jar yet:** the NeoForge integration
 > arrives in phase 2 of the [roadmap](#roadmap). Everything below marked
 > *planned* is designed but not built.
+
+> [!IMPORTANT]
+> **AI was used to make this mod.** Read [how AI is used](#how-ai-is-used)
+> before you play with it or rely on it.
 
 ## What is Tethys?
 
@@ -59,19 +64,19 @@ analogues, never a template to copy.
 
 ## Features
 
-| | Feature | Status |
-|---|---|---|
-| 🌊 | **Endless ocean, finite continents.** Continents sit on a jittered grid, each one closed: every drop of rain ends at its own coast or in a lake. | ✅ engine |
-| 🎲 | **Byte-identical determinism.** The same seed gives the same files on any machine, in any generation order. Checked on a 3×3 grid of continents. | ✅ engine |
-| 🏔️ | **Tectonic mountain belts.** Plate-lite crust with convergent and divergent boundaries; ranges follow uplift, not noise. | ✅ engine |
-| 🔬 | **Every stage inspectable.** Each stage writes its own versioned map file, viewable as a heat map with legend, scale and per-cell values. | ✅ engine + viewer |
-| 🤖 | **Built for AI co-working.** Every image has a JSON sidecar, every viewer URL has a JSON twin, and `layers.json` documents every layer. | ✅ engine + viewer |
-| 🏞️ | **Rivers and lakes that are correct by construction.** Lake-aware drainage and implicit stream-power erosion, with zero leaking rivers as a counted check. | 🔜 phase 3 |
-| 🪨 | **Real rock strata.** Hard bands stand as ridges and headlands, soft rock wears into valleys, and cliffs show their layers in game. | 🔜 phases 3, 5 |
-| ☁️ | **Simulated climate.** Wet windward coasts, rain-shadow steppes and green river corridors, mapped onto Minecraft's own climate parameters. | 🔜 phase 4 |
-| 🧊 | **Glaciers and sea-level change.** U-valleys, hanging valleys, fjords, skerries, rias and estuaries emerge from processes. | 🔜 phase 4 |
-| 🏗️ | **Terrain to y 1024.** Huge ranges well above vanilla's 320, built from the same Rust column function the viewer shows. | 🔜 phase 2 |
-| 🧱 | **Blocky 3D view.** Fly over exactly what Minecraft will build, before you ever launch the game. | 🔜 phase 6 |
+| Feature | Status |
+|---|---|
+| **Endless ocean, finite continents.** Continents sit on a jittered grid, each one closed: every drop of rain ends at its own coast or in a lake. | Built: engine |
+| **Byte-identical determinism.** The same seed gives the same files on any machine, in any generation order. Checked on a 3×3 grid of continents. | Built: engine |
+| **Tectonic mountain belts.** Plate-lite crust with convergent and divergent boundaries; ranges follow uplift, not noise. | Built: engine |
+| **Every stage inspectable.** Each stage writes its own versioned map file, viewable as a heat map with legend, scale and per-cell values. | Built: engine + viewer |
+| **Built for AI co-working.** Every image has a JSON sidecar, every viewer URL has a JSON twin, and `layers.json` documents every layer. | Built: engine + viewer |
+| **Rivers and lakes that are correct by construction.** Lake-aware drainage and implicit stream-power erosion, with zero leaking rivers as a counted check. | Planned: phase 3 |
+| **Real rock strata.** Hard bands stand as ridges and headlands, soft rock wears into valleys, and cliffs show their layers in game. | Planned: phases 3, 5 |
+| **Simulated climate.** Wet windward coasts, rain-shadow steppes and green river corridors, mapped onto Minecraft's own climate parameters. | Planned: phase 4 |
+| **Glaciers and sea-level change.** U-valleys, hanging valleys, fjords, skerries, rias and estuaries emerge from processes. | Planned: phase 4 |
+| **Terrain to y 1024.** Huge ranges well above vanilla's 320, built from the same Rust column function the viewer shows. | Planned: phase 2 |
+| **Blocky 3D view.** Fly over exactly what Minecraft will build, before you ever launch the game. | Planned: phase 6 |
 
 **No scene is hand-authored.** Nothing in the code knows what a "fjord" or a
 "delta" is. Landscapes emerge from a few processes, a seed and a climate band,
@@ -211,7 +216,40 @@ The first milestone, **v1.0 POC**, is a real first slice of Tethys: one
 counted checks, and built in game. It succeeds when a glaciated fjord coast and
 a river delta both emerge on survey-chosen seeds with zero leaking rivers.
 
-**→ Full roadmap, with what each phase must prove: [docs/ROADMAP.md](docs/ROADMAP.md)**
+**Full roadmap, with what each phase must prove: [docs/ROADMAP.md](docs/ROADMAP.md)**
+
+## How AI is used
+
+Tethys is a one-person project built with heavy help from AI coding assistants
+(mainly Anthropic's Claude, plus OpenAI's Codex). You should know this before
+you use it.
+
+**What AI did:**
+
+- Wrote most of the Rust code, the tests and the documentation, from the
+  developer's direction.
+- Took part in design discussions, research summaries and the phase plans
+  under `.planning/`.
+
+**What the developer did:**
+
+- Set the vision, made the design decisions, and reviewed and accepted the work.
+- Judged the results by eye in the viewer.
+
+**What the project does to catch mistakes:** deterministic output, counted
+checks (such as zero leaking rivers), a determinism test across generation
+orders, automated code review, and a human sign-off at the end of each phase.
+These reduce the risk. They do not remove it.
+
+**What this means for you as a player:**
+
+- AI-written code can contain mistakes that look correct. Expect bugs beyond
+  the usual pre-alpha ones.
+- **Back up any world before you use Tethys with it,** and try it in a test
+  world or a copy of your modpack first.
+- Do not run it on a server or world you cannot afford to lose.
+- If something looks wrong in game or in the viewer, report it. Bug reports
+  help most.
 
 ## Compatibility
 

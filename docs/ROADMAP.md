@@ -35,7 +35,7 @@ values, viewer polish and chunk-time surface detail.
 
 ---
 
-## ✅ Phase 1: Deterministic engine and first look
+## Phase 1: Deterministic engine and first look (built)
 
 **Goal:** generate a bounded, deterministic continent for any seed and grid
 cell, and look at it stage by stage.
@@ -59,7 +59,7 @@ cell, and look at it stage by stage.
 The look check accepted the reshaped continent as a working base but found the
 tectonics too simple to carry forward, so that work moves to Phase 1.2.
 
-## ⏭️ Phase 1.1: Native desktop viewer
+## Phase 1.1: Native desktop viewer (next)
 
 **Goal:** a good-looking native Rust desktop application for people to inspect
 continents in, built on the same render core and engine as the CLI.
