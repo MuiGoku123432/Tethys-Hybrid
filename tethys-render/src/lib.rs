@@ -3,6 +3,7 @@
 //! functions; there is no second render path.
 
 pub mod catalogue;
+pub mod cell;
 mod tables;
 pub mod view;
 
