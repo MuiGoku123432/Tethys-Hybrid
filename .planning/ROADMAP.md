@@ -37,7 +37,7 @@ Decimal phases appear between their surrounding integers in numeric order.
   3. `tethys render --seed S --k K --stage X --layer Y --out dir/` writes a PNG with legend and scale plus a JSON sidecar (layer, units, range, colour map, stage, seed, k, parameter hash, engine version), and `layers.json` lists every layer's name, units, meaning and valid range.
   4. In the local viewer the user can step through stages, pan and zoom the map, switch any scalar layer to a heat map with legend, range, log scale and hillshade, and click a cell to see its values at every stage; the same address with `Accept: application/json` returns the machine-readable twin.
   5. Heights appear in metres in layers and legends, and the first continent's ranges follow its uplift belts: with noise amplitude set to zero the ranges are still there, and changing uplift parameters and rerunning moves them.
-**Plans**: 7/7 plans executed
+**Plans**: 9 plans (7 executed; 2 gap-closure plans from 01-UAT.md test 2)
 **UI hint**: yes
 
 Plans:
@@ -59,6 +59,23 @@ Plans:
 
 **Wave 6** *(blocked on Wave 5 completion)*
 - [x] 01-07-PLAN.md — Cell inspector (htmx), heat-map controls, URL overrides, phase gate + end-of-phase human check (wave 6)
+
+**Gap closure Wave 1** *(01-UAT.md test 2: continental base)*
+- [ ] 01-08-PLAN.md — Seamless mountain belts: Voronoi boundary segments in crust, continuous convergent/divergent fields, uplift with no seams (gap item 3)
+
+**Gap closure Wave 2** *(blocked on 01-08; shares crust.rs)*
+- [ ] 01-09-PLAN.md — Continent-shaped footprint: warped shapes + fractal coast, smooth edge falloff replacing the straight cap, phase gate + end-of-phase look check (gap items 1, 2)
+
+### Phase 01.1: Native Viewer Application (INSERTED)
+
+**Goal:** The developer inspects continents in a good-looking native Rust desktop application (egui/eframe is the user's recommendation, to be confirmed in discuss-phase). It covers stage and layer stepping, smooth pan and zoom, heat-map controls with a legible legend, a cell inspector and parameter overrides. It uses the same tethys render core and engine as the CLI, and it replaces the browser page as the human-facing UI. The axum server stays for agents: the JSON twin of VWR-02.
+**Requirements**: TBD (refines VWR-02, VWR-03 and VWR-04 for the human-facing UI)
+**Depends on:** Phase 1, including the continent-base gap closure from 01-UAT.md
+**UI hint**: yes
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 01.1 to break down)
 
 ### Phase 2: Native Bridge and First Chunks
 **Goal**: A NeoForge 1.21.1 world generates Tethys terrain: chunks are built from the Rust column function through a Sable-style packaged native, up to y 1024, and the TerraBlender biome-source route is proven or its fallback chosen.
@@ -127,7 +144,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Deterministic Engine and First Look | 7/7 | In Progress | - |
+| 1. Deterministic Engine and First Look | 7/9 | In Progress | - |
 | 2. Native Bridge and First Chunks | 0/TBD | Not started | - |
 | 3. Rivers Drain the Continent | 0/TBD | Not started | - |
 | 4. Climate and Coasts, Scenes Emerge | 0/TBD | Not started | - |
