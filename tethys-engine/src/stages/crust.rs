@@ -192,9 +192,9 @@ impl Default for CrustParams {
             speed_max: 1.0,
             transform_ratio: 0.5,
             rate_blend_m: 4000.0,
-            coast_noise: 1.2,
-            coast_warp_frac: 0.15,
-            coast_wavelength_frac: 0.3,
+            coast_noise: 2.5,
+            coast_warp_frac: 0.25,
+            coast_wavelength_frac: 0.15,
             coast_octaves: 8,
         }
     }
@@ -820,6 +820,64 @@ mod tests {
             );
         }
         assert_eq!(CrustParams::default().validate(), Ok(()));
+    }
+
+    #[test]
+    fn coast_parameters_outside_bounds_are_rejected() {
+        for bad in [-0.1, 3.1, f32::NAN] {
+            assert_eq!(
+                invalid_field(&with(|p| p.coast_noise = bad)),
+                "crust.coast_noise"
+            );
+        }
+        assert_eq!(
+            invalid_field(&with(|p| p.coast_warp_frac = 0.31)),
+            "crust.coast_warp_frac"
+        );
+        assert_eq!(
+            invalid_field(&with(|p| p.coast_wavelength_frac = 0.04)),
+            "crust.coast_wavelength_frac"
+        );
+        for bad in [0, 9] {
+            assert_eq!(
+                invalid_field(&with(|p| p.coast_octaves = bad)),
+                "crust.coast_octaves"
+            );
+        }
+        assert_eq!(CrustParams::default().validate(), Ok(()));
+    }
+
+    /// ENG-06/D-09 construction proof (T-01-32): every edge-band sample is abyss
+    /// at the defaults and at the extreme validated coast parameters.
+    #[test]
+    fn edge_band_is_abyss_by_construction() {
+        let extreme = with(|p| {
+            p.coast_noise = 3.0;
+            p.coast_warp_frac = 0.3;
+            p.coast_wavelength_frac = 0.05;
+            p.edge_margin_frac = 0.05;
+        });
+        for p in [CrustParams::default(), extreme] {
+            assert_eq!(p.validate(), Ok(()));
+            let margin = f64::from(p.edge_margin_frac);
+            for side_m in [81_920.0, 327_680.0] {
+                for shape_seed in 1..=8 {
+                    let shapes = ellipses(shape_seed, p.shape_count);
+                    for i in 0..64 * 64 {
+                        let u = (f64::from(i % 64) + 0.5) / 64.0;
+                        let v = (f64::from(i / 64) + 0.5) / 64.0;
+                        if u.min(1.0 - u).min(v).min(1.0 - v) >= margin {
+                            continue;
+                        }
+                        let h = profile(footprint_s(&shapes, &p, shape_seed, side_m, u, v), &p);
+                        assert!(
+                            h <= f64::from(p.abyss_depth_m) + 0.01,
+                            "side {side_m} m, shape seed {shape_seed}, ({u}, {v}): {h} m"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     fn plate(x: f64, z: f64) -> Plate {
