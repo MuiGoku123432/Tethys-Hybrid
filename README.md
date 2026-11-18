@@ -70,7 +70,7 @@ analogues, never a template to copy.
 | **Byte-identical determinism.** The same seed gives the same files on any machine, in any generation order. Checked on a 3×3 grid of continents. | Built: engine |
 | **Tectonic mountain belts.** Plate-lite crust with convergent and divergent boundaries; ranges follow uplift, not noise. | Built: engine |
 | **Every stage inspectable.** Each stage writes its own versioned map file, viewable as a heat map with legend, scale and per-cell values. | Built: engine + viewer |
-| **Built for AI co-working.** Every image has a JSON sidecar, every viewer URL has a JSON twin, and `layers.json` documents every layer. | Built: engine + viewer |
+| **Built for AI co-working.** Every image has a JSON sidecar, every view has an agent URL with a JSON twin, and `layers.json` documents every layer. | Built: engine + viewer |
 | **Rivers and lakes that are correct by construction.** Lake-aware drainage and implicit stream-power erosion, with zero leaking rivers as a counted check. | Planned: phase 3 |
 | **Real rock strata.** Hard bands stand as ridges and headlands, soft rock wears into valleys, and cliffs show their layers in game. | Planned: phases 3, 5 |
 | **Simulated climate.** Wet windward coasts, rain-shadow steppes and green river corridors, mapped onto Minecraft's own climate parameters. | Planned: phase 4 |
@@ -124,7 +124,8 @@ cd tethys
 cargo build --release
 ```
 
-The binary is `target/release/tethys`.
+The binaries are `target/release/tethys` (CLI and agent server) and
+`target/release/tethys-viewer` (desktop viewer).
 
 ### Generate your first continent
 
@@ -184,26 +185,53 @@ blocks need `world.experimental_small_sizes=true`.
 
 ## The viewer
 
+People inspect continents in a native desktop app; agents read the same views
+as JSON from `tethys serve`. Both use the engine and render core the CLI uses.
+
+### Native viewer
+
+Run from the repository root (the cache is shared with the CLI):
+
+```sh
+cargo run --release -p tethys-viewer -- --seed 42 --k 0,0
+# or, after cargo build --release:
+target/release/tethys-viewer --seed 42 --k 0,0
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--seed` | `1` | World seed (decimal u64) |
+| `--k` | `0,0` | Continent grid cell as X,Z, e.g. `0,0` or `-1,2` |
+| `--cache` | `tethys-cache` | Map-file cache root, shared with `tethys generate` and `tethys serve` |
+| `--agent-port` | `8787` | Port of the `tethys serve` that copied agent URLs point at (the viewer opens no socket) |
+
+In the window you can:
+
+- Step through the stages and layers with Previous/Next, or the `[` `]` keys
+  (stages) and `,` `.` keys (layers).
+- Pan by dragging; zoom with the wheel or a trackpad pinch.
+- Turn any scalar layer into a heat map: colour map, range, log scale and
+  hillshade, with a legend.
+- Click a cell to see its values at every stage.
+- Edit any world or stage parameter and press Regenerate.
+- Copy the view as an agent URL or as the equivalent `tethys render` command.
+
+### Agent interface
+
 ```sh
 tethys serve              # http://127.0.0.1:8787
 tethys serve --port 0     # pick a free port (printed on start)
 ```
 
-A local, dependency-light viewer (axum, htmx, plain CSS, Leaflet):
+`tethys serve` is the viewer's machine-readable twin:
 
-- Step through the stages and switch between layers.
-- Pan and zoom the continent map.
-- Turn any scalar layer into a heat map with legend, range, log scale and
-  hillshade.
-- Click any cell to see its values at every stage.
-- Every view has a shareable URL, and the same URL requested with
-  `Accept: application/json` returns its machine-readable twin.
+- `/` answers the JSON twin of a view (seed, k, stage, layer, render options
+  and parameters in the query string); `/cell` answers one cell's values at
+  every stage as JSON.
+- `/map.png` and `/legend.png` answer the PNG map and legend, or their JSON
+  sidecar when requested with `Accept: application/json`.
 
 The server binds to `127.0.0.1` only and refuses cross-site requests.
-
-> [!NOTE]
-> Phase 1.1 adds a **native Rust desktop viewer** for people. The HTTP server
-> stays as the machine interface for agents.
 
 ## Roadmap
 
@@ -273,7 +301,9 @@ the overworld.
 
 ```text
 tethys-engine/   Rust library: continent grid, stage pipeline, map files, determinism
-tethys-cli/      `tethys` binary: generate, render, layers, serve, check-determinism
+tethys-render/   Shared render core: heat maps, legend tables, catalogue, cell reader, view URLs
+tethys-cli/      `tethys` binary: generate, render, layers, serve (agent JSON twin), check-determinism
+tethys-viewer/   `tethys-viewer` binary: native egui/eframe viewer
 docs/ROADMAP.md  Public roadmap: phases, done-when criteria, beyond the POC
 docs/vision/     The full Tethys vision (v0.1)
 docs/brainstorm/ Origin and engine/POC decisions
