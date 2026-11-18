@@ -1,0 +1,13 @@
+{
+  "source_path": "/Users/cfanch06/repos/mine/JavaApps/Tethys/docs/vision/2026-11-17-tethys-vision-v0.1.md",
+  "type": "DOC",
+  "confidence": "medium",
+  "manifest_override": false,
+  "title": "TETHYS: A New Approach to Procedural World Generation",
+  "summary": "Exploratory vision for Tethys, a Minecraft NeoForge world generator that derives fictional continental geography from geological, climatic, and hydrological processes.",
+  "scope": ["Tethys", "procedural world generation", "Minecraft Java Edition", "NeoForge 1.21.1", "continental atlas", "tectonics", "hydrology", "geomorphology", "climate", "ecology", "coastlines", "landform library", "geographic persistence and determinism"],
+  "cross_refs": [],
+  "locked": false,
+  "precedence": null,
+  "notes": "Medium confidence: no frontmatter and no type-specific filename convention; content is prose-heavy vision/brainstorm with landform and biome catalogs. Not classified as SPEC despite tables, because the tables are classification catalogs rather than endpoint, schema, or protocol contracts. Not classified as PRD despite a 'Principles to Preserve' section, because it contains no user stories or acceptance criteria. Document states it is exploratory and its concepts are not final design decisions, so no locked decisions are recorded. External projects (Portolan, ReTerraForged, WorldEngine, Regions Unexplored) are named as inspirations but are not doc cross-references. Output filename uses a slug only: the SHA-256 hash suffix could not be computed because this agent has no shell tool."
+}

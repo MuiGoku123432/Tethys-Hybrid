@@ -1,0 +1,13 @@
+{
+  "source_path": "/Users/cfanch06/repos/mine/JavaApps/Tethys/docs/research/2026-11-17-rust-world-engine-findings.md",
+  "type": "DOC",
+  "confidence": "medium",
+  "manifest_override": false,
+  "title": "Findings: an existing Rust world engine (or something close)",
+  "summary": "Research survey of existing Rust and open world-engine projects, their licences and gaps, recommending Tethys build its engine from permissive parts.",
+  "scope": ["oxscape", "fastlem", "Veloren worldgen", "fastscapelib", "Landlab", "StreamPowerErosion", "Badlands", "WorldEngine", "WhiteboxTools", "RichDEM", "stream power erosion", "lake routing", "coast base level", "sediment transport", "glacial erosion", "strata", "orographic precipitation", "uplift", "determinism across targets", "speed budget", "licensing"],
+  "cross_refs": ["2026-11-17-rust-world-engine-search.md"],
+  "locked": false,
+  "precedence": null,
+  "notes": "Research survey with comparison tables, a recommendation (build from parts) and a gap list. Recommendation is not a locked decision."
+}

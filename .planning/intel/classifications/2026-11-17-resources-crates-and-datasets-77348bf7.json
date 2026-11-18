@@ -1,0 +1,13 @@
+{
+  "source_path": "/Users/cfanch06/repos/mine/JavaApps/Tethys/docs/research/2026-11-17-resources-crates-and-datasets.md",
+  "type": "DOC",
+  "confidence": "medium",
+  "manifest_override": false,
+  "title": "Resources: Rust crates and reference datasets",
+  "summary": "Catalogue of candidate Rust crates and reference datasets (HydroSHEDS, Copernicus DEM, GEBCO, Köppen-Geiger) for calibrating Tethys terrain generation, with licence notes.",
+  "scope": ["Tethys terrain engine", "Rust crates", "reference datasets", "HydroSHEDS", "Copernicus DEM", "USGS 3DEP", "Natural Earth", "GEBCO", "GLiM", "Köppen-Geiger", "ecoregions", "landform vocabulary", "calibration metrics", "JNI boundary", "egui viewer"],
+  "cross_refs": ["2026-11-17-rust-world-engine-findings.md"],
+  "locked": false,
+  "precedence": null,
+  "notes": "Research reference catalogue, not an ADR, PRD or SPEC. Contains crate and dataset recommendations with (S)/(D)/(E) provenance tags and 'use from day one' guidance, but no status field, no accepted decision and no numbered requirements, so it is not locked. Classed as DOC (context only). Companion doc named in the header is cited as plain text, not a link. The source_hash filename suffix was not applied because no hashing tool was available to this classifier; the file is written without the 8-hex suffix and the orchestrator should rename it if the suffix convention is required."
+}

@@ -1,0 +1,18 @@
+{
+  "source_path": "/Users/cfanch06/repos/mine/JavaApps/Tethys/docs/research/2026-11-17-rust-world-engine-search.md",
+  "type": "DOC",
+  "confidence": "medium",
+  "manifest_override": false,
+  "title": "Research brief: an existing Rust world engine (or something close)",
+  "summary": "Open research brief to find an existing Rust terrain engine with erosion, lakes, and headless runs that Tethys can adopt, fork, or borrow from.",
+  "scope": ["Rust world engine", "terrain erosion", "stream-power erosion", "hydrology and lakes", "priority-flood", "bounded landmass generation", "Minecraft chunk generator input", "vnovak404/worldgen"],
+  "cross_refs": [
+    "docs/brainstorm/2026-11-17-origin.md",
+    "docs/brainstorm/2026-11-17-engine-and-poc-criteria.md",
+    "docs/research/2026-11-17-rust-world-engine-findings.md",
+    "~/repos/mine/rustApps/worldgen-reference/"
+  ],
+  "locked": false,
+  "precedence": null,
+  "notes": "Research plan, not a decision. Contains a must-have checklist (seed determinism, bounded domain, real erosion, lake-preserving hydrology, performance, licence) that reads like technical constraints, but these are evaluation criteria for candidate engines, not adopted requirements, so SPEC was not chosen. No user stories or acceptance criteria, so PRD was not chosen. Status is 'open', so no ADR. Output filename uses a placeholder suffix 'NOHASH' because no shell or hashing tool was available to compute the SHA-256 of the source path; the orchestrator should rename to the 8-hex-char hash convention."
+}

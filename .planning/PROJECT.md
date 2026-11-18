@@ -1,0 +1,206 @@
+# Tethys
+
+## What This Is
+
+Tethys is a personal world-generation project for Minecraft Java Edition (NeoForge 1.21.1, Java 21). A Rust engine (library plus CLI) simulates whole fictional continents from a seed: uplift, rock strata, erosion with lakes, climate, glaciation, sea-level change and sediment. A thin Java mod then builds Minecraft chunks from that simulation through JNI. A local viewer shows every simulation stage so the result can be inspected, traced and tuned.
+
+It is built by one developer (the user) with Claude as implementer, targeting the user's F&F Terra pack, where it would replace FreeTerraForged in the overworld.
+
+The central question: *what if Minecraft generated not just terrain, but the geographical systems responsible for that terrain?*
+
+## Core Value
+
+Geography first, terrain second: a seed becomes a whole continent whose coasts, rivers, lakes and climate are consequences of simulated processes, and what the viewer inspects is exactly what Minecraft builds.
+
+## Vision (overarching goal)
+
+Source: `docs/vision/2026-11-17-tethys-vision-v0.1.md`. It is weighted for intent, principles, goals, non-goals and long-term scope, and it never overrides the Decided items below. It describes itself as exploratory, so its open questions are resolved here only where a brainstorm decision already settled them.
+
+**Mission.** Diverse, coherent, scientifically plausible fictional continents, produced by the interaction of geology, tectonics, climate, hydrology, erosion and ecology. Landscapes should feel part of one connected world, show recognisable geological character, have rivers, mountains, valleys and coasts that relate logically, reflect both present conditions and past events, and stay compelling to explore and build in. Generation is deterministic and seed-based.
+
+**Identity.** Tethys does not compete on taller mountains, bigger rivers or more biomes. Its identity is the relationships between features: a desert that makes sense beside its mountains and climate, a river that belongs to its basin, a fjord that belongs to its glaciated terrain. Earth, especially the Americas, is a library of analogues, never a template to copy.
+
+**Standard.** Believable geographical relationships, not every process simulated at full scientific fidelity. Noise is a tool for variation, roughness and minor shoreline complexity. It is never the reason a major range or coast exists.
+
+**Explicit non-goals.** Not a one-to-one Earth recreation. Not a perfect Earth simulator. Not reproduction of real landmasses.
+
+**Player experience goal.** Exploration should feel geographical: follow a river from an alpine lake to an estuary or delta, sail a fjord coast, cross a rain-shadow steppe. Beauty and playability matter as much as plausibility.
+
+### Principles to preserve
+
+1. The world is geographically coherent: major landforms belong to recognisable regional and continental systems.
+2. Terrain has an explanation: geology, climate, hydrology, erosion or history.
+3. Geography is interconnected: mountains shape climate, climate shapes water, water shapes erosion and ecosystems.
+4. Geological history matters ("geological memory").
+5. Science guides, and does not needlessly constrain, creativity.
+6. Small details inherit meaning from larger geography.
+7. Visual beauty and exploration remain essential.
+8. The system stays extensible: new landforms, regions and processes arrive as new stages or layers without changing existing ones.
+
+### Working rules for the POC (DEC-A13, DEC-A14; the user does not want throwaway work)
+
+- The POC is the first real slice, not a prototype to discard. These are built for real from day one: the versioned map-file format, the stage contract, determinism discipline, the jittered continent grid (run 3x3), JNI plus Sable-style packaging, metres as the engine unit, the climate-to-Minecraft-parameter adapter, and the rock-column structure.
+- Allowed to be simple and replaced later: the algorithm inside a stage, parameter values, viewer polish, chunk-time surface detail.
+- No scene-specific code. Nothing may know about "fjord" or "delta". Scenes emerge from processes, seed and climate band, and are found by seed, not authored.
+- No cherry-picked seed. Judge across many seeds.
+- Landforms are attribute layers, not a closed enum. The landform library should mostly emerge from a few processes (uplift, stream-power erosion plus sediment, hillslope, glacial carving, sea-level change, lake filling).
+
+## Current Milestone: v1.0 POC
+
+**Success metric (developer-facing, DEC-05, DEC-08).** One continent of about 8k blocks, simulated whole, produces Scene A (glaciated fjord coast) and Scene C (river basin to delta or estuary). Both are found by seed with no scene-specific code. They are shown in the viewer stage by stage (per-cell inspection, downhill trace, heat maps, blocky 3D). The counted checks pass:
+
+- 0 leaking rivers.
+- Every river ends at the sea or a lake, including terminal lakes in closed basins.
+- Byte-identical files in any visit order on a 3x3 grid of continents.
+- Wall-clock time and peak memory recorded at 4k, 8k and 16k, with no pass threshold.
+
+A small in-game slice on NeoForge 1.21.1 builds chunks from the Rust column function: terrain to y 1024, water, rock layers, and vanilla biomes chosen from climate parameters.
+
+**Target runtime.** Rust engine (library plus CLI, JNI via the `jni` crate, Sable-style native packaging, needed only where the world is generated) plus a NeoForge 1.21.1 / Java 21 mod for the user's F&F Terra pack.
+
+## Requirements
+
+Full list with IDs, categories and phase traceability: `.planning/REQUIREMENTS.md` (46 v1 requirements, 6 phases).
+
+### Validated
+
+(None yet — ship to validate)
+
+### Active
+
+- [ ] A deterministic, staged Rust engine turns `(seed, k)` into a closed continent on a jittered grid, with versioned map files and byte-identical output in any visit order.
+- [ ] Rivers, lakes, coasts, deltas and fjords emerge from erosion with recorded lakes, sea-level change, sediment and glacial carving, and pass the counted checks.
+- [ ] Simulated climate maps onto Minecraft's six climate parameters, with riparian corridors, and vanilla biomes are chosen from it.
+- [ ] A local viewer and a CLI show every stage with machine-readable twins, so a human or an agent can inspect, trace, tune and compare.
+- [ ] A NeoForge 1.21.1 slice builds chunks from the Rust column function through a Sable-style packaged native (terrain to y 1024, explicit water, rock layers).
+- [ ] Time and peak memory at 4k/8k/16k, and pregen speed, are measured and recorded (measure first, thresholds later).
+
+### Out of Scope (for v1.0 POC)
+
+- Karst, dunes, volcanoes, reefs, periglacial landforms, custom caves, plateaus (Example B), desert basins (Example D), oxbow-level river detail — Decided out of POC scope (DEC-05).
+- Structures, structure terrain adaptation (beardifier policy), compatibility testing against the 409-jar F&F Terra pack, LOD mods (Distant Horizons, Voxy) — "no structures and no compatibility work yet" (DEC-05, DEC-D01).
+- Build height above y 1024 — Deferred (DEC-D02); engine works in metres so height stays a chunk-time setting.
+- Background, on-demand continent simulation when a player nears a coast — see Key Decisions (assumed outside POC acceptance; the slice simulates or loads a continent on first need).
+- Open-ocean islands (volcanic chains, atolls) — Assumed design only (DEC-A16); shelf islands and skerries are simulated with their parent continent.
+- Realism metrics against real datasets (hypsometry, Hack's law, Strahler ratio and so on) — Assumed calibration idea (DEC-A18); not in the DEC-05 demonstration.
+- FFM, Fabric, Tauri wrapper, MCP server, modding API — Deferred (DEC-D03, DEC-D04).
+
+## Context
+
+- **Why not FreeTerraForged.** FTF builds height point by point from noise, so it never sees a whole drainage basin. The user describes "a fundamental fight" between the terrain they wanted and what the mod produced: coastlines, bays, archipelagos, rivers, fjords, deltas, estuaries, lakes, biome placement, range of geography types, scale and overall feel. Simulating an entire basin needs a bounded domain, hence finite continents in an endless ocean.
+- **Inspiration.** Portolan (closed alpha): one finite continent, nine-stage generation, river rules worth copying (cut into land only, lakes set river level, leak checker). ReTerraForged for feel. WorldEngine for staged environmental modelling. Portolan is reference only.
+- **Research (all in `docs/research/`).** No candidate engine is adoptable whole. oxscape (MIT/Apache) is the best base for grid, flow ordering, priority-flood and an implicit stream-power solver, but its erosion path does not record lakes and has no coast mask. Veloren worldgen and fastscapelib are GPL-3 and are design references only. Landlab (MIT) supplies SPACE sediment and Lithology ideas to port. Algorithms to implement: Cordonnier et al. 2019 and Barnes et al. 2014 for lakes, Braun and Willett 2013 for implicit stream power, Smith and Barstad 2004 for orographic rain. All speeds are estimates; no measurements exist yet.
+- **Reference code.** `vnovak404/worldgen` is cloned at `~/repos/mine/rustApps/worldgen-reference/` (not adopted, no LICENSE file). Borrow only the viewer pattern, `Grid<T>`, splitmix hashing, per-stage timings and rayon use.
+- **Test pack.** The F&F Terra pack (1.21.1 / NeoForge / Java 21, 409 jars; mod list at `../FnFFoodAndSurvival/evidence/m10-installed-mods.json`). Worldgen-relevant mods: TerraBlender, Regions Unexplored, YUNG's suite, CTOV, Create Structures Arise, Distant Horizons, Chunky, Create Aeronautics on Sable.
+- **Scale.** Maps at about 8 blocks per cell. An 8k continent is about 1M cells; 16k is about 4M. Vanilla biome resolution is 4 blocks. At 8 blocks per cell, fjords, estuary channels and islets are only a few cells wide, so the maps can be right while the blocks are wrong.
+- **Source documents.** `docs/brainstorm/` (origin, engine and POC criteria), `docs/research/` (engine search and findings, crates and datasets), `docs/vision/` (vision v0.1). Synthesised intel is in `.planning/intel/`; ingest conflicts are in `.planning/INGEST-CONFLICTS.md` (0 blockers, 3 warnings, all addressed below).
+
+## Constraints
+
+- **Platform**: NeoForge 1.21.1, Java 21; JNI via the `jni` crate because FFM is not final on this stack (FFM only on 26.1+ / Java 25). A Rust panic crashes the JVM, so `catch_unwind` at the boundary and typed errors mapped to Java exceptions.
+- **Packaging**: Sable-style, six targets ({mac, linux, windows} x {x86_64, aarch64}), Docker cross-builds (`cargo zigbuild` / `cargo xwin` in the prior art) on a pinned toolchain, one compressed archive in the jar, extracted and loaded at startup. Rust is needed only where the world is generated.
+- **Determinism**: same `(seed, k)` gives byte-identical files in any visit order and across the six targets. Rules: no fast-math, pure-Rust `libm` for pow/exp/ln, fixed-order reductions (no rayon float `sum` in arbitrary order), ordered maps only, pinned RNG (never `StdRng`), no FMA, ties broken by cell index, CI hashes every stage file on all targets (blake3).
+- **Licensing**: anything shipped in natives must be MIT, Apache-2.0, BSD, ISC, Zlib or CC0; MPL-2.0 only if files stay unmodified or modified ones are published; avoid LGPL and GPL. GPL-3 projects are algorithm references only. Dataset-ingest crates are dev tools and never shipped.
+- **Height**: POC build top about y 1024 (vanilla is -64..320; dimension type allows up to 4064 total). Taller costs chunk sections, lighting, Distant Horizons load, and breaks mods that assume 320.
+- **Engineering policy (GSD Lean, iterative-delivery)**: vertical slices, smallest useful increments, no speculative scope, Gortex reuse check before new symbols, proportional tests. New dependencies, design patterns and architectural layers need developer confirmation. The stack named in the locked decisions (Rust, `jni`, axum, htmx, Leaflet, three.js) is authorised; crates listed in the research docs (oxscape, rayon, `libm`, and so on) are candidates, not pre-approved, and are confirmed at plan time. Deferred items never become requirements without an explicit decision.
+- **Dataset licences**: raw reference datasets (HydroSHEDS, Copernicus DEM and others) go in a git-ignored cache; only derived statistics enter the repo; licences differ per product and must be checked before use.
+
+## Key Decisions
+
+Status vocabulary: Decided (locked), Assumed, Deferred, Rejected. IDs match `.planning/intel/decisions.md`.
+
+<decisions status="locked">
+
+| ID | Decision | Rationale | Outcome |
+|----|----------|-----------|---------|
+| DEC-01 | The world is an endless ocean scattered with finite continents on a jittered grid keyed by `hash(seed, cellX, cellZ)`; each continent has its own size (about 4k-16k), shape and climate band; each is closed so drainage ends at its own coast; the result depends only on `(seed, k)`. Saved artefacts are coarse maps at about 8 blocks per cell, stored per continent. Latitude is a per-continent climate band, not a global planet. | Removes seams, bounds the domain so a whole basin can be simulated, makes exploration order irrelevant. | — Pending |
+| DEC-02 | Rejected: endless land via a coarse-to-fine hierarchy; the FTF hybrid regional pass. | Research-grade seam and basin-termination problems; keeps the noise model's limits. | — Pending |
+| DEC-03 | Package Rust natives as Sable does: six targets, Docker cross-builds on a pinned toolchain, one compressed archive in the jar, extracted and loaded at startup. | Proven prior art for shipping Rust natives in a Minecraft mod. | — Pending |
+| DEC-04 | POC build top is about y 1024; it can rise later if performance allows. | Big ranges wanted; taller worlds cost more. | — Pending |
+| DEC-05 | POC: one continent (about 8k blocks), simulated whole, producing Scene A (glaciated fjord coast) and Scene C (river basin to delta or estuary), shown in the viewer stage by stage, passing the counted checks, and built as a small in-game slice (terrain to y 1024, water, rock layers, vanilla biomes from climate parameters, no structures, no compatibility work). Out of scope: karst, dunes, volcanoes, reefs, periglacial landforms, custom caves, plateaus, desert basins, oxbow-level detail. | FTF failed on water and coasts, so the POC must include erosion, lakes and sea level. | — Pending |
+| DEC-06 | Rust builds the block columns; Tethys has its own chunk fill; everything else stays vanilla. Biomes via `MultiNoiseBiomeSource` fed by Tethys climate values; fill is one batched JNI call per chunk returning per-column data with Java writing blocks; surface from column materials; carvers, features, structures and lighting vanilla; base height answered from the same column data. No vanilla aquifers: all water is placed explicitly. The viewer's block zoom calls the same Rust column function, so inspected equals generated. | One column rule, no drift between viewer and game; aquifers would own water (the strand/leak class). | — Pending |
+| DEC-07 | Rejected: option 2 (Rust values into vanilla's noise pipeline, FTF's route) and option 3 (Java realises from map files). | Aquifers, 3D sampling cost at y 1024 and mixins; or the column rule existing twice. | — Pending |
+| DEC-08 | The POC speed check is measure-first: record wall-clock time and peak memory for one continent at 4k, 8k and 16k (cores noted) with no pass threshold; set the target after the first engine phase from the measurements. | Resolves the one-core versus desktop ambiguity in the sources; no measurements exist yet. | — Pending |
+| DEC-A01 | Rust engine as library plus CLI: input `(seed, k)`, output per-continent map files. The file format is the boundary between engine, viewer and mod. | User wants to learn Rust and expects speed and memory gains; algorithms and parallelism matter more than language. | — Pending |
+| DEC-A02 | JNI via the `jni` crate (a `long` handle plus primitive arrays), not FFM; `catch_unwind` at the boundary. | FFM is not final on 1.21.1 / Java 21. | — Pending |
+| DEC-A04 | Target NeoForge 1.21.1 (Java 21), matching the F&F Terra pack; Fabric not needed. | The user's pack is the target. | — Pending |
+| DEC-A06 | Viewer stack: local Rust web server (axum) linking the engine as a library; vendored htmx plus plain CSS for panels; Leaflet `CRS.Simple` (or about 150 lines of canvas JS) over Rust-rendered PNG tiles; heat maps for any scalar layer (perceptual and diverging colour maps, adjustable range, log scale for flow, difference maps, check overlays, NW 45-degree hillshade base); blocky Minecraft-style three.js 3D with continent (16-32 blocks per voxel), region (8) and block (1:1, about 512x512) zoom. Tauri wrapping later and optional. | User approved the pick and asked for heat maps and a blocky 3D view; no build step. | — Pending |
+| DEC-A09 (requirement) | Proper rock strata are in the POC: hard bands make cliffs, headlands and waterfalls; soft bands make bays and valleys; blocks at chunk time follow the layer at depth. The storage mechanism (stratigraphic column per region plus per-cell deformation, 2D maps plus a small table) is still Assumed. | User requirement. | — Pending |
+| DEC-A11 (riparian part) | Riparian corridors: humidity is raised in a band along rivers so dry regions get green river valleys ("like the fertile shores of the Nile"). The rest of the climate-to-parameter mapping detail is still Assumed. | User-confirmed. | — Pending |
+| DEC-A15 | Everything the user can see must be cleanly ingestible by AI: one render core with two front doors (CLI and viewer call the same Rust functions), PNG plus JSON sidecar, addressable views, HTML for people and JSON for agents, `layers.json`, `tethys report`, `tethys diff`, headless 3D snapshots, schema-versioned formats. Exact command names are the builder's choice; an MCP server is later and optional. | User requirement; lets an agent review tuning changes without a browser. | — Pending |
+
+</decisions>
+
+<decisions status="assumed">
+
+- DEC-A03: Java mod stays thin. The "read map files at chunk time" part is superseded by DEC-06; the versioned map-file format remains the engine/viewer/cache boundary.
+- DEC-A05: Build the engine from permissive parts: oxscape behind a thin adapter (vendor if upstream stalls), own code from Cordonnier 2019 and Barnes 2014, Landlab ports (MIT), fastlem approach (MPL-2.0) for fast previews, vnovak404 only for viewer pattern and conventions. GPL-3 code is never copied. Licensing of Tethys itself is a user decision (not made).
+- DEC-A08: The engine simulates in metres; build height is a chunk-time setting.
+- DEC-A10: Mod compatibility via vanilla biomes, biome tags, the vanilla feature and structure pipeline, and accurate base heights; rivers, lakes and estuaries get river or ocean-type biomes.
+- DEC-A11 (mapping detail): temperature, humidity, continentalness, erosion, weirdness and depth maps derived from the simulation; river corridors write "valley" values; minimal override layer only where the vanilla table cannot express the answer.
+- DEC-A12: POC keeps vanilla-style caves (noise caves, carvers) with a water-safety mask; the aquifer part is overridden by DEC-06.
+- DEC-A13 and DEC-A14: adopted as the working rules above (emergence rules; built-for-real versus allowed-simple).
+- DEC-A16: Open-ocean islands are small closed landmasses simulated on demand; shelf islands share a continent's seabed and drainage.
+- DEC-A17: Only the strand and leak gate logic from FTF is reusable (as the leak checker reference); other FTF reuse would need porting and is not assumed.
+- DEC-A18: Real datasets are calibration targets, never inputs or shipped assets.
+- DEC-A19: The determinism rules listed under Constraints.
+- DEC-A20: Speed strategy at 1M-4M cells: no full-resolution time-stepping to equilibrium; steady-state or analytical stream power, coarse-to-fine, parallel level scheduling.
+- Assumed at roadmap time (correct if wrong): the DEC-01 background simulation trigger is not part of the POC acceptance (DEC-05 lists a "small in-game slice"); the slice simulates or loads the continent on first need, and the data-residency choice is recorded in Phase 2.
+- Assumed at roadmap time: `tethys report` is the vehicle for the counted checks, and "looks right" is judged by the user in the viewer and in game across a seed survey, using report statistics and feature inventories (no real-dataset metrics in the POC).
+
+</decisions>
+
+<decisions status="deferred">
+
+- DEC-D01: Structure compatibility, LOD mods and the structure terrain adaptation policy (beardifier, slope-limited placement).
+- DEC-D02: Build height above y 1024.
+- DEC-D03: FFM, Fabric support, Tauri wrapper, MCP server.
+- DEC-D04: Landform families beyond the POC; geology-aware caves; far-terrain rendering; compatibility API; configurable planetary properties.
+- DEC-D05: Build and run oxscape and fastlem for measured speeds (needs user approval before running third-party code).
+
+</decisions>
+
+<decisions status="rejected">
+
+- DEC-02 and DEC-07 alternatives (see the locked table).
+- DEC-A07: egui viewer and Tauri-first are rejected for now (all-Rust but weaker layout and comparison UI; adds packaging and IPC before they buy anything). Catalogue rows in the research docs that still list egui as the native viewer are stale.
+
+</decisions>
+
+### Risks and early spikes (carried from INGEST-CONFLICTS.md)
+
+- **TerraBlender and Regions Unexplored hooking the Tethys-fed `MultiNoiseBiomeSource` is unverified**, and the brainstorm contradicts itself on it. A spike is scheduled in Phase 2 (BIO-01); the explicit climate-to-biome mapping is the fallback, and the POC check "RU biomes appear in a TerraBlender pack" is judged against the spike result.
+- **Performance target has no agreed numbers.** DEC-08 resolves the POC check as measure-first; the target is set after Phase 3 produces the first real measurements.
+- **Determinism across six targets** is a day-one discipline with CI hashing from Phase 2 onward.
+- **Sub-cell features at 8 blocks per cell** need a chunk-time refinement along recorded river and coast vectors (Phase 5).
+- **oxscape gaps** (no lake recording, no coast mask) must be closed in Phase 3 by own code.
+- **Open questions**: where FTF's failures showed (map scale versus up close); how biomes and geography types are chosen per continent; what scale should feel like (continent size range, mountain heights, river widths); whether the column function reads map files or in-memory continent data (decided in Phase 2).
+
+## Long-term Direction (post-POC; not committed, not requirements)
+
+The vision's phases are "a possible order of exploration, not commitments". These are directions only. Each item becomes scope only through an explicit decision and a new milestone; none is roadmapped. The order below is not a commitment.
+
+1. **Playable and compatible.** Compatibility with the F&F Terra pack and structure mods, beardifier and slope policy, Distant Horizons and Voxy behaviour, background simulation near the player, build height above 1024, and in-world feel (some walking is needed to judge feel).
+2. **More landforms as new stages.** Plateaus and canyons (Example B), arid mountain-and-basin systems (Example D), tropical karst (Example E), dunes, volcanoes and volcanic archipelagos, reefs, periglacial landforms, open-ocean islands, geology-aware caves. These should slot in as stages or layers without changing existing ones.
+3. **Richer geography.** Fuller tectonic provinces and geological memory, seasonality, groundwater and wetlands, coastal ecosystems and shelves, validation against real datasets (hypsometry, Hack's law, drainage density, lake size-frequency, coastline fractal dimension), and a decision on geographic compression.
+4. **Reach.** Far-terrain rendering, a compatibility API for other mods, MCP server, Tauri wrapper, Fabric, FFM on newer stacks, configurable planetary properties.
+
+## Evolution
+
+This document evolves at phase transitions and milestone boundaries.
+
+**After each phase transition:**
+1. Requirements invalidated? Move to Out of Scope with reason.
+2. Requirements validated? Move to Validated with phase reference.
+3. New requirements emerged? Add to Active.
+4. Decisions to log? Add to Key Decisions (record the TerraBlender spike outcome after Phase 2 and the speed target after Phase 3).
+5. "What This Is" still accurate? Update if drifted.
+
+**After each milestone:**
+1. Full review of all sections.
+2. Core Value check: still the right priority?
+3. Audit Out of Scope: reasons still valid?
+4. Update Context with current state.
+
+---
+*Last updated: 2026-11-18 after ingest approval and initial roadmap*

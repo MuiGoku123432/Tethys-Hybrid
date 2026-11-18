@@ -1,0 +1,13 @@
+{
+  "source_path": "/Users/cfanch06/repos/mine/JavaApps/Tethys/docs/brainstorm/2026-11-17-engine-and-poc-criteria.md",
+  "type": "DOC",
+  "confidence": "medium",
+  "manifest_override": false,
+  "title": "Engine language and POC success criteria — 2026-11-17",
+  "summary": "Brainstorm on Rust engine and Java mod architecture, POC success criteria, rock layers, biome mapping, viewer stack, and the decided POC goal and block-generation architecture.",
+  "scope": ["Rust engine", "Java mod", "JNI packaging", "viewer", "POC success criteria", "land-water features", "rock layers", "mod compatibility", "height", "biome mapping", "caves", "F&F Terra pack", "Codex vision doc", "vnovak404/worldgen reference"],
+  "cross_refs": ["2026-11-17-origin.md", "../FnFFoodAndSurvival/evidence/m10-installed-mods.json", "~/repos/mine/rustApps/worldgen-reference/"],
+  "locked": false,
+  "precedence": null,
+  "notes": "Brainstorm/design-rationale document, so DOC. Mixed signals: it contains several items marked **decided** (Sable-style JNI packaging, POC target build height y 1024, POC goal with Scene A and Scene C, architecture option 1, POC checks) and requirement-like sections, but the body is mostly proposals and is not in ADR, PRD, or SPEC form. Synthesizer should treat the **decided** items as user-confirmed, and treat all other content as proposal. Document has no status field, so locked is false. Output filename uses the slug without the 8-char source hash: no shell or hash tool was available to compute SHA-256 of the source path, so the hash suffix is omitted and the file should be renamed if the orchestrator requires it."
+}

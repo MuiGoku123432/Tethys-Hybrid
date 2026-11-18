@@ -1,0 +1,13 @@
+{
+  "source_path": "/Users/cfanch06/repos/mine/JavaApps/Tethys/docs/brainstorm/2026-11-17-origin.md",
+  "type": "DOC",
+  "confidence": "medium",
+  "manifest_override": false,
+  "title": "Origin brainstorm — 2026-11-17",
+  "summary": "Brainstorm for an endless ocean with finite simulated continents, plus a proposed standalone proof of concept.",
+  "scope": ["Portolan", "continents", "islands", "drainage basins", "hydrology", "biomes", "FreeTerraForged", "proof of concept"],
+  "cross_refs": [],
+  "locked": false,
+  "precedence": null,
+  "notes": "Prose brainstorm with design rationale. No ADR status, no user stories or acceptance criteria, no endpoint or schema tables, so DOC. One item is marked **decided' (direction option 1: endless ocean with finite continents). The document says nothing is a decision unless marked, so the decided item is recorded as context, not as a locked ADR. The proof of concept is explicitly not agreed. The filename hash suffix could not be computed because this agent has no shell access; the file is written as 2026-11-17-origin-UNHASHED.json and should be renamed to the SHA-256 suffix by the orchestrator."
+}

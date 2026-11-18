@@ -1,0 +1,168 @@
+# Requirements: Tethys
+
+**Defined:** 2026-11-18
+**Core Value:** Geography first, terrain second: a seed becomes a whole continent whose coasts, rivers, lakes and climate are consequences of simulated processes, and what the viewer inspects is exactly what Minecraft builds.
+
+## v1 Requirements
+
+Scope of milestone v1.0 (the POC, DEC-05). Each maps to exactly one roadmap phase. Status of the underlying decision is in `.planning/PROJECT.md` (Decided versus Assumed); where a requirement rests on an Assumed mechanism, the mechanism is allowed to change inside its stage.
+
+### Engine core
+
+- [ ] **ENG-01**: Developer can run the engine (Rust library plus `tethys` CLI) with `(seed, k)` and get per-continent map files in a versioned format; every map file, sidecar and report carries a schema version.
+- [ ] **ENG-02**: Every simulation stage declares named inputs and outputs and saves each output; stage parameters and inputs are hashed (blake3) so a run can restart from any stage and reuse cached upstream outputs; a new stage can be added without editing existing stages.
+- [ ] **ENG-03**: The engine simulates in metres; no block heights or build-height constants appear in simulation stages (build height is a chunk-time setting).
+- [ ] **ENG-04**: Engine code follows the determinism discipline: no fast-math, pure-Rust `libm` for pow/exp/ln, fixed-order reductions, ordered maps for anything written to output, a pinned RNG algorithm, ties in height sorting broken by cell index.
+- [ ] **ENG-05**: The same `(seed, k)` produces byte-identical map files regardless of the order continents are generated, checked on a 3x3 grid of continents with shuffled visit orders.
+- [ ] **ENG-06**: Continents sit on a jittered grid keyed by `hash(seed, cellX, cellZ)`, each with its own size (roughly 4k-16k blocks), shape and climate band, closed so its drainage ends at its own coast, with ocean between neighbours.
+- [ ] **ENG-07**: A continent's relief (sea level, shelf and ocean floor, and its ranges) comes from an uplift model over a bounded domain; noise only perturbs detail and never decides where ranges are.
+- [ ] **ENG-08**: CI builds the engine for all six native targets and compares blake3 hashes of every stage output across them; the hashes match.
+
+### Viewer and AI tooling
+
+- [ ] **VWR-01**: `tethys render --seed S --k K --stage X --layer Y --out dir/` writes a PNG with legend and scale burned in plus a JSON sidecar (layer, units, range, colour map, stage, seed, k, parameter hash, engine version); a generated `layers.json` gives every layer's name, units, meaning and valid range.
+- [ ] **VWR-02**: A local viewer (axum server linking the engine as a library, using the same render code as the CLI) lets the user step through stages and pan and zoom a map canvas of PNG layer tiles in the browser; every view is addressable by a URL naming seed, k, stage, layer and parameters, and each endpoint returns HTML for people and JSON when asked with `Accept: application/json`.
+- [ ] **VWR-03**: Any scalar layer can be shown as a heat map with a legend (perceptual colour map for magnitudes, diverging for signed values), adjustable range, log scale for flow, and a hillshade base (sun from the NW at 45 degrees).
+- [ ] **VWR-04**: Clicking a cell shows that cell's values at every stage, as an HTML fragment in the viewer and as JSON for agents.
+- [ ] **VWR-05**: The user can follow water downhill from any cell, drawn as an overlay on the map.
+- [ ] **VWR-06**: The user can change a stage's parameters in the viewer, rerun from that stage, and compare before and after with a swipe.
+- [ ] **VWR-07**: The viewer shows difference maps (run A minus run B) and check overlays (leaks, unreached rivers, determinism diffs as markers).
+- [ ] **VWR-08**: `tethys report` writes `report.md` plus images of about 1024 px: per-layer stats (min, max, percentiles, histogram), feature inventories (rivers: count, length, discharge, mouths; lakes: area, level, outlet; coast: length and an indentation measure), and the counted checks with pass or fail and locations.
+- [ ] **VWR-09**: `tethys diff runA runB` writes stat deltas, difference heat maps and changed-feature lists.
+- [ ] **VWR-10**: A blocky Minecraft-style 3D view (vendored three.js, greedy-meshed voxel columns) offers continent zoom (16-32 blocks per voxel), region zoom (8 blocks) and block zoom (true 1:1 for about 512x512 blocks, driven by the same Rust column function the game uses), with water blocky at sea level and at each lake's own level, layer or material colouring, vertical exaggeration, sun angle and orbit or fly controls.
+- [ ] **VWR-11**: Named 3D camera presets (for example "scene-A oblique from sea") are captured headlessly and included in reports.
+
+### Geology
+
+- [ ] **GEO-01**: Each region has a stratigraphic column (an ordered stack of rock types and thicknesses) with per-cell deformation (tilt or fold near ranges, offsets at faults); the hardness of the layer exposed at the surface is a map layer.
+- [ ] **GEO-02**: At chunk time a block's material is the rock layer at depth (surface height minus y) mapped to Minecraft stone types, so cliffs, headlands and waterfalls show layering that matches the shape of the land.
+
+### Water and landscape processes
+
+- [ ] **WAT-01**: Drainage routing fills depressions to their lowest outlet and records each lake (id, level, outlet height); a closed basin keeps a terminal lake instead of being erased.
+- [ ] **WAT-02**: Erosion is implicit stream-power on the bounded domain with the sea as base level; it uses the exposed layer's hardness and never erodes below a lake's water level.
+- [ ] **WAT-03**: A river network is extracted from drainage with discharge per cell and mouths recorded; rivers are only cut into the land, never raised to the water, and a lake sets the water level of any river passing through it.
+- [ ] **WAT-04**: A leak checker runs after every height-changing stage; it reports 0 leaking rivers and confirms every river ends at the sea or a lake (terminal lakes in closed basins count), with failure locations.
+- [ ] **WAT-05**: Sea-level change: the continent is eroded at a low stand, then sea level is raised so drowned valleys form rias, estuaries and archipelagos; drainage and coast labels are recomputed and rechecked.
+- [ ] **WAT-06**: Sediment is carried and deposited so river mouths build deltas or fill estuaries.
+- [ ] **WAT-07**: A glacial-carving pass reshapes cold, wet, high regions into U-shaped valleys with hanging valleys; sea-level rise then floods glaciated valleys into fjords with skerries.
+
+### Climate and biomes
+
+- [ ] **CLM-01**: Climate maps exist: temperature from the continent's climate band, elevation and ocean proximity; rainfall with orographic lift and rain shadow; humidity that includes river and lake moisture.
+- [ ] **CLM-02**: Riparian corridors: humidity is raised in a band along rivers so dry regions get green river valleys.
+- [ ] **CLM-03**: The engine writes maps of the six vanilla multi-noise parameters (temperature, humidity, continentalness, erosion, weirdness, depth) from the simulation; river corridors write "valley" values with width scaling with discharge (streams narrower than a vanilla biome cell stay in the surrounding biome); a minimal explicit override layer exists only where the vanilla table cannot express the answer (lakes, delta or estuary transitions, fjord walls).
+- [ ] **BIO-01**: Spike: a Tethys-fed `MultiNoiseBiomeSource` is tried in a pack with TerraBlender and Regions Unexplored; Regions Unexplored biomes appear with no per-biome mapping, or the failure is recorded and the explicit climate-to-biome mapping fallback is adopted. The outcome is recorded in PROJECT.md decisions.
+- [ ] **BIO-02**: In game, biomes come from the continent's climate parameters: river biomes cover the simulated river corridors, no ocean biomes appear inland unless deliberately chosen, and Regions Unexplored biomes appear in a TerraBlender pack (through the route BIO-01 settled).
+
+### Native bridge and Minecraft integration
+
+- [ ] **PKG-01**: Natives are packaged as Sable does: six targets ({mac, linux, windows} x {x86_64, aarch64}) cross-built in Docker on a pinned toolchain, shipped as one compressed archive inside the mod jar, extracted to a natives directory and loaded at startup; only the generating side (dedicated server or singleplayer) needs it, joining clients do not.
+- [ ] **PKG-02**: The JNI boundary (`jni` crate, a `long` handle plus primitive arrays) never lets a Rust panic crash the JVM: panics are caught at the boundary and surface as typed Java exceptions.
+- [ ] **COL-01**: One Rust column function returns, for any block column, the surface height, water level and materials; chunk fill and the viewer's block zoom call the same function; columns outside every continent are ocean.
+- [ ] **COL-02**: For each chunk the mod obtains the covering continent from the engine by `(seed, k)` (simulated on first need or loaded from saved map files; the data-residency choice is recorded) and fills the chunk from one batched JNI call returning per-column data; Java writes the blocks and base-height queries are answered from the same data.
+- [ ] **COL-03**: A custom dimension type gives a build top of about y 1024 and terrain rises to y 1024; metres map to build height as a chunk-time setting.
+- [ ] **COL-04**: All water is placed explicitly (the sea, lakes at their own levels, rivers); no vanilla aquifers are used; carvers, features and lighting remain vanilla.
+- [ ] **COL-05**: Chunk-time refinement along recorded river and coast vectors makes rivers, fjords, estuary channels and islets that are only a few cells wide render correctly at 1:1 blocks.
+- [ ] **COL-06**: A water-safety mask keeps vanilla-style caves from forming within N blocks under sea, lake or river beds (N is a parameter).
+- [ ] **CHK-01**: A block-level check over a generated area counts leaking river blocks and reports 0.
+
+### Measurement
+
+- [ ] **PERF-01**: Wall-clock time and peak memory for one continent at 4k, 8k and 16k (cores used noted) are recorded by a repeatable command with no pass threshold; the speed target is then set from these measurements (DEC-08).
+- [ ] **PERF-02**: Pregen speed for a fixed area is timed with Chunky and compared against vanilla and FTF at the same settings; land chunks and ocean chunks are reported separately and the one-off continent simulation time is reported separately (record only, no threshold).
+
+### Emergence and POC proof
+
+- [ ] **EMG-01**: Scenes are found by seed, not authored: a seed survey renders many seeds (overview plus inventories), the Scene A and Scene C seeds are chosen from it, and no stage or code path branches on a landform name or a specific seed.
+- [ ] **POC-01**: The POC is shown end to end on the chosen seeds: the viewer shows Scene A and Scene C stage by stage; all counted checks pass on the final pipeline (0 leaking rivers, every river ends at the sea or a lake, byte-identical files in any order on the 3x3 grid, time and peak memory recorded at 4k, 8k and 16k); the in-game slice builds those scenes; the user judges the result.
+
+## Deferred (tracked, not requirements)
+
+These are not v1 requirements and have no IDs. Promoting any of them needs an explicit decision and a new milestone (see Long-term Direction in PROJECT.md).
+
+- Compatibility work against the 409-jar F&F Terra pack, structure terrain adaptation (beardifier) policy, slope-limited structure placement, Distant Horizons and Voxy behaviour (DEC-D01, REQ-mod-compat).
+- Build height above y 1024 (DEC-D02).
+- FFM, Fabric, Tauri wrapper, MCP server (DEC-D03).
+- Landform families beyond the POC, geology-aware caves, far-terrain rendering, modding API, configurable planetary properties (DEC-D04).
+- Running oxscape and fastlem for measured speeds (DEC-D05; needs approval to run third-party code).
+- Background, on-demand continent simulation when a player nears a coast (DEC-01 design; assumed outside the POC acceptance).
+- Open-ocean islands (DEC-A16).
+- Realism metrics against real datasets (DEC-A18).
+
+## Out of Scope
+
+| Feature | Reason |
+|---------|--------|
+| Karst, dunes, volcanoes, reefs, periglacial landforms | Decided out of POC scope (DEC-05); slot in later as new stages |
+| Custom caves | Decided out of POC scope (DEC-05); POC keeps vanilla-style caves plus the water-safety mask |
+| Plateaus (Example B), desert basins (Example D), tropical karst (Example E) | Decided out of POC scope; Scenes A and C only |
+| Oxbow-level river detail | Decided out of POC scope (DEC-05) |
+| Structures and structure compatibility | "No structures and no compatibility work yet" (DEC-05) |
+| A hundreds-entry landform library as explicit generators | Scope risk; most landforms should emerge from a few processes (DEC-A13) |
+| Real Earth reproduction, a perfect Earth simulator | Vision non-goals |
+| egui viewer, Tauri-first | Rejected for now (DEC-A07) |
+| Vanilla aquifers, Rust values into vanilla's noise pipeline, Java realising from map files | Rejected (DEC-06, DEC-07) |
+| GPL-3 code copied into natives | Licence rule; GPL projects are algorithm references only |
+
+## Traceability
+
+Which phases cover which requirements. Each requirement maps to exactly one phase.
+
+| Requirement | Phase | Status |
+|-------------|-------|--------|
+| ENG-01 | Phase 1 | Pending |
+| ENG-02 | Phase 1 | Pending |
+| ENG-03 | Phase 1 | Pending |
+| ENG-04 | Phase 1 | Pending |
+| ENG-05 | Phase 1 | Pending |
+| ENG-06 | Phase 1 | Pending |
+| ENG-07 | Phase 1 | Pending |
+| VWR-01 | Phase 1 | Pending |
+| VWR-02 | Phase 1 | Pending |
+| VWR-03 | Phase 1 | Pending |
+| VWR-04 | Phase 1 | Pending |
+| ENG-08 | Phase 2 | Pending |
+| PKG-01 | Phase 2 | Pending |
+| PKG-02 | Phase 2 | Pending |
+| COL-01 | Phase 2 | Pending |
+| COL-02 | Phase 2 | Pending |
+| COL-03 | Phase 2 | Pending |
+| BIO-01 | Phase 2 | Pending |
+| GEO-01 | Phase 3 | Pending |
+| WAT-01 | Phase 3 | Pending |
+| WAT-02 | Phase 3 | Pending |
+| WAT-03 | Phase 3 | Pending |
+| WAT-04 | Phase 3 | Pending |
+| PERF-01 | Phase 3 | Pending |
+| VWR-05 | Phase 3 | Pending |
+| VWR-06 | Phase 3 | Pending |
+| VWR-07 | Phase 3 | Pending |
+| VWR-08 | Phase 3 | Pending |
+| VWR-09 | Phase 3 | Pending |
+| WAT-05 | Phase 4 | Pending |
+| WAT-06 | Phase 4 | Pending |
+| WAT-07 | Phase 4 | Pending |
+| CLM-01 | Phase 4 | Pending |
+| CLM-02 | Phase 4 | Pending |
+| CLM-03 | Phase 4 | Pending |
+| BIO-02 | Phase 4 | Pending |
+| EMG-01 | Phase 4 | Pending |
+| GEO-02 | Phase 5 | Pending |
+| COL-04 | Phase 5 | Pending |
+| COL-05 | Phase 5 | Pending |
+| COL-06 | Phase 5 | Pending |
+| CHK-01 | Phase 5 | Pending |
+| VWR-10 | Phase 6 | Pending |
+| VWR-11 | Phase 6 | Pending |
+| PERF-02 | Phase 6 | Pending |
+| POC-01 | Phase 6 | Pending |
+
+**Coverage:**
+- v1 requirements: 46 total
+- Mapped to phases: 46
+- Unmapped: 0
+
+---
+*Requirements defined: 2026-11-18*
+*Last updated: 2026-11-18 after initial roadmap (traceability populated)*

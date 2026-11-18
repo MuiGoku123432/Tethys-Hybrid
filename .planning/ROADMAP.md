@@ -1,0 +1,115 @@
+# Roadmap: Tethys
+
+## Overview
+
+The first milestone is the POC, and it is the first real slice of Tethys, not a throwaway. One ~8k continent is simulated whole by a deterministic Rust engine, inspected stage by stage in a local viewer, verified by counted checks, and built into a small NeoForge 1.21.1 slice from the same Rust column function. The journey runs in six phases. Phase 1 builds the deterministic staged engine and the first way to look at a continent. Phase 2 retires the integration risks early: Sable-style packaging, JNI, the first chunks in game up to y 1024, and the TerraBlender biome-source spike. Phase 3 delivers the hard hydrology core with the tools to trace, tune and review it, and the first measured speeds. Phase 4 adds climate, glaciation, sea-level change and sediment so Scene A and Scene C emerge on seeds found by survey, then feeds biomes into the game. Phase 5 makes the in-game world hold at block resolution (water, rock strata, caves). Phase 6 adds the blocky 3D view and proves the whole POC end to end.
+
+Post-POC direction lives in `.planning/PROJECT.md` (Long-term Direction). No later milestone is planned yet and none of it is roadmapped.
+
+## Milestones
+
+- **v1.0 POC** - Phases 1-6 (in progress)
+
+## Phases
+
+**Phase Numbering:**
+- Integer phases (1, 2, 3): Planned milestone work
+- Decimal phases (2.1, 2.2): Urgent insertions (marked with INSERTED)
+
+Decimal phases appear between their surrounding integers in numeric order.
+
+- [ ] **Phase 1: Deterministic Engine and First Look** - A bounded, byte-reproducible continent for any `(seed, k)`, viewable stage by stage from the CLI and a local viewer
+- [ ] **Phase 2: Native Bridge and First Chunks** - Sable-style packaged Rust natives, JNI, Tethys terrain in a NeoForge world up to y 1024, and the TerraBlender spike
+- [ ] **Phase 3: Rivers Drain the Continent** - Lake-aware drainage and implicit erosion over rock strata, with leak and sink checks, tracing, tuning, reports and first measured speeds
+- [ ] **Phase 4: Climate and Coasts, Scenes Emerge** - Climate, glaciation, sea-level change and sediment produce Scene A and Scene C found by seed survey, with biomes in game
+- [ ] **Phase 5: Block-Scale World** - Explicit water, rock-strata blocks, sub-cell refinement and a cave water-safety mask hold at block resolution with 0 leaking river blocks
+- [ ] **Phase 6: Blocky 3D View and POC Sign-off** - A 3D block view whose block zoom equals what the game builds, agent snapshots, pregen timing, and the end-to-end POC proof
+
+## Phase Details
+
+### Phase 1: Deterministic Engine and First Look
+**Goal**: A developer can generate a bounded, deterministic continent for any `(seed, k)` and look at it stage by stage, from the CLI and in a local browser viewer.
+**Depends on**: Nothing (first phase)
+**Requirements**: ENG-01, ENG-02, ENG-03, ENG-04, ENG-05, ENG-06, ENG-07, VWR-01, VWR-02, VWR-03, VWR-04
+**Success Criteria** (what must be TRUE):
+  1. Running `tethys` with a seed and k writes versioned per-continent map files for a closed continent of roughly 4k-16k blocks surrounded by ocean, with every stage's output saved as its own file carrying a schema version.
+  2. On a 3x3 grid of jittered continents, generating them in several shuffled orders (and again on a rerun) gives byte-identical files for every `(seed, k)`; a hash comparison reports no differences.
+  3. `tethys render --seed S --k K --stage X --layer Y --out dir/` writes a PNG with legend and scale plus a JSON sidecar (layer, units, range, colour map, stage, seed, k, parameter hash, engine version), and `layers.json` lists every layer's name, units, meaning and valid range.
+  4. In the local viewer the user can step through stages, pan and zoom the map, switch any scalar layer to a heat map with legend, range, log scale and hillshade, and click a cell to see its values at every stage; the same address with `Accept: application/json` returns the machine-readable twin.
+  5. Heights appear in metres in layers and legends, and the first continent's ranges follow its uplift belts: with noise amplitude set to zero the ranges are still there, and changing uplift parameters and rerunning moves them.
+**Plans**: TBD
+**UI hint**: yes
+
+### Phase 2: Native Bridge and First Chunks
+**Goal**: A NeoForge 1.21.1 world generates Tethys terrain: chunks are built from the Rust column function through a Sable-style packaged native, up to y 1024, and the TerraBlender biome-source route is proven or its fallback chosen.
+**Depends on**: Phase 1
+**Requirements**: ENG-08, PKG-01, PKG-02, COL-01, COL-02, COL-03, BIO-01
+**Success Criteria** (what must be TRUE):
+  1. One mod jar built from a pinned Docker toolchain carries natives for all six targets ({mac, linux, windows} x {x86_64, aarch64}); on a generating side the matching native is extracted and loaded at startup, and a client joining a dedicated server needs no native library.
+  2. In a new world the player spawns on land and walks over terrain built from the Rust column function through one batched JNI call per chunk; the highest ranges rise well above vanilla's 320 toward the y 1024 build top, ocean fills at sea level, and chunks outside every continent are ocean.
+  3. A deliberately injected Rust panic or engine error during chunk fill surfaces as a Java exception and does not crash the JVM.
+  4. CI builds all six targets and the blake3 hashes of every stage output match across them.
+  5. In a pack with TerraBlender and Regions Unexplored, a Tethys-fed `MultiNoiseBiomeSource` is shown either to bring Regions Unexplored biomes along with no per-biome mapping, or to fail; the outcome is recorded in PROJECT.md decisions, with the explicit climate-to-biome mapping adopted if it fails.
+**Plans**: TBD
+
+### Phase 3: Rivers Drain the Continent
+**Goal**: On a simulated continent every river reaches the sea or a lake, lakes keep their outlets, rock hardness shapes the erosion, and the developer can trace, tune, compare and review all of it.
+**Depends on**: Phase 1 (sequenced after Phase 2 to retire native and biome risk first; no technical dependency on Phase 2)
+**Requirements**: GEO-01, WAT-01, WAT-02, WAT-03, WAT-04, PERF-01, VWR-05, VWR-06, VWR-07, VWR-08, VWR-09
+**Success Criteria** (what must be TRUE):
+  1. In the viewer the water layers show lakes with a recorded level and outlet, and rivers cut into the land branching from headwaters to the sea or a lake; a lake sets the level of rivers passing through it, and a closed basin ends in a terminal lake rather than disappearing.
+  2. `tethys report` for a continent shows 0 leaking rivers and every river ending at the sea or a lake (terminal lakes in closed basins count), with a river and lake inventory; any failure appears as check-overlay markers at its location.
+  3. The exposed-rock hardness layer is visible per cell and erosion depth is visibly lower on hard rock, so hard bands stand as ridges and headlands.
+  4. The user clicks any cell and sees its downhill trace, changes a stage parameter, reruns from that stage, and compares before and after with a swipe and a difference map, with no special-case patch involved; `tethys diff runA runB` gives the same comparison as stat deltas, difference heat maps and changed features for an agent.
+  5. Wall-clock time and peak memory for one continent at 4k, 8k and 16k (cores noted) are recorded by a repeatable command with no pass threshold, and the speed target is then set from those numbers.
+**Plans**: TBD
+**UI hint**: yes
+
+### Phase 4: Climate and Coasts, Scenes Emerge
+**Goal**: Climate, glaciation, sea-level change and sediment turn drainage into complete landscapes, so a glaciated fjord coast (Scene A) and a river basin to a delta or estuary (Scene C) appear on seeds that have the right conditions, found by survey and not authored, and show up in game as vanilla biomes.
+**Depends on**: Phase 3 (and Phase 2 for the in-game biome source)
+**Requirements**: WAT-05, WAT-06, WAT-07, CLM-01, CLM-02, CLM-03, BIO-02, EMG-01
+**Success Criteria** (what must be TRUE):
+  1. The viewer shows temperature, rainfall and humidity layers with wet windward coasts and dry rain-shadow leeward sides of ranges, and a humidity band along rivers so dry regions have green river valleys.
+  2. Stepping through the stages on a cold, wet, mountainous coast shows glacial U-valleys with hanging valleys, then fjords with skerries once sea level rises; on a large humid lowland that drains to the sea it shows a delta or estuary built from deposited sediment.
+  3. A seed survey renders many seeds side by side with overviews and inventories; Scene A and Scene C seeds are picked from it, and no stage or code path branches on a landform name or a specific seed.
+  4. The six vanilla multi-noise parameter maps exist as layers, with river corridors carrying valley values whose width scales with discharge and a minimal override layer for lakes, delta or estuary transitions and fjord walls.
+  5. In game, biomes come from those parameters: river biomes cover the simulated river corridors, no ocean biomes appear inland except by deliberate choice, and Regions Unexplored biomes appear in a TerraBlender pack (or the recorded fallback mapping is in effect).
+**Plans**: TBD
+
+### Phase 5: Block-Scale World
+**Goal**: What the engine simulated holds at block resolution in game: water sits where the maps say, rock strata show in cliffs and headlands, caves never drain water, and nothing leaks.
+**Depends on**: Phase 2, Phase 4
+**Requirements**: GEO-02, COL-04, COL-05, COL-06, CHK-01
+**Success Criteria** (what must be TRUE):
+  1. Walking a river in game, it is cut into the land, lakes sit at their own levels with the river leaving at the outlet level, and the sea is at sea level, with no vanilla aquifer-placed water; a block-level check over a generated area counts 0 leaking river blocks.
+  2. Narrow fjords, estuary channels and islets that are only a few cells wide on the map read correctly at 1:1, both in game and in a 1:1 `tethys render` of the column function's output.
+  3. Cliffs, headlands and waterfalls show layered rock: block materials follow the rock layer at depth, hard bands stand as cliffs, and stone types vary with the layer.
+  4. Vanilla-style caves still generate, but a scan finds none within N blocks under sea, lake or river beds.
+**Plans**: TBD
+
+### Phase 6: Blocky 3D View and POC Sign-off
+**Goal**: The developer can fly over exactly what Minecraft will build, an agent can capture 3D snapshots, and the POC is demonstrated end to end on seeds chosen by survey.
+**Depends on**: Phase 5
+**Requirements**: VWR-10, VWR-11, PERF-02, POC-01
+**Success Criteria** (what must be TRUE):
+  1. In the browser the user can orbit or fly a blocky 3D view at continent zoom (16-32 blocks per voxel), region zoom (8) and block zoom (1:1 for about 512x512 blocks), with sea and each lake at its own level; block zoom matches what the game builds for the same area.
+  2. Named 3D camera presets are captured headlessly and appear in `tethys report` output.
+  3. Chunky pregen of a fixed area is timed, with land chunks and ocean chunks reported separately, the continent simulation time reported separately, and a comparison with vanilla and FTF at the same settings; no threshold applies.
+  4. On the survey-chosen seeds the viewer shows Scene A and Scene C stage by stage, all counted checks pass on the final pipeline (0 leaking rivers, every river ends at the sea or a lake, byte-identical files in any order on the 3x3 grid, time and peak memory recorded at 4k, 8k and 16k), the in-game slice builds those scenes, and the user judges whether it looks like what was meant.
+**Plans**: TBD
+**UI hint**: yes
+
+## Progress
+
+**Execution Order:**
+Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6
+
+| Phase | Plans Complete | Status | Completed |
+|-------|----------------|--------|-----------|
+| 1. Deterministic Engine and First Look | 0/TBD | Not started | - |
+| 2. Native Bridge and First Chunks | 0/TBD | Not started | - |
+| 3. Rivers Drain the Continent | 0/TBD | Not started | - |
+| 4. Climate and Coasts, Scenes Emerge | 0/TBD | Not started | - |
+| 5. Block-Scale World | 0/TBD | Not started | - |
+| 6. Blocky 3D View and POC Sign-off | 0/TBD | Not started | - |
