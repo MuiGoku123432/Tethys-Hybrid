@@ -302,6 +302,11 @@ below unless it is listed in [THIRD_PARTY.md](THIRD_PARTY.md).
 - Sable, whose way of shipping Rust natives inside a mod jar Tethys follows.
 - vnovak404/worldgen, a Rust world engine read as a reference for its viewer
   and grid conventions.
+- [Undiscovered Worlds Classic](https://github.com/JonathanCRH/Undiscovered_Worlds_Classic)
+  by Jonathan Hill (with contributions from Frank Gennari), a procedural world
+  and map creator that simulates geography at global and regional scales. It is
+  a reference for ideas only: it is GPL-3.0, so no code from it is used in
+  Tethys.
 
 **Data and tools:**
 
