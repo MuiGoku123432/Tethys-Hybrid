@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "01.1"
 current_phase_name: Native Viewer Application (INSERTED)
 status: executing
-stopped_at: Phase 01.1 context gathered (assumptions mode)
-last_updated: "2026-11-18T21:55:04.848Z"
+stopped_at: Completed 01.1-01-PLAN.md
+last_updated: "2026-11-18T22:24:14.241Z"
 last_activity: 2026-11-18
-last_activity_desc: Phase 01 complete, transitioned to Phase 01.1
-state_head: 50cd8f95aecfc808547f1a50918e5f45f349e799
+last_activity_desc: Phase 01.1 execution started
+state_head: 5af27b11887bcce66ec8fd20a6d47ec618104009
 progress:
   total_phases: 8
   completed_phases: 1
   total_plans: 14
-  completed_plans: 9
+  completed_plans: 10
 milestone_name: POC
 ---
 
@@ -24,14 +24,14 @@ milestone_name: POC
 See: .planning/PROJECT.md (updated 2026-11-18)
 
 **Core value:** Geography first, terrain second: a seed becomes a whole continent whose landforms are consequences of simulated processes, and what the viewer inspects is exactly what Minecraft builds.
-**Current focus:** Phase 01.1 — Native Viewer Application (then 01.2 Tectonic Continent Base)
+**Current focus:** Phase 01.1 — Native Viewer Application (INSERTED)
 
 ## Current Position
 
-Phase: 01.1 (Native Viewer Application (INSERTED)) — READY TO EXECUTE
-Plan: Not started
+Phase: 01.1 (Native Viewer Application (INSERTED)) — EXECUTING
+Plan: 2 of 5
 Status: Ready to execute
-Last activity: 2026-11-18 — Phase 01 complete, transitioned to Phase 01.1
+Last activity: 2026-11-18 — Phase 01.1 execution started
 
 Progress: [█░░░░░░░░░] 13%
 
@@ -66,6 +66,7 @@ Progress: [█░░░░░░░░░] 13%
 | Phase 01 P07 | 15min | 2 tasks | 6 files |
 | Phase 01 P08 | 7min | 2 tasks | 4 files |
 | Phase 01 P09 | 13min | 2 tasks | 2 files |
+| Phase 01.1 P01 | 7 min | 3 tasks | 13 files |
 
 ## Accumulated Context
 
@@ -102,6 +103,8 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01]: 01-09: coast defaults tuned to coast_noise 2.5, coast_warp_frac 0.25, coast_wavelength_frac 0.15 after renders showed a squircle footprint at the planned values; FALLOFF_START kept at 0.7 (0.55 broke the closure land-fraction floor)
 - [Phase 01]: 01-09: residual risk for UAT - at 4096 blocks the outline is still bounded by the rounded-square falloff on parts of W/E coasts; a real fix needs ellipse sizes scaled to r_safe or a tighter |fbm| bound (plan revision)
 - [Phase 01 UAT]: Continent outline accepted as a working base (G-01-2 resolved by 01-08/01-09); plates and belts judged placeholders, so research-grounded rebuild inserted as Phase 01.2 before Phase 3 (DEC-P1-01)
+- [Phase 01.1]: tethys-render: hillshade_for wraps the unreachable relief/height errors as EngineError::Stage, so their text gains the prefix 'stage relief: '
+- [Phase 01.1]: serve keeps its local View (loaded layer); the shared view type is render::view::View inside ViewQuery { view, overrides }
 
 ### Pending Todos
 
@@ -135,6 +138,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-18T20:56:03.133Z
-Stopped at: Phase 01.1 context gathered (assumptions mode)
-Resume file: .planning/phases/01.1-native-viewer-application/01.1-CONTEXT.md
+Last session: 2026-11-18T22:24:14.172Z
+Stopped at: Completed 01.1-01-PLAN.md
+Resume file: None
