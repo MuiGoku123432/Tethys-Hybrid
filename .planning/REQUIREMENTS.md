@@ -9,12 +9,12 @@ Scope of milestone v1.0 (the POC, DEC-05). Each maps to exactly one roadmap phas
 
 ### Engine core
 
-- [ ] **ENG-01**: Developer can run the engine (Rust library plus `tethys` CLI) with `(seed, k)` and get per-continent map files in a versioned format; every map file, sidecar and report carries a schema version.
+- [x] **ENG-01**: Developer can run the engine (Rust library plus `tethys` CLI) with `(seed, k)` and get per-continent map files in a versioned format; every map file, sidecar and report carries a schema version.
 - [ ] **ENG-02**: Every simulation stage declares named inputs and outputs and saves each output; stage parameters and inputs are hashed (blake3) so a run can restart from any stage and reuse cached upstream outputs; a new stage can be added without editing existing stages.
 - [ ] **ENG-03**: The engine simulates in metres; no block heights or build-height constants appear in simulation stages (build height is a chunk-time setting).
 - [ ] **ENG-04**: Engine code follows the determinism discipline: no fast-math, pure-Rust `libm` for pow/exp/ln, fixed-order reductions, ordered maps for anything written to output, a pinned RNG algorithm, ties in height sorting broken by cell index.
 - [ ] **ENG-05**: The same `(seed, k)` produces byte-identical map files regardless of the order continents are generated, checked on a 3x3 grid of continents with shuffled visit orders.
-- [ ] **ENG-06**: Continents sit on a jittered grid keyed by `hash(seed, cellX, cellZ)`, each with its own size (roughly 4k-16k blocks), shape and climate band, closed so its drainage ends at its own coast, with ocean between neighbours.
+- [x] **ENG-06**: Continents sit on a jittered grid keyed by `hash(seed, cellX, cellZ)`, each with its own size (roughly 4k-16k blocks), shape and climate band, closed so its drainage ends at its own coast, with ocean between neighbours.
 - [ ] **ENG-07**: A continent's relief (sea level, shelf and ocean floor, and its ranges) comes from an uplift model over a bounded domain; noise only perturbs detail and never decides where ranges are.
 - [ ] **ENG-08**: CI builds the engine for all six native targets and compares blake3 hashes of every stage output across them; the hashes match.
 
@@ -111,12 +111,12 @@ Which phases cover which requirements. Each requirement maps to exactly one phas
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| ENG-01 | Phase 1 | Pending |
+| ENG-01 | Phase 1 | Complete |
 | ENG-02 | Phase 1 | Pending |
 | ENG-03 | Phase 1 | Pending |
 | ENG-04 | Phase 1 | Pending |
 | ENG-05 | Phase 1 | Pending |
-| ENG-06 | Phase 1 | Pending |
+| ENG-06 | Phase 1 | Complete |
 | ENG-07 | Phase 1 | Pending |
 | VWR-01 | Phase 1 | Pending |
 | VWR-02 | Phase 1 | Pending |

@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: 01
 current_phase_name: Deterministic Engine and First Look
 status: executing
-stopped_at: Completed 01-01-PLAN.md
-last_updated: "2026-11-18T16:48:20.778Z"
+stopped_at: Completed 01-02-PLAN.md
+last_updated: "2026-11-18T16:59:10.873Z"
 last_activity: 2026-11-18
 last_activity_desc: Phase 01 execution started
-state_head: f256b6c02aa4b8d1ae198ac3b89ec902bd2b89ed
+state_head: d5fe252204c600c18f5fe42bd0a68fabfb89c73e
 progress:
   total_phases: 6
   completed_phases: 0
   total_plans: 7
-  completed_plans: 1
+  completed_plans: 2
 milestone_name: POC
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 ## Current Position
 
 Phase: 01 (Deterministic Engine and First Look) — EXECUTING
-Plan: 2 of 7
+Plan: 3 of 7
 Status: Ready to execute
 Last activity: 2026-11-18 — Phase 01 execution started
 
@@ -58,6 +58,7 @@ Progress: [░░░░░░░░░░] 0%
 | Plan | Duration | Tasks | Files |
 |------|----------|-------|-------|
 | Phase 01 P01 | 7 min | 2 tasks | 14 files |
+| Phase 01 P02 | 9 min | 3 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -72,6 +73,10 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01]: Default world params: metres_per_block 20.0, sea_level_m 0.0, size 4096..=16384 blocks, spacing 20480, jitter_frac 0.8
 - [Phase 01]: WorldParams::validate caps spacing_blocks at 2^20 and rejects size_min > size_max (overflow and inverted-range guards)
 - [Phase 01]: tethys generate --out defaults to tethys-cache; all cargo runs use ~/.cargo/bin/cargo on the 1.98.1 pin (rustup proxy link repaired)
+- [Phase 01]: 01-02: Map files are TETHYSMF little-endian with u16-prefixed strings and absolute layer offsets; reader caps strings at 256 bytes, 64 inputs/layers, dims 1..=4096; MapFileError gained BadHeader
+- [Phase 01]: 01-02: Stage cache key = blake3 over tethys-cache-v1, schema, stage name, code_version, world bytes, stage bytes, seed, k, input refs; files at {out}/{seed}/k{X}_{Z}/{stage}-{key16}.tmap; all stage params resolved and validated up front
+- [Phase 01]: 01-02: CrustParams defaults unchanged from plan (shape_count 4, edge_margin_frac 0.12, land 250 m, rise 8000 m, shelf -150 m/4000 m, slope 3000 m, abyss -3500 m); 3x3 closure passed without tuning
+- [Phase 01]: 01-02: A corrupt cached map file is an error (rerun with --no-cache), not a silent recompute
 
 ### Pending Todos
 
@@ -99,6 +104,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-18T16:48:20.760Z
-Stopped at: Completed 01-01-PLAN.md
+Last session: 2026-11-18T16:59:10.854Z
+Stopped at: Completed 01-02-PLAN.md
 Resume file: None
