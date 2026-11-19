@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "01.2"
 current_phase_name: Tectonic Continent Base (INSERTED)
 status: executing
-stopped_at: Completed 01.2-02-PLAN.md
-last_updated: "2026-11-19T15:11:22.636Z"
+stopped_at: Completed 01.2-03-PLAN.md
+last_updated: "2026-11-19T15:40:23.491Z"
 last_activity: 2026-11-19
 last_activity_desc: Phase 01.2 execution started
-state_head: 31eff7ea7a8882ca56c196dddb28a1dc3e069f32
+state_head: a1aa11cdc9171a4fde78c0bb21a4ac76e669e601
 progress:
   total_phases: 8
   completed_phases: 2
   total_plans: 25
-  completed_plans: 16
+  completed_plans: 17
 milestone_name: POC
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 ## Current Position
 
 Phase: 01.2 (Tectonic Continent Base (INSERTED)) — EXECUTING
-Plan: 3 of 11
+Plan: 4 of 11
 Status: Ready to execute
 Last activity: 2026-11-19 — Phase 01.2 execution started
 
@@ -74,6 +74,7 @@ Progress: [███░░░░░░░] 25%
 | Phase 01.1 P05 | 5min | 2 tasks | 3 files |
 | Phase 01.2 P01 | 27 min | 3 tasks | 12 files |
 | Phase 01.2 P02 | 10min | 3 tasks | 7 files |
+| Phase 01.2 P03 | 21min | 3 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -127,6 +128,10 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01.2]: History kinematics: one global per-step compression (about 0.02 at 16k), continent-fixed frame, wall clamp for continental plates; 16k tectonics costs about 0.5 s
 - [Phase 01.2]: 01.2-02 Task 2 (open question 4): option-a for now - hillshade keeps fixed 2.0 vertical exaggeration everywhere (CLI, agent twin, viewer); D-18 vertical scale drives only the cross-section aspect. User may revisit.
 - [Phase 01.2]: 01.2-02: D-18 vertical scale lives in tethys_render::profile::VERTICAL_M_PER_BLOCK_DEFAULT = 7.0 plus viewer field vertical_m_per_block (display only, never WorldParams/cache key, ENG-03)
+- [Phase 01.2]: Plate-history episodes close after 10 Myr without contact and fronts under 3 cells are ignored (grid aliasing otherwise splits episodes and fills the 255-event log)
+- [Phase 01.2]: One subduction polarity per plate pair: the open episode's, else a majority vote of front cells
+- [Phase 01.2]: Rift halves move as one until breakup; a rift that misses breakup in its open half stays welded as a thin-crust scar and its seam is not an active boundary
+- [Phase 01.2]: Collisions restore rifted crust toward continental_thickness_m and stamp orogeny code 1 only on crust above it
 
 ### Pending Todos
 
@@ -161,6 +166,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-19T15:11:22.511Z
-Stopped at: Completed 01.2-02-PLAN.md
+Last session: 2026-11-19T15:40:23.361Z
+Stopped at: Completed 01.2-03-PLAN.md
 Resume file: None
