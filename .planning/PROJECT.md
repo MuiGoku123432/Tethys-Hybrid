@@ -65,13 +65,14 @@ Full list with IDs, categories and phase traceability: `.planning/REQUIREMENTS.m
 ### Validated
 
 - ✓ A deterministic, staged Rust engine turns `(seed, k)` into a closed continent on a jittered grid, with versioned map files and byte-identical output in any visit order. — Phase 1 (ENG-01..07; 117 tests, check-determinism 0 differences)
+- ✓ A native Rust desktop viewer (`tethys-viewer`, egui/eframe 0.37) is the human-facing UI: stage/layer stepping, pan/zoom, heat-map controls, cell inspector, parameter overrides and copyable agent URL / render command, all through the shared `tethys-render` core; `tethys serve` remains the JSON + PNG agent twin. — Phase 01.1 (UAT 10/10, security 17/17 closed)
 
 ### Active
 
 - [ ] The continental base (outline, plates, crust types, mountain belts) is research-grounded and plausible enough to carry into erosion: belts curve, taper and branch; no unexplained interior ocean; a continuous margin. — emerged at Phase 1 UAT, Phase 01.2
 - [ ] Rivers, lakes, coasts, deltas and fjords emerge from erosion with recorded lakes, sea-level change, sediment and glacial carving, and pass the counted checks.
 - [ ] Simulated climate maps onto Minecraft's six climate parameters, with riparian corridors, and vanilla biomes are chosen from it.
-- [ ] A local viewer and a CLI show every stage with machine-readable twins, so a human or an agent can inspect, trace, tune and compare. (Phase 1 delivered stage view, heat maps, inspector and JSON twins (VWR-01..04); the human-facing UI moves to a native app in Phase 01.1; trace/tune/compare come in Phase 3.)
+- [ ] A local viewer and a CLI show every stage with machine-readable twins, so a human or an agent can inspect, trace, tune and compare. (Phase 1 delivered stage view, heat maps, inspector and JSON twins (VWR-01..04); Phase 01.1 moved the human-facing UI to the native `tethys-viewer`; trace/tune/compare come in Phase 3.)
 - [ ] A NeoForge 1.21.1 slice builds chunks from the Rust column function through a Sable-style packaged native (terrain to y 1024, explicit water, rock layers).
 - [ ] Time and peak memory at 4k/8k/16k, and pregen speed, are measured and recorded (measure first, thresholds later).
 
@@ -129,8 +130,8 @@ Status vocabulary: Decided (locked), Assumed, Deferred, Rejected. IDs match `.pl
 | DEC-A11 (riparian part) | Riparian corridors: humidity is raised in a band along rivers so dry regions get green river valleys ("like the fertile shores of the Nile"). The rest of the climate-to-parameter mapping detail is still Assumed. | User-confirmed. | — Pending |
 | DEC-A15 | Everything the user can see must be cleanly ingestible by AI: one render core with two front doors (CLI and viewer call the same Rust functions), PNG plus JSON sidecar, addressable views, HTML for people and JSON for agents, `layers.json`, `tethys report`, `tethys diff`, headless 3D snapshots, schema-versioned formats. Exact command names are the builder's choice; an MCP server is later and optional. | User requirement; lets an agent review tuning changes without a browser. | — Pending. Note (Phase 01.1): people use the native viewer, agents get JSON from `tethys serve`. |
 | DEC-P1-01 | The Phase 1 "plate-lite" crust and uplift (random Voronoi plates, straight constant-width belts) are a placeholder, not the base Phase 3 erodes. A research-grounded tectonic continent base is inserted as Phase 01.2, before Phase 3 erosion is tuned. | Phase 1 UAT 2026-11-18: the user judged the reshaped continent a working base but the mountains and plates not credible; erosion tuning would otherwise be calibrated on placeholder uplift. | — Pending (Phase 01.2) |
-| DEC-P11-01 | The human-facing viewer is a native Rust desktop app on egui/eframe 0.37 (wgpu renderer; the GPU only displays pixels the CPU render core made). The HTML browser page is removed; `tethys serve` stays as the JSON + PNG agent twin. | User recommendation; eframe dependency tree approved 2026-11-18; the Phase 1 browser UI quality was the complaint. The research catalogue's wgpu row (GPU hillshade and colour ramps) is stale: wgpu is only egui's backend (D-02). | — Pending (Phase 01.1) |
-| DEC-P11-02 | Crate layout: `tethys-engine` (library), `tethys-render` (render core, catalogue, per-cell reader, canonical view URLs), `tethys-cli` (binary `tethys`: CLI and agent server) and `tethys-viewer` (binary, eframe). GUI dependencies never reach `tethys-cli`, the determinism check or the Phase 2 JNI crate. Revises Phase 1 D-02. | Separation of concerns; one render core with two front doors (DEC-A15). | — Pending (Phase 01.1) |
+| DEC-P11-01 | The human-facing viewer is a native Rust desktop app on egui/eframe 0.37 (wgpu renderer; the GPU only displays pixels the CPU render core made). The HTML browser page is removed; `tethys serve` stays as the JSON + PNG agent twin. | User recommendation; eframe dependency tree approved 2026-11-18; the Phase 1 browser UI quality was the complaint. The research catalogue's wgpu row (GPU hillshade and colour ramps) is stale: wgpu is only egui's backend (D-02). | ✓ Good — Phase 01.1 UAT passed 10/10 (layout, system fonts, controls accepted) |
+| DEC-P11-02 | Crate layout: `tethys-engine` (library), `tethys-render` (render core, catalogue, per-cell reader, canonical view URLs), `tethys-cli` (binary `tethys`: CLI and agent server) and `tethys-viewer` (binary, eframe). GUI dependencies never reach `tethys-cli`, the determinism check or the Phase 2 JNI crate. Revises Phase 1 D-02. | Separation of concerns; one render core with two front doors (DEC-A15). | ✓ Good — Phase 01.1 (security audit confirmed no GUI deps reach tethys-cli; determinism unchanged) |
 
 </decisions>
 
@@ -206,4 +207,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state.
 
 ---
-*Last updated: 2026-11-18 in Phase 01.1 (native viewer decisions DEC-P11-01, DEC-P11-02)*
+*Last updated: 2026-11-18 after Phase 01.1 (native viewer shipped; DEC-P11-01/02 confirmed)*

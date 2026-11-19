@@ -1,19 +1,20 @@
 ---
 gsd_state_version: "1.0"
 milestone: v1.0
-current_phase: "01.1"
-current_phase_name: Native Viewer Application (INSERTED)
-status: verifying
-stopped_at: Completed 01.1-05-PLAN.md
-last_updated: "2026-11-18T23:02:57.809Z"
+current_phase: "01.2"
+current_phase_name: Tectonic Continent Base
+status: planning
+stopped_at: Phase 01.1 complete, ready to plan Phase 01.2
+last_updated: "2026-11-19T03:16:15.884Z"
 last_activity: 2026-11-18
-last_activity_desc: Phase 01.1 execution started
-state_head: 3816e2acfe6828eda995017b9c3db0b2946c95cf
+last_activity_desc: Phase 01.1 complete, transitioned to Phase 01.2
+state_head: 42e26bd2451a476c4f877d379760f79bf7da4257
 progress:
   total_phases: 8
-  completed_phases: 1
+  completed_phases: 2
   total_plans: 14
   completed_plans: 14
+  percent: 25
 milestone_name: POC
 ---
 
@@ -24,21 +25,21 @@ milestone_name: POC
 See: .planning/PROJECT.md (updated 2026-11-18)
 
 **Core value:** Geography first, terrain second: a seed becomes a whole continent whose landforms are consequences of simulated processes, and what the viewer inspects is exactly what Minecraft builds.
-**Current focus:** Phase 01.1 — Native Viewer Application (INSERTED)
+**Current focus:** Phase 01.2 — Tectonic Continent Base (INSERTED)
 
 ## Current Position
 
-Phase: 01.1 (Native Viewer Application (INSERTED)) — EXECUTING
-Plan: 5 of 5
-Status: Phase complete — ready for verification
-Last activity: 2026-11-18 — Phase 01.1 execution started
+Phase: 01.2 — Tectonic Continent Base
+Plan: Not started
+Status: Ready to plan
+Last activity: 2026-11-18 — Phase 01.1 complete, transitioned to Phase 01.2
 
-Progress: [█░░░░░░░░░] 13%
+Progress: [███░░░░░░░] 25%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 9
+- Total plans completed: 14
 - Average duration: -
 - Total execution time: 0.0 hours
 
@@ -47,6 +48,7 @@ Progress: [█░░░░░░░░░] 13%
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
 | 01 | 9 | - | - |
+| 01.1 | 5 | - | - |
 
 **Recent Trend:**
 - Last 5 plans: -
@@ -117,6 +119,8 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01.1]: 01.1-04: controls panel moved to app/panel.rs (impl App) and the inspector to inspector.rs to keep app.rs readable
 - [Phase 01.1]: DEC-A15 got an additive Phase 01.1 note (people: native viewer; agents: JSON from tethys serve) instead of reworded text
 - [Phase 01.1]: README documents tethys-viewer flags as a table copied from --help so drift is checkable against the binary
+- [Phase 01.1 UAT]: 10/10 passed; WR-01 (layer step after a failed Regenerate shows the parameter error, combos ahead of map) accepted for now; Nearest-in/Linear-out filtering (A2) and system fonts (A4) accepted; copied render command assumes `tethys` on PATH; trackpad pinch failure was a transient macOS fault (debug: .planning/debug/trackpad-pinch-zoom-not-working.md)
+- [Phase 01.1 UAT]: user dislikes current terrain look -> Phase 01.2 scope
 
 ### Pending Todos
 
@@ -129,6 +133,7 @@ None yet.
 - [Phase 3] oxscape's erosion path records no lakes and has no coast mask; own code needed. Speed estimates are unmeasured (no (M) data)
 - [Phase 5] At 8 blocks per cell, fjords, estuary channels and islets are only a few cells wide; chunk-time refinement needed
 - [Phase 01.2] Crust margin: final height cliffs up to 5.9 km where belts meet the coast; review WR-03 (margin rejection after continent JSON write, skipped on cache hit), IN-05, IN-06 open in 01-REVIEW-DISPOSITION.md
+- [Phase 01.1] `renders/` (tethys render default output) is not in .gitignore
 - New crates (oxscape, rayon, `libm`, blake3 and others) are candidates, not pre-approved; confirm at plan time per iterative-delivery
 
 ### Roadmap Evolution
@@ -150,6 +155,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-18T23:02:57.736Z
-Stopped at: Completed 01.1-05-PLAN.md
+Last session: 2026-11-19T03:20:00Z
+Stopped at: Phase 01.1 complete, ready to plan Phase 01.2
 Resume file: None
