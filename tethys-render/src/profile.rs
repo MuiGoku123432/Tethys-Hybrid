@@ -149,4 +149,18 @@ mod tests {
         assert_eq!(many.len(), PROFILE_SAMPLES_MAX);
         assert_eq!((many[0], many[PROFILE_SAMPLES_MAX - 1]), (0.0, 7.0));
     }
+
+    #[test]
+    fn vertical_m_per_block_default_is_seven() {
+        assert_eq!(VERTICAL_M_PER_BLOCK_DEFAULT, 7.0);
+    }
+
+    #[test]
+    fn vertical_exaggeration_is_metres_per_block_over_vertical_scale() {
+        // 400 m cells are 50 m blocks; 640 m cells are 80 m blocks (8 blocks per cell).
+        assert_eq!(vertical_exaggeration(400.0, 7.0), 50.0 / 7.0);
+        assert_eq!(vertical_exaggeration(640.0, 7.0), 80.0 / 7.0);
+        // Doubling the vertical scale halves the exaggeration.
+        assert_eq!(vertical_exaggeration(400.0, 14.0), 50.0 / 14.0);
+    }
 }

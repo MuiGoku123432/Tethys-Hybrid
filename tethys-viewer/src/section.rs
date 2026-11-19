@@ -84,4 +84,25 @@ mod tests {
         assert_eq!(height_range(&[3.0, f32::NAN, -2.0, 7.5]), (-2.0, 7.5));
         assert_eq!(height_range(&[f32::NAN]), (0.0, 0.0));
     }
+
+    #[test]
+    fn chart_size_fits_the_width_when_the_height_fits() {
+        // 100 km line, 1 km of relief at x5: 1/100 * 5 = 0.05 of the width tall.
+        let got = chart_size(egui::vec2(1000.0, 200.0), 100_000.0, 1000.0, 5.0);
+        assert_eq!(got, egui::vec2(1000.0, 50.0));
+    }
+
+    #[test]
+    fn chart_size_scales_both_axes_down_when_the_height_overflows() {
+        // 10 km line, 2 km of relief at x5: as tall as the width; 200 px panel.
+        let got = chart_size(egui::vec2(1000.0, 200.0), 10_000.0, 2000.0, 5.0);
+        assert_eq!(got, egui::vec2(200.0, 200.0));
+    }
+
+    #[test]
+    fn chart_size_survives_a_zero_length_line() {
+        let got = chart_size(egui::vec2(1000.0, 200.0), 0.0, 1.0, 7.0);
+        assert!(got.x.is_finite() && got.y.is_finite(), "{got:?}");
+        assert!(got.x <= 1000.0 && got.y <= 200.0, "{got:?}");
+    }
 }
