@@ -470,7 +470,11 @@ fn cell_json_lists_stages_and_layers_in_catalogue_order() {
         }
     }
     // The relief stage's cache key is the one the twin reports for relief/height.
-    assert_eq!(stages[stages.len() - 1]["cache_key"], twin["cache_key"]);
+    let relief = stages
+        .iter()
+        .find(|s| s["stage"] == "relief")
+        .expect("relief stage");
+    assert_eq!(relief["cache_key"], twin["cache_key"]);
 }
 
 #[test]
