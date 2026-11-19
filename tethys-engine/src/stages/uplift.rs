@@ -535,20 +535,15 @@ impl Stage for Uplift {
             .zip(strain)
             .map(|(&s, &e)| fabric(s, e, p.fabric_strain))
             .collect();
-        Ok(vec![
-            Layer {
-                name: "uplift_rate".to_owned(),
-                data: LayerData::F32(uplift_rate),
-            },
-            Layer {
-                name: "erodibility".to_owned(),
-                data: LayerData::F32(erodibility),
-            },
-            Layer {
-                name: "fabric".to_owned(),
-                data: LayerData::F32(fabric),
-            },
-        ])
+        // In declared output order: uplift_rate, erodibility, fabric.
+        Ok(OUTPUTS
+            .iter()
+            .zip([uplift_rate, erodibility, fabric])
+            .map(|(spec, data)| Layer {
+                name: spec.name.to_owned(),
+                data: LayerData::F32(data),
+            })
+            .collect())
     }
 }
 

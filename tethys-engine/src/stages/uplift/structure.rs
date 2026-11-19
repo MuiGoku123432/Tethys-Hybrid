@@ -302,7 +302,7 @@ mod tests {
     /// (slip x delta > 0: the other plate drives into it) is classified
     /// restraining, one turned with it releasing, and a larger turn bends more.
     #[test]
-    fn bend_classifier_matches_the_turned_stretch() {
+    fn classified_bends_match_the_turned_stretch() {
         let stretch = |slip: f64, phi: f64, delta: f64| {
             let (pr, lr) = (f64::to_radians(phi), f64::to_radians(phi + delta));
             let dv = (slip * libm::cos(pr), slip * libm::sin(pr));
@@ -341,7 +341,7 @@ mod tests {
     /// the axis, the deeper side flips between segments at least once, and the
     /// shoulder (positive) and graben (negative) both appear.
     #[test]
-    fn half_graben_polarity_alternates_along_the_rift() {
+    fn graben_polarity_alternates_along_the_rift() {
         let p = UpliftParams::default();
         let seg = f64::from(p.rift_segment_m);
         for deg in [0.0, 63.0] {
@@ -376,7 +376,7 @@ mod tests {
     /// The volcanic front is the arc's peak, on the band centre; the coastal
     /// range stands lower on the trench side only.
     #[test]
-    fn arc_front_peaks_on_the_band_centre() {
+    fn volcanic_front_peaks_on_the_band_centre() {
         assert_eq!(arc(1.0, 1.0), 1.0);
         assert_eq!(arc(1.0, -1.0), 1.0);
         assert!(arc(0.4, 1.0) > 0.4 && arc(0.4, 1.0) <= ARC_RANGE_SHARE);
