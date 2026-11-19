@@ -548,18 +548,21 @@ fn collision_belts_taper_away_from_the_suture_at_16k() {
     );
 }
 
-/// Pitfall 10: the largest validated history keeps the log within 255 events.
+/// Pitfall 10: the largest validated history (every half-cycle rifts, every
+/// layout has a microcontinent) keeps the log within 255 events.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "the 600-step history runs in release")]
 fn event_log_stays_bounded_at_the_largest_history() {
     const WORLD_8K: &str =
         r#""world":{"size_min_blocks":8192,"size_max_blocks":8192,"metres_per_block":50}"#;
-    let max = r#""tectonics":{"wilson_cycles":3,"cycle_myr":400,"step_myr":2,"plates_max":8}"#;
+    let max = r#""tectonics":{"wilson_cycles":3,"cycle_myr":400,"step_myr":2,"plates_max":8,"microcontinent_chance":1,"rift_chance":1}"#;
     for seed in [1, 2] {
         let h = history_at(seed, WORLD_8K, max);
         println!(
-            "seed {seed} at maximum parameters: {} events",
-            h.events.len()
+            "seed {seed} at maximum parameters: {} events (collision, subduction, rift, \
+             transform, accretion) = {:?}",
+            h.events.len(),
+            kind_counts(&h)
         );
         check_event_log(&h, &format!("seed {seed} max"));
     }
@@ -1127,4 +1130,103 @@ fn strain_is_shortening_in_collisions_and_extension_in_rifts_at_16k() {
         collisions > 0 && rifts > 0,
         "collision seeds {collisions}, rift seeds {rifts}"
     );
+}
+
+// note: copied from the retired Phase 1 coast tests in tests/continent.rs
+// (deleted in plan 01.2-04); this is the only user now.
+/// Land cells with a 4-neighbour that is sea or outside the grid.
+fn coast_cells(land: &[bool], w: usize, h: usize) -> usize {
+    let at = |x: isize, z: isize| {
+        x >= 0
+            && z >= 0
+            && (x as usize) < w
+            && (z as usize) < h
+            && land[z as usize * w + x as usize]
+    };
+    let mut count = 0;
+    for z in 0..h as isize {
+        for x in 0..w as isize {
+            if at(x, z) && !(at(x - 1, z) && at(x + 1, z) && at(x, z - 1) && at(x, z + 1)) {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+// note: copied with `coast_cells` from the retired Phase 1 coast tests.
+/// 4 x 4 block majority (at least half the block) of a land mask.
+fn majority4(land: &[bool], w: usize, h: usize) -> (Vec<bool>, usize, usize) {
+    let (bw, bh) = (w / 4, h / 4);
+    let mut out = Vec::with_capacity(bw * bh);
+    for bz in 0..bh {
+        for bx in 0..bw {
+            let mut n = 0;
+            for z in bz * 4..bz * 4 + 4 {
+                for x in bx * 4..bx * 4 + 4 {
+                    n += usize::from(land[z * w + x]);
+                }
+            }
+            out.push(n >= 8);
+        }
+    }
+    (out, bw, bh)
+}
+
+/// Coast ratio of seed 1's continental crust_type mask at 16k with plain ellipse
+/// outlines and plain nearest code upsampling, measured before plan 01.2-05 Task 3:
+/// 8896 coast cells over 4 x 2005 majority coast cells (1.1092).
+const PLAIN_COAST_RATIO_SEED_1: f64 = 8896.0 / 8020.0;
+
+/// Rule of three: fragment outlines are domain-warped and codes are upsampled at a
+/// noise-warped coordinate, so the coast of the full-resolution crust_type mask is
+/// rougher, relative to its 4 x 4 majority, than the plain outline.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn fragment_outlines_are_warped_at_16k() {
+    let out = fresh_dir("outline-warp");
+    let run = generate_at(1, &overrides(WORLD_16K, ""), &out, true);
+    let w = run.continent.width_cells as usize;
+    let land: Vec<bool> = u8_layer(&run, "crust_type")
+        .iter()
+        .map(|&t| t == 2)
+        .collect();
+    let (coarse, bw, bh) = majority4(&land, w, w);
+    let ratio = coast_cells(&land, w, w) as f64 / (4 * coast_cells(&coarse, bw, bh)) as f64;
+    println!("seed 1 coast ratio {ratio:.4} (plain outline {PLAIN_COAST_RATIO_SEED_1:.4})");
+    assert!(ratio > PLAIN_COAST_RATIO_SEED_1, "coast ratio {ratio:.4}");
+}
+
+/// RESEARCH Pattern 6: the warped code upsample moves no code more than one coarse
+/// cell: every full-resolution code is the code of its own coarse cell or one of
+/// its 8 neighbours, on all five code layers.
+#[test]
+fn codes_move_at_most_one_coarse_cell() {
+    let out = fresh_dir("code-warp");
+    for seed in [1, 2] {
+        let run = generate_at(seed, &overrides(WORLD_4096, ""), &out, false);
+        let h = history_at(seed, WORLD_4096, "");
+        let (n, w) = (h.n, run.continent.width_cells as usize);
+        let layers: [(&str, &[u8]); 5] = [
+            ("crust_type", &h.crust_type),
+            ("plate_id", &h.plate_id),
+            ("boundary_type", &h.boundary_type),
+            ("event_id", &h.event_id),
+            ("orogeny_type", &h.orogeny_type),
+        ];
+        for (name, coarse) in layers {
+            let full = u8_layer(&run, name);
+            for (c, &v) in full.iter().enumerate() {
+                let own = |x: usize| ((2 * x + 1) * n / (2 * w)).min(n - 1);
+                let (ci, cj) = (own(c % w), own(c / w));
+                let near = (cj.saturating_sub(1)..=(cj + 1).min(n - 1)).any(|j| {
+                    (ci.saturating_sub(1)..=(ci + 1).min(n - 1)).any(|i| coarse[j * n + i] == v)
+                });
+                assert!(
+                    near,
+                    "seed {seed} {name}: full cell {c} = {v} not within one coarse cell"
+                );
+            }
+        }
+    }
 }

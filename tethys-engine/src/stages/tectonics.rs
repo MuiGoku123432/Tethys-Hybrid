@@ -608,9 +608,21 @@ mod tests {
     }
 
     #[test]
-    fn nearest_upsampling_maps_cell_centres() {
-        let coarse = [1u8, 2, 3, 4];
-        let full = upsample_nearest(&coarse, 2, 4);
-        assert_eq!(full, [1, 1, 2, 2, 1, 1, 2, 2, 3, 3, 4, 4, 3, 3, 4, 4]);
+    fn warped_code_index_stays_within_one_coarse_cell() {
+        let (n, w) = (7, 64);
+        let index = code_index(n, w, 5, (1, -2));
+        assert_eq!(index, code_index(n, w, 5, (1, -2)), "repeatable");
+        let own = |x: usize| ((2 * x + 1) * n / (2 * w)).min(n - 1);
+        let mut moved = 0;
+        for (c, &k) in index.iter().enumerate() {
+            let (ci, cj) = (own(c % w), own(c / w));
+            let (ki, kj) = (k % n, k / n);
+            assert!(
+                ki.abs_diff(ci) <= 1 && kj.abs_diff(cj) <= 1,
+                "cell {c}: {k}"
+            );
+            moved += usize::from((ki, kj) != (ci, cj));
+        }
+        assert!(moved > 0, "the warp moves some cells across a coarse edge");
     }
 }
