@@ -108,7 +108,9 @@ fn every_layer_has_one_value_per_cell() {
             "shear_rate",
             "event_id",
             "orogeny_type",
-            "orogeny_age"
+            "orogeny_age",
+            "plate_edge_dist",
+            "trench_depth"
         ]
     );
     for l in &file.layers {
@@ -600,9 +602,10 @@ fn subduction_and_collision_arise_from_the_history_at_16k() {
 }
 
 /// Findings section 2: active arcs (orogeny_age 0) sit arc_distance_m +/-
-/// arc_width_m from an active convergent boundary on at least 90 percent of their
-/// cells (1.5 coarse cells of tolerance for the discrete trench line). Older arcs
-/// keep their memory while boundaries move on, so they are not checked.
+/// arc_width_m from an active subduction front, the convergent boundary cells that
+/// carry a trench, on at least 90 percent of their cells (1.5 coarse cells of
+/// tolerance for the discrete trench line). Older arcs keep their memory while
+/// boundaries move on, so they are not checked.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn active_arcs_sit_at_the_arc_distance_from_the_trench_at_16k() {
@@ -619,7 +622,9 @@ fn active_arcs_sit_at_the_arc_distance_from_the_trench_at_16k() {
         }
         seeds_with_arcs += 1;
         let tol = 1.5 * h.cell_m;
-        let dist = distance_to(&h, |c| h.boundary_type[c] == CONVERGENT);
+        let dist = distance_to(&h, |c| {
+            h.boundary_type[c] == CONVERGENT && h.trench_depth[c] > 0.0
+        });
         let inside = arcs
             .iter()
             .filter(|&&c| (dist[c] * h.cell_m - centre).abs() <= half + tol)

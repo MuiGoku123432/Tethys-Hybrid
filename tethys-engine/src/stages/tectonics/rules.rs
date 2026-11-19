@@ -9,7 +9,7 @@
 //! gathers at `to_local` and never scatters (RESEARCH Pattern 2). Loops run in
 //! row-major global order, ties go to plate rank then cell index (D-19).
 
-use super::history::{CONTINENTAL, CONVERGENT, Event, EventKind};
+use super::history::{CONTINENTAL, CONVERGENT, Event, EventKind, OCEANIC};
 use super::plates::{Composite, MAX_THICKNESS_M, NO_CELL, Plate};
 
 /// The `event_id` layer is u8 and 0 means none, so the log holds at most 255
@@ -20,6 +20,27 @@ pub(super) const MAX_EVENTS: usize = 255;
 /// about 2500 km to double the crust under Tibet (35 to 70 km; findings section 2,
 /// continent-continent collision), about 14 m per km; tuned only by the survey.
 const COLLISION_M_PER_KM: f64 = 14.0;
+/// Crust a continental margin arc grows toward (Andean and Cascade arc crust is
+/// 40-70 km thick; findings section 2, ocean-continent subduction).
+const ARC_THICKNESS_M: f64 = 45_000.0;
+/// Crust an island arc grows toward on an oceanic overriding plate; it stays
+/// oceanic crust (Izu-Bonin arc crust is about 20 km; findings section 2,
+/// ocean-ocean subduction).
+const ISLAND_ARC_THICKNESS_M: f64 = 20_000.0;
+/// At `ARC_REF_RATE_MM_YR` closing an arc closes its gap to the target thickness
+/// over about `ARC_GROWTH_MYR` (one arc lifetime of tens of Myr); faster
+/// subduction grows it faster.
+const ARC_REF_RATE_MM_YR: f64 = 50.0;
+const ARC_GROWTH_MYR: f64 = 30.0;
+/// Closing rate at which a trench reaches its full `trench_depth_m` (D-05).
+const TRENCH_FULL_RATE_MM_YR: f64 = 50.0;
+/// An episode closes once its pair has had no contact for longer than this. The
+/// coarse composite aliases: a front can vanish for a step or two while the plates
+/// stay in contact, and closing on the first missing step would split one episode
+/// into many and fill the 255-event log.
+const EPISODE_GAP_MYR: f64 = 10.0;
+/// Fronts with fewer cells are aliasing specks, not contacts: no event, no rule.
+const MIN_FRONT_CELLS: usize = 3;
 
 /// Per-step inputs shared by the rules.
 pub(super) struct StepCtx {
@@ -51,17 +72,18 @@ pub(super) struct Boundaries {
     pub(super) other: Vec<u8>,
 }
 
-/// An episode open in the previous or the current step.
+/// An episode still open: its pair had contact within `EPISODE_GAP_MYR`.
 struct Open {
     kind: EventKind,
     plates: (u8, u8),
     /// Index into `Episodes::events`.
     event: usize,
-    seen: bool,
+    /// End time of the last step with contact (Myr).
+    last_t: f64,
 }
 
-/// The episode book: consecutive steps of contact of one kind between one plate
-/// pair are one event (RESEARCH Pattern 4).
+/// The episode book: steps of contact of one kind between one plate pair, with
+/// gaps of at most `EPISODE_GAP_MYR`, are one event (RESEARCH Pattern 4).
 #[derive(Default)]
 pub(super) struct Episodes {
     events: Vec<Event>,
@@ -85,7 +107,7 @@ impl Episodes {
             .find(|o| o.kind == kind && o.plates == plates)
         {
             Some(o) => {
-                o.seen = true;
+                o.last_t = t1;
                 o.event
             }
             None => {
@@ -94,7 +116,7 @@ impl Episodes {
                     kind,
                     plates,
                     event,
-                    seen: true,
+                    last_t: t1,
                 });
                 event
             }
@@ -125,12 +147,19 @@ impl Episodes {
             .unwrap_or(MAX_EVENTS - 1)
     }
 
-    /// Closes every episode without contact this step.
-    pub(super) fn end_step(&mut self) {
-        self.open.retain(|o| o.seen);
-        for o in &mut self.open {
-            o.seen = false;
-        }
+    /// Closes every episode whose last contact ended more than `EPISODE_GAP_MYR`
+    /// before `t` (the end of the step just run).
+    pub(super) fn end_step(&mut self, t: f64) {
+        self.open.retain(|o| t - o.last_t <= EPISODE_GAP_MYR);
+    }
+
+    /// The downgoing plate of the open Subduction episode between plates `a` and
+    /// `b` (either order), so a trench keeps its polarity while it lasts.
+    fn open_downgoing(&self, a: u8, b: u8) -> Option<u8> {
+        self.open
+            .iter()
+            .find(|o| o.kind == EventKind::Subduction && (o.plates == (a, b) || o.plates == (b, a)))
+            .map(|o| o.plates.0)
     }
 
     pub(super) fn into_events(self) -> Vec<Event> {
@@ -157,37 +186,82 @@ impl Front {
     }
 }
 
-/// Index of `plates` in `fronts`, adding it on first sight (row-major order).
-fn front_of(fronts: &mut Vec<Front>, plates: (u8, u8)) -> usize {
-    if let Some(f) = fronts.iter().position(|f| f.plates == plates) {
-        return f;
-    }
-    fronts.push(Front {
-        plates,
-        cells: 0,
-        closing: 0.0,
-    });
-    fronts.len() - 1
+/// The fronts of one setting on one composite: the front cells (`mask`), the
+/// front each front cell belongs to (`front_at`, `usize::MAX` elsewhere) and the
+/// fronts in order of first sight in row-major order.
+struct Fronts {
+    mask: Vec<bool>,
+    front_at: Vec<usize>,
+    list: Vec<Front>,
 }
 
-/// Whether a 4-neighbour of cell `c` belongs to plate `other` and satisfies `pred`.
-fn neighbour_where(
-    n: usize,
-    c: usize,
-    comp: &Composite,
-    other: u8,
-    pred: impl Fn(usize) -> bool,
-) -> bool {
-    let (i, j) = (c % n, c / n);
-    [(1i64, 0i64), (0, 1), (-1, 0), (0, -1)]
-        .iter()
-        .any(|&(di, dj)| {
-            let (ni, nj) = (i as i64 + di, j as i64 + dj);
-            if ni < 0 || nj < 0 || ni >= n as i64 || nj >= n as i64 {
-                return false;
+impl Fronts {
+    fn new(n: usize) -> Fronts {
+        Fronts {
+            mask: vec![false; n * n],
+            front_at: vec![usize::MAX; n * n],
+            list: Vec::new(),
+        }
+    }
+
+    /// Adds front cell `c` of the pair `plates` with closing rate `closing`.
+    fn add(&mut self, c: usize, plates: (u8, u8), closing: f64) {
+        let f = match self.list.iter().position(|f| f.plates == plates) {
+            Some(f) => f,
+            None => {
+                self.list.push(Front {
+                    plates,
+                    cells: 0,
+                    closing: 0.0,
+                });
+                self.list.len() - 1
             }
-            let nc = nj as usize * n + ni as usize;
-            comp.plate_id[nc] == other && pred(nc)
+        };
+        self.list[f].cells += 1;
+        self.list[f].closing += closing.max(0.0);
+        self.mask[c] = true;
+        self.front_at[c] = f;
+    }
+
+    /// Drops fronts with fewer than `MIN_FRONT_CELLS` cells (aliasing specks) and
+    /// renumbers the rest in order.
+    fn prune(mut self) -> Fronts {
+        let mut index = vec![usize::MAX; self.list.len()];
+        let mut kept = Vec::new();
+        for (f, front) in self.list.into_iter().enumerate() {
+            if front.cells >= MIN_FRONT_CELLS {
+                index[f] = kept.len();
+                kept.push(front);
+            }
+        }
+        for (m, at) in self.mask.iter_mut().zip(self.front_at.iter_mut()) {
+            if *m {
+                *at = index[*at];
+                *m = *at != usize::MAX;
+            }
+        }
+        self.list = kept;
+        self
+    }
+
+    /// Logs every front as a contact of `kind` and returns the event ids.
+    fn contacts(&self, kind: EventKind, ctx: &StepCtx, book: &mut Episodes) -> Vec<u8> {
+        self.list
+            .iter()
+            .map(|f| book.contact(kind, f.plates, (ctx.t, ctx.t_end()), f.rate()))
+            .collect()
+    }
+}
+
+/// The in-grid 4-neighbours of cell `c`, in the fixed order E, S, W, N.
+fn neighbours(n: usize, c: usize) -> impl Iterator<Item = usize> {
+    let (i, j) = ((c % n) as i64, (c / n) as i64);
+    [(1i64, 0i64), (0, 1), (-1, 0), (0, -1)]
+        .into_iter()
+        .filter_map(move |(di, dj)| {
+            let (ni, nj) = (i + di, j + dj);
+            (ni >= 0 && nj >= 0 && ni < n as i64 && nj < n as i64)
+                .then(|| nj as usize * n + ni as usize)
         })
 }
 
@@ -237,38 +311,26 @@ pub(super) fn collision(
     book: &mut Episodes,
 ) {
     let n = ctx.n;
-    let mut mask = vec![false; n * n];
-    let mut front_at = vec![usize::MAX; n * n];
-    let mut fronts: Vec<Front> = Vec::new();
+    let mut fr = Fronts::new(n);
     for c in 0..n * n {
         if bounds.kind[c] != CONVERGENT || comp.crust_type[c] != CONTINENTAL {
             continue;
         }
         let (own, other) = (comp.plate_id[c], bounds.other[c]);
-        if !neighbour_where(n, c, comp, other, |nc| comp.crust_type[nc] == CONTINENTAL) {
+        if !neighbours(n, c)
+            .any(|nc| comp.plate_id[nc] == other && comp.crust_type[nc] == CONTINENTAL)
+        {
             continue;
         }
-        let f = front_of(&mut fronts, (own.min(other), own.max(other)));
-        fronts[f].cells += 1;
-        fronts[f].closing += bounds.closing[c].max(0.0);
-        mask[c] = true;
-        front_at[c] = f;
+        fr.add(c, (own.min(other), own.max(other)), bounds.closing[c]);
     }
-    if fronts.is_empty() {
+    let fr = fr.prune();
+    if fr.list.is_empty() {
         return;
     }
-    let ids: Vec<u8> = fronts
-        .iter()
-        .map(|f| {
-            book.contact(
-                EventKind::Collision,
-                f.plates,
-                (ctx.t, ctx.t_end()),
-                f.rate(),
-            )
-        })
-        .collect();
-    let (dist, site) = feature_transform(&mask, n);
+    let ids = fr.contacts(EventKind::Collision, ctx, book);
+    let (dist, site) = feature_transform(&fr.mask, n);
+    let fronts = &fr.list;
     let zone = p.zone_m / ctx.cell_m;
     let mut touches = Vec::new();
     for c in 0..n * n {
@@ -276,7 +338,7 @@ pub(super) fn collision(
         if d >= zone || comp.crust_type[c] != CONTINENTAL || comp.local[c] == NO_CELL {
             continue;
         }
-        let f = front_at[site[c]];
+        let f = fr.front_at[site[c]];
         let (a, b) = fronts[f].plates;
         let own = comp.plate_id[c];
         if own != a && own != b {
@@ -290,6 +352,154 @@ pub(super) fn collision(
         touches.push((usize::from(own), comp.local[c], add, ids[f]));
     }
     stamp(plates, touches, EventKind::Collision.code(), ctx.t_end());
+}
+
+/// Subduction fronts (findings section 2). Each convergent boundary cell of
+/// oceanic crust votes for its own plate going down when the crust across is
+/// continental or younger oceanic (equal ages: the higher rank goes down), else
+/// for the other plate. One polarity holds per plate pair: the open Subduction
+/// episode's, else the majority vote (a tie sends the higher rank down). The
+/// trench is the downgoing plate's convergent oceanic cells against the other
+/// plate, and the front's pair is (downgoing, overriding).
+fn trench_fronts(n: usize, comp: &Composite, bounds: &Boundaries, book: &Episodes) -> Fronts {
+    let mut cells: Vec<(usize, u8, u8)> = Vec::new();
+    let mut votes: Vec<((u8, u8), i64)> = Vec::new();
+    for c in 0..n * n {
+        if bounds.kind[c] != CONVERGENT || comp.crust_type[c] != OCEANIC {
+            continue;
+        }
+        let (own, other) = (comp.plate_id[c], bounds.other[c]);
+        let mut across = neighbours(n, c).filter(|&nc| comp.plate_id[nc] == other);
+        let Some(first) = across.next() else {
+            continue;
+        };
+        let under_continent = comp.crust_type[first] == CONTINENTAL
+            || across.any(|nc| comp.crust_type[nc] == CONTINENTAL);
+        let older = comp.birth[c] < comp.birth[first]
+            || (comp.birth[c] == comp.birth[first] && own > other);
+        let own_down = under_continent || older;
+        let pair = (own.min(other), own.max(other));
+        // +1 votes for the lower rank going down.
+        let vote = if own_down == (own == pair.0) { 1 } else { -1 };
+        match votes.iter_mut().find(|(p, _)| *p == pair) {
+            Some((_, v)) => *v += vote,
+            None => votes.push((pair, vote)),
+        }
+        cells.push((c, own, other));
+    }
+    let downgoing = |a: u8, b: u8| {
+        let pair = (a.min(b), a.max(b));
+        book.open_downgoing(a, b).unwrap_or_else(|| {
+            let score = votes.iter().find(|(p, _)| *p == pair).map_or(0, |v| v.1);
+            if score > 0 { pair.0 } else { pair.1 }
+        })
+    };
+    let mut fr = Fronts::new(n);
+    for (c, own, other) in cells {
+        if downgoing(own, other) == own {
+            fr.add(c, (own, other), bounds.closing[c]);
+        }
+    }
+    fr.prune()
+}
+
+/// Arc parameters (`TectonicsParams` fields in f64, metres).
+pub(super) struct ArcParams {
+    pub(super) distance_m: f64,
+    pub(super) width_m: f64,
+}
+
+/// Subduction with arcs (findings section 2). Each trench's (downgoing,
+/// overriding) pair is a Subduction contact. Overriding-plate cells whose distance
+/// to that trench lies within `distance_m` +/- `width_m` thicken toward
+/// `ARC_THICKNESS_M` (continental margin arc) or `ISLAND_ARC_THICKNESS_M` (island
+/// arc, still oceanic crust) at a rate proportional to the closing rate, tapered
+/// across the band, and take the event id, orogeny code 2 and the step end time.
+pub(super) fn subduction(
+    plates: &mut [Plate],
+    comp: &Composite,
+    bounds: &Boundaries,
+    ctx: &StepCtx,
+    p: &ArcParams,
+    book: &mut Episodes,
+) {
+    let n = ctx.n;
+    let fr = trench_fronts(n, comp, bounds, book);
+    if fr.list.is_empty() {
+        return;
+    }
+    let ids = fr.contacts(EventKind::Subduction, ctx, book);
+    let (dist, site) = feature_transform(&fr.mask, n);
+    let (centre, half) = (p.distance_m / ctx.cell_m, p.width_m / ctx.cell_m);
+    let mut touches = Vec::new();
+    for c in 0..n * n {
+        let off = (dist[c] - centre).abs();
+        let l = comp.local[c];
+        if off > half || l == NO_CELL {
+            continue;
+        }
+        let f = fr.front_at[site[c]];
+        let over = fr.list[f].plates.1;
+        if comp.plate_id[c] != over {
+            continue;
+        }
+        let plate = usize::from(over);
+        let target = if comp.crust_type[c] == CONTINENTAL {
+            ARC_THICKNESS_M
+        } else {
+            ISLAND_ARC_THICKNESS_M
+        };
+        let growth = (fr.list[f].rate() / ARC_REF_RATE_MM_YR * ctx.dt / ARC_GROWTH_MYR).min(1.0);
+        let gap = (target - plates[plate].local.thickness[l]).max(0.0);
+        let add = gap * growth * smoothstep(1.0 - off / half);
+        touches.push((plate, l, add, ids[f]));
+    }
+    stamp(plates, touches, EventKind::Subduction.code(), ctx.t_end());
+}
+
+/// Trench parameters (`TectonicsParams` fields in f64, metres).
+pub(super) struct TrenchParams {
+    pub(super) width_m: f64,
+    pub(super) depth_m: f64,
+}
+
+/// Extra seafloor depth of the active trenches (D-05) on the final composite: on
+/// oceanic cells of the downgoing plate within `width_m` of its trench,
+/// `depth_m` x (1 - smoothstep(d / width_m)) x min(1, closing / 50 mm/yr), so the
+/// axis sits at the front and the taper is continuous; 0 elsewhere. `book` is the
+/// episode book after the last step, so the trench polarity matches the arcs.
+pub(super) fn trench_depth(
+    comp: &Composite,
+    bounds: &Boundaries,
+    (n, cell_m): (usize, f64),
+    p: &TrenchParams,
+    book: &Episodes,
+) -> Vec<f64> {
+    let mut out = vec![0.0; n * n];
+    let fr = trench_fronts(n, comp, bounds, book);
+    if fr.list.is_empty() {
+        return out;
+    }
+    let (dist, site) = feature_transform(&fr.mask, n);
+    let width = p.width_m / cell_m;
+    for c in 0..n * n {
+        if dist[c] >= width || comp.crust_type[c] != OCEANIC {
+            continue;
+        }
+        let front = &fr.list[fr.front_at[site[c]]];
+        if comp.plate_id[c] != front.plates.0 {
+            continue;
+        }
+        let scale = (front.rate() / TRENCH_FULL_RATE_MM_YR).min(1.0);
+        out[c] = p.depth_m * (1.0 - smoothstep(dist[c] / width)) * scale;
+    }
+    out
+}
+
+/// Exact Euclidean distance, in cells, from every cell of an n x n grid to the
+/// nearest `mask` cell (infinite when the mask is empty).
+pub(super) fn distance_transform(mask: &[bool], n: usize) -> Vec<f64> {
+    feature_transform(mask, n).0
 }
 
 /// Exact Euclidean distance transform (Felzenszwalb and Huttenlocher 2012): a 1D
@@ -418,7 +628,7 @@ mod tests {
     }
 
     #[test]
-    fn distance_transform_is_exact() {
+    fn feature_transform_is_exact() {
         let n = 23;
         let mask: Vec<bool> = (0..n * n)
             .map(|c| (c * 7919 + 13) % 41 == 0 || c == 5 * n + 17)
@@ -450,23 +660,24 @@ mod tests {
     fn episodes_merge_consecutive_steps_and_split_after_a_gap() {
         let mut book = Episodes::default();
         let pair = (0, 1);
-        assert_eq!(
-            book.contact(EventKind::Collision, pair, (0.0, 2.0), 10.0),
-            1
-        );
-        book.end_step();
-        assert_eq!(
-            book.contact(EventKind::Collision, pair, (2.0, 4.0), 30.0),
-            1
-        );
-        book.end_step();
-        book.end_step();
-        assert_eq!(book.contact(EventKind::Collision, pair, (6.0, 8.0), 5.0), 2);
+        let contact = |book: &mut Episodes, t: f64, rate: f64| {
+            book.contact(EventKind::Collision, pair, (t, t + 2.0), rate)
+        };
+        assert_eq!(contact(&mut book, 0.0, 10.0), 1);
+        book.end_step(2.0);
+        // A missing step within EPISODE_GAP_MYR keeps the episode open.
+        book.end_step(4.0);
+        assert_eq!(contact(&mut book, 4.0, 30.0), 1);
+        book.end_step(6.0);
+        for t in [8.0, 10.0, 12.0, 14.0, 16.0, 18.0] {
+            book.end_step(t);
+        }
+        assert_eq!(contact(&mut book, 18.0, 5.0), 2);
         let events = book.into_events();
         assert_eq!(events.len(), 2);
-        assert_eq!((events[0].t_start_myr, events[0].t_end_myr), (0.0, 4.0));
+        assert_eq!((events[0].t_start_myr, events[0].t_end_myr), (0.0, 6.0));
         assert_eq!(events[0].peak_rate_mm_yr, 30.0);
-        assert_eq!(events[1].t_start_myr, 6.0);
+        assert_eq!(events[1].t_start_myr, 18.0);
     }
 
     /// Pitfall 10: 300 distinct episodes keep the log at 255 and reuse the newest
@@ -476,8 +687,9 @@ mod tests {
         let mut book = Episodes::default();
         for k in 0..300u32 {
             let pair = ((k % 16) as u8, (k / 16) as u8);
-            let id = book.contact(EventKind::Collision, pair, (0.0, 1.0), 1.0);
-            book.end_step();
+            let t = f64::from(k) * 20.0;
+            let id = book.contact(EventKind::Collision, pair, (t, t + 1.0), 1.0);
+            book.end_step(t + 1.0 + 2.0 * EPISODE_GAP_MYR);
             assert!(usize::from(id) <= MAX_EVENTS && id >= 1);
             if k == 255 {
                 // Pair (15, 15) is new: the newest Collision event is reused.
@@ -485,11 +697,11 @@ mod tests {
             }
         }
         // Pair (0, 1) (k = 16) exists: it is reused, not a new id.
-        let id = book.contact(EventKind::Collision, (0, 1), (5.0, 6.0), 9.0);
+        let id = book.contact(EventKind::Collision, (0, 1), (9000.0, 9001.0), 9.0);
         assert_eq!(id, 17);
         let events = book.into_events();
         assert_eq!(events.len(), MAX_EVENTS);
-        assert_eq!(events[16].t_end_myr, 6.0);
+        assert_eq!(events[16].t_end_myr, 9001.0);
         for (k, e) in events.iter().enumerate() {
             assert_eq!(usize::from(e.id), k + 1);
         }

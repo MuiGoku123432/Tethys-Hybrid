@@ -12,7 +12,7 @@
 
 use super::TectonicsParams;
 use super::plates::{Cell, Composite, GapRule, Plate, composite};
-use super::rules::{self, Boundaries, CollisionParams, Episodes, StepCtx};
+use super::rules::{self, ArcParams, Boundaries, CollisionParams, Episodes, StepCtx, TrenchParams};
 use crate::continent::ContinentSpec;
 use crate::hash::{hash, unit_f32};
 
@@ -49,11 +49,14 @@ const INTERIOR_MARGIN_CELLS: f64 = 1.5;
 const UPSAMPLE_REACH_CELLS: f64 = 2.5;
 /// Nominal rates are clamped to the `closing_rate`/`shear_rate` valid range.
 const RATE_LIMIT_MM_YR: f64 = 200.0;
+/// `plate_edge_dist` ceiling, its `valid` maximum (only reached with no boundary).
+const MAX_EDGE_DIST_M: f64 = 3.0e6;
 
 /// The setting of a logged episode (D-02).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventKind {
     Collision,
+    Subduction,
 }
 
 impl EventKind {
@@ -61,12 +64,14 @@ impl EventKind {
     pub fn code(self) -> u8 {
         match self {
             EventKind::Collision => 1,
+            EventKind::Subduction => 2,
         }
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
             EventKind::Collision => "collision",
+            EventKind::Subduction => "subduction",
         }
     }
 }
@@ -110,6 +115,10 @@ pub struct History {
     /// Myr since that episode last touched the cell (0 while active or where
     /// `orogeny_type` is 0).
     pub orogeny_age: Vec<f64>,
+    /// Metres to the nearest active plate boundary cell (0 on boundary cells).
+    pub plate_edge_dist: Vec<f64>,
+    /// Extra seafloor depth of an active trench on the downgoing plate (m, D-05).
+    pub trench_depth: Vec<f64>,
     /// Mean per-step kinematic compression: applied displacement over nominal
     /// displacement (1 means real speeds).
     pub compression: f64,
@@ -178,6 +187,10 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         zone_m: f64::from(p.collision_zone_m),
         thickening: f64::from(p.collision_thickening),
     };
+    let arc = ArcParams {
+        distance_m: f64::from(p.arc_distance_m),
+        width_m: f64::from(p.arc_width_m),
+    };
     for step in 0..steps {
         let t = step as f64 * dt;
         let e = (t / f64::from(p.epoch_myr)).floor() as u64;
@@ -221,7 +234,8 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         });
         let ctx = StepCtx { n, cell_m, t, dt };
         rules::collision(&mut plates, &comp, &bounds, &ctx, &collision, &mut book);
-        book.end_step();
+        rules::subduction(&mut plates, &comp, &bounds, &ctx, &arc, &mut book);
+        book.end_step(t + dt);
         comp.refresh(&plates);
         last = Some(comp);
     }
@@ -255,6 +269,16 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
     let bounds = classify(n, &comp.plate_id, p, |id, x, z| {
         plates[usize::from(id)].velocity_at(x, z, km_per_cell)
     });
+    let boundary: Vec<bool> = bounds.kind.iter().map(|&k| k != INTERIOR).collect();
+    let plate_edge_dist = rules::distance_transform(&boundary, n)
+        .into_iter()
+        .map(|d| (d * cell_m).min(MAX_EDGE_DIST_M))
+        .collect();
+    let trench = TrenchParams {
+        width_m: f64::from(p.trench_width_m),
+        depth_m: f64::from(p.trench_depth_m),
+    };
+    let trench_depth = rules::trench_depth(&comp, &bounds, (n, cell_m), &trench, &book);
     let orogeny_age = comp
         .orogeny
         .iter()
@@ -275,6 +299,8 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         event_id: comp.event,
         orogeny_type: comp.orogeny,
         orogeny_age,
+        plate_edge_dist,
+        trench_depth,
         compression: if steps == 0 {
             1.0
         } else {
@@ -348,10 +374,13 @@ fn layout(spec: &ContinentSpec, p: &TectonicsParams, n: usize, band: f64) -> (Ve
 }
 
 /// Draws every plate's nominal motion for epoch `e` (starting at time `t`) from the
-/// seed, then moves to
-/// the continent-fixed frame (the reference plate never moves) and steers each
-/// other continental plate apart from the reference continent in the opening half
-/// of a Wilson cycle and toward it in the closing half (RESEARCH Pattern 3).
+/// seed, then moves to the continent-fixed frame (the reference plate never moves)
+/// and applies the Wilson-cycle intent schedule (D-03, RESEARCH Pattern 3): each
+/// cycle of cycle_myr is an open half then a close half, and an epoch takes the
+/// intent of the half it starts in. In an open epoch every other continental plate
+/// heads away from the reference continent's centre, in a close epoch toward it,
+/// rotated by a hashed angle within +/- 45 degrees at a hashed 0.3..=1.0 x
+/// speed_max. Oceanic plates keep their hashed directions.
 fn draw_motions(
     plates: &mut [Plate],
     spec: &ContinentSpec,
@@ -376,7 +405,9 @@ fn draw_motions(
         plate.vx = speed * libm::cos(angle);
         plate.vz = speed * libm::sin(angle);
         plate.omega = (2.0 * r(2) - 1.0) * omega_max;
-        speeds.push(speed);
+        // A continental plate's intent speed is 0.3..=1.0 x speed_max, so every
+        // half-cycle moves it (D-03).
+        speeds.push((0.3 + 0.7 * r(0)) * speed_max);
         wobble.push((r(3) - 0.5) * std::f64::consts::FRAC_PI_2);
     }
     let (rvx, rvz, romega) = {

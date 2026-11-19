@@ -87,9 +87,9 @@ const OUTPUTS: &[LayerSpec] = &[
     },
     LayerSpec {
         name: "orogeny_type",
-        units: "code: 0 none, 1 collision",
+        units: "code: 0 none, 1 collision, 2 arc",
         meaning: "setting of the episode that last thickened, created or thinned the cell",
-        valid: (0.0, 1.0),
+        valid: (0.0, 2.0),
         dtype: DType::U8,
         signed: false,
     },
@@ -98,6 +98,22 @@ const OUTPUTS: &[LayerSpec] = &[
         units: "Myr",
         meaning: "Myr since the last orogenic episode touched the cell (0 while active or where orogeny_type is 0)",
         valid: (0.0, 4000.0),
+        dtype: DType::F32,
+        signed: false,
+    },
+    LayerSpec {
+        name: "plate_edge_dist",
+        units: "m",
+        meaning: "distance to the nearest active plate boundary",
+        valid: (0.0, 3.0e6),
+        dtype: DType::F32,
+        signed: false,
+    },
+    LayerSpec {
+        name: "trench_depth",
+        units: "m",
+        meaning: "extra seafloor depth of an active subduction trench on the downgoing plate (0 elsewhere)",
+        valid: (0.0, 6000.0),
         dtype: DType::F32,
         signed: false,
     },
@@ -157,6 +173,15 @@ pub struct TectonicsParams {
     pub collision_zone_m: f32,
     /// Multiplier on collision thickening per km of convergence.
     pub collision_thickening: f32,
+    /// Distance of the volcanic arc from the trench on the overriding plate
+    /// (100-300 km; findings section 2).
+    pub arc_distance_m: f32,
+    /// Half-width of the arc band around `arc_distance_m`.
+    pub arc_width_m: f32,
+    /// Width of the trench on the downgoing plate, from the subduction front.
+    pub trench_width_m: f32,
+    /// Extra seafloor depth at the trench axis at full closing rate (D-05).
+    pub trench_depth_m: f32,
 }
 
 impl Default for TectonicsParams {
@@ -182,6 +207,10 @@ impl Default for TectonicsParams {
             transform_ratio: 0.5,
             collision_zone_m: 150_000.0,
             collision_thickening: 1.0,
+            arc_distance_m: 200_000.0,
+            arc_width_m: 60_000.0,
+            trench_width_m: 60_000.0,
+            trench_depth_m: 2500.0,
         }
     }
 }
@@ -189,7 +218,7 @@ impl Default for TectonicsParams {
 impl TectonicsParams {
     /// Range checks naming `tectonics.{field}`. NaN fails every range check.
     fn validate(&self) -> Result<(), ParamError> {
-        let ranges: [(&str, f32, f32, f32); 12] = [
+        let ranges: [(&str, f32, f32, f32); 16] = [
             ("coarse_cell_m", self.coarse_cell_m, 2000.0, 5000.0),
             ("step_myr", self.step_myr, 0.5, 5.0),
             ("cycle_myr", self.cycle_myr, 100.0, 400.0),
@@ -217,6 +246,10 @@ impl TectonicsParams {
                 450_000.0,
             ),
             ("collision_thickening", self.collision_thickening, 0.0, 4.0),
+            ("arc_distance_m", self.arc_distance_m, 100_000.0, 300_000.0),
+            ("arc_width_m", self.arc_width_m, 10_000.0, 150_000.0),
+            ("trench_width_m", self.trench_width_m, 10_000.0, 200_000.0),
+            ("trench_depth_m", self.trench_depth_m, 0.0, 5000.0),
         ];
         for (field, value, lo, hi) in ranges {
             if !(lo..=hi).contains(&value) {
@@ -287,7 +320,7 @@ impl Stage for Tectonics {
     }
 
     fn code_version(&self) -> u32 {
-        3
+        4
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -371,6 +404,8 @@ impl Stage for Tectonics {
                 LayerData::U8(upsample_nearest(&h.orogeny_type, h.n, w)),
             ),
             ("orogeny_age", continuous(&h.orogeny_age)),
+            ("plate_edge_dist", continuous(&h.plate_edge_dist)),
+            ("trench_depth", continuous(&h.trench_depth)),
         ];
         Ok(layers
             .into_iter()
