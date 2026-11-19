@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "01.2"
 current_phase_name: Tectonic Continent Base (INSERTED)
 status: executing
-stopped_at: Completed 01.2-08-PLAN.md
-last_updated: "2026-11-19T19:16:24.332Z"
+stopped_at: Completed 01.2-09-PLAN.md
+last_updated: "2026-11-19T19:44:55.950Z"
 last_activity: 2026-11-19
 last_activity_desc: Phase 01.2 execution started
-state_head: cb1f05ea1dd0fa35deb796e8bc93e7a89386eb4d
+state_head: cbd9285a08ee4b491827588866eea9ef19ce7a28
 progress:
   total_phases: 8
   completed_phases: 2
   total_plans: 25
-  completed_plans: 22
+  completed_plans: 23
 milestone_name: POC
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 ## Current Position
 
 Phase: 01.2 (Tectonic Continent Base (INSERTED)) — EXECUTING
-Plan: 9 of 11
+Plan: 10 of 11
 Status: Ready to execute
 Last activity: 2026-11-19 — Phase 01.2 execution started
 
@@ -80,6 +80,7 @@ Progress: [███░░░░░░░] 25%
 | Phase 01.2 P06 | 66 min | 3 tasks | 8 files |
 | Phase 01.2 P07 | 28min | 3 tasks | 3 files |
 | Phase 01.2 P08 | 12min | 2 tasks | 5 files |
+| Phase 01.2 P09 | 23min | 2 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -159,6 +160,9 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01.2]: 01.2-08: COAST_STEP_LIMIT_M = 400 m (plan-06 derived) lives in tethys_engine::report and is the single source for tests/continent.rs
 - [Phase 01.2]: 01.2-08: tethys report generates criterion-5 variants under {out}/criterion5-{seed}/ and determinism trees under {out}/determinism-{seed}/, both removed on success; continent dirs hold only generate's files (D-22)
 - [Phase 01.2]: 01.2-08: a belt's majority event id is the mode of tectonics/event_id over its 4-connected cells; --orders 0 skips determinism, 1 is rejected
+- [Phase 01.2]: 01.2-09: erosion_preview grid_cap default stays 1024 (isolated 16k preview 1.3 s single-level, 1.5 s multigrid; under the 2 s rule)
+- [Phase 01.2]: 01.2-09: preview rivers take base level at sea level; full-res land clamped to [sea, relief + max(uplift_rate,0) x time_myr]
+- [Phase 01.2]: 01.2-09: preview defaults (K 2e-5, t 10 Myr) flatten low-uplift interiors; plan 11 survey tunes k_erod/time_myr
 
 ### Pending Todos
 
@@ -193,6 +197,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-19T19:16:24.203Z
-Stopped at: Completed 01.2-08-PLAN.md
+Last session: 2026-11-19T19:44:55.819Z
+Stopped at: Completed 01.2-09-PLAN.md
 Resume file: None
