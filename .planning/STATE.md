@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "01.2"
 current_phase_name: Tectonic Continent Base (INSERTED)
 status: executing
-stopped_at: Completed 01.2-05-PLAN.md
-last_updated: "2026-11-19T17:11:40.582Z"
+stopped_at: Completed 01.2-06-PLAN.md
+last_updated: "2026-11-19T18:21:39.202Z"
 last_activity: 2026-11-19
 last_activity_desc: Phase 01.2 execution started
-state_head: a134fc632921771aabd2c415028838db363cce91
+state_head: 680da9752888e9a5809b03ba0576d0a3d2501aa7
 progress:
   total_phases: 8
   completed_phases: 2
   total_plans: 25
-  completed_plans: 19
+  completed_plans: 20
 milestone_name: POC
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 ## Current Position
 
 Phase: 01.2 (Tectonic Continent Base (INSERTED)) — EXECUTING
-Plan: 6 of 11
+Plan: 7 of 11
 Status: Ready to execute
 Last activity: 2026-11-19 — Phase 01.2 execution started
 
@@ -77,6 +77,7 @@ Progress: [███░░░░░░░] 25%
 | Phase 01.2 P03 | 21min | 3 tasks | 5 files |
 | Phase 01.2 P04 | multi-session | 2 tasks | 11 files |
 | Phase 01.2 P05 | 37min | 3 tasks | 5 files |
+| Phase 01.2 P06 | 66 min | 3 tasks | 8 files |
 
 ## Accumulated Context
 
@@ -144,6 +145,11 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01.2]: Strain goes with stamping memory and an opposite-sense episode releases the earlier record, so strain sign agrees with orogeny_type
 - [Phase 01.2]: The microplate always heads for the reference continent so terranes dock
 - [Phase 01.2]: Outline warp is checked on the initial layout's shape index; the planned 4x4-majority coast ratio rewards the staircase the code warp removes (seed 1: 1.1092 before, 1.1028 after)
+- [Phase 01.2]: 01.2-06 option c (user, 2026-11-19): fix tectonics thick-crust-against-sea first, then flexure without ocean load, inside plan 06
+- [Phase 01.2]: Tectonics margin collapse: continental excess zero within 2.5 coarse cells of oceanic or thinned crust, smoothstep ramp over margin_taper_m 30 km; collision ceiling tapers with zone weight (tectonics code_version 9)
+- [Phase 01.2]: Flexural load is continental share x max(0, H - reference_thickness_m); ocean and normal crust stay Airy; crust.flow_length_m 100 km low-passes the flexural part (corrections -199..+592 m)
+- [Phase 01.2]: Shelf and slope are a raise-only sediment profile at exact distance from land (shelf_depth_m -140, shelf_width_m 20 km, slope_deg 3), replacing the plan's shelf_floor_m band fill
+- [Phase 01.2]: Proposed coastal-step report limit L = 400 m (S0 171.3 m, S_cap 174.9 m) for plan 08; at the cap, re-measured in plan 11
 
 ### Pending Todos
 
@@ -178,6 +184,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-19T17:11:40.456Z
-Stopped at: Completed 01.2-05-PLAN.md
+Last session: 2026-11-19T18:21:39.075Z
+Stopped at: Completed 01.2-06-PLAN.md
 Resume file: None
