@@ -356,7 +356,7 @@ fn catalogue_lists_stages_and_page_url_reproduces_the_view() {
         .iter()
         .filter_map(|s| s["name"].as_str())
         .collect();
-    for stage in ["crust", "uplift", "relief"] {
+    for stage in ["tectonics", "crust", "uplift", "relief"] {
         assert!(names.contains(&stage), "catalogue lacks {stage}: {names:?}");
     }
     let page_url = twin["page_url"].as_str().expect("page_url");
@@ -631,17 +631,38 @@ fn noise_override_changes_relief_key_but_not_crust_or_uplift() {
         twin_quiet["overrides_flat"][0],
         serde_json::json!(["relief.noise_amplitude_m", "0"])
     );
-    let keys = |query: &str| -> Vec<Value> {
+    // Looked up by stage name, so adding a stage never shifts these asserts.
+    let keys = |query: &str| -> Vec<(String, Value)> {
         server.get_json(&format!("/cell?{query}&x=0&z=0")).json()["stages"]
             .as_array()
             .expect("stages")
             .iter()
-            .map(|s| s["cache_key"].clone())
+            .map(|s| {
+                (
+                    s["stage"].as_str().expect("stage name").to_owned(),
+                    s["cache_key"].clone(),
+                )
+            })
             .collect()
     };
+    let key = |keys: &[(String, Value)], name: &str| -> Value {
+        keys.iter()
+            .find(|(stage, _)| stage == name)
+            .map(|(_, key)| key.clone())
+            .unwrap_or_else(|| panic!("no {name} stage in {keys:?}"))
+    };
     let (a, b) = (keys(&plain), keys(&quiet));
-    assert_eq!(a[0], b[0], "crust key moved");
-    assert_eq!(a[1], b[1], "uplift key moved");
-    assert_ne!(a[2], b[2], "relief key did not move");
-    assert_eq!(b[2], twin_quiet["cache_key"]);
+    for unchanged in ["tectonics", "crust", "uplift"] {
+        assert_eq!(
+            key(&a, unchanged),
+            key(&b, unchanged),
+            "{unchanged} key moved"
+        );
+    }
+    assert_ne!(
+        key(&a, "relief"),
+        key(&b, "relief"),
+        "relief key did not move"
+    );
+    assert_eq!(key(&b, "relief"), twin_quiet["cache_key"]);
 }

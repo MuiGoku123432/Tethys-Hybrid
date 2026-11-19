@@ -1,0 +1,357 @@
+//! Tectonics stage (D-10): the first pipeline stage, a coarse kinematic plate
+//! history (D-01, D-02, D-03). Rigid plates move over epochs on a grid of about
+//! `coarse_cell_m`; the boundary type comes from relative motion. The history runs
+//! single-threaded in f64 with fixed-order loops and ties broken by plate rank then
+//! cell index (D-19), and the stage writes its fields at full domain resolution
+//! (D-14) so the map-file format, `read_cell`, hillshade and the viewer are
+//! unchanged. All rules are in real metres and Myr (ENG-03).
+
+use serde::{Deserialize, Serialize};
+
+use crate::continent::ContinentSpec;
+use crate::mapfile::{DType, Layer, LayerData};
+use crate::params::{ParamError, resolve_section};
+use crate::pipeline::{EngineError, Inputs, LayerSpec, Stage, StageCtx};
+
+pub mod history;
+
+use history::History;
+
+const OUTPUTS: &[LayerSpec] = &[
+    LayerSpec {
+        name: "crust_type",
+        units: "code: 1 oceanic, 2 continental",
+        meaning: "crust type at the end of the plate history",
+        valid: (1.0, 2.0),
+        dtype: DType::U8,
+        signed: false,
+    },
+    LayerSpec {
+        name: "thickness",
+        units: "m",
+        meaning: "crustal thickness at the end of the plate history",
+        valid: (0.0, 80_000.0),
+        dtype: DType::F32,
+        signed: false,
+    },
+    LayerSpec {
+        name: "crust_age",
+        units: "Myr",
+        meaning: "oceanic: Myr since formation; continental: 1000 Myr plus elapsed history time",
+        valid: (0.0, 4000.0),
+        dtype: DType::F32,
+        signed: false,
+    },
+    LayerSpec {
+        name: "plate_id",
+        units: "code: plate index 0-15 (rank order)",
+        meaning: "plate owning the cell at the end of the plate history",
+        valid: (0.0, 15.0),
+        dtype: DType::U8,
+        signed: false,
+    },
+    LayerSpec {
+        name: "boundary_type",
+        units: "code: 0 interior, 1 convergent, 2 divergent, 3 transform",
+        meaning: "active plate boundary class from relative plate motion",
+        valid: (0.0, 3.0),
+        dtype: DType::U8,
+        signed: false,
+    },
+    LayerSpec {
+        name: "closing_rate",
+        units: "mm/yr",
+        meaning: "nominal closing speed across the active boundary (positive converges); 0 in plate interiors",
+        valid: (-200.0, 200.0),
+        dtype: DType::F32,
+        signed: true,
+    },
+    LayerSpec {
+        name: "shear_rate",
+        units: "mm/yr",
+        meaning: "nominal along-boundary slip (positive left-lateral); 0 in plate interiors",
+        valid: (-200.0, 200.0),
+        dtype: DType::F32,
+        signed: true,
+    },
+];
+
+/// Upper bound on history steps, ceil(wilson_cycles x cycle_myr / step_myr), so a
+/// parameter choice cannot make the history run unboundedly long (T-01.2-01).
+pub const MAX_STEPS: u32 = 600;
+
+pub struct Tectonics;
+
+/// Plate history parameters. Lengths are metres, times Myr, speeds mm/yr.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct TectonicsParams {
+    /// Target side of one coarse history cell.
+    pub coarse_cell_m: f32,
+    /// History time step.
+    pub step_myr: f32,
+    /// History depth in Wilson cycles (D-03).
+    pub wilson_cycles: u32,
+    /// Length of one Wilson cycle.
+    pub cycle_myr: f32,
+    /// Plate motions are redrawn at every epoch boundary.
+    pub epoch_myr: f32,
+    /// Fewest plates per continent (D-03).
+    pub plates_min: u32,
+    /// Most plates per continent (D-03).
+    pub plates_max: u32,
+    /// Most continental fragments at the start of the history.
+    pub fragments_max: u32,
+    /// Initial continental area as a fraction of the domain (the IN-06 land-floor input).
+    pub continent_area_frac: f32,
+    /// Band along the domain border kept free of continental crust; crust entering
+    /// it from outside is old ocean.
+    pub edge_band_m: f32,
+    /// Fastest nominal plate speed.
+    pub speed_max_mm_yr: f32,
+    /// Initial continental crust thickness.
+    pub continental_thickness_m: f32,
+    /// Thickness of oceanic crust, old and new.
+    pub oceanic_thickness_m: f32,
+    /// A boundary is transform when |closing| < transform_ratio x |shear|.
+    pub transform_ratio: f32,
+}
+
+impl Default for TectonicsParams {
+    fn default() -> Self {
+        Self {
+            coarse_cell_m: 4000.0,
+            step_myr: 2.0,
+            wilson_cycles: 2,
+            cycle_myr: 250.0,
+            epoch_myr: 50.0,
+            plates_min: 4,
+            plates_max: 8,
+            fragments_max: 2,
+            continent_area_frac: 0.30,
+            edge_band_m: 40_000.0,
+            speed_max_mm_yr: 60.0,
+            continental_thickness_m: 35_000.0,
+            oceanic_thickness_m: 7000.0,
+            transform_ratio: 0.5,
+        }
+    }
+}
+
+impl TectonicsParams {
+    /// Range checks naming `tectonics.{field}`. NaN fails every range check.
+    fn validate(&self) -> Result<(), ParamError> {
+        let ranges: [(&str, f32, f32, f32); 10] = [
+            ("coarse_cell_m", self.coarse_cell_m, 2000.0, 5000.0),
+            ("step_myr", self.step_myr, 0.5, 5.0),
+            ("cycle_myr", self.cycle_myr, 100.0, 400.0),
+            ("epoch_myr", self.epoch_myr, 10.0, 200.0),
+            ("continent_area_frac", self.continent_area_frac, 0.15, 0.60),
+            ("edge_band_m", self.edge_band_m, 1000.0, 200_000.0),
+            ("speed_max_mm_yr", self.speed_max_mm_yr, 10.0, 100.0),
+            (
+                "continental_thickness_m",
+                self.continental_thickness_m,
+                25_000.0,
+                45_000.0,
+            ),
+            (
+                "oceanic_thickness_m",
+                self.oceanic_thickness_m,
+                4000.0,
+                10_000.0,
+            ),
+            ("transform_ratio", self.transform_ratio, 0.0, 4.0),
+        ];
+        for (field, value, lo, hi) in ranges {
+            if !(lo..=hi).contains(&value) {
+                return Err(tectonics_error(
+                    field,
+                    &format!("must be finite and in {lo}..={hi}"),
+                ));
+            }
+        }
+        let counts = [
+            ("wilson_cycles", self.wilson_cycles, 1, 3),
+            ("plates_min", self.plates_min, 2, 8),
+            ("plates_max", self.plates_max, 2, 8),
+            ("fragments_max", self.fragments_max, 1, 2),
+        ];
+        for (field, value, lo, hi) in counts {
+            if !(lo..=hi).contains(&value) {
+                return Err(tectonics_error(field, &format!("must be in {lo}..={hi}")));
+            }
+        }
+        if self.plates_min > self.plates_max {
+            return Err(tectonics_error(
+                "plates_min",
+                "must not exceed tectonics.plates_max",
+            ));
+        }
+        if self.steps() > u64::from(MAX_STEPS) {
+            return Err(tectonics_error(
+                "step_myr",
+                &format!(
+                    "gives more than {MAX_STEPS} steps for wilson_cycles x cycle_myr; \
+                     use a larger step"
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Number of history steps: ceil(wilson_cycles x cycle_myr / step_myr).
+    fn steps(&self) -> u64 {
+        let total = f64::from(self.wilson_cycles) * f64::from(self.cycle_myr);
+        (total / f64::from(self.step_myr)).ceil() as u64
+    }
+}
+
+fn tectonics_error(field: &str, message: &str) -> ParamError {
+    ParamError {
+        field: format!("tectonics.{field}"),
+        message: message.to_owned(),
+    }
+}
+
+/// Re-runs the plate history from resolved parameter bytes. Public because the
+/// report re-derives the history on demand (D-22) from the same canonical bytes the
+/// stage used.
+pub fn history_for(spec: &ContinentSpec, params_json: &[u8]) -> Result<History, EngineError> {
+    let p: TectonicsParams =
+        serde_json::from_slice(params_json).map_err(|e| EngineError::Stage {
+            stage: "tectonics",
+            message: format!("bad resolved parameters: {e}"),
+        })?;
+    Ok(history::run(spec, &p))
+}
+
+impl Stage for Tectonics {
+    fn name(&self) -> &'static str {
+        "tectonics"
+    }
+
+    fn code_version(&self) -> u32 {
+        1
+    }
+
+    fn inputs(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+
+    fn outputs(&self) -> &'static [LayerSpec] {
+        OUTPUTS
+    }
+
+    fn resolve_params(&self, section: Option<&serde_json::Value>) -> Result<Vec<u8>, ParamError> {
+        let (params, bytes): (TectonicsParams, Vec<u8>) = resolve_section(section, "tectonics")?;
+        params.validate()?;
+        Ok(bytes)
+    }
+
+    fn run(
+        &self,
+        ctx: &StageCtx,
+        _inputs: &Inputs,
+        params_json: &[u8],
+    ) -> Result<Vec<Layer>, EngineError> {
+        let h = history_for(ctx.spec, params_json)?;
+        let w = ctx.spec.width_cells as usize;
+        debug_assert_eq!(ctx.spec.width_cells, ctx.spec.height_cells);
+        let continuous = |field: &[f64]| -> LayerData {
+            LayerData::F32(
+                upsample_nearest(field, h.n, w)
+                    .into_iter()
+                    .map(|v| v as f32)
+                    .collect(),
+            )
+        };
+        let layers = [
+            (
+                "crust_type",
+                LayerData::U8(upsample_nearest(&h.crust_type, h.n, w)),
+            ),
+            ("thickness", continuous(&h.thickness)),
+            ("crust_age", continuous(&h.age)),
+            (
+                "plate_id",
+                LayerData::U8(upsample_nearest(&h.plate_id, h.n, w)),
+            ),
+            (
+                "boundary_type",
+                LayerData::U8(upsample_nearest(&h.boundary_type, h.n, w)),
+            ),
+            ("closing_rate", continuous(&h.closing_rate)),
+            ("shear_rate", continuous(&h.shear_rate)),
+        ];
+        Ok(layers
+            .into_iter()
+            .map(|(name, data)| Layer {
+                name: name.to_owned(),
+                data,
+            })
+            .collect())
+    }
+}
+
+/// Nearest-cell upsampling of an n x n coarse field to w x w: full cell (x, z)
+/// reads coarse cell (floor((x + 0.5) n / w), floor((z + 0.5) n / w)).
+fn upsample_nearest<T: Copy>(coarse: &[T], n: usize, w: usize) -> Vec<T> {
+    let index: Vec<usize> = (0..w)
+        .map(|x| ((2 * x + 1) * n / (2 * w)).min(n - 1))
+        .collect();
+    let mut out = Vec::with_capacity(w * w);
+    for &cz in &index {
+        for &cx in &index {
+            out.push(coarse[cz * n + cx]);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_pass_validation() {
+        assert_eq!(TectonicsParams::default().validate(), Ok(()));
+    }
+
+    #[test]
+    fn too_many_steps_names_step_myr() {
+        let p = TectonicsParams {
+            step_myr: 0.5,
+            wilson_cycles: 3,
+            cycle_myr: 400.0,
+            ..TectonicsParams::default()
+        };
+        assert_eq!(p.validate().unwrap_err().field, "tectonics.step_myr");
+    }
+
+    #[test]
+    fn plates_min_above_max_is_rejected() {
+        let p = TectonicsParams {
+            plates_min: 6,
+            plates_max: 5,
+            ..TectonicsParams::default()
+        };
+        assert_eq!(p.validate().unwrap_err().field, "tectonics.plates_min");
+    }
+
+    #[test]
+    fn nan_fails_range_checks() {
+        let p = TectonicsParams {
+            coarse_cell_m: f32::NAN,
+            ..TectonicsParams::default()
+        };
+        assert_eq!(p.validate().unwrap_err().field, "tectonics.coarse_cell_m");
+    }
+
+    #[test]
+    fn nearest_upsampling_maps_cell_centres() {
+        let coarse = [1u8, 2, 3, 4];
+        let full = upsample_nearest(&coarse, 2, 4);
+        assert_eq!(full, [1, 1, 2, 2, 1, 1, 2, 2, 3, 3, 4, 4, 3, 3, 4, 4]);
+    }
+}

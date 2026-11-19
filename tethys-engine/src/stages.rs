@@ -5,10 +5,13 @@ use crate::pipeline::Stage;
 
 pub mod crust;
 pub mod relief;
+pub mod tectonics;
 pub mod uplift;
 
-/// Every stage, in run order.
-pub static PIPELINE: &[&dyn Stage] = &[&crust::Crust, &uplift::Uplift, &relief::Relief];
+/// Every stage, in run order (kept on one line so the order reads at a glance).
+#[rustfmt::skip]
+pub static PIPELINE: &[&dyn Stage] =
+    &[&tectonics::Tectonics, &crust::Crust, &uplift::Uplift, &relief::Relief];
 
 /// The stage named `name`, if any.
 pub fn find(name: &str) -> Option<&'static dyn Stage> {

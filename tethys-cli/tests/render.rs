@@ -108,7 +108,7 @@ fn layers_json_lists_stages_in_pipeline_order_with_layer_specs() {
     assert!(doc["engine_version"].is_string(), "{doc}");
     let stages = doc["stages"].as_array().expect("stages array");
     let names: Vec<&str> = stages.iter().map(|s| s["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["crust", "uplift", "relief"]);
+    assert_eq!(names, ["tectonics", "crust", "uplift", "relief"]);
     for (stage, expected) in stages.iter().zip(PIPELINE) {
         assert_eq!(stage["code_version"], u64::from(expected.code_version()));
         assert!(stage["inputs"].is_array(), "{stage}");
