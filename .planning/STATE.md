@@ -3,17 +3,17 @@ gsd_state_version: "1.0"
 milestone: v1.0
 current_phase: "01.2"
 current_phase_name: Tectonic Continent Base (INSERTED)
-status: executing
-stopped_at: Completed 01.2-10-PLAN.md
-last_updated: "2026-11-19T19:57:43.997Z"
+status: verifying
+stopped_at: Completed 01.2-11-PLAN.md
+last_updated: "2026-11-19T20:32:18.685Z"
 last_activity: 2026-11-19
 last_activity_desc: Phase 01.2 execution started
-state_head: 37eddaa653daa61d61dd586ae9fbbd26737f64d5
+state_head: c85ec15101b053431bedc6e0adb5973e14e19276
 progress:
   total_phases: 8
   completed_phases: 2
   total_plans: 25
-  completed_plans: 24
+  completed_plans: 25
 milestone_name: POC
 ---
 
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 
 Phase: 01.2 (Tectonic Continent Base (INSERTED)) — EXECUTING
 Plan: 11 of 11
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-11-19 — Phase 01.2 execution started
 
 Progress: [███░░░░░░░] 25%
@@ -82,6 +82,7 @@ Progress: [███░░░░░░░] 25%
 | Phase 01.2 P08 | 12min | 2 tasks | 5 files |
 | Phase 01.2 P09 | 23min | 2 tasks | 5 files |
 | Phase 01.2 P10 | 10min | 2 tasks | 8 files |
+| Phase 01.2 P11 | 30min | 3 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -166,6 +167,9 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01.2]: 01.2-09: preview defaults (K 2e-5, t 10 Myr) flatten low-uplift interiors; plan 11 survey tunes k_erod/time_myr
 - [Phase 01.2]: 01.2-10: hillshade_source(stage) shades the erosion preview from its own preview_height (names from the engine stage); tethys render generates through the later of stage and source by PIPELINE position
 - [Phase 01.2]: 01.2-10: layers with units exactly 'degrees (axial)' default to the hand-made Cmap::Cyclic over 0..180 when no cmap is given (OQ3 option a)
+- [Phase 01.2]: Phase 01.2 plan 11: COAST_STEP_LIMIT_M stays 400 m from the 24-seed survey (S0 189 m, S_cap 189 m); confirm at UAT
+- [Phase 01.2]: Phase 01.2 plan 11: criterion5 fails on 11 of 24 seeds (collision-free continents flat or arc-only); open issue for UAT with options in 01.2-SURVEY.md; no default changed, no seed swapped
+- [Phase 01.2]: Phase 01.2 plan 11: k_erod 2e-5 and metres_per_block 50 unchanged; K sweep and 80 m/block comparison handed to UAT items 5 and 8; Driftworld not used (THIRD_PARTY unchanged)
 
 ### Pending Todos
 
@@ -180,6 +184,7 @@ None yet.
 - [Phase 01.2] Crust margin: final height cliffs up to 5.9 km where belts meet the coast; review WR-03 (margin rejection after continent JSON write, skipped on cache hit), IN-05, IN-06 open in 01-REVIEW-DISPOSITION.md
 - [Phase 01.1] `renders/` (tethys render default output) is not in .gitignore
 - New crates (oxscape, rayon, `libm`, blake3 and others) are candidates, not pre-approved; confirm at plan time per iterative-delivery
+- Phase 01.2: criterion5 fails on 11 of 24 survey seeds (collision-free continents); needs a user decision at UAT (01.2-SURVEY.md options 1-4)
 
 ### Roadmap Evolution
 
@@ -200,6 +205,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-19T19:57:43.862Z
-Stopped at: Completed 01.2-10-PLAN.md
+Last session: 2026-11-19T20:32:10.651Z
+Stopped at: Completed 01.2-11-PLAN.md
 Resume file: None
