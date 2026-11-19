@@ -13,7 +13,7 @@ use tethys_engine::params::ParamError;
 use tethys_engine::pipeline::LayerSpec;
 use tethys_render::Resolved;
 use tethys_render::cell::CellValues;
-use tethys_render::profile::Profile;
+use tethys_render::profile::{Profile, VERTICAL_M_PER_BLOCK_DEFAULT, vertical_exaggeration};
 use tethys_render::view::View;
 
 use crate::params::ParamForm;
@@ -56,6 +56,11 @@ pub struct App {
     /// Id of the newest profile request, and of the one the section panel shows.
     latest_profile: u64,
     applied_profile: u64,
+    /// The explicit cross-section tool switch; holding Shift also enables the tool.
+    section_tool: bool,
+    /// D-18 vertical scale (metres per block), display only: it sets the profile
+    /// aspect and never reaches the worker or `WorldParams` (ENG-03).
+    vertical_m_per_block: f64,
     controls: Controls,
     /// Seed, k and overrides of the last Regenerate (the fields apply only on
     /// Regenerate).
@@ -107,6 +112,8 @@ impl App {
             section: None,
             latest_profile: 0,
             applied_profile: 0,
+            section_tool: false,
+            vertical_m_per_block: VERTICAL_M_PER_BLOCK_DEFAULT,
             controls: Controls::new(seed, k),
             seed,
             k,
@@ -327,7 +334,7 @@ impl App {
         let [w, h] = shown.size;
         let size = egui::vec2(w as f32, h as f32);
         // Cross-section tool (D-25): primary drag draws the line, right/middle drag pans.
-        let tool = ui.input(|i| i.modifiers.shift);
+        let tool = self.section_tool || ui.input(|i| i.modifiers.shift);
         let pan = if tool {
             egui::DragPanButtons::SECONDARY | egui::DragPanButtons::MIDDLE
         } else {
@@ -430,6 +437,10 @@ impl eframe::App for App {
         let mut changed = self.keyboard(ui);
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         if let Some(result) = &self.section {
+            // The section is accepted only for the run on screen, so its cell size is shown.
+            let exaggeration = self.shown.as_ref().map_or(1.0, |s| {
+                vertical_exaggeration(s.metres_per_cell, self.vertical_m_per_block)
+            });
             egui::Panel::bottom("section")
                 .resizable(true)
                 .default_size(220.0)
@@ -437,7 +448,7 @@ impl eframe::App for App {
                     if self.latest_profile != self.applied_profile {
                         ui.spinner();
                     }
-                    section::show(ui, result);
+                    section::show(ui, result, exaggeration);
                 });
         }
         egui::Panel::left("controls")

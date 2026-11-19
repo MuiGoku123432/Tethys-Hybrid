@@ -2,6 +2,7 @@
 //! relief/height, shared by the native viewer now and the agent twin later. Line
 //! endpoints are cell-centre coordinates: (x, z) is the centre of cell (x, z).
 
+use tethys_engine::continent::BLOCKS_PER_CELL;
 use tethys_engine::mapfile::LayerData;
 use tethys_engine::pipeline::{EngineError, Run};
 
@@ -9,6 +10,20 @@ use crate::{RenderError, load_layer};
 
 /// Upper bound on the samples of one profile (T-01.2-05).
 pub const PROFILE_SAMPLES_MAX: usize = 4096;
+
+/// Default D-18 vertical scale: metres of real height per Minecraft block.
+pub const VERTICAL_M_PER_BLOCK_DEFAULT: f64 = 7.0;
+
+/// D-18 vertical exaggeration: horizontal metres per block over vertical metres per
+/// block, `metres_per_cell / BLOCKS_PER_CELL / vertical_m_per_block` (about 7.1 for
+/// 400 m cells at 7 m/block). Display only (cross-section aspect): it never enters
+/// `WorldParams` or a cache key (ENG-03); Phase 2 applies its own chunk-time setting.
+#[must_use]
+// BLOCKS_PER_CELL is 8, exact in f64.
+#[allow(clippy::cast_precision_loss)]
+pub fn vertical_exaggeration(metres_per_cell: f64, vertical_m_per_block: f64) -> f64 {
+    metres_per_cell / BLOCKS_PER_CELL as f64 / vertical_m_per_block
+}
 
 /// Heights along a line from `a` to `b` (clamped cell-centre coordinates).
 #[derive(Debug, Clone, PartialEq)]

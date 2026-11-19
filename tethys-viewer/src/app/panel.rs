@@ -134,6 +134,28 @@ impl App {
         changed |= ui.checkbox(&mut c.hillshade, "hillshade").changed();
         ui.separator();
 
+        // Display only (D-18, D-25): neither control requests a new view.
+        ui.heading("Cross-section");
+        ui.checkbox(
+            &mut self.section_tool,
+            "cross-section tool (drag draws a line; right/middle drag pans)",
+        );
+        ui.label(
+            egui::RichText::new("Shift+drag draws a line too.")
+                .small()
+                .weak(),
+        );
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::DragValue::new(&mut self.vertical_m_per_block)
+                    .range(1.0..=50.0)
+                    .speed(0.1)
+                    .max_decimals(1),
+            );
+            ui.label("vertical m/block");
+        });
+        ui.separator();
+
         egui::CollapsingHeader::new("Parameters").show(ui, |ui| {
             ui.label(
                 egui::RichText::new("Edits apply on Regenerate.")

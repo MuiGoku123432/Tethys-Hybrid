@@ -16,8 +16,25 @@ fn height_range(heights: &[f32]) -> (f32, f32) {
     finite.fold((first, first), |(lo, hi), v| (lo.min(v), hi.max(v)))
 }
 
-/// Draws the profile, or the worker's error.
-pub fn show(ui: &mut egui::Ui, section: &Result<Profile, FieldError>) {
+/// Chart size for a fixed D-18 aspect: vertical pixels per metre = `exaggeration` x
+/// horizontal pixels per metre. Fits the width of `avail`, and scales both axes down
+/// together when the height would overflow.
+// Pixel sizes go back to f32; they are bounded by `avail`.
+#[allow(clippy::cast_possible_truncation)]
+fn chart_size(avail: egui::Vec2, length_m: f64, span_m: f64, exaggeration: f64) -> egui::Vec2 {
+    let (w, h) = (f64::from(avail.x), f64::from(avail.y));
+    // A zero-length line (a click) still gets a finite chart.
+    let tall = w * span_m * exaggeration / length_m.max(1.0);
+    if tall <= h {
+        egui::vec2(avail.x, tall as f32)
+    } else {
+        egui::vec2((w * h / tall) as f32, avail.y)
+    }
+}
+
+/// Draws the profile with the D-18 `exaggeration` (vertical over horizontal scale), or
+/// the worker's error.
+pub fn show(ui: &mut egui::Ui, section: &Result<Profile, FieldError>, exaggeration: f64) {
     let p = match section {
         Ok(p) => p,
         Err(e) => {
@@ -27,19 +44,25 @@ pub fn show(ui: &mut egui::Ui, section: &Result<Profile, FieldError>) {
     };
     let (lo, hi) = height_range(&p.heights);
     ui.label(format!(
-        "cross-section · {:.1} km · min {} m · max {} m",
+        "cross-section · {:.1} km · min {} m · max {} m · vertical x{exaggeration:.1}",
         p.length_m / 1000.0,
         format_value(lo),
         format_value(hi)
     ));
-    let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
+    // Sea level is always on the chart.
+    let (bottom, top) = (lo.min(0.0), hi.max(0.0));
+    let span = (top - bottom).max(1.0);
+    let size = chart_size(
+        ui.available_size(),
+        p.length_m,
+        f64::from(span),
+        exaggeration,
+    );
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     if rect.width() < 2.0 || rect.height() < 2.0 {
         return;
     }
     let painter = ui.painter_at(rect);
-    // Sea level is always on the chart.
-    let (bottom, top) = (lo.min(0.0), hi.max(0.0));
-    let span = (top - bottom).max(1.0);
     let y = |v: f32| rect.bottom() - rect.height() * (v - bottom) / span;
     // Samples are at most 4096, exact in f32.
     #[allow(clippy::cast_precision_loss)]
