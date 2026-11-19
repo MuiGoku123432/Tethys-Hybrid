@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "01.2"
 current_phase_name: Tectonic Continent Base (INSERTED)
 status: executing
-stopped_at: Completed 01.2-07-PLAN.md
-last_updated: "2026-11-19T19:02:18.751Z"
+stopped_at: Completed 01.2-08-PLAN.md
+last_updated: "2026-11-19T19:16:24.332Z"
 last_activity: 2026-11-19
 last_activity_desc: Phase 01.2 execution started
-state_head: 02e8fc179d00c494dc1e06ce2a5a8e85e1024f6e
+state_head: cb1f05ea1dd0fa35deb796e8bc93e7a89386eb4d
 progress:
   total_phases: 8
   completed_phases: 2
   total_plans: 25
-  completed_plans: 21
+  completed_plans: 22
 milestone_name: POC
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 ## Current Position
 
 Phase: 01.2 (Tectonic Continent Base (INSERTED)) — EXECUTING
-Plan: 8 of 11
+Plan: 9 of 11
 Status: Ready to execute
 Last activity: 2026-11-19 — Phase 01.2 execution started
 
@@ -79,6 +79,7 @@ Progress: [███░░░░░░░] 25%
 | Phase 01.2 P05 | 37min | 3 tasks | 5 files |
 | Phase 01.2 P06 | 66 min | 3 tasks | 8 files |
 | Phase 01.2 P07 | 28min | 3 tasks | 3 files |
+| Phase 01.2 P08 | 12min | 2 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -155,6 +156,9 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01.2]: Plan 07: strike-slip bends use history kinematics, bend = closing / (|shear| tan 15 deg) summed over strike-slip cells within 20 km; the planned fold_dir-deviation classifier did not match the history's closing
 - [Phase 01.2]: Plan 07: uplift zones are (setting, event) runs (orogens merged across events), one distance transform to zone edges; per-event half-width gives the medial coordinate for arcs, rifts, strike-slip
 - [Phase 01.2]: Plan 07: erodibility precedence soft fills over craton hardness; orogen band factor 1 - band_contrast x (2 ridge - 1), crests hard
+- [Phase 01.2]: 01.2-08: COAST_STEP_LIMIT_M = 400 m (plan-06 derived) lives in tethys_engine::report and is the single source for tests/continent.rs
+- [Phase 01.2]: 01.2-08: tethys report generates criterion-5 variants under {out}/criterion5-{seed}/ and determinism trees under {out}/determinism-{seed}/, both removed on success; continent dirs hold only generate's files (D-22)
+- [Phase 01.2]: 01.2-08: a belt's majority event id is the mode of tectonics/event_id over its 4-connected cells; --orders 0 skips determinism, 1 is rejected
 
 ### Pending Todos
 
@@ -189,6 +193,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-19T19:02:18.623Z
-Stopped at: Completed 01.2-07-PLAN.md
+Last session: 2026-11-19T19:16:24.203Z
+Stopped at: Completed 01.2-08-PLAN.md
 Resume file: None
