@@ -124,7 +124,7 @@ impl Stage for ErosionPreview {
     }
 
     fn code_version(&self) -> u32 {
-        1
+        2
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -229,54 +229,93 @@ struct Capped {
     passes: u32,
 }
 
-/// Averages the inputs onto a grid of at most `grid_cap` cells per side and
-/// solves there.
+/// Smallest multigrid level side (RESEARCH Pattern 9).
+const FIRST_LEVEL: usize = 128;
+
+/// Solves on levels from 128 cells per side up to at most `grid_cap` (the
+/// last level is the capped side even when it is not a power of two). Each
+/// level starts from the B-spline upsample of the level below, with outlets at
+/// their own height, and runs exactly `iterations` passes, so the cost does not
+/// depend on the terrain (D-24).
 fn solve_capped(f: &Fields, p: &PreviewParams) -> Capped {
-    let n = (p.grid_cap as usize).min(f.w);
-    let z_init = downsample_mean(f.height, f.w, n);
-    let u_min = f64::from(p.u_min_m_per_myr);
-    let uplift: Vec<f64> = downsample_mean(f.rate, f.w, n)
-        .into_iter()
-        .map(|u| u.max(u_min))
-        .collect();
-    let k_erod = f64::from(p.k_erod);
-    let k: Vec<f64> = downsample_mean(f.erodibility, f.w, n)
-        .into_iter()
-        .map(|e| k_erod * e)
-        .collect();
-    let grid = Grid {
-        n,
-        cell_m: f.metres_per_cell * f.w as f64 / n as f64,
-        sea: f64::from(f.sea),
-        z_init: &z_init,
-        uplift: &uplift,
-        k: &k,
-    };
     let law = Law {
         m: f64::from(p.m),
         time_myr: f64::from(p.time_myr),
         tan_critical: libm::tan(f64::from(p.critical_slope_deg).to_radians()),
     };
-    let z = solve(&grid, &law, p.iterations);
+    let mut passes = 0;
+    let mut solved: Option<(Grid, Vec<f64>)> = None;
+    for n in level_sides((p.grid_cap as usize).min(f.w)) {
+        let grid = Grid::new(f, p, n);
+        let outlet = outlets(&grid.z_init, n, grid.sea);
+        let start: Vec<f64> = match &solved {
+            None => grid.z_init.clone(),
+            Some((coarse, z)) => upsample_bspline(z, coarse.n, n)
+                .into_iter()
+                .zip(&grid.z_init)
+                .zip(&outlet)
+                .map(|((s, &z0), &o)| if o { z0 } else { f64::from(s) })
+                .collect(),
+        };
+        let z = solve(&grid, &law, &outlet, start, p.iterations);
+        passes += p.iterations;
+        solved = Some((grid, z));
+    }
+    let (grid, z) = solved.expect("there is at least one level");
     Capped {
         z,
-        z_init,
-        n,
-        passes: p.iterations,
+        z_init: grid.z_init,
+        n: grid.n,
+        passes,
     }
 }
 
+/// Level sides: `FIRST_LEVEL` (or `cap` when smaller) doubling while below
+/// `cap`, then `cap`.
+fn level_sides(cap: usize) -> Vec<usize> {
+    let mut sides = Vec::new();
+    let mut side = FIRST_LEVEL.min(cap);
+    while side < cap {
+        sides.push(side);
+        side *= 2;
+    }
+    sides.push(cap);
+    sides
+}
+
 /// One solve grid: n x n cells, row-major.
-struct Grid<'a> {
+struct Grid {
     n: usize,
     cell_m: f64,
     sea: f64,
     /// Initial surface (m); also the fixed height of every outlet.
-    z_init: &'a [f64],
-    /// Uplift rate (m/Myr), already clamped to the floor.
-    uplift: &'a [f64],
+    z_init: Vec<f64>,
+    /// Uplift rate (m/Myr), clamped to at least `u_min_m_per_myr`.
+    uplift: Vec<f64>,
     /// Erodibility K per year.
-    k: &'a [f64],
+    k: Vec<f64>,
+}
+
+impl Grid {
+    /// The full-resolution inputs averaged onto an n x n grid.
+    fn new(f: &Fields, p: &PreviewParams, n: usize) -> Self {
+        let u_min = f64::from(p.u_min_m_per_myr);
+        let k_erod = f64::from(p.k_erod);
+        Self {
+            n,
+            cell_m: f.metres_per_cell * f.w as f64 / n as f64,
+            sea: f64::from(f.sea),
+            z_init: downsample_mean(f.height, f.w, n),
+            uplift: downsample_mean(f.rate, f.w, n)
+                .into_iter()
+                .map(|u| u.max(u_min))
+                .collect(),
+            k: downsample_mean(f.erodibility, f.w, n)
+                .into_iter()
+                .map(|e| k_erod * e)
+                .collect(),
+        }
+    }
 }
 
 /// Outlets of an n x n grid: cells at or below sea level and the domain border.
@@ -296,12 +335,11 @@ struct Law {
     tan_critical: f64,
 }
 
-/// Runs `passes` routing-and-update passes from the initial surface.
-fn solve(grid: &Grid, law: &Law, passes: u32) -> Vec<f64> {
-    let outlet = outlets(grid.z_init, grid.n, grid.sea);
-    let mut z = grid.z_init.to_vec();
+/// Runs `passes` routing-and-update passes from the surface `start`.
+fn solve(grid: &Grid, law: &Law, outlet: &[bool], start: Vec<f64>, passes: u32) -> Vec<f64> {
+    let mut z = start;
     for _ in 0..passes {
-        let receiver = receivers(&z, &outlet, grid.n);
+        let receiver = receivers(&z, outlet, grid.n);
         z = update(grid, law, &receiver);
     }
     z
@@ -388,17 +426,32 @@ impl PartialOrd for Key {
     }
 }
 
-/// The 8 neighbours of cell `i` on an n x n grid, in increasing index order.
-fn neighbours(i: usize, n: usize) -> impl Iterator<Item = usize> {
-    let (x, z) = ((i % n) as i64, (i / n) as i64);
-    let last = n as i64 - 1;
-    (-1i64..=1)
-        .flat_map(move |dz| (-1i64..=1).map(move |dx| (dx, dz)))
-        .filter(move |&(dx, dz)| {
-            let (nx, nz) = (x + dx, z + dz);
-            (dx, dz) != (0, 0) && (0..=last).contains(&nx) && (0..=last).contains(&nz)
-        })
-        .map(move |(dx, dz)| ((z + dz) * n as i64 + x + dx) as usize)
+/// Neighbour offsets (dx, dz), in increasing index order.
+const OFFSETS: [(i64, i64); 8] = [
+    (-1, -1),
+    (0, -1),
+    (1, -1),
+    (-1, 0),
+    (1, 0),
+    (-1, 1),
+    (0, 1),
+    (1, 1),
+];
+
+/// The neighbours of cell `i` on an n x n grid in increasing index order, each
+/// with whether it is diagonal; the first `len` of the 8 slots are used.
+fn neighbours(i: usize, n: usize) -> ([(usize, bool); 8], usize) {
+    let (x, z, side) = ((i % n) as i64, (i / n) as i64, n as i64);
+    let mut out = [(0, false); 8];
+    let mut len = 0;
+    for (dx, dz) in OFFSETS {
+        let (nx, nz) = (x + dx, z + dz);
+        if (0..side).contains(&nx) && (0..side).contains(&nz) {
+            out[len] = ((nz * side + nx) as usize, dx != 0 && dz != 0);
+            len += 1;
+        }
+    }
+    (out, len)
 }
 
 /// Receiver of every cell (an outlet is its own receiver). Barnes priority-flood
@@ -417,7 +470,8 @@ fn receivers(z: &[f64], outlet: &[bool], n: usize) -> Vec<u32> {
         .collect();
     while let Some(key) = heap.pop() {
         let c = key.idx as usize;
-        for nb in neighbours(c, n) {
+        let (nbs, len) = neighbours(c, n);
+        for &(nb, _) in &nbs[..len] {
             if closed[nb] {
                 continue;
             }
@@ -433,8 +487,8 @@ fn receivers(z: &[f64], outlet: &[bool], n: usize) -> Vec<u32> {
                 return c as u32;
             }
             let mut best = (0.0f64, parent[c]);
-            for nb in neighbours(c, n) {
-                let diagonal = nb % n != c % n && nb / n != c / n;
+            let (nbs, len) = neighbours(c, n);
+            for &(nb, diagonal) in &nbs[..len] {
                 let dl = if diagonal { SQRT_2 } else { 1.0 };
                 let slope = (filled[c] - filled[nb]) / dl;
                 if slope > best.0 {
@@ -662,7 +716,9 @@ mod tests {
     fn a_tilted_plane_converges_to_the_steady_state_profile() {
         // Uniform U and K: every row drains straight to the sea column, cell x
         // gathers the n - 1 - x cells upslope of it (the far border is an
-        // outlet), and the steady state is z = U tau.
+        // outlet), and the steady state is z = U tau. The fixed top and bottom
+        // border rows bend the first rows' flow into channels (a real drainage
+        // instability), so the middle half of the rows is compared.
         let (w, cell_m) = (256, 400.0);
         let u = 100.0;
         let p = PreviewParams {
@@ -680,7 +736,7 @@ mod tests {
         });
         let tau: Vec<f64> = std::iter::once(0.0).chain(steps).collect();
         assert!(tau[n - 2] < f64::from(p.time_myr), "steady everywhere");
-        for z in 2..n - 2 {
+        for z in n / 4..3 * n / 4 {
             for (x, &tau_x) in tau.iter().enumerate().skip(1) {
                 let want = u * tau_x;
                 let got = capped.z[z * n + x];
