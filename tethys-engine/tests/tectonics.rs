@@ -110,7 +110,9 @@ fn every_layer_has_one_value_per_cell() {
             "orogeny_type",
             "orogeny_age",
             "plate_edge_dist",
-            "trench_depth"
+            "trench_depth",
+            "fold_dir",
+            "strain"
         ]
     );
     for l in &file.layers {
@@ -197,6 +199,8 @@ fn history_runs_are_bit_identical() {
         (&a.closing_rate, &b.closing_rate),
         (&a.shear_rate, &b.shear_rate),
         (&a.orogeny_age, &b.orogeny_age),
+        (&a.strain, &b.strain),
+        (&a.fold_dir, &b.fold_dir),
     ] {
         assert_eq!(bits(x), bits(y));
     }
@@ -903,4 +907,220 @@ fn continental_crust_is_never_consumed_at_16k() {
             h.initial_continental_cells
         );
     }
+}
+
+/// D-13: the full-resolution fold direction is an axial angle in [0, 180).
+#[test]
+fn fold_direction_layer_is_an_axial_angle() {
+    let out = fresh_dir("fold-dir");
+    for seed in 1..=3 {
+        let run = generate_at(seed, &overrides(WORLD_4096, ""), &out, false);
+        let fold = f32_layer(&run, "fold_dir");
+        assert!(
+            fold.iter().all(|v| (0.0..180.0).contains(v)),
+            "seed {seed}: fold_dir outside [0, 180)"
+        );
+    }
+}
+
+/// Mean of `field` over `cells` (None when empty).
+fn mean_over(field: &[f64], cells: &[usize]) -> Option<f64> {
+    (!cells.is_empty()).then(|| cells.iter().map(|&c| field[c]).sum::<f64>() / cells.len() as f64)
+}
+
+/// D-02: orogens relax once their episode ends. On some seed, a collision that
+/// ended at least 2 x relax_myr before the end has a lower mean excess thickness
+/// (above continental_thickness_m) than every collision active in the final epoch.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn old_orogens_are_lower_than_young_ones_at_16k() {
+    let p = TectonicsParams::default();
+    let base = f64::from(p.continental_thickness_m);
+    let total = f64::from(p.wilson_cycles) * f64::from(p.cycle_myr);
+    let old_before = total - 2.0 * f64::from(p.relax_myr);
+    let young_after = total - f64::from(p.epoch_myr);
+    let mut compared = 0;
+    for seed in 1..=8 {
+        let h = history_at(seed, WORLD_16K, "");
+        let excess: Vec<f64> = h.thickness.iter().map(|&t| t - base).collect();
+        let means = |keep: &dyn Fn(f64, f64) -> bool| -> Vec<(u8, f64)> {
+            h.events
+                .iter()
+                .filter(|e| e.kind == EventKind::Collision && keep(e.t_start_myr, e.t_end_myr))
+                .filter_map(|e| mean_over(&excess, &stamped(&h, e.id)).map(|m| (e.id, m)))
+                .collect()
+        };
+        let old = means(&|_, end| end <= old_before);
+        let young = means(&|_, end| end >= young_after);
+        println!("seed {seed}: old collisions {old:?}, young collisions {young:?}");
+        for &(o, om) in &old {
+            for &(y, ym) in &young {
+                assert!(
+                    om < ym,
+                    "seed {seed}: old event {o} ({om} m) not below young {y} ({ym} m)"
+                );
+                compared += 1;
+            }
+        }
+    }
+    assert!(
+        compared > 0,
+        "no seed has both an old and a young collision"
+    );
+}
+
+/// D-02: orogeny_age keeps counting after an episode ends: an event that ended
+/// before another began has older cells on average.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn orogeny_age_grows_after_an_episode_ends_at_16k() {
+    let mut compared = 0;
+    for seed in 1..=8 {
+        let h = history_at(seed, WORLD_16K, "");
+        let ages: Vec<(f64, f64, Option<f64>)> = h
+            .events
+            .iter()
+            .map(|e| {
+                (
+                    e.t_start_myr,
+                    e.t_end_myr,
+                    mean_over(&h.orogeny_age, &stamped(&h, e.id)),
+                )
+            })
+            .collect();
+        for &(_, end, early) in &ages {
+            for &(start, _, late) in &ages {
+                if let (true, Some(early), Some(late)) = (end < start, early, late) {
+                    assert!(
+                        early > late,
+                        "seed {seed}: {early} Myr not older than {late} Myr"
+                    );
+                    compared += 1;
+                }
+            }
+        }
+    }
+    assert!(compared > 0, "no pair of successive events with cells");
+}
+
+/// Axial difference between two angles in degrees (0..=90).
+fn axial_diff(a: f64, b: f64) -> f64 {
+    let d = (a - b).rem_euclid(180.0);
+    d.min(180.0 - d)
+}
+
+/// Strike (axial degrees from +x toward +z) of the suture cells within 6 cells of
+/// cell `s`: the principal axis of their positions.
+fn suture_strike(n: usize, suture: &[usize], s: usize) -> f64 {
+    let near: Vec<(f64, f64)> = suture
+        .iter()
+        .filter(|&&t| cell_dist2(n, s, t) <= 36.0)
+        .map(|&t| ((t % n) as f64, (t / n) as f64))
+        .collect();
+    let count = near.len() as f64;
+    let (mx, mz) = (
+        near.iter().map(|p| p.0).sum::<f64>() / count,
+        near.iter().map(|p| p.1).sum::<f64>() / count,
+    );
+    let (mut sxx, mut szz, mut sxz) = (0.0, 0.0, 0.0);
+    for (x, z) in near {
+        sxx += (x - mx) * (x - mx);
+        szz += (z - mz) * (z - mz);
+        sxz += (x - mx) * (z - mz);
+    }
+    (0.5 * (2.0 * sxz).atan2(sxx - szz))
+        .to_degrees()
+        .rem_euclid(180.0)
+}
+
+/// D-02, D-13: fold_dir is an axial angle in [0, 180), and on the cells of a
+/// collision whose suture survives, it lies within 30 degrees of the local suture
+/// strike on at least 80 percent of cells.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn fold_direction_follows_the_suture_strike_at_16k() {
+    let mut seeds_checked = 0;
+    for seed in 1..=8 {
+        let h = history_at(seed, WORLD_16K, "");
+        assert!(
+            h.fold_dir.iter().all(|v| (0.0..180.0).contains(v)),
+            "seed {seed}: fold_dir outside [0, 180)"
+        );
+        let n = h.n;
+        let (mut aligned, mut total) = (0usize, 0usize);
+        for e in h.events.iter().filter(|e| e.kind == EventKind::Collision) {
+            let (a, b) = e.plates;
+            let suture: Vec<usize> = (0..n * n)
+                .filter(|&c| {
+                    let own = h.plate_id[c];
+                    let other = if own == a { b } else { a };
+                    (own == a || own == b)
+                        && h.crust_type[c] == CONTINENTAL
+                        && any_neighbour(n, c, |nc| {
+                            h.plate_id[nc] == other && h.crust_type[nc] == CONTINENTAL
+                        })
+                })
+                .collect();
+            if suture.len() < 3 {
+                continue;
+            }
+            for c in stamped(&h, e.id) {
+                let s = *suture
+                    .iter()
+                    .min_by(|&&x, &&y| cell_dist2(n, c, x).total_cmp(&cell_dist2(n, c, y)))
+                    .expect("suture is not empty");
+                total += 1;
+                aligned +=
+                    usize::from(axial_diff(h.fold_dir[c], suture_strike(n, &suture, s)) <= 30.0);
+            }
+        }
+        if total < 20 {
+            continue;
+        }
+        println!("seed {seed}: {aligned} of {total} collision cells follow the suture strike");
+        assert!(
+            aligned * 10 >= total * 8,
+            "seed {seed}: {aligned} of {total} aligned"
+        );
+        seeds_checked += 1;
+    }
+    assert!(
+        seeds_checked > 0,
+        "no collision with a surviving suture on seeds 1..=8"
+    );
+}
+
+/// D-02: strain is shortening (positive) on collision cells and extension
+/// (negative) on rift cells, by mean per orogeny code, and stays in -1..=4.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn strain_is_shortening_in_collisions_and_extension_in_rifts_at_16k() {
+    let (mut collisions, mut rifts) = (0, 0);
+    for seed in 1..=8 {
+        let h = history_at(seed, WORLD_16K, "");
+        assert!(
+            h.strain.iter().all(|s| (-1.0..=4.0).contains(s)),
+            "seed {seed}: strain outside -1..=4"
+        );
+        let by_code = |code: u8| -> Vec<usize> {
+            (0..h.n * h.n)
+                .filter(|&c| h.orogeny_type[c] == code)
+                .collect()
+        };
+        let collision = mean_over(&h.strain, &by_code(EventKind::Collision.code()));
+        let rift = mean_over(&h.strain, &by_code(EventKind::Rift.code()));
+        println!("seed {seed}: mean strain collision {collision:?}, rift {rift:?}");
+        if let Some(m) = collision {
+            assert!(m > 0.0, "seed {seed}: collision strain {m}");
+            collisions += 1;
+        }
+        if let Some(m) = rift {
+            assert!(m < 0.0, "seed {seed}: rift strain {m}");
+            rifts += 1;
+        }
+    }
+    assert!(
+        collisions > 0 && rifts > 0,
+        "collision seeds {collisions}, rift seeds {rifts}"
+    );
 }

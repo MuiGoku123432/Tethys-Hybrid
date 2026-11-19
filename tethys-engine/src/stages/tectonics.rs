@@ -511,6 +511,49 @@ mod tests {
         assert_eq!(p.validate().unwrap_err().field, "tectonics.coarse_cell_m");
     }
 
+    /// Equal-weight doubled-angle blend of `angles` (degrees).
+    fn blend(angles: &[f64]) -> f64 {
+        let (c, s) = angles.iter().fold((0.0, 0.0), |(c, s), &a| {
+            let (ac, as_) = axial_vector(a);
+            (c + ac, s + as_)
+        });
+        axial_angle(c, s)
+    }
+
+    #[test]
+    fn axial_blend_crosses_the_wrap_at_0_not_90() {
+        let v = blend(&[179.0, 1.0]);
+        assert!(v.min(180.0 - v) < 1e-9, "179 and 1 blend to {v}");
+        assert!((blend(&[10.0, 30.0]) - 20.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn axial_angle_stays_in_0_to_180() {
+        for (c, s) in [
+            (0.0, 0.0),
+            (1.0, -1e-300),
+            (-1.0, 1e-17),
+            (-1.0, -1e-17),
+            (0.3, -0.7),
+        ] {
+            let v = axial_angle(c, s);
+            assert!((0.0..180.0).contains(&v), "({c}, {s}) gives {v}");
+        }
+        for k in 0..3600 {
+            let v = blend(&[f64::from(k) * 0.05]);
+            assert!((0.0..180.0).contains(&v), "{k}: {v}");
+        }
+    }
+
+    #[test]
+    fn axial_upsampling_keeps_the_wrap() {
+        let full = upsample_axial(&[179.0, 1.0, 1.0, 179.0], 2, 16);
+        for v in full {
+            assert!((0.0..180.0).contains(&v), "{v}");
+            assert!(v.min(180.0 - v) < 1.5, "{v} is not near the 0/180 wrap");
+        }
+    }
+
     #[test]
     fn nearest_upsampling_maps_cell_centres() {
         let coarse = [1u8, 2, 3, 4];
