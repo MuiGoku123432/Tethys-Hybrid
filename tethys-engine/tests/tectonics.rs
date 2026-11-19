@@ -5,9 +5,11 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use tethys_engine::continent::continent_spec;
 use tethys_engine::mapfile::{self, LayerData};
-use tethys_engine::params::Overrides;
+use tethys_engine::params::{Overrides, WorldParams, resolve_section};
 use tethys_engine::pipeline::{Request, Run, StageRecord, generate};
+use tethys_engine::stages::tectonics::{TectonicsParams, history};
 
 /// A 4096-block continent (512 cells) at 50 m per block.
 const WORLD_4096: &str =
@@ -119,6 +121,126 @@ fn every_declared_boundary_code_appears_across_seeds() {
         seen.extend(u8_layer(&run, "boundary_type"));
     }
     assert_eq!(seen, BTreeSet::from([0, 1, 2, 3]));
+}
+
+fn f32_layer(run: &Run, name: &str) -> Vec<f32> {
+    match layer(run, name) {
+        LayerData::F32(v) => v,
+        LayerData::U8(_) => panic!("tectonics/{name} is an f32 layer"),
+    }
+}
+
+/// A 16384-block continent (2048 cells) at 50 m per block.
+const WORLD_16K: &str =
+    r#""world":{"size_min_blocks":16384,"size_max_blocks":16384,"metres_per_block":50}"#;
+
+/// Default `tectonics.edge_band_m`.
+const EDGE_BAND_M: f64 = 40_000.0;
+
+/// Distance in metres from the centre of full cell `i` to the nearest domain border.
+fn border_distance_m(run: &Run, i: usize) -> f64 {
+    let w = run.continent.width_cells as usize;
+    let (x, z) = ((i % w) as f64 + 0.5, (i / w) as f64 + 0.5);
+    let side = w as f64;
+    x.min(z).min(side - x).min(side - z) * run.continent.metres_per_cell
+}
+
+#[test]
+fn history_runs_are_bit_identical() {
+    let doc = overrides(WORLD_4096, "");
+    let (world, _): (WorldParams, Vec<u8>) =
+        resolve_section(doc.section("world"), "world").expect("world resolves");
+    let spec = continent_spec(3, (0, 0), &world);
+    let p = TectonicsParams::default();
+    let (a, b) = (history::run(&spec, &p), history::run(&spec, &p));
+    let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    assert_eq!((a.n, a.cell_m.to_bits()), (b.n, b.cell_m.to_bits()));
+    assert_eq!(a.crust_type, b.crust_type);
+    assert_eq!(a.plate_id, b.plate_id);
+    assert_eq!(a.boundary_type, b.boundary_type);
+    for (x, y) in [
+        (&a.thickness, &b.thickness),
+        (&a.age, &b.age),
+        (&a.closing_rate, &b.closing_rate),
+        (&a.shear_rate, &b.shear_rate),
+    ] {
+        assert_eq!(bits(x), bits(y));
+    }
+}
+
+#[test]
+fn plate_motion_depends_on_the_cycle_length() {
+    let out = fresh_dir("motion");
+    let plain = generate_at(1, &overrides(WORLD_4096, ""), &out, false);
+    let short = generate_at(
+        1,
+        &overrides(WORLD_4096, r#""tectonics":{"cycle_myr":150}"#),
+        &out,
+        false,
+    );
+    // The file hash also covers the header (parameter hash and cache key), so
+    // compare the layer values: motion must change the crust itself.
+    assert_ne!(tectonics(&plain).file_hash, tectonics(&short).file_hash);
+    assert_ne!(
+        f32_layer(&plain, "crust_age"),
+        f32_layer(&short, "crust_age")
+    );
+    assert_ne!(u8_layer(&plain, "plate_id"), u8_layer(&short, "plate_id"));
+}
+
+#[test]
+fn edge_band_ocean_is_old_and_new_seafloor_forms_inside() {
+    let out = fresh_dir("ages");
+    let mut youngest_interior = f32::INFINITY;
+    for seed in 1..=5 {
+        let run = generate_at(seed, &overrides(WORLD_4096, ""), &out, false);
+        let types = u8_layer(&run, "crust_type");
+        let ages = f32_layer(&run, "crust_age");
+        for (i, (&t, &age)) in types.iter().zip(&ages).enumerate() {
+            if t != 1 {
+                continue;
+            }
+            if border_distance_m(&run, i) < EDGE_BAND_M {
+                assert!(
+                    age >= 100.0,
+                    "seed {seed}: edge-band cell {i} age {age} Myr"
+                );
+            } else {
+                youngest_interior = youngest_interior.min(age);
+            }
+        }
+    }
+    assert!(
+        youngest_interior < 20.0,
+        "no interior seafloor younger than 20 Myr (youngest {youngest_interior})"
+    );
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn continental_crust_stays_inside_the_edge_band_at_16k() {
+    let out = fresh_dir("interior16k");
+    for seed in [42, 1, 2, 3, 4, 5] {
+        let run = generate_at(seed, &overrides(WORLD_16K, ""), &out, true);
+        if seed == 42 {
+            println!(
+                "tectonics at 16384 blocks, seed 42: {} ms",
+                tectonics(&run).elapsed_ms
+            );
+            continue;
+        }
+        let types = u8_layer(&run, "crust_type");
+        assert!(types.contains(&2), "seed {seed}: no continental crust left");
+        for (i, &t) in types.iter().enumerate() {
+            if t == 2 {
+                let d = border_distance_m(&run, i);
+                assert!(
+                    d >= EDGE_BAND_M,
+                    "seed {seed}: continental cell {i} {d} m from border"
+                );
+            }
+        }
+    }
 }
 
 #[test]
