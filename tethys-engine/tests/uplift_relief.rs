@@ -383,6 +383,98 @@ fn fast_uplift_traces_to_an_event() {
     }
 }
 
+/// D-10/D-11: erodibility marks hard cores and soft fills. On seeds 2, 3 and 6
+/// (collisions and rifts at 16k; seed 3 is the one of seeds 1-8 with a
+/// foreland basin, 1294 cells): cratons (continental, no
+/// orogeny, crust older than 1000 Myr) average below 1, rift cells and
+/// foreland-basin cells (crust low_cause 2, where present) above 1.
+/// Erodibility stays in 0.1..=10 and fabric in 0..=1, 0 off orogens.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn erodibility_is_hard_in_cratons_and_soft_in_fills() {
+    let out = fresh_dir("erodibility");
+    for seed in [2, 3, 6] {
+        let run = generate_at(seed, (0, 0), &at_16384(""), &out);
+        let crust_type = u8_layer(&run, "tectonics", "crust_type");
+        let crust_age = f32_layer(&run, "tectonics", "crust_age");
+        let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
+        let low_cause = u8_layer(&run, "crust", "low_cause");
+        let k = f32_layer(&run, "uplift", "erodibility");
+        let fabric = f32_layer(&run, "uplift", "fabric");
+        let mean = |pred: &dyn Fn(usize) -> bool| {
+            let v: Vec<f64> = (0..k.len())
+                .filter(|&i| pred(i))
+                .map(|i| f64::from(k[i]))
+                .collect();
+            (v.iter().sum::<f64>() / v.len().max(1) as f64, v.len())
+        };
+        let craton = mean(&|i| crust_type[i] == 2 && orogeny[i] == 0 && crust_age[i] > 1000.0);
+        let rift = mean(&|i| orogeny[i] == RIFT);
+        let foreland = mean(&|i| low_cause[i] == 2);
+        println!(
+            "seed {seed}: erodibility craton {craton:?}, rift {rift:?}, foreland {foreland:?}"
+        );
+        assert!(
+            craton.1 > 0 && craton.0 < 1.0,
+            "seed {seed}: craton {craton:?}"
+        );
+        assert!(rift.1 > 0 && rift.0 > 1.0, "seed {seed}: rift {rift:?}");
+        assert!(
+            foreland.1 == 0 || foreland.0 > 1.0,
+            "seed {seed}: foreland {foreland:?}"
+        );
+        for i in 0..k.len() {
+            assert!(
+                (0.1..=10.0).contains(&k[i]),
+                "seed {seed}: cell {i} k {}",
+                k[i]
+            );
+            assert!((0.0..=1.0).contains(&fabric[i]), "seed {seed}: cell {i}");
+            if orogeny[i] == 0 {
+                assert_eq!(fabric[i], 0.0, "seed {seed}: cell {i}");
+            }
+        }
+    }
+}
+
+/// D-10: hard and soft bands follow an old orogen's grain. Seed 2 has old
+/// collision belts (orogeny_age over 100 Myr) at 16k. Along transects normal
+/// to `fold_dir` across at least 20 km of old collision cells, erodibility
+/// minus its transect mean changes sign at least 3 times.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn old_orogens_band_erodibility_along_the_grain() {
+    let out = fresh_dir("bands");
+    let run = generate_at(2, (0, 0), &at_16384(""), &out);
+    let (w, mpc) = (
+        run.continent.width_cells as usize,
+        run.continent.metres_per_cell,
+    );
+    let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
+    let age = f32_layer(&run, "tectonics", "orogeny_age");
+    let fold = f32_layer(&run, "tectonics", "fold_dir");
+    let k = f32_layer(&run, "uplift", "erodibility");
+    let old = |j: usize| orogeny[j] == COLLISION && age[j] > 100.0;
+    let min_cells = (20_000.0 / mpc) as usize;
+    let mut transects = 0;
+    for i in (0..k.len()).step_by(499) {
+        if !old(i) {
+            continue;
+        }
+        let cells = transect(i, w, f64::from(fold[i]) + 90.0, 100, old);
+        if cells.len() < min_cells {
+            continue;
+        }
+        let mean = cells.iter().map(|&j| f64::from(k[j])).sum::<f64>() / cells.len() as f64;
+        let above: Vec<bool> = cells.iter().map(|&j| f64::from(k[j]) > mean).collect();
+        let changes = above.windows(2).filter(|p| p[0] != p[1]).count();
+        assert!(changes >= 3, "transect at cell {i}: {changes} sign changes");
+        transects += 1;
+    }
+    println!("seed 2: {transects} old-orogen transects banded");
+    assert!(transects >= 20, "only {transects} transects");
+}
+
 /// D-04: structure stays on the history's settings. Cells without an orogeny
 /// farther than 50 km from any active boundary do not uplift.
 #[test]

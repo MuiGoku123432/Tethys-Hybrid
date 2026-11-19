@@ -6,7 +6,11 @@
 //! orogeny age down to an old-orogen floor; arcs a volcanic front and coastal
 //! range; rifts alternating half-grabens; strike-slip zones push-ups and
 //! pull-aparts at bends. Noise only roughens the rate inside the structure.
-//! Phase 3 erosion consumes `uplift_rate`; it is never added to relief (D-12).
+//! Beside the rate it writes `erodibility` (D-10: hard cratons and arc plutons,
+//! soft rift fill, foreland basins and passive-margin sediment, hard and soft
+//! bands along an orogen's grain) and `fabric`, the strength of the grain.
+//! Phase 3 erosion consumes `uplift_rate` with `erodibility`; the rate is
+//! never added to relief (D-12).
 
 mod structure;
 
@@ -37,15 +41,46 @@ const BEND_SMOOTH_M: f64 = 20_000.0;
 
 /// Valid range of `uplift_rate`; results are clamped into it.
 const RATE_RANGE: (f32, f32) = (-20_000.0, 20_000.0);
+/// Valid range of `erodibility`; results are clamped into it.
+const K_RANGE: (f32, f32) = (0.1, 10.0);
 
-const OUTPUTS: &[LayerSpec] = &[LayerSpec {
-    name: "uplift_rate",
-    units: "m/Myr",
-    meaning: "present-day rock uplift rate (negative subsides)",
-    valid: RATE_RANGE,
-    dtype: DType::F32,
-    signed: true,
-}];
+/// `tectonics/crust_type` code for continental crust.
+const CONTINENTAL: u8 = 2;
+/// `crust/low_cause` code of a foreland basin.
+const LOW_CAUSE_FORELAND: u8 = 2;
+/// Arc cells whose profile is above this lie on the volcanic front (the
+/// coastal range never exceeds `structure::ARC_RANGE_SHARE`, 0.5): plutons.
+const ARC_PLUTON: f64 = 0.6;
+/// Continental crust from 200 m below to 50 m above sea level on an open-sea
+/// margin carries passive-margin sediment.
+const MARGIN_BAND_M: (f64, f64) = (-200.0, 50.0);
+
+const OUTPUTS: &[LayerSpec] = &[
+    LayerSpec {
+        name: "uplift_rate",
+        units: "m/Myr",
+        meaning: "present-day rock uplift rate (negative subsides)",
+        valid: RATE_RANGE,
+        dtype: DType::F32,
+        signed: true,
+    },
+    LayerSpec {
+        name: "erodibility",
+        units: "ratio",
+        meaning: "relative stream-power erodibility K multiplier (hard cores below 1, soft fills above 1)",
+        valid: K_RANGE,
+        dtype: DType::F32,
+        signed: false,
+    },
+    LayerSpec {
+        name: "fabric",
+        units: "ratio",
+        meaning: "strength of the structural grain along tectonics/fold_dir (0 none, 1 strong)",
+        valid: (0.0, 1.0),
+        dtype: DType::F32,
+        signed: false,
+    },
+];
 
 pub struct Uplift;
 
@@ -77,6 +112,16 @@ pub struct UpliftParams {
     /// Floor under the decayed rate of collision orogens and terranes, so old
     /// belts keep a low residual rate and their fold pattern.
     pub old_orogen_rate_m_per_myr: f32,
+    /// Erodibility of hard rock: cratons and arc plutons.
+    pub hard_k: f32,
+    /// Erodibility of soft fills: rift grabens, foreland basins and
+    /// passive-margin sediment.
+    pub soft_k: f32,
+    /// Contrast of the hard (crest) and soft (syncline) bands along an
+    /// orogen's grain.
+    pub band_contrast: f32,
+    /// |strain| at which the structural fabric reaches full strength.
+    pub fabric_strain: f32,
 }
 
 impl Default for UpliftParams {
@@ -93,6 +138,10 @@ impl Default for UpliftParams {
             rift_rate_m_per_myr: 600.0,
             bend_rate_m_per_myr: 500.0,
             old_orogen_rate_m_per_myr: 50.0,
+            hard_k: 0.5,
+            soft_k: 2.0,
+            band_contrast: 0.3,
+            fabric_strain: 0.5,
         }
     }
 }
@@ -101,7 +150,7 @@ impl UpliftParams {
     /// Range checks naming `uplift.{field}`. NaN fails every range check, and
     /// the lower bounds keep every divisor non-zero (T-01.2-17).
     fn validate(&self) -> Result<(), ParamError> {
-        let ranges: [(&str, f32, f32, f32); 11] = [
+        let ranges: [(&str, f32, f32, f32); 15] = [
             (
                 "orogen_rate_m_per_myr",
                 self.orogen_rate_m_per_myr,
@@ -123,6 +172,10 @@ impl UpliftParams {
                 0.0,
                 500.0,
             ),
+            ("hard_k", self.hard_k, K_RANGE.0, K_RANGE.1),
+            ("soft_k", self.soft_k, K_RANGE.0, K_RANGE.1),
+            ("band_contrast", self.band_contrast, 0.0, 0.9),
+            ("fabric_strain", self.fabric_strain, 0.05, 4.0),
         ];
         for (field, value, lo, hi) in ranges {
             if !(lo..=hi).contains(&value) {
@@ -166,6 +219,46 @@ impl Setting {
             _ => Setting::None,
         }
     }
+}
+
+/// The rock a cell's structure exposes, for its erodibility (D-10).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Rock {
+    /// Erodibility 1.
+    Plain,
+    /// `hard_k`: cratons and arc plutons.
+    Hard,
+    /// `soft_k`: rift grabens, foreland basins, passive-margin sediment.
+    Soft,
+    /// An orogen's bands along its grain, from the fold ridge (0 syncline, 1
+    /// crest): crests harder, synclines softer.
+    Banded(f64),
+}
+
+impl Rock {
+    /// Relative erodibility, clamped to `K_RANGE`. A banded orogen over a
+    /// foreland basin bands the soft fill.
+    fn erodibility(self, p: &UpliftParams, foreland: bool) -> f32 {
+        let k = match self {
+            Rock::Plain => 1.0,
+            Rock::Hard => f64::from(p.hard_k),
+            Rock::Soft => f64::from(p.soft_k),
+            Rock::Banded(ridge) => {
+                let base = if foreland { f64::from(p.soft_k) } else { 1.0 };
+                base * (1.0 - f64::from(p.band_contrast) * (2.0 * ridge - 1.0))
+            }
+        };
+        (k as f32).clamp(K_RANGE.0, K_RANGE.1)
+    }
+}
+
+/// Structural fabric (D-10): min(1, |strain| / `fabric_strain`) on cells with
+/// an orogeny, 0 elsewhere.
+fn fabric(setting: Setting, strain: f32, fabric_strain: f32) -> f32 {
+    if setting == Setting::None {
+        return 0.0;
+    }
+    (strain.abs() / fabric_strain).min(1.0)
 }
 
 /// Depth of every cell inside its zone, in cells: about the distance from its
@@ -290,11 +383,12 @@ impl Stage for Uplift {
     }
 
     fn code_version(&self) -> u32 {
-        5
+        6
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
         &[
+            ("tectonics", "crust_type"),
             ("tectonics", "closing_rate"),
             ("tectonics", "shear_rate"),
             ("tectonics", "plate_edge_dist"),
@@ -303,6 +397,8 @@ impl Stage for Uplift {
             ("tectonics", "orogeny_age"),
             ("tectonics", "fold_dir"),
             ("tectonics", "strain"),
+            ("crust", "elevation"),
+            ("crust", "low_cause"),
         ]
     }
 
@@ -327,6 +423,9 @@ impl Stage for Uplift {
                 stage: "uplift",
                 message: format!("bad resolved parameters: {e}"),
             })?;
+        let crust_type = inputs.u8("tectonics", "crust_type");
+        let elevation = inputs.f32("crust", "elevation");
+        let low_cause = inputs.u8("crust", "low_cause");
         let closing = inputs.f32("tectonics", "closing_rate");
         let shear = inputs.f32("tectonics", "shear_rate");
         let edge_dist = inputs.f32("tectonics", "plate_edge_dist");
@@ -347,70 +446,109 @@ impl Stage for Uplift {
         let half = event_half_width(&depth, event);
         let (fault_closing, fault_shear) = fault_kinematics(&settings, closing, shear, w, mpc);
         let rough_wavelength = f64::from(p.fold_segment_m);
-        let uplift_rate: Vec<f32> = (0..w * w)
-            .map(|i| {
-                let setting = settings[i];
-                if setting == Setting::None {
-                    return 0.0;
+        let sea = f64::from(spec.sea_level_m);
+        // Structure rate and the rock it exposes, per cell.
+        let structure_at = |i: usize| -> (f64, Rock) {
+            let x_m = ((i % w) as f64 + 0.5) * mpc;
+            let z_m = ((i / w) as f64 + 0.5) * mpc;
+            let fold_deg = f64::from(fold[i]);
+            let medial = (depth[i] / half[usize::from(event[i])]).min(1.0);
+            let (rate, rock) = match settings[i] {
+                Setting::None => return (0.0, Rock::Plain),
+                Setting::Orogen => {
+                    let envelope = p
+                        .decayed(p.orogen_rate_m_per_myr, age[i])
+                        .max(f64::from(p.old_orogen_rate_m_per_myr))
+                        * (f64::from(strain[i]) / FULL_STRAIN).clamp(0.0, 1.0)
+                        * smoothstep(depth[i] * mpc / EDGE_TAPER_M);
+                    let folds = structure::fold_train(&p, spec.seed, spec.k, x_m, z_m, fold_deg);
+                    let relief = f64::from(p.fold_relief);
+                    let rate = envelope * ((1.0 - relief) + relief * folds.relief);
+                    (rate, Rock::Banded(folds.ridge))
                 }
-                let x_m = ((i % w) as f64 + 0.5) * mpc;
-                let z_m = ((i / w) as f64 + 0.5) * mpc;
-                let fold_deg = f64::from(fold[i]);
-                let medial = (depth[i] / half[usize::from(event[i])]).min(1.0);
-                let rate = match setting {
-                    Setting::None => 0.0,
-                    Setting::Orogen => {
-                        let envelope = p
-                            .decayed(p.orogen_rate_m_per_myr, age[i])
-                            .max(f64::from(p.old_orogen_rate_m_per_myr))
-                            * (f64::from(strain[i]) / FULL_STRAIN).clamp(0.0, 1.0)
-                            * smoothstep(depth[i] * mpc / EDGE_TAPER_M);
-                        let folds =
-                            structure::fold_train(&p, spec.seed, spec.k, x_m, z_m, fold_deg);
-                        let relief = f64::from(p.fold_relief);
-                        envelope * ((1.0 - relief) + relief * folds.relief)
-                    }
-                    Setting::Arc => {
-                        let inward = gradient(|j| depth[j], i, w);
-                        let away = gradient(|j| f64::from(edge_dist[j]), i, w);
-                        p.decayed(p.arc_rate_m_per_myr, age[i])
-                            * structure::arc(medial, cosine(inward, away))
-                    }
-                    Setting::Rift => {
-                        let inward = gradient(|j| depth[j], i, w);
-                        let r = fold_deg.to_radians();
-                        let normal = (-libm::sin(r), libm::cos(r));
-                        // Depth falls away from the axis on the +normal side.
-                        let across = -cosine(inward, normal) * (1.0 - medial);
-                        p.decayed(p.rift_rate_m_per_myr, age[i])
-                            * structure::half_graben(
-                                &p, spec.seed, spec.k, x_m, z_m, fold_deg, across,
-                            )
-                    }
-                    Setting::StrikeSlip => {
-                        p.decayed(p.bend_rate_m_per_myr, age[i])
-                            * structure::bend(fault_closing[i], fault_shear[i])
-                            * smoothstep(medial)
-                    }
-                };
-                let rough = fbm(
-                    spec.seed,
-                    SALT_ROUGH,
-                    spec.k,
-                    ROUGH_OCTAVES,
-                    ROUGH_LACUNARITY,
-                    ROUGH_GAIN,
-                    x_m / rough_wavelength,
-                    z_m / rough_wavelength,
-                );
-                let rate = rate * (1.0 + f64::from(p.roughness) * rough);
-                (rate as f32).clamp(RATE_RANGE.0, RATE_RANGE.1)
-            })
+                Setting::Arc => {
+                    let inward = gradient(|j| depth[j], i, w);
+                    let away = gradient(|j| f64::from(edge_dist[j]), i, w);
+                    let profile = structure::arc(medial, cosine(inward, away));
+                    let rock = if profile > ARC_PLUTON {
+                        Rock::Hard
+                    } else {
+                        Rock::Plain
+                    };
+                    (p.decayed(p.arc_rate_m_per_myr, age[i]) * profile, rock)
+                }
+                Setting::Rift => {
+                    let inward = gradient(|j| depth[j], i, w);
+                    let r = fold_deg.to_radians();
+                    let normal = (-libm::sin(r), libm::cos(r));
+                    // Depth falls away from the axis on the +normal side.
+                    let across = -cosine(inward, normal) * (1.0 - medial);
+                    let profile =
+                        structure::half_graben(&p, spec.seed, spec.k, x_m, z_m, fold_deg, across);
+                    let rock = if profile < 0.0 {
+                        Rock::Soft
+                    } else {
+                        Rock::Plain
+                    };
+                    (p.decayed(p.rift_rate_m_per_myr, age[i]) * profile, rock)
+                }
+                Setting::StrikeSlip => {
+                    let rate = p.decayed(p.bend_rate_m_per_myr, age[i])
+                        * structure::bend(fault_closing[i], fault_shear[i])
+                        * smoothstep(medial);
+                    (rate, Rock::Plain)
+                }
+            };
+            let rough = fbm(
+                spec.seed,
+                SALT_ROUGH,
+                spec.k,
+                ROUGH_OCTAVES,
+                ROUGH_LACUNARITY,
+                ROUGH_GAIN,
+                x_m / rough_wavelength,
+                z_m / rough_wavelength,
+            );
+            (rate * (1.0 + f64::from(p.roughness) * rough), rock)
+        };
+        let mut uplift_rate = Vec::with_capacity(w * w);
+        let mut erodibility = Vec::with_capacity(w * w);
+        for i in 0..w * w {
+            let (rate, rock) = structure_at(i);
+            let continental = crust_type[i] == CONTINENTAL;
+            // Open-sea margin: low continental crust that is not an enclosed basin.
+            let margin = continental
+                && low_cause[i] == 0
+                && (MARGIN_BAND_M.0..=MARGIN_BAND_M.1).contains(&(f64::from(elevation[i]) - sea));
+            let craton = continental && settings[i] == Setting::None;
+            let rock = match rock {
+                Rock::Plain if low_cause[i] == LOW_CAUSE_FORELAND || margin => Rock::Soft,
+                Rock::Plain if craton => Rock::Hard,
+                other => other,
+            };
+            let foreland = low_cause[i] == LOW_CAUSE_FORELAND;
+            erodibility.push(rock.erodibility(&p, foreland));
+            uplift_rate.push((rate as f32).clamp(RATE_RANGE.0, RATE_RANGE.1));
+        }
+        let fabric: Vec<f32> = settings
+            .iter()
+            .zip(strain)
+            .map(|(&s, &e)| fabric(s, e, p.fabric_strain))
             .collect();
-        Ok(vec![Layer {
-            name: "uplift_rate".to_owned(),
-            data: LayerData::F32(uplift_rate),
-        }])
+        Ok(vec![
+            Layer {
+                name: "uplift_rate".to_owned(),
+                data: LayerData::F32(uplift_rate),
+            },
+            Layer {
+                name: "erodibility".to_owned(),
+                data: LayerData::F32(erodibility),
+            },
+            Layer {
+                name: "fabric".to_owned(),
+                data: LayerData::F32(fabric),
+            },
+        ])
     }
 }
 
@@ -462,5 +600,46 @@ mod tests {
         for (p, field) in cases {
             assert_eq!(p.validate().expect_err("out of range").field, field);
         }
+    }
+
+    /// D-10: fabric is 0 off orogens, in 0..=1, and grows with |strain|.
+    #[test]
+    fn fabric_grows_with_strain_magnitude() {
+        let fs = UpliftParams::default().fabric_strain;
+        assert_eq!(fabric(Setting::None, 2.0, fs), 0.0);
+        let mut last = -1.0;
+        for i in 0..=40 {
+            let strain = i as f32 * 0.05;
+            for setting in [Setting::Orogen, Setting::Rift] {
+                let f = fabric(setting, strain, fs);
+                assert!((0.0..=1.0).contains(&f), "{f}");
+                assert_eq!(
+                    f,
+                    fabric(setting, -strain, fs),
+                    "extension counts as |strain|"
+                );
+            }
+            let f = fabric(Setting::Orogen, strain, fs);
+            assert!(f >= last, "{strain}: {f} < {last}");
+            last = f;
+        }
+        assert_eq!(last, 1.0);
+    }
+
+    /// D-10: hard rock below 1, soft fills above 1, orogen crests harder than
+    /// synclines, and every value inside the valid range.
+    #[test]
+    fn erodibility_orders_hard_plain_and_soft_rock() {
+        let p = UpliftParams::default();
+        let k = |rock: Rock| rock.erodibility(&p, false);
+        assert!(k(Rock::Hard) < 1.0 && k(Rock::Plain) == 1.0 && k(Rock::Soft) > 1.0);
+        assert!(k(Rock::Banded(1.0)) < k(Rock::Banded(0.0)));
+        let extreme = UpliftParams {
+            soft_k: 10.0,
+            band_contrast: 0.9,
+            ..UpliftParams::default()
+        };
+        let v = Rock::Banded(0.0).erodibility(&extreme, true);
+        assert_eq!(v, K_RANGE.1, "clamped");
     }
 }
