@@ -18,10 +18,12 @@ use crate::stages::tectonics::{Tectonics, TectonicsParams, history_for};
 use crate::stages::uplift::{Uplift, UpliftParams};
 
 /// D-09 coastal-step limit per 400 m cell on `relief/height` within
-/// [`COAST_BAND_CELLS`] of the coast; confirmed at UAT. Derived in plan 06 as
+/// [`COAST_BAND_CELLS`] of the coast. Set from the plan 11 seed survey
+/// (2026-11-19, seeds 1-24 at k 0,0, default sizes) as
 /// L = ceil(max(1.25 x S0 + 2 x `stages::crust::COAST_ROUGHNESS_MAX_M`,
-/// 1.25 x S_cap) / 50) x 50 m with S0 = 171.3 m and S_cap = 174.9 m, which keeps
-/// a reserve for the full coast-roughness range.
+/// 1.25 x S_cap) / 50) x 50 m, where S0 = 189 m and S_cap = 189 m are the survey
+/// maxima at `crust.coast_roughness_m` 0 and 75 (the default roughness gives
+/// 187 m). The reserve covers the full coast-roughness range. Confirm at UAT.
 pub const COAST_STEP_LIMIT_M: f32 = 400.0;
 
 /// Chebyshev distance from a coastline cell within which the coastal step is measured.
