@@ -410,9 +410,9 @@ fn check_event_log(h: &History, label: &str) {
     }
 }
 
-/// Event counts by kind, in `EventKind::code` order 1..=4.
-fn kind_counts(h: &History) -> [usize; 4] {
-    let mut counts = [0; 4];
+/// Event counts by kind, in `EventKind::code` order 1..=5.
+fn kind_counts(h: &History) -> [usize; 5] {
+    let mut counts = [0; 5];
     for e in &h.events {
         counts[usize::from(e.kind.code()) - 1] += 1;
     }
@@ -582,7 +582,7 @@ fn distance_to(h: &History, pred: impl Fn(usize) -> bool) -> Vec<f64> {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn subduction_and_collision_arise_from_the_history_at_16k() {
-    let mut totals = [0usize; 4];
+    let mut totals = [0usize; 5];
     for seed in 1..=8 {
         let h = history_at(seed, WORLD_16K, "");
         check_event_log(&h, &format!("seed {seed}"));
@@ -592,7 +592,7 @@ fn subduction_and_collision_arise_from_the_history_at_16k() {
             counts[0] + counts[1] > 0,
             "seed {seed}: no Subduction or Collision event"
         );
-        for k in 0..4 {
+        for k in 0..5 {
             totals[k] += counts[k];
         }
     }
@@ -811,5 +811,96 @@ fn rifts_failed_rifts_and_strike_slip_appear_across_seeds_at_16k() {
     assert!(rifts > 0, "no Rift event on seeds 1..=8");
     assert!(failed > 0, "no failed rift on seeds 1..=8");
     assert!(transform_stamped, "no Transform event with stamped cells");
-    assert_eq!(codes, BTreeSet::from([0, 1, 2, 3, 4]), "orogeny codes");
+    assert_eq!(codes, BTreeSet::from([0, 1, 2, 3, 4, 5]), "orogeny codes");
+}
+
+/// The cells an event still marks (`event_id`).
+fn stamped(h: &History, id: u8) -> Vec<usize> {
+    (0..h.n * h.n).filter(|&c| h.event_id[c] == id).collect()
+}
+
+/// D-02, D-03: terranes accrete. Every cell an Accretion event still marks is
+/// continental crust, and on some seed an event's cells all belong to the
+/// continent plate they docked onto.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn terranes_accrete_onto_their_continent_at_16k() {
+    let mut docked = 0;
+    for seed in 1..=8 {
+        let h = history_at(seed, WORLD_16K, "");
+        check_event_log(&h, &format!("seed {seed}"));
+        for e in h.events.iter().filter(|e| e.kind == EventKind::Accretion) {
+            let cells = stamped(&h, e.id);
+            for &c in &cells {
+                assert_eq!(
+                    h.crust_type[c], CONTINENTAL,
+                    "seed {seed} event {}: cell {c}",
+                    e.id
+                );
+            }
+            let owned = cells.iter().all(|&c| h.plate_id[c] == e.plates.0);
+            println!(
+                "seed {seed}: accretion event {} plates {:?}, {} cells, on the continent plate: {owned}",
+                e.id,
+                e.plates,
+                cells.len()
+            );
+            docked += usize::from(!cells.is_empty() && owned);
+        }
+    }
+    assert!(
+        docked > 0,
+        "no terrane docked onto its continent on seeds 1..=8"
+    );
+}
+
+/// D-03: a microcontinent docks as one block, so after its Accretion event its
+/// microplate is gone from the map.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn a_docked_microcontinent_leaves_no_plate_behind_at_16k() {
+    let always = r#""tectonics":{"microcontinent_chance":1}"#;
+    let mut docked = 0;
+    for seed in 1..=8 {
+        let h = history_at(seed, WORLD_16K, always);
+        let Some(micro) = h.microplate else {
+            println!("seed {seed}: no room for a microcontinent");
+            continue;
+        };
+        let accreted = h
+            .events
+            .iter()
+            .any(|e| e.kind == EventKind::Accretion && e.plates.1 == micro);
+        println!("seed {seed}: microplate {micro}, accreted {accreted}");
+        if accreted {
+            assert!(
+                !h.plate_id.contains(&micro),
+                "seed {seed}: microplate {micro} still on the map after docking"
+            );
+            docked += 1;
+        }
+    }
+    assert!(docked > 0, "no microcontinent docked on seeds 1..=8");
+}
+
+/// D-02: continental crust is not subducted. Collisions stop the plates and
+/// terranes dock, so the continental area never falls below the initial layout's
+/// (rifts thin crust but keep it continental, so no breakup area is subtracted).
+/// One percent covers the coarse grid's aliasing of rotating plates.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn continental_crust_is_never_consumed_at_16k() {
+    for seed in 1..=8 {
+        let h = history_at(seed, WORLD_16K, "");
+        let now = h.crust_type.iter().filter(|&&t| t == CONTINENTAL).count();
+        println!(
+            "seed {seed}: continental cells {} at the start, {now} at the end",
+            h.initial_continental_cells
+        );
+        assert!(
+            now * 100 >= h.initial_continental_cells * 99,
+            "seed {seed}: continental area fell from {} to {now} cells",
+            h.initial_continental_cells
+        );
+    }
 }

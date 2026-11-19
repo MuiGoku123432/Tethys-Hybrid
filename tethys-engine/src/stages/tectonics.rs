@@ -87,9 +87,9 @@ const OUTPUTS: &[LayerSpec] = &[
     },
     LayerSpec {
         name: "orogeny_type",
-        units: "code: 0 none, 1 collision, 2 arc, 3 rift, 4 strike-slip",
+        units: "code: 0 none, 1 collision, 2 arc, 3 rift, 4 strike-slip, 5 accreted terrane",
         meaning: "setting of the episode that last thickened, created or thinned the cell",
-        valid: (0.0, 4.0),
+        valid: (0.0, 5.0),
         dtype: DType::U8,
         signed: false,
     },
@@ -190,6 +190,11 @@ pub struct TectonicsParams {
     pub breakup_thickness_m: f32,
     /// Half-width of the strike-slip zone either side of a transform boundary.
     pub transform_zone_m: f32,
+    /// Chance that the layout adds one microcontinent on its own microplate (D-03).
+    pub microcontinent_chance: f32,
+    /// Oceanic crust thicker than this (an island arc) accretes as a terrane
+    /// instead of subducting under a continent.
+    pub accrete_thickness_m: f32,
 }
 
 impl Default for TectonicsParams {
@@ -221,6 +226,10 @@ impl Default for TectonicsParams {
             rift_zone_m: 50_000.0,
             breakup_thickness_m: 15_000.0,
             transform_zone_m: 20_000.0,
+            microcontinent_chance: 0.35,
+            // Island arcs grow toward 20 km (rules::ISLAND_ARC_THICKNESS_M) and
+            // never reach it, so the threshold sits below that.
+            accrete_thickness_m: 15_000.0,
         }
     }
 }
@@ -228,7 +237,7 @@ impl Default for TectonicsParams {
 impl TectonicsParams {
     /// Range checks naming `tectonics.{field}`. NaN fails every range check.
     fn validate(&self) -> Result<(), ParamError> {
-        let ranges: [(&str, f32, f32, f32); 20] = [
+        let ranges: [(&str, f32, f32, f32); 22] = [
             ("coarse_cell_m", self.coarse_cell_m, 2000.0, 5000.0),
             ("step_myr", self.step_myr, 0.5, 5.0),
             ("cycle_myr", self.cycle_myr, 100.0, 400.0),
@@ -269,6 +278,18 @@ impl TectonicsParams {
                 25_000.0,
             ),
             ("transform_zone_m", self.transform_zone_m, 5000.0, 80_000.0),
+            (
+                "microcontinent_chance",
+                self.microcontinent_chance,
+                0.0,
+                1.0,
+            ),
+            (
+                "accrete_thickness_m",
+                self.accrete_thickness_m,
+                12_000.0,
+                35_000.0,
+            ),
         ];
         for (field, value, lo, hi) in ranges {
             if !(lo..=hi).contains(&value) {
@@ -339,7 +360,7 @@ impl Stage for Tectonics {
     }
 
     fn code_version(&self) -> u32 {
-        5
+        6
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {

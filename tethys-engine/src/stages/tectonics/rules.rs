@@ -10,7 +10,8 @@
 //! row-major global order, ties go to plate rank then cell index (D-19).
 
 use super::history::{CONTINENTAL, CONVERGENT, Event, EventKind, OCEANIC, TRANSFORM};
-use super::plates::{Composite, MAX_THICKNESS_M, NO_CELL, Plate};
+use super::plates::{Composite, MAX_THICKNESS_M, NO_CELL, Plate, transfer};
+use crate::noise::smoothstep;
 
 /// The `event_id` layer is u8 and 0 means none, so the log holds at most 255
 /// events (Pitfall 10). Once full, a new episode reuses the newest event with the
@@ -165,12 +166,6 @@ impl Episodes {
     pub(super) fn into_events(self) -> Vec<Event> {
         self.events
     }
-}
-
-/// Cubic smoothstep of `x` clamped to 0..=1.
-fn smoothstep(x: f64) -> f64 {
-    let x = x.clamp(0.0, 1.0);
-    x * x * (3.0 - 2.0 * x)
 }
 
 /// One front: its plate pair, cell count and summed closing rate.
@@ -362,6 +357,122 @@ pub(super) fn collision(
         touches.push((plate, l, add, id));
     }
     stamp(plates, touches, EventKind::Collision.code(), ctx.t_end());
+}
+
+/// Accretion parameters (`TectonicsParams` fields in f64, metres).
+pub(super) struct AccretionParams {
+    /// Oceanic crust thicker than this (an island arc or plateau) is a terrane.
+    pub(super) thickness_m: f64,
+    /// Reach of an island-arc terrane from its contact (the collision zone).
+    pub(super) zone_m: f64,
+    /// Island-arc cells closer than this many cells to the domain border stay
+    /// oceanic: continental crust keeps out of the edge band.
+    pub(super) band: f64,
+}
+
+/// Terrane accretion (D-02, D-03; findings section 2). A terrane is a
+/// microcontinent cell (continental crust of the microplate) or oceanic crust
+/// thicker than `thickness_m`. Where non-terrane continental crust of plate A
+/// touches a terrane cell of plate B across a convergent boundary, the pair (A, B)
+/// is an Accretion contact and the terrane docks instead of being consumed: a
+/// microcontinent joins A as one block with its whole microplate, and an island
+/// arc joins A with its terrane cells connected to the contact within `zone_m`
+/// and at least `band` cells from the domain border.
+/// Docked terrane cells become continental crust with their thickness kept and
+/// take the event id, orogeny code 5 and the step end time. A microplate left
+/// with no cells is removed. Returns whether any plate changed, so the history
+/// rebuilds the composite.
+pub(super) fn accretion(
+    plates: &mut [Plate],
+    comp: &Composite,
+    bounds: &Boundaries,
+    ctx: &StepCtx,
+    p: &AccretionParams,
+    book: &mut Episodes,
+) -> bool {
+    let n = ctx.n;
+    let terrane: Vec<bool> = (0..n * n)
+        .map(|c| match comp.crust_type[c] {
+            CONTINENTAL => plates[usize::from(comp.plate_id[c])].micro,
+            _ => comp.thickness[c] > p.thickness_m,
+        })
+        .collect();
+    let mut fr = Fronts::new(n);
+    for c in 0..n * n {
+        if comp.crust_type[c] != CONTINENTAL || terrane[c] {
+            continue;
+        }
+        let own = comp.plate_id[c];
+        for nc in neighbours(n, c) {
+            let other = comp.plate_id[nc];
+            let converging = bounds.kind[c] == CONVERGENT || bounds.kind[nc] == CONVERGENT;
+            if other != own && terrane[nc] && converging && !fr.mask[nc] {
+                fr.add(nc, (own, other), bounds.closing[nc]);
+            }
+        }
+    }
+    // Not pruned: a terrane that touched only a speck would lose cells to the
+    // overlap rule on the next step.
+    if fr.list.is_empty() {
+        return false;
+    }
+    let ids = fr.contacts(EventKind::Accretion, ctx, book);
+    let (dist, site) = feature_transform(&fr.mask, n);
+    let zone = p.zone_m / ctx.cell_m;
+    let side = n as f64;
+    let inside = |c: usize| {
+        let (x, z) = ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5);
+        x.min(z).min(side - x).min(side - z) >= p.band
+    };
+    for (f, front) in fr.list.iter().enumerate() {
+        let (to, from) = (usize::from(front.plates.0), usize::from(front.plates.1));
+        let micro = plates[from].micro;
+        let mut take = vec![false; plates[from].local.owned.len()];
+        if micro {
+            take.copy_from_slice(&plates[from].local.owned);
+        } else {
+            // Island arc: flood the terrane cells of `from` from this front.
+            let mut seen = vec![false; n * n];
+            let mut stack: Vec<usize> = (0..n * n)
+                .filter(|&c| fr.front_at[c] == f && inside(c))
+                .collect();
+            for &c in &stack {
+                seen[c] = true;
+            }
+            while let Some(c) = stack.pop() {
+                if comp.local[c] != NO_CELL {
+                    take[comp.local[c]] = true;
+                }
+                for nc in neighbours(n, c) {
+                    let near = dist[nc] <= zone && fr.front_at[site[nc]] == f && inside(nc);
+                    if !seen[nc] && terrane[nc] && usize::from(comp.plate_id[nc]) == from && near {
+                        seen[nc] = true;
+                        stack.push(nc);
+                    }
+                }
+            }
+        }
+        let t = ctx.t_end();
+        for l in transfer(plates, from, to, &take) {
+            let local = &mut plates[to].local;
+            let docked = if micro {
+                local.crust_type[l] == CONTINENTAL
+            } else {
+                local.thickness[l] > p.thickness_m
+            };
+            if docked {
+                local.crust_type[l] = CONTINENTAL;
+                local.event[l] = ids[f];
+                local.orogeny[l] = EventKind::Accretion.code();
+                local.orogeny_t[l] = t;
+            }
+        }
+        if !plates[from].local.owned.contains(&true) {
+            let gone = &mut plates[from];
+            (gone.removed, gone.continental, gone.micro) = (true, false, false);
+        }
+    }
+    true
 }
 
 /// Subduction fronts (findings section 2). Each convergent boundary cell of

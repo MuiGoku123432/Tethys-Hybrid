@@ -42,9 +42,45 @@ pub(super) struct Local {
     pub(super) orogeny_t: Vec<f64>,
 }
 
+impl Local {
+    /// A raster of `side` x `side` unowned cells with origin (ox, oz).
+    fn empty(side: usize, ox: i64, oz: i64) -> Local {
+        let len = side * side;
+        Local {
+            side,
+            ox,
+            oz,
+            owned: vec![false; len],
+            crust_type: vec![OCEANIC; len],
+            thickness: vec![0.0; len],
+            birth: vec![0.0; len],
+            event: vec![0; len],
+            orogeny: vec![0; len],
+            orogeny_t: vec![0.0; len],
+        }
+    }
+
+    /// Copies cell `s` of `src`, ownership, crust and memory, into cell `l`.
+    fn copy_cell(&mut self, l: usize, src: &Local, s: usize) {
+        self.owned[l] = src.owned[s];
+        self.crust_type[l] = src.crust_type[s];
+        self.thickness[l] = src.thickness[s];
+        self.birth[l] = src.birth[s];
+        self.event[l] = src.event[s];
+        self.orogeny[l] = src.orogeny[s];
+        self.orogeny_t[l] = src.orogeny_t[s];
+    }
+}
+
 pub(super) struct Plate {
     pub(super) rank: u8,
     pub(super) continental: bool,
+    /// The microplate carrying a microcontinent (D-03): its continental cells are
+    /// a terrane that accretes instead of colliding.
+    pub(super) micro: bool,
+    /// Every cell was accreted to another plate; the plate never owns crust again
+    /// and its rank is not reused.
+    pub(super) removed: bool,
     theta: f64,
     cos_t: f64,
     sin_t: f64,
@@ -73,18 +109,7 @@ impl Plate {
     pub(super) fn new(rank: u8, pivot: (f64, f64), n: usize, cells: &[Cell]) -> Plate {
         let pad = n / 2 + 2;
         let side = n + 2 * pad;
-        let mut local = Local {
-            side,
-            ox: -(pad as i64),
-            oz: -(pad as i64),
-            owned: vec![false; side * side],
-            crust_type: vec![OCEANIC; side * side],
-            thickness: vec![0.0; side * side],
-            birth: vec![0.0; side * side],
-            event: vec![0; side * side],
-            orogeny: vec![0; side * side],
-            orogeny_t: vec![0.0; side * side],
-        };
+        let mut local = Local::empty(side, -(pad as i64), -(pad as i64));
         let mut continental = false;
         for c in cells {
             let l = (c.j + pad) * side + c.i + pad;
@@ -97,6 +122,8 @@ impl Plate {
         Plate {
             rank,
             continental,
+            micro: false,
+            removed: false,
             theta: 0.0,
             cos_t: 1.0,
             sin_t: 0.0,
@@ -177,35 +204,19 @@ impl Plate {
         if counts.0 < min_continental || counts.1 < min_continental {
             return None;
         }
-        let len = self.local.owned.len();
-        let mut local = Local {
-            side: self.local.side,
-            ox: self.local.ox,
-            oz: self.local.oz,
-            owned: vec![false; len],
-            crust_type: vec![OCEANIC; len],
-            thickness: vec![0.0; len],
-            birth: vec![0.0; len],
-            event: vec![0; len],
-            orogeny: vec![0; len],
-            orogeny_t: vec![0.0; len],
-        };
-        for l in 0..len {
+        let mut local = Local::empty(self.local.side, self.local.ox, self.local.oz);
+        for l in 0..self.local.owned.len() {
             if !self.local.owned[l] || !positive(self, l) {
                 continue;
             }
-            local.owned[l] = true;
-            local.crust_type[l] = self.local.crust_type[l];
-            local.thickness[l] = self.local.thickness[l];
-            local.birth[l] = self.local.birth[l];
-            local.event[l] = self.local.event[l];
-            local.orogeny[l] = self.local.orogeny[l];
-            local.orogeny_t[l] = self.local.orogeny_t[l];
+            local.copy_cell(l, &self.local, l);
             self.local.owned[l] = false;
         }
         Some(Plate {
             rank,
             continental: true,
+            micro: false,
+            removed: false,
             theta: self.theta,
             cos_t: self.cos_t,
             sin_t: self.sin_t,
@@ -268,20 +279,39 @@ impl Plate {
     }
 
     /// The first of `WALL_SCALES` for which moving by (dtheta, dx, dz) times the
-    /// scale keeps every continental cell centre at least `band` cells from the
-    /// domain border (Pitfall 2). 0 always passes because the layout and every
-    /// earlier step kept the invariant.
-    pub(super) fn wall_scale(&self, step: (f64, f64, f64), n: f64, band: f64) -> f64 {
+    /// scale puts no more continental cell centres within `band` cells of the
+    /// domain border (Pitfall 2), and no more on another plate's continental crust
+    /// (`free(x, z)` says whether a global point is open to this plate's
+    /// continent), than stand there now. Continental crust is too buoyant to
+    /// subduct, so a collision stops the plates instead of consuming crust; the
+    /// collision rule keeps thickening at the nominal closing rate. Counting
+    /// against the current pose keeps a sliver of docked terrane from freezing the
+    /// plate, and 0 always passes.
+    pub(super) fn wall_scale(
+        &self,
+        step: (f64, f64, f64),
+        n: f64,
+        band: f64,
+        free: impl Fn(f64, f64) -> bool,
+    ) -> f64 {
         let cells = self.continental_cells();
-        for s in WALL_SCALES {
+        // Cells (inside the band, on another continent) at scale `s`.
+        let blocked = |s: f64| {
             let theta = self.theta + step.0 * s;
             let rot = (libm::cos(theta), libm::sin(theta));
             let t = (self.tx + step.1 * s, self.tz + step.2 * s);
-            let inside = cells.iter().all(|&(bx, bz)| {
+            let mut count = (0usize, 0usize);
+            for &(bx, bz) in &cells {
                 let (x, z) = self.to_global_with(bx, bz, rot, t);
-                x.min(z).min(n - x).min(n - z) >= band
-            });
-            if inside {
+                count.0 += usize::from(x.min(z).min(n - x).min(n - z) < band);
+                count.1 += usize::from(!free(x, z));
+            }
+            count
+        };
+        let now = blocked(0.0);
+        for s in WALL_SCALES {
+            let (walls, others) = blocked(s);
+            if walls <= now.0 && others <= now.1 {
                 return s;
             }
         }
@@ -324,14 +354,7 @@ impl Plate {
         let centred = |lo: f64, hi: f64| (0.5 * (lo + hi)).floor() as i64 - side / 2;
         let (ox, oz) = (centred(lo_x, hi_x), centred(lo_z, hi_z));
         let (sx, sz) = (ox - self.local.ox, oz - self.local.oz);
-        let old = &self.local;
-        let mut owned = vec![false; old.owned.len()];
-        let mut crust_type = vec![OCEANIC; old.owned.len()];
-        let mut thickness = vec![0.0; old.owned.len()];
-        let mut birth = vec![0.0; old.owned.len()];
-        let mut event = vec![0; old.owned.len()];
-        let mut orogeny = vec![0; old.owned.len()];
-        let mut orogeny_t = vec![0.0; old.owned.len()];
+        let mut local = Local::empty(self.local.side, ox, oz);
         for lj in 0..side {
             for li in 0..side {
                 let (si, sj) = (li + sx, lj + sz);
@@ -339,27 +362,10 @@ impl Plate {
                     continue;
                 }
                 let (to, from) = ((lj * side + li) as usize, (sj * side + si) as usize);
-                owned[to] = old.owned[from];
-                crust_type[to] = old.crust_type[from];
-                thickness[to] = old.thickness[from];
-                birth[to] = old.birth[from];
-                event[to] = old.event[from];
-                orogeny[to] = old.orogeny[from];
-                orogeny_t[to] = old.orogeny_t[from];
+                local.copy_cell(to, &self.local, from);
             }
         }
-        self.local = Local {
-            side: old.side,
-            ox,
-            oz,
-            owned,
-            crust_type,
-            thickness,
-            birth,
-            event,
-            orogeny,
-            orogeny_t,
-        };
+        self.local = local;
     }
 
     /// Squared distance from body point (bx, bz) to the nearest owned local cell
@@ -519,7 +525,7 @@ fn fill_gap(plates: &mut [Plate], x: f64, z: f64, thickness: f64, birth: f64) ->
     let p = best.map_or_else(
         || {
             let mut nearest = (f64::INFINITY, 0);
-            for (p, plate) in plates.iter().enumerate() {
+            for (p, plate) in plates.iter().enumerate().filter(|(_, pl)| !pl.removed) {
                 let (px, pz) = plate.pivot_global();
                 let d = (px - x) * (px - x) + (pz - z) * (pz - z);
                 if d < nearest.0 {
@@ -543,6 +549,71 @@ fn fill_gap(plates: &mut [Plate], x: f64, z: f64, thickness: f64, birth: f64) ->
     plate.local.orogeny[l] = 0;
     plate.local.orogeny_t[l] = 0.0;
     (p, l)
+}
+
+/// Moves the local cells of plate `from` flagged in `take` into plate `to` (a
+/// terrane docking, D-02). Every `to` raster cell around the terrane gathers at
+/// `to_local`: when its centre falls on a taken, owned cell of `from`, it gets a
+/// copy of that cell's crust and memory, so the terrane arrives without holes
+/// (RESEARCH Pattern 2). Then every taken cell is released from `from`. Returns
+/// the `to` raster indices written, in raster order.
+pub(super) fn transfer(plates: &mut [Plate], from: usize, to: usize, take: &[bool]) -> Vec<usize> {
+    assert_ne!(from, to, "a plate cannot accrete onto itself");
+    let (src, dst) = if from < to {
+        let (a, b) = plates.split_at_mut(to);
+        (&mut a[from], &mut b[0])
+    } else {
+        let (a, b) = plates.split_at_mut(from);
+        (&mut b[0], &mut a[to])
+    };
+    let taken: Vec<usize> = (0..take.len())
+        .filter(|&l| take[l] && src.local.owned[l])
+        .collect();
+    let (mut lo, mut hi) = (
+        (f64::INFINITY, f64::INFINITY),
+        (f64::NEG_INFINITY, f64::NEG_INFINITY),
+    );
+    for &l in &taken {
+        let (bx, bz) = src.cell_centre(l);
+        let (x, z) = src.to_global(bx, bz);
+        lo = (lo.0.min(x), lo.1.min(z));
+        hi = (hi.0.max(x), hi.1.max(z));
+    }
+    let mut written = Vec::new();
+    if taken.is_empty() {
+        return written;
+    }
+    // The terrane's bounding box in the receiving raster, padded by two cells.
+    let corners =
+        [(lo.0, lo.1), (hi.0, lo.1), (lo.0, hi.1), (hi.0, hi.1)].map(|(x, z)| dst.to_local(x, z));
+    let side = dst.local.side as i64;
+    let span = |axis: fn(&(f64, f64)) -> f64, origin: i64| {
+        let lo = corners.iter().map(axis).fold(f64::INFINITY, f64::min);
+        let hi = corners.iter().map(axis).fold(f64::NEG_INFINITY, f64::max);
+        let first = (lo.floor() as i64 - origin - 2).max(0);
+        let last = (hi.floor() as i64 - origin + 2).min(side - 1);
+        first..=last
+    };
+    let (cols, rows) = (span(|c| c.0, dst.local.ox), span(|c| c.1, dst.local.oz));
+    for lj in rows {
+        for li in cols.clone() {
+            let l = (lj * side + li) as usize;
+            let (bx, bz) = dst.cell_centre(l);
+            let (x, z) = dst.to_global(bx, bz);
+            let (sx, sz) = src.to_local(x, z);
+            if let Some(s) = src.cell_at(sx, sz)
+                && take[s]
+                && src.local.owned[s]
+            {
+                dst.local.copy_cell(l, &src.local, s);
+                written.push(l);
+            }
+        }
+    }
+    for l in taken {
+        src.local.owned[l] = false;
+    }
+    written
 }
 
 /// Overlap rule with ties to (plate rank, cell index); `candidates` is in rank

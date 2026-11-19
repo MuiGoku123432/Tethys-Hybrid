@@ -13,7 +13,8 @@
 use super::TectonicsParams;
 use super::plates::{Cell, Composite, GapRule, Plate, composite};
 use super::rules::{
-    self, ArcParams, Boundaries, CollisionParams, Episodes, RiftZone, StepCtx, TrenchParams,
+    self, AccretionParams, ArcParams, Boundaries, CollisionParams, Episodes, RiftZone, StepCtx,
+    TrenchParams,
 };
 use crate::continent::ContinentSpec;
 use crate::hash::{hash, unit_f32};
@@ -22,6 +23,7 @@ const SALT_LAYOUT: u64 = 0x544c_4159; // "TLAY"
 const SALT_FRAGMENT: u64 = 0x5446_5247; // "TFRG"
 const SALT_EPOCH: u64 = 0x5445_504f; // "TEPO"
 const SALT_RIFT: u64 = 0x5452_4654; // "TRFT"
+const SALT_MICRO: u64 = 0x544d_4943; // "TMIC"
 
 pub const OCEANIC: u8 = 1;
 pub const CONTINENTAL: u8 = 2;
@@ -65,6 +67,11 @@ const RIFT_BREAKUP_HALVES: (f64, f64) = (0.3, 1.6);
 /// Below this relative speed (mm/yr) two plates move as one (a failed rift's
 /// halves), and their shared edge is not an active boundary.
 const MIN_ACTIVE_RATE_MM_YR: f64 = 1e-9;
+/// Area of a microcontinent as a fraction of the domain (D-03).
+const MICROCONTINENT_AREA_FRAC: f64 = 0.03;
+/// The microplate reaches this many microcontinent radii: the microcontinent
+/// plus a ring of its own ocean floor.
+const MICROPLATE_REACH: f64 = 1.5;
 
 /// The setting of a logged episode (D-02).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +80,7 @@ pub enum EventKind {
     Subduction,
     Rift,
     Transform,
+    Accretion,
 }
 
 impl EventKind {
@@ -83,6 +91,7 @@ impl EventKind {
             EventKind::Subduction => 2,
             EventKind::Rift => 3,
             EventKind::Transform => 4,
+            EventKind::Accretion => 5,
         }
     }
 
@@ -92,6 +101,7 @@ impl EventKind {
             EventKind::Subduction => "subduction",
             EventKind::Rift => "rift",
             EventKind::Transform => "strike-slip",
+            EventKind::Accretion => "accretion",
         }
     }
 }
@@ -142,6 +152,10 @@ pub struct History {
     /// Mean per-step kinematic compression: applied displacement over nominal
     /// displacement (1 means real speeds).
     pub compression: f64,
+    /// Continental cells of the initial layout (fragments and microcontinent).
+    pub initial_continental_cells: usize,
+    /// Plate id of the microplate carrying the microcontinent, if the layout has one.
+    pub microplate: Option<u8>,
 }
 
 /// The phase of one rift (D-03).
@@ -335,6 +349,8 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
     let edge_band = f64::from(p.edge_band_m) / cell_m;
     let interior_band = edge_band + INTERIOR_MARGIN_CELLS;
     let (mut plates, reference) = layout(spec, p, n, interior_band);
+    let initial_continental_cells = plates.iter().map(|pl| pl.continental_cells().len()).sum();
+    let microplate = plates.iter().find(|pl| pl.micro).map(|pl| pl.rank);
 
     let dt = f64::from(p.step_myr);
     let steps = p.steps();
@@ -351,7 +367,17 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         distance_m: f64::from(p.arc_distance_m),
         width_m: f64::from(p.arc_width_m),
     };
+    let accrete = AccretionParams {
+        thickness_m: f64::from(p.accrete_thickness_m),
+        zone_m: f64::from(p.collision_zone_m),
+        band: interior_band,
+    };
     let transform_zone_m = f64::from(p.transform_zone_m);
+    let bounds_of = |plates: &[Plate], comp: &Composite| {
+        classify(n, &comp.plate_id, p, |id, x, z| {
+            plates[usize::from(id)].velocity_at(x, z, km_per_cell)
+        })
+    };
     let mut rifts: Vec<Rift> = Vec::new();
     let mut half_cycle = None;
     for step in 0..steps {
@@ -397,19 +423,36 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
                 )
             })
             .collect();
+        let roots: Vec<usize> = (0..plates.len()).map(|i| weld_root(i, &rifts)).collect();
+        // The weld group of the continental crust on each cell of the last
+        // composite (usize::MAX: not continental).
+        let crust_root: Option<Vec<usize>> = last.as_ref().map(|comp| {
+            comp.plate_id
+                .iter()
+                .zip(&comp.crust_type)
+                .map(|(&id, &t)| {
+                    if t == CONTINENTAL {
+                        roots[usize::from(id)]
+                    } else {
+                        usize::MAX
+                    }
+                })
+                .collect()
+        });
         let mut scale: Vec<f64> = plates
             .iter()
             .zip(&moves)
-            .map(|(pl, &m)| {
+            .enumerate()
+            .map(|(i, (pl, &m))| {
                 if pl.continental {
-                    pl.wall_scale(m, side, interior_band)
+                    let free = |x, z| open_to(crust_root.as_deref(), n, roots[i], x, z);
+                    pl.wall_scale(m, side, interior_band, free)
                 } else {
                     1.0
                 }
             })
             .collect();
         // Welded halves share one transform, so they share the smallest scale.
-        let roots: Vec<usize> = (0..plates.len()).map(|i| weld_root(i, &rifts)).collect();
         for (i, &root) in roots.iter().enumerate() {
             scale[root] = scale[root].min(scale[i]);
         }
@@ -425,10 +468,13 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
             birth_edge: t + dt - EDGE_INFLOW_AGE_MYR,
         };
         let mut comp = composite(&mut plates, n, &rule);
-        let bounds = classify(n, &comp.plate_id, p, |id, x, z| {
-            plates[usize::from(id)].velocity_at(x, z, km_per_cell)
-        });
+        let mut bounds = bounds_of(&plates, &comp);
         let ctx = StepCtx { n, cell_m, t, dt };
+        // Terranes dock first, so the rules below see them on their new plate.
+        if rules::accretion(&mut plates, &comp, &bounds, &ctx, &accrete, &mut book) {
+            comp = composite(&mut plates, n, &rule);
+            bounds = bounds_of(&plates, &comp);
+        }
         // Strike-slip first: it changes no thickness, so the thickening and
         // thinning rules that follow keep the cell's memory.
         rules::transform(
@@ -481,9 +527,7 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         }
     }
     // Plates are stored in rank order, so a plate id indexes `plates`.
-    let bounds = classify(n, &comp.plate_id, p, |id, x, z| {
-        plates[usize::from(id)].velocity_at(x, z, km_per_cell)
-    });
+    let bounds = bounds_of(&plates, &comp);
     let boundary: Vec<bool> = bounds.kind.iter().map(|&k| k != INTERIOR).collect();
     let plate_edge_dist = rules::distance_transform(&boundary, n)
         .into_iter()
@@ -521,13 +565,30 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         } else {
             compression / steps as f64
         },
+        initial_continental_cells,
+        microplate,
     }
 }
 
+/// Whether global point (x, z) is open to the continental crust of weld group
+/// `root`: outside the grid, or not another group's continental crust in the last
+/// composite (`crust_root`, `None` before the first step).
+fn open_to(crust_root: Option<&[usize]>, n: usize, root: usize, x: f64, z: f64) -> bool {
+    let Some(owners) = crust_root else {
+        return true;
+    };
+    if x < 0.0 || z < 0.0 || x >= n as f64 || z >= n as f64 {
+        return true;
+    }
+    let owner = owners[z as usize * n + x as usize];
+    owner == usize::MAX || owner == root
+}
+
 /// The initial plates: seeds, Voronoi ownership (ties to the lower rank), and
-/// continental fragments owned by the plate holding each fragment centre. Returns
-/// the plates in rank order and the index of the reference plate, the one holding
-/// the largest fragment.
+/// continental fragments owned by the plate holding each fragment centre, plus
+/// the optional microplate (rank after the seeds) holding the microcontinent and
+/// a ring of ocean. Returns the plates in rank order and the index of the
+/// reference plate, the one holding the largest fragment.
 fn layout(spec: &ContinentSpec, p: &TectonicsParams, n: usize, band: f64) -> (Vec<Plate>, usize) {
     let side = n as f64;
     let seeds = seeds(spec, p, side);
@@ -537,41 +598,48 @@ fn layout(spec: &ContinentSpec, p: &TectonicsParams, n: usize, band: f64) -> (Ve
         .iter()
         .map(|f| nearest_seed(&seeds, f.x, f.z))
         .collect();
-    let mut cells: Vec<Vec<Cell>> = seeds.iter().map(|_| Vec::new()).collect();
+    let centre = |c: usize| ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5);
+    let main: Vec<Option<usize>> = (0..n * n)
+        .map(|c| {
+            let (x, z) = centre(c);
+            continental_fragment(&fragments, scale, band, side, x, z)
+        })
+        .collect();
+    let main_mask: Vec<bool> = main.iter().map(Option::is_some).collect();
+    let micro = microcontinent(spec, p, n, band, &main_mask);
+    let micro_rank = seeds.len() as u8;
+    let mut cells: Vec<Vec<Cell>> = (0..=seeds.len()).map(|_| Vec::new()).collect();
     let mut fragment_cells = vec![0usize; fragments.len()];
-    for j in 0..n {
-        for i in 0..n {
-            let (x, z) = (i as f64 + 0.5, j as f64 + 0.5);
-            let (id, cell) = match continental_fragment(&fragments, scale, band, side, x, z) {
-                Some(f) => {
-                    fragment_cells[f] += 1;
-                    (
-                        fragment_plate[f],
-                        Cell {
-                            i,
-                            j,
-                            crust_type: CONTINENTAL,
-                            thickness: f64::from(p.continental_thickness_m),
-                            birth: -CONTINENTAL_AGE_MYR,
-                        },
-                    )
-                }
-                None => {
-                    let id = nearest_seed(&seeds, x, z);
-                    (
-                        id,
-                        Cell {
-                            i,
-                            j,
-                            crust_type: OCEANIC,
-                            thickness: f64::from(p.oceanic_thickness_m),
-                            birth: -seeds[usize::from(id)].ocean_age,
-                        },
-                    )
-                }
-            };
-            cells[usize::from(id)].push(cell);
+    for (c, fragment) in main.iter().enumerate() {
+        let (x, z) = centre(c);
+        let (i, j) = (c % n, c / n);
+        let continental = Cell {
+            i,
+            j,
+            crust_type: CONTINENTAL,
+            thickness: f64::from(p.continental_thickness_m),
+            birth: -CONTINENTAL_AGE_MYR,
+        };
+        if let Some(f) = *fragment {
+            fragment_cells[f] += 1;
+            cells[usize::from(fragment_plate[f])].push(continental);
+            continue;
         }
+        let nearest = nearest_seed(&seeds, x, z);
+        let ocean = Cell {
+            i,
+            j,
+            crust_type: OCEANIC,
+            thickness: f64::from(p.oceanic_thickness_m),
+            birth: -seeds[usize::from(nearest)].ocean_age,
+        };
+        let inside = x.min(z).min(side - x).min(side - z) >= band;
+        let (id, cell) = match micro.as_ref().map(|m| m.field(1.0, x, z)) {
+            Some(v) if v > 0.0 && inside => (micro_rank, continental),
+            Some(v) if v > 1.0 - MICROPLATE_REACH => (micro_rank, ocean),
+            _ => (nearest, ocean),
+        };
+        cells[usize::from(id)].push(cell);
     }
     let mut largest = (0, 0usize);
     for (f, &count) in fragment_cells.iter().enumerate() {
@@ -579,13 +647,64 @@ fn layout(spec: &ContinentSpec, p: &TectonicsParams, n: usize, band: f64) -> (Ve
             largest = (count, usize::from(fragment_plate[f]));
         }
     }
-    let plates = seeds
+    let mut plates: Vec<Plate> = seeds
         .iter()
         .zip(&cells)
         .enumerate()
         .map(|(rank, (s, cells))| Plate::new(rank as u8, (s.x, s.z), n, cells))
         .collect();
+    if let Some(m) = &micro {
+        let mut plate = Plate::new(micro_rank, (m.x, m.z), n, &cells[usize::from(micro_rank)]);
+        plate.micro = true;
+        plates.push(plate);
+    }
     (plates, largest.1)
+}
+
+/// The optional microcontinent (D-03): with hashed chance
+/// `microcontinent_chance`, one ellipse of `MICROCONTINENT_AREA_FRAC` of the
+/// domain (hashed axis ratio 1..2 and orientation), centred on a hashed cell where
+/// its microplate (`MICROPLATE_REACH` radii) stays a cell clear of the main
+/// fragments and the whole ellipse stays outside the edge band. `None` when no
+/// cell qualifies.
+fn microcontinent(
+    spec: &ContinentSpec,
+    p: &TectonicsParams,
+    n: usize,
+    band: f64,
+    main: &[bool],
+) -> Option<Fragment> {
+    let (seed, k) = (spec.seed, spec.k);
+    let r = |i: u64| f64::from(unit_f32(hash(seed, SALT_MICRO, k.0, k.1, i)));
+    if r(0) >= f64::from(p.microcontinent_chance) {
+        return None;
+    }
+    let side = n as f64;
+    let ratio = 1.0 + r(1);
+    let a = (MICROCONTINENT_AREA_FRAC * side * side * ratio / std::f64::consts::PI).sqrt();
+    let clear = MICROPLATE_REACH * a + 1.0;
+    let dist = rules::distance_transform(main, n);
+    let fits: Vec<usize> = (0..n * n)
+        .filter(|&c| {
+            let (x, z) = ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5);
+            dist[c] >= clear && x.min(z).min(side - x).min(side - z) >= band + a
+        })
+        .collect();
+    let pick = ((r(3) * fits.len() as f64) as usize).min(fits.len().checked_sub(1)?);
+    let c = fits[pick];
+    let angle = std::f64::consts::PI * r(2);
+    Some(Fragment {
+        x: (c % n) as f64 + 0.5,
+        z: (c / n) as f64 + 0.5,
+        shapes: vec![Ellipse {
+            du: 0.0,
+            dv: 0.0,
+            a,
+            b: a / ratio,
+            ou: libm::cos(angle),
+            ov: libm::sin(angle),
+        }],
+    })
 }
 
 /// Draws every plate's nominal motion for epoch `e` (starting at time `t`) from the
