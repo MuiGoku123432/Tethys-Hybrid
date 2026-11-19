@@ -12,6 +12,7 @@ pub mod mapfile;
 pub(crate) mod noise;
 pub mod params;
 pub mod pipeline;
+pub mod report;
 pub mod stages;
 
 /// Version of every on-disk format this crate writes. Bump when output bytes change.

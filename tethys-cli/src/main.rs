@@ -10,6 +10,7 @@ use tethys_engine::determinism::{GRID, check_determinism};
 use tethys_engine::hex;
 use tethys_engine::params::Overrides;
 use tethys_engine::pipeline::{Request, continent_dir, generate};
+use tethys_engine::report::{self, Check};
 use tethys_render as render;
 use tethys_render::view::parse_k;
 
@@ -28,6 +29,10 @@ enum Cmd {
     /// Generate the 3x3 grid k in {-1,0,1}^2 in shuffled visit orders plus a
     /// fresh-process rerun and compare the blake3 of every file (ENG-05).
     CheckDeterminism(CheckArgs),
+    /// Run the counted checks (coastal step, enclosed-water causes, belts traced to
+    /// events, criterion 5, determinism) for SEED at each K and print the event
+    /// history; exits non-zero if any check fails.
+    Report(ReportArgs),
     /// Render one stage layer as a heat-map PNG plus a JSON sidecar in OUT/.
     Render(RenderArgs),
     /// Write OUT/layers.json describing every stage and layer (from the stage specs).
@@ -104,6 +109,24 @@ struct CheckArgs {
 }
 
 #[derive(Args)]
+struct ReportArgs {
+    /// World seed (decimal u64).
+    #[arg(long)]
+    seed: u64,
+    /// Continent grid cell as X,Z (repeatable), e.g. 0,0 or -1,2.
+    #[arg(long = "k", value_parser = parse_k, allow_hyphen_values = true, default_value = "0,0")]
+    k: Vec<(i32, i32)>,
+    /// Output root; continents go to OUT/SEED/kX_Z/ as with `generate`.
+    #[arg(long, default_value = "target/report")]
+    out: PathBuf,
+    /// Shuffled visit orders for the determinism check (0 skips it).
+    #[arg(long, default_value_t = 2)]
+    orders: usize,
+    #[command(flatten)]
+    overrides: OverrideArgs,
+}
+
+#[derive(Args)]
 struct RenderArgs {
     /// World seed (decimal u64).
     #[arg(long)]
@@ -150,6 +173,7 @@ fn main() -> ExitCode {
     match Cli::parse().cmd {
         Cmd::Generate(args) => run_generate(&args),
         Cmd::CheckDeterminism(args) => run_check_determinism(&args),
+        Cmd::Report(args) => run_report(&args),
         Cmd::Layers(args) => match run_layers(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
@@ -401,6 +425,41 @@ fn run_check_determinism(args: &CheckArgs) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         eprintln!("trees kept for inspection in {}", work.display());
+        ExitCode::FAILURE
+    }
+}
+
+fn print_check(check: &Check) {
+    let verdict = if check.passed { "PASS" } else { "FAIL" };
+    println!("{verdict} {}: {}", check.name, check.detail);
+}
+
+fn run_report(args: &ReportArgs) -> ExitCode {
+    let overrides = match build_overrides(&args.overrides) {
+        Ok(overrides) => overrides,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let report = match report::report(args.seed, &args.k, &overrides, &args.out, None) {
+        Ok(report) => report,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    for continent in &report.continents {
+        println!("k={},{}", continent.k.0, continent.k.1);
+        for check in &continent.checks {
+            print_check(check);
+        }
+    }
+    let failed = report.failures().count();
+    println!("checks failed: {failed}");
+    if failed == 0 {
+        ExitCode::SUCCESS
+    } else {
         ExitCode::FAILURE
     }
 }
