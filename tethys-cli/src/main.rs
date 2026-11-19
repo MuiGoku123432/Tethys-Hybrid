@@ -11,6 +11,7 @@ use tethys_engine::hex;
 use tethys_engine::params::Overrides;
 use tethys_engine::pipeline::{Request, continent_dir, generate};
 use tethys_engine::report::{self, Check};
+use tethys_engine::stages::PIPELINE;
 use tethys_render as render;
 use tethys_render::view::parse_k;
 
@@ -160,7 +161,8 @@ struct RenderArgs {
     /// log10 colour scaling (refused for code layers and ranges reaching 0 or below).
     #[arg(long)]
     log: bool,
-    /// Skip the NW hillshade (on by default, always computed from relief/height).
+    /// Skip the NW hillshade (on by default; computed from relief/height, or from the
+    /// erosion preview's own heights when rendering that stage).
     #[arg(long)]
     no_hillshade: bool,
 }
@@ -271,8 +273,20 @@ fn run_render(args: &RenderArgs) -> Result<(), String> {
     let (stage, spec) = render::find_layer(&args.stage, &args.layer).map_err(|e| e.to_string())?;
     let overrides = build_overrides(&args.overrides)?;
     let hillshade = !args.no_hillshade;
-    // The hillshade source is relief/height, so generate through relief when it is on.
-    let through = if hillshade { "relief" } else { stage.name() };
+    // The hillshade source may be a different stage (relief/height for stages before
+    // the erosion preview), so generate through whichever of the two comes later in
+    // PIPELINE (Pitfall 8). Both names come from PIPELINE, so neither position is None.
+    let through = if hillshade {
+        let position = |name: &str| PIPELINE.iter().position(|s| s.name() == name);
+        let source = render::hillshade_source(stage.name()).0;
+        if position(source) > position(stage.name()) {
+            source
+        } else {
+            stage.name()
+        }
+    } else {
+        stage.name()
+    };
     let req = Request {
         seed: args.seed,
         k: args.k,
@@ -292,7 +306,10 @@ fn run_render(args: &RenderArgs) -> Result<(), String> {
     };
     let resolved = render::resolve(spec, &layer.data, &opts).map_err(|e| e.to_string())?;
     let shade = if hillshade {
-        Some(render::hillshade_for(&run, header.width, header.height).map_err(|e| e.to_string())?)
+        Some(
+            render::hillshade_for(&run, stage.name(), header.width, header.height)
+                .map_err(|e| e.to_string())?,
+        )
     } else {
         None
     };

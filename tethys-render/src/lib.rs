@@ -13,6 +13,7 @@ use std::fmt;
 use serde_json::{Value, json};
 use tethys_engine::mapfile::{self, Header, Layer, LayerData};
 use tethys_engine::pipeline::{EngineError, LayerSpec, Run, Stage};
+use tethys_engine::stages::preview::ErosionPreview;
 use tethys_engine::stages::{self, PIPELINE};
 use tethys_engine::{ENGINE_VERSION, SCHEMA_VERSION, hex};
 
@@ -333,7 +334,8 @@ fn scale_channel(c: u8, s: f32) -> u8 {
 
 /// Width in pixels of the legend strip that `legend` draws.
 pub const LEGEND_WIDTH: u32 = 240;
-/// Hillshade is always computed from this stage/layer (research A7).
+/// The default hillshade stage/layer (research A7); [`hillshade_source`] names the pair
+/// for a given stage.
 pub const HILLSHADE_SOURCE: &str = "relief/height";
 /// Share of light that reaches a surface facing away from the sun.
 const AMBIENT: f64 = 0.35;
@@ -415,24 +417,45 @@ pub fn hillshade(height: &[f32], w: u32, h: u32, metres_per_cell: f64) -> Vec<f3
     out
 }
 
-/// The hillshade for a `width` x `height` render of `run`, computed from the
-/// `HILLSHADE_SOURCE` pair (relief/height). The one setup shared by `tethys render`,
-/// `tethys serve` and the native viewer.
-pub fn hillshade_for(run: &Run, width: u32, height: u32) -> Result<Vec<f32>, RenderError> {
-    let (hh, layer, _) = load_layer(run, "relief", "height")?;
-    let relief_error = |message: &str| {
+/// The stage/layer pair whose heights shade a render of `stage` (D-24). The erosion
+/// preview is shaded from its own heights so it reads as eroded terrain; every other
+/// stage uses the [`HILLSHADE_SOURCE`] pair. The preview's names come from its stage
+/// definition, so a rename in the engine cannot desynchronise the two.
+pub fn hillshade_source(stage: &str) -> (&'static str, &'static str) {
+    let preview: &dyn Stage = &ErosionPreview;
+    match preview.outputs().first() {
+        Some(layer) if stage == preview.name() => (preview.name(), layer.name),
+        _ => ("relief", "height"),
+    }
+}
+
+/// The hillshade for a `width` x `height` render of `stage` in `run`, computed from
+/// the [`hillshade_source`] pair for that stage. The one setup shared by `tethys
+/// render`, `tethys serve` and the native viewer.
+///
+/// # Errors
+///
+/// Fails when the source pair was not generated in `run`, is not an f32 layer, or its
+/// dimensions differ from `width` x `height`.
+pub fn hillshade_for(
+    run: &Run,
+    stage: &str,
+    width: u32,
+    height: u32,
+) -> Result<Vec<f32>, RenderError> {
+    let (source_stage, source_layer) = hillshade_source(stage);
+    let (hh, layer, _) = load_layer(run, source_stage, source_layer)?;
+    let source_error = |problem: &str| {
         RenderError::Engine(EngineError::Stage {
-            stage: "relief",
-            message: message.to_owned(),
+            stage: source_stage,
+            message: format!("hillshade source {source_stage}/{source_layer} {problem}"),
         })
     };
     let LayerData::F32(values) = &layer.data else {
-        return Err(relief_error("relief/height is not an f32 layer"));
+        return Err(source_error("is not an f32 layer"));
     };
     if (hh.width, hh.height) != (width, height) {
-        return Err(relief_error(
-            "relief/height dimensions differ from the rendered layer",
-        ));
+        return Err(source_error("dimensions differ from the rendered layer"));
     }
     Ok(hillshade(values, hh.width, hh.height, hh.metres_per_cell))
 }
@@ -642,7 +665,12 @@ pub fn sidecar(
         "colour_map": r.cmap.as_str(),
         "log": r.log,
         "hillshade": r.hillshade,
-        "hillshade_source": if r.hillshade { Value::from(HILLSHADE_SOURCE) } else { Value::Null },
+        "hillshade_source": if r.hillshade {
+            let (stage, layer) = hillshade_source(&header.stage);
+            Value::from(format!("{stage}/{layer}"))
+        } else {
+            Value::Null
+        },
         "legend": legend,
         "param_hash": hex(&run.param_hash),
         "cache_key": hex(&cache_key),
@@ -767,6 +795,24 @@ mod tests {
         let expected = 0.35 + (1.0 - 0.35) * std::f64::consts::FRAC_1_SQRT_2;
         for s in flat {
             assert!((f64::from(s) - expected).abs() < 1e-6, "flat shade {s}");
+        }
+    }
+
+    #[test]
+    fn hillshade_source_is_the_preview_itself_and_relief_for_every_other_stage() {
+        let preview: &dyn Stage = &ErosionPreview;
+        assert_eq!(
+            hillshade_source(preview.name()),
+            (preview.name(), preview.outputs()[0].name)
+        );
+        for stage in PIPELINE.iter().filter(|s| s.name() != preview.name()) {
+            let (s, l) = hillshade_source(stage.name());
+            assert_eq!(
+                format!("{s}/{l}"),
+                HILLSHADE_SOURCE,
+                "stage {}",
+                stage.name()
+            );
         }
     }
 

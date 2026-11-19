@@ -449,8 +449,13 @@ fn map_body(st: &AppState, q: &ViewQuery, json: bool) -> Result<Response, Failur
     }
     let shade = if view.resolved.hillshade {
         Some(
-            render::hillshade_for(&view.run, view.header.width, view.header.height)
-                .map_err(render_failure)?,
+            render::hillshade_for(
+                &view.run,
+                q.view.stage,
+                view.header.width,
+                view.header.height,
+            )
+            .map_err(render_failure)?,
         )
     } else {
         None

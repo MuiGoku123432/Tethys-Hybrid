@@ -100,7 +100,8 @@ pub fn gen_key(v: &View) -> GenKey {
 struct Cached {
     key: GenKey,
     run: Run,
-    shade: Option<Vec<f32>>,
+    /// The last hillshade and the source pair it was computed from.
+    shade: Option<((&'static str, &'static str), Vec<f32>)>,
 }
 
 /// Starts the worker thread. It stops when either channel end is dropped.
@@ -211,13 +212,13 @@ fn run_view(job: &ViewJob, cached: &mut Option<Cached>, cache: &Path) -> Result<
         tethys_render::load_layer(&c.run, v.stage, v.layer).map_err(render_error)?;
     let resolved = tethys_render::resolve(spec, &layer.data, &v.render).map_err(render_error)?;
     let shade = if v.render.hillshade {
-        if c.shade.is_none() {
-            c.shade = Some(
-                tethys_render::hillshade_for(&c.run, header.width, header.height)
-                    .map_err(render_error)?,
-            );
+        let source = tethys_render::hillshade_source(v.stage);
+        if c.shade.as_ref().is_none_or(|(cached, _)| *cached != source) {
+            let shade = tethys_render::hillshade_for(&c.run, v.stage, header.width, header.height)
+                .map_err(render_error)?;
+            c.shade = Some((source, shade));
         }
-        c.shade.as_deref()
+        c.shade.as_ref().map(|(_, shade)| shade.as_slice())
     } else {
         None
     };

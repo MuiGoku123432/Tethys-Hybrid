@@ -221,3 +221,41 @@ fn tectonics_boundary_type_uses_categorical_colour_map() {
     );
     assert_eq!(sidecar["colour_map"], "categorical");
 }
+
+/// Renders `stage/layer` with hillshade on and returns its sidecar.
+fn shaded_sidecar(dir: &str, stage: &str, layer: &str) -> Value {
+    let work = work_dir(dir);
+    let output = render(&work, stage, layer);
+    assert!(
+        output.status.success(),
+        "render {stage}/{layer} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    read_json(
+        &work
+            .join("out")
+            .join(format!("s42_k0_0_{stage}_{layer}.json")),
+    )
+}
+
+#[test]
+fn erosion_preview_renders_with_hillshade_from_its_own_heights() {
+    let sidecar = shaded_sidecar(
+        "render-it-preview-hillshade",
+        "erosion_preview",
+        "preview_height",
+    );
+    assert_eq!(sidecar["stage"], "erosion_preview");
+    assert_eq!(sidecar["hillshade"], true);
+    assert_eq!(
+        sidecar["hillshade_source"],
+        "erosion_preview/preview_height"
+    );
+}
+
+#[test]
+fn stages_before_the_preview_keep_relief_hillshade() {
+    let sidecar = shaded_sidecar("render-it-tectonics-hillshade", "tectonics", "crust_type");
+    assert_eq!(sidecar["stage"], "tectonics");
+    assert_eq!(sidecar["hillshade_source"], "relief/height");
+}
