@@ -96,7 +96,7 @@ Plans:
 **Requirements**: TBD (refines ENG-03 to ENG-07)
 **Source:** 01-UAT.md test 2, deferred follow-up (2026-11-18)
 **Depends on:** Phase 1; Phase 01.1 viewer recommended for judging the look
-**Plans:** 11/11 plans executed
+**Plans:** 15 plans (11 executed, 4 gap closure)
 
 Plans:
 **Wave 1**
@@ -123,6 +123,18 @@ Plans:
 
 **Wave 7** *(blocked on Wave 6 completion)*
 - [x] 01.2-11-PLAN.md — 24-seed survey (50 vs 80 m/block), coastal-step limit from measurement, decision records and docs, end-of-phase visual sign-off (wave 7)
+
+**Gap closure (01.2-VERIFICATION gaps 1 and 2)**
+
+**Gap wave 1**
+- [ ] 01.2-12-PLAN.md — Diagnose and fix the 4096-block range-move failure (speed change moves 0 cells on collision seeds 1, 2); decision checkpoint if the cause needs a model decision (gap wave 1)
+- [ ] 01.2-13-PLAN.md — criterion5 fold part on the uplift-rate pattern (SURVEY option 3); D-23 amendment and the 2026-11-19 gap decision in CONTEXT (gap wave 1)
+
+**Gap wave 2** *(blocked on gap wave 1 completion)*
+- [ ] 01.2-14-PLAN.md — Steer the history so every continent meets a convergent margin (final-cycle rift and closure, SURVEY option 1), ARC_THICKNESS_M 65 km (option 4), release-suite seed re-picks (gap wave 2)
+
+**Gap wave 3** *(blocked on gap wave 2 completion)*
+- [ ] 01.2-15-PLAN.md — Multi-seed, multi-size criterion-5 regression test, WR-02 event-log saturation flag, 24-seed and 4096-block survey re-run and record close-out (gap wave 3)
 
 ### Phase 2: Native Bridge and First Chunks
 **Goal**: A NeoForge 1.21.1 world generates Tethys terrain: chunks are built from the Rust column function through a Sable-style packaged native, up to y 1024, and the TerraBlender biome-source route is proven or its fallback chosen.
@@ -193,7 +205,7 @@ Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 3 → 4 → 5 → 6
 |-------|----------------|--------|-----------|
 | 1. Deterministic Engine and First Look | 9/9 | Complete    | 2026-11-18 |
 | 01.1. Native Viewer Application (INSERTED) | 5/5 | Complete    | 2026-11-18 |
-| 01.2. Tectonic Continent Base (INSERTED) | 11/11 | In Progress | - |
+| 01.2. Tectonic Continent Base (INSERTED) | 11/15 | In Progress | - |
 | 2. Native Bridge and First Chunks | 0/TBD | Not started | - |
 | 3. Rivers Drain the Continent | 0/TBD | Not started | - |
 | 4. Climate and Coasts, Scenes Emerge | 0/TBD | Not started | - |
