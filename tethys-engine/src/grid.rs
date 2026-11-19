@@ -67,6 +67,27 @@ pub(crate) fn downsample_mean(full: &[f32], w: usize, n: usize) -> Vec<f64> {
         .collect()
 }
 
+/// Largest |v[a] - v[b]| over 4-adjacent cells a, b of a `w`-wide row-major
+/// field that both pass `keep`, with a (the first of the pair in row-major
+/// order); (0, 0) when no pair passes. The D-09 coastal-step metric, shared by
+/// the tests and the report.
+pub fn max_adjacent_step(v: &[f32], w: usize, keep: impl Fn(usize) -> bool) -> (f32, usize) {
+    let mut worst = (0.0f32, 0usize);
+    for a in 0..v.len() {
+        for b in [a + 1, a + w] {
+            let wraps = b == a + 1 && b % w == 0;
+            if wraps || b >= v.len() || !keep(a) || !keep(b) {
+                continue;
+            }
+            let step = (v[a] - v[b]).abs();
+            if step > worst.0 {
+                worst = (step, a);
+            }
+        }
+    }
+    worst
+}
+
 /// `v[0] + sum(w[k] (v[k] - v[0]))`, clamped to the range of `v`.
 fn blend(v: [f64; 4], w: &[f64; 4]) -> f64 {
     let mut acc = 0.0;
@@ -104,6 +125,16 @@ mod tests {
         let coarse = vec![7000.3; 6 * 6];
         let full = upsample_bspline(&coarse, 6, 50);
         assert!(full.iter().all(|&v| v == 7000.3f64 as f32));
+    }
+
+    #[test]
+    fn largest_adjacent_step_skips_row_wraps_and_filtered_cells() {
+        // 3 x 2: the largest difference (9 -> 0) straddles the row wrap, so 1 -> 9
+        // wins; without cell 2 the largest is 3 -> 7.
+        let v = [0.0f32, 1.0, 9.0, 0.0, 3.0, 7.0];
+        assert_eq!(max_adjacent_step(&v, 3, |_| true), (8.0, 1));
+        assert_eq!(max_adjacent_step(&v, 3, |i| i != 2), (4.0, 4));
+        assert_eq!(max_adjacent_step(&v, 3, |i| i == 0), (0.0, 0));
     }
 
     #[test]

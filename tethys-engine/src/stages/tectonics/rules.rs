@@ -857,7 +857,7 @@ pub(super) fn relax(plates: &mut [Plate], factor: f64, base_m: f64, t: f64) {
 
 /// Exact Euclidean distance, in cells, from every cell of an n x n grid to the
 /// nearest `mask` cell (infinite when the mask is empty).
-pub(super) fn distance_transform(mask: &[bool], n: usize) -> Vec<f64> {
+pub(crate) fn distance_transform(mask: &[bool], n: usize) -> Vec<f64> {
     feature_transform(mask, n).0
 }
 

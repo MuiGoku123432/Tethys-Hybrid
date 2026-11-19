@@ -13,18 +13,23 @@
 //! depth is thermally compensated. Band-limited coast roughness perturbs
 //! elevation near sea level only
 //! (D-23); it never moves a distance or decides where land is (ENG-07), using the
-//! shared `crate::noise` (D-12). Every enclosed below-sea patch is then either
-//! tagged with a cause in `low_cause` or raised just above sea level (D-09).
+//! shared `crate::noise` (D-12). Active subduction trenches deepen the oceanic
+//! share of the column (D-05). Every enclosed below-sea patch is then either
+//! tagged with a cause in `low_cause` (rift, foreland basin, thin crust) or
+//! raised just above sea level (D-09), and the open sea below each coast is
+//! filled by sediment to a shelf and a continuous slope (D-10).
 
 mod flexure;
 
 use serde::{Deserialize, Serialize};
 
+use crate::continent::ContinentSpec;
 use crate::grid::{downsample_mean, upsample_bspline};
 use crate::mapfile::{DType, Layer, LayerData};
 use crate::noise::{fbm, smoothstep};
 use crate::params::{ParamError, resolve_section};
 use crate::pipeline::{EngineError, Inputs, LayerSpec, Stage, StageCtx};
+use crate::stages::tectonics::rules::distance_transform;
 
 const SALT_COAST: u64 = 0x434f_4153; // "COAS"
 
@@ -61,25 +66,39 @@ const CONTINENTAL: u8 = 2;
 /// default), the size of the nearest-upsampling staircase in `crust_type`.
 const TYPE_BLEND_M: f64 = 4000.0;
 
-/// `low_cause` code of an enclosed below-sea patch on thin continental crust.
+/// `tectonics/orogeny_type` code of a rift.
+const OROGENY_RIFT: u8 = 3;
+
+/// `low_cause` codes of an enclosed below-sea patch, lowest priority first.
 const LOW_CAUSE_THIN_CRUST: u8 = 1;
+const LOW_CAUSE_FORELAND: u8 = 2;
+const LOW_CAUSE_RIFT: u8 = 3;
+/// A cell whose flexural correction is below minus this lies in a foreland
+/// moat (`low_cause` foreland basin).
+pub const FORELAND_MIN_M: f32 = 50.0;
+
+/// Largest padded side of the flexure transform (D-20; bounds FFT work and
+/// memory, threat T-01.2-13).
+pub const MAX_FFT_SIZE: usize = 1024;
+/// `edge_fade_m` may be at most this fraction of the domain side (D-20).
+const MAX_EDGE_FADE_FRAC: f64 = 0.2;
 
 const OUTPUTS: &[LayerSpec] = &[
     LayerSpec {
         name: "elevation",
         units: "m",
-        meaning: "surface elevation from crust (isostasy, flexure, seafloor age, edge fade, \
-                  coast roughness) relative to the sea-level datum",
+        meaning: "surface elevation from crust (isostasy, flexure, seafloor age, trenches, \
+                  shelf and slope, edge fade, coast roughness) relative to the sea-level datum",
         valid: (-11_000.0, 9000.0),
         dtype: DType::F32,
         signed: true,
     },
     LayerSpec {
         name: "low_cause",
-        units: "code: 0 none, 1 thin crust",
-        meaning: "cause of an enclosed below-sea patch (patch majority); plan 06 adds foreland \
-                  basin and rift",
-        valid: (0.0, 1.0),
+        units: "code: 0 none, 1 thin crust, 2 foreland basin, 3 rift",
+        meaning: "cause of an enclosed below-sea patch: the highest-priority cause (rift, \
+                  foreland basin, thin crust) held by a majority of its cells",
+        valid: (0.0, 3.0),
         dtype: DType::U8,
         signed: false,
     },
@@ -115,6 +134,14 @@ pub struct CrustParams {
     /// compensated locally (Airy) by flow in the lower crust; broader
     /// thickening flexes the plate (a Gaussian of this standard deviation).
     pub flow_length_m: f32,
+    /// Depth of the sediment shelf below sea level (negative; findings
+    /// section 3: shelf break about 140 m).
+    pub shelf_depth_m: f32,
+    /// Width of the shelf from the coast.
+    pub shelf_width_m: f32,
+    /// Angle of the sediment slope from the coast down to the shelf and from
+    /// the shelf edge down to the structural seafloor (findings: about 3 degrees).
+    pub slope_deg: f32,
 }
 
 impl Default for CrustParams {
@@ -130,6 +157,9 @@ impl Default for CrustParams {
             te_m: 20_000.0,
             flexure_cell_m: 4000.0,
             flow_length_m: 100_000.0,
+            shelf_depth_m: -140.0,
+            shelf_width_m: 20_000.0,
+            slope_deg: 3.0,
         }
     }
 }
@@ -138,7 +168,7 @@ impl CrustParams {
     /// Range checks naming `crust.{field}` (bounded inputs, RESEARCH Pitfall 12).
     /// NaN fails every range check.
     fn validate(&self) -> Result<(), ParamError> {
-        let ranges: [(&str, f32, f32, f32); 9] = [
+        let ranges: [(&str, f32, f32, f32); 12] = [
             (
                 "reference_thickness_m",
                 self.reference_thickness_m,
@@ -164,6 +194,9 @@ impl CrustParams {
             ("te_m", self.te_m, 5000.0, 80_000.0),
             ("flexure_cell_m", self.flexure_cell_m, 2000.0, 8000.0),
             ("flow_length_m", self.flow_length_m, 80_000.0, 400_000.0),
+            ("shelf_depth_m", self.shelf_depth_m, -300.0, -50.0),
+            ("shelf_width_m", self.shelf_width_m, 0.0, 100_000.0),
+            ("slope_deg", self.slope_deg, 0.5, 10.0),
         ];
         for (field, value, lo, hi) in ranges {
             if !(lo..=hi).contains(&value) {
@@ -191,7 +224,7 @@ impl Stage for Crust {
     }
 
     fn code_version(&self) -> u32 {
-        7
+        8
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -199,6 +232,8 @@ impl Stage for Crust {
             ("tectonics", "crust_type"),
             ("tectonics", "thickness"),
             ("tectonics", "crust_age"),
+            ("tectonics", "orogeny_type"),
+            ("tectonics", "trench_depth"),
         ]
     }
 
@@ -210,6 +245,36 @@ impl Stage for Crust {
         let (params, bytes): (CrustParams, Vec<u8>) = resolve_section(section, "crust")?;
         params.validate()?;
         Ok(bytes)
+    }
+
+    fn check_spec(&self, spec: &ContinentSpec, params_json: &[u8]) -> Result<(), ParamError> {
+        let p: CrustParams = serde_json::from_slice(params_json).map_err(|e| ParamError {
+            field: "crust".to_owned(),
+            message: format!("bad resolved parameters: {e}"),
+        })?;
+        let side_m = f64::from(spec.width_cells) * spec.metres_per_cell;
+        let fade_limit = MAX_EDGE_FADE_FRAC * side_m;
+        if f64::from(p.edge_fade_m) > fade_limit {
+            return Err(crust_error(
+                "edge_fade_m",
+                &format!(
+                    "must be at most {fade_limit} m (0.2 x the {side_m} m domain side) \
+                     for this continent"
+                ),
+            ));
+        }
+        let size = flexure_fft_size(side_m, &p);
+        if size > MAX_FFT_SIZE {
+            return Err(crust_error(
+                "flexure_cell_m",
+                &format!(
+                    "gives a padded flexure transform of {size} cells across the {side_m} m \
+                     domain side at te_m {}; must be at most {MAX_FFT_SIZE}",
+                    p.te_m
+                ),
+            ));
+        }
+        Ok(())
     }
 
     fn run(
@@ -226,6 +291,8 @@ impl Stage for Crust {
         let crust_type = inputs.u8("tectonics", "crust_type");
         let thickness = inputs.f32("tectonics", "thickness");
         let age = inputs.f32("tectonics", "crust_age");
+        let orogeny = inputs.u8("tectonics", "orogeny_type");
+        let trench = inputs.f32("tectonics", "trench_depth");
         let spec = ctx.spec;
         let (w, h) = (spec.width_cells as usize, spec.height_cells as usize);
         let mpc = spec.metres_per_cell;
@@ -252,26 +319,47 @@ impl Stage for Crust {
             .collect();
         let correction = flexural_correction_m(&load, w, w as f64 * mpc, &p);
 
+        // Weight of the edge fade at cell i (D-15).
+        let fade_at = |i: usize| {
+            let (xc, zc) = ((i % w) as f64 + 0.5, (i / w) as f64 + 0.5);
+            let d_edge = xc.min(w as f64 - xc).min(zc).min(h as f64 - zc) * mpc;
+            smoothstep(1.0 - d_edge / fade_m)
+        };
+
         let mut elevation = Vec::with_capacity(w * h);
-        for z in 0..h {
-            let zc = z as f64 + 0.5;
-            for x in 0..w {
-                let xc = x as f64 + 0.5;
-                let i = z * w + x;
-                let mut e = water_loaded(AIRY * delta_h[i] + f64::from(correction[i]));
-                e += coast_roughness_m(spec.shape_seed, &p, octaves, xc * mpc, zc * mpc, e);
-                let d_edge = xc.min(w as f64 - xc).min(zc).min(h as f64 - zc) * mpc;
-                let fade = smoothstep(1.0 - d_edge / fade_m);
-                e += (-ABYSS_DEPTH_M - e) * fade;
-                elevation.push((sea + e) as f32);
-            }
+        for i in 0..w * h {
+            let (xc, zc) = ((i % w) as f64 + 0.5, (i / w) as f64 + 0.5);
+            let mut e = water_loaded(AIRY * delta_h[i] + f64::from(correction[i]));
+            // D-05: the trench deepens the oceanic share of the column; the
+            // tectonics trench tapers to zero, so there is no step.
+            e -= f64::from(trench[i]) * (1.0 - continental[i]);
+            e += coast_roughness_m(spec.shape_seed, &p, octaves, xc * mpc, zc * mpc, e);
+            e += (-ABYSS_DEPTH_M - e) * fade_at(i);
+            elevation.push((sea + e) as f32);
         }
+        let rift: Vec<bool> = orogeny.iter().map(|&o| o == OROGENY_RIFT).collect();
+        let foreland: Vec<bool> = correction.iter().map(|&c| c < -FORELAND_MIN_M).collect();
         let thin: Vec<bool> = mask
             .iter()
             .zip(thickness)
             .map(|(&continental, &t)| continental && t < p.thin_crust_m)
             .collect();
-        let low_cause = explain_enclosed_water(&mut elevation, &thin, w, h, spec.sea_level_m);
+        let causes: [(&[bool], u8); 3] = [
+            (&rift, LOW_CAUSE_RIFT),
+            (&foreland, LOW_CAUSE_FORELAND),
+            (&thin, LOW_CAUSE_THIN_CRUST),
+        ];
+        let (low_cause, open_sea) =
+            explain_enclosed_water(&mut elevation, &causes, w, h, spec.sea_level_m);
+        fill_margins(
+            &mut elevation,
+            &open_sea,
+            w,
+            mpc,
+            &p,
+            spec.sea_level_m,
+            fade_at,
+        );
         Ok(vec![
             Layer {
                 name: "elevation".to_owned(),
@@ -287,20 +375,21 @@ impl Stage for Crust {
 
 /// Explains or removes every enclosed below-sea patch (D-09 "explained or
 /// absent", RESEARCH Open Question 2): a 4-connected component of cells below
-/// `sea` that does not touch the domain edge. When at least half its cells are
-/// `thin` (continental crust thinner than `thin_crust_m`) every cell gets
-/// `LOW_CAUSE_THIN_CRUST`; otherwise every cell is raised to `sea` + 1 m. Edge
-/// components are open sea and keep code 0. Components are found in row-major
-/// order by an iterative flood with an explicit stack (no recursion).
-/// Returns the `low_cause` code per cell.
+/// `sea` that does not touch the domain edge. `causes` lists (cells holding a
+/// cause, its code) in priority order; every cell of the patch gets the code of
+/// the first cause held by at least half of its cells, or is raised to `sea` +
+/// 1 m when none is. Edge components are open sea and keep code 0. Components
+/// are found in row-major order by an iterative flood with an explicit stack
+/// (no recursion). Returns the `low_cause` code per cell and the open-sea mask.
 fn explain_enclosed_water(
     elevation: &mut [f32],
-    thin: &[bool],
+    causes: &[(&[bool], u8)],
     w: usize,
     h: usize,
     sea: f32,
-) -> Vec<u8> {
+) -> (Vec<u8>, Vec<bool>) {
     let mut low_cause = vec![0u8; elevation.len()];
+    let mut open_sea = vec![false; elevation.len()];
     let mut seen = vec![false; elevation.len()];
     let (mut stack, mut cells) = (Vec::new(), Vec::new());
     for start in 0..elevation.len() {
@@ -329,18 +418,63 @@ fn explain_enclosed_water(
             }
         }
         if touches_edge {
+            for &i in &cells {
+                open_sea[i] = true;
+            }
             continue;
         }
-        let explained = 2 * cells.iter().filter(|&&i| thin[i]).count() >= cells.len();
+        let cause = causes
+            .iter()
+            .find(|(holds, _)| 2 * cells.iter().filter(|&&i| holds[i]).count() >= cells.len())
+            .map(|&(_, code)| code);
         for &i in &cells {
-            if explained {
-                low_cause[i] = LOW_CAUSE_THIN_CRUST;
-            } else {
-                elevation[i] = sea + 1.0;
+            match cause {
+                Some(code) => low_cause[i] = code,
+                None => elevation[i] = sea + 1.0,
             }
         }
     }
-    low_cause
+    (low_cause, open_sea)
+}
+
+/// Sediment shelf and slope (D-10): every open-sea cell is raised to the margin
+/// profile at its exact distance from the nearest land cell (never lowered, and
+/// never to sea level), with the profile faded toward the abyss like the field
+/// (`fade_at`), so the domain border stays deep. Fills only raise below-sea
+/// cells, so land, coastlines and enclosed patches are unchanged.
+fn fill_margins(
+    elevation: &mut [f32],
+    open_sea: &[bool],
+    w: usize,
+    metres_per_cell: f64,
+    p: &CrustParams,
+    sea: f32,
+    fade_at: impl Fn(usize) -> f64,
+) {
+    let land: Vec<bool> = elevation.iter().map(|&v| v >= sea).collect();
+    let dist = distance_transform(&land, w);
+    for (i, v) in elevation.iter_mut().enumerate() {
+        if !open_sea[i] {
+            continue;
+        }
+        let s = margin_profile_m(dist[i] * metres_per_cell, p);
+        let faded = s + (-ABYSS_DEPTH_M - s) * fade_at(i);
+        let fill = (f64::from(sea) + faded) as f32;
+        if fill > *v {
+            *v = fill;
+        }
+    }
+}
+
+/// Sediment margin profile in metres relative to sea level at `d_m` metres from
+/// the coast: down at `slope_deg` to `shelf_depth_m`, flat out to
+/// `shelf_width_m`, then down at `slope_deg` again. Continuous, never steeper
+/// than `slope_deg`, and negative for any `d_m` > 0 (no land is made).
+fn margin_profile_m(d_m: f64, p: &CrustParams) -> f64 {
+    let tan = libm::tan(f64::from(p.slope_deg).to_radians());
+    let shelf = -f64::from(p.shelf_depth_m);
+    let beyond = (d_m - f64::from(p.shelf_width_m)).max(0.0);
+    -((tan * d_m).min(shelf) + tan * beyond)
 }
 
 /// Continuous Parsons-Sclater seafloor depth below sea level, metres positive
@@ -408,6 +542,12 @@ fn flexural_correction_m(load: &[f32], w: usize, side_m: f64, p: &CrustParams) -
 /// Coarse flexure cells across a `side_m` domain: `ceil(side_m / flexure_cell_m)`.
 fn flexure_cells(side_m: f64, p: &CrustParams) -> usize {
     (side_m / f64::from(p.flexure_cell_m)).ceil() as usize
+}
+
+/// Padded side of the flexure transform across a `side_m` domain.
+fn flexure_fft_size(side_m: f64, p: &CrustParams) -> usize {
+    let n = flexure_cells(side_m, p);
+    flexure::padded_size(n, side_m / n as f64, f64::from(p.te_m))
 }
 
 /// Mean of `mask` over the (2 `radius` + 1)^2 box around each cell, clipped at
@@ -513,7 +653,7 @@ mod tests {
 
     #[test]
     fn every_field_is_range_checked() {
-        let cases: [(&str, Tweak); 20] = [
+        let cases: [(&str, Tweak); 25] = [
             ("reference_thickness_m", |p| {
                 p.reference_thickness_m = 19_999.0
             }),
@@ -538,6 +678,11 @@ mod tests {
             ("flexure_cell_m", |p| p.flexure_cell_m = 8001.0),
             ("flow_length_m", |p| p.flow_length_m = 79_999.0),
             ("flow_length_m", |p| p.flow_length_m = 400_001.0),
+            ("shelf_depth_m", |p| p.shelf_depth_m = -301.0),
+            ("shelf_depth_m", |p| p.shelf_depth_m = -49.0),
+            ("shelf_width_m", |p| p.shelf_width_m = 100_001.0),
+            ("slope_deg", |p| p.slope_deg = 0.49),
+            ("slope_deg", |p| p.slope_deg = 10.01),
         ];
         for (field, f) in cases {
             assert_eq!(invalid_field(&with(f)), format!("crust.{field}"));
@@ -696,13 +841,15 @@ mod tests {
             elevation[6 * w + x] = -3000.0;
             thin[6 * w + x] = true;
         }
-        let low_cause = explain_enclosed_water(&mut elevation, &thin, w, h, sea);
+        let causes: [(&[bool], u8); 1] = [(&thin, LOW_CAUSE_THIN_CRUST)];
+        let (low_cause, open_sea) = explain_enclosed_water(&mut elevation, &causes, w, h, sea);
         for z in 0..h {
             for x in 0..w {
                 let i = z * w + x;
                 let tagged = (2..=4).contains(&x) && (2..=4).contains(&z);
                 let raised = (7..=9).contains(&x) && (2..=3).contains(&z);
                 assert_eq!(low_cause[i], u8::from(tagged), "cause at ({x},{z})");
+                assert_eq!(open_sea[i], z == 6, "open sea at ({x},{z})");
                 let want = match (tagged, raised, z == 6) {
                     (true, _, _) => -50.0,
                     (_, true, _) => sea + 1.0,
@@ -712,6 +859,82 @@ mod tests {
                 assert_eq!(elevation[i], want, "elevation at ({x},{z})");
             }
         }
+    }
+
+    #[test]
+    fn enclosed_patch_causes_follow_rift_foreland_thin_priority() {
+        // Four enclosed one-row patches of 4 cells on 12 x 9 land. Patch rows 1,
+        // 3, 5, 7; per patch the cells holding (rift, foreland, thin):
+        // row 1: all three on 2 cells -> rift; row 3: foreland and thin on 2 ->
+        // foreland; row 5: thin on 3, rift on 1 -> thin crust; row 7: each on 1
+        // cell only -> raised.
+        let (w, h, sea) = (12, 9, 0.0f32);
+        let mut elevation = vec![100.0f32; w * h];
+        let (mut rift, mut foreland, mut thin) =
+            (vec![false; w * h], vec![false; w * h], vec![false; w * h]);
+        for z in [1, 3, 5, 7] {
+            for x in 2..=5 {
+                elevation[z * w + x] = -30.0;
+            }
+        }
+        for x in 2..=3 {
+            rift[w + x] = true;
+            foreland[w + x] = true;
+            thin[w + x] = true;
+            foreland[3 * w + x] = true;
+            thin[3 * w + x] = true;
+        }
+        for x in 2..=4 {
+            thin[5 * w + x] = true;
+        }
+        rift[5 * w + 5] = true;
+        rift[7 * w + 2] = true;
+        foreland[7 * w + 3] = true;
+        thin[7 * w + 4] = true;
+        let causes: [(&[bool], u8); 3] = [
+            (&rift, LOW_CAUSE_RIFT),
+            (&foreland, LOW_CAUSE_FORELAND),
+            (&thin, LOW_CAUSE_THIN_CRUST),
+        ];
+        let (low_cause, _) = explain_enclosed_water(&mut elevation, &causes, w, h, sea);
+        for (z, want) in [(1, 3u8), (3, 2), (5, 1), (7, 0)] {
+            for x in 2..=5 {
+                assert_eq!(low_cause[z * w + x], want, "cause at ({x},{z})");
+            }
+        }
+        assert!((2..=5).all(|x| elevation[7 * w + x] == sea + 1.0));
+    }
+
+    #[test]
+    fn margin_profile_is_a_continuous_shelf_and_slope() {
+        let p = CrustParams::default();
+        let tan = libm::tan(f64::from(p.slope_deg).to_radians());
+        let shelf = f64::from(p.shelf_depth_m);
+        assert_eq!(margin_profile_m(0.0, &p), 0.0);
+        // The shelf: flat at shelf_depth_m from where the inner slope reaches
+        // it out to shelf_width_m.
+        for d in [-shelf / tan + 1.0, 10_000.0, f64::from(p.shelf_width_m)] {
+            assert!((margin_profile_m(d, &p) - shelf).abs() < 1e-9, "{d} m");
+        }
+        // Never steeper than the slope, always below sea level past the coast.
+        let mut prev = margin_profile_m(0.0, &p);
+        for i in 1..2000 {
+            let e = margin_profile_m(f64::from(i) * 100.0, &p);
+            assert!(e < 0.0 && e <= prev, "{e} m at {i}");
+            assert!(prev - e <= tan * 100.0 + 1e-9, "step {} at {i}", prev - e);
+            prev = e;
+        }
+    }
+
+    #[test]
+    fn padded_flexure_transform_is_pinned_at_1024() {
+        // 16384 blocks at 50 m: 822 + 2 x 100 cells at 996.6 m pad to 1024;
+        // 823 + 2 x 101 at 996.5 m need 2048.
+        let side_m = 16384.0 * 50.0;
+        let at = |cell: f32| flexure_fft_size(side_m, &with(|p| p.flexure_cell_m = cell));
+        assert_eq!(at(996.6), 1024);
+        assert_eq!(at(996.5), 2048);
+        assert_eq!(at(4000.0), 256, "default cells");
     }
 
     #[test]

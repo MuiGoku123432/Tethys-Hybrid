@@ -17,7 +17,7 @@ use crate::pipeline::{EngineError, Inputs, LayerSpec, Stage, StageCtx};
 
 pub mod history;
 mod plates;
-mod rules;
+pub(crate) mod rules;
 
 use history::History;
 

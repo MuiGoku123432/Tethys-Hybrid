@@ -4,11 +4,17 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use tethys_engine::continent::continent_spec;
+use tethys_engine::grid::max_adjacent_step;
 use tethys_engine::mapfile::{self, LayerData};
-use tethys_engine::params::Overrides;
-use tethys_engine::pipeline::{EngineError, Request, Run, StageRecord, generate};
+use tethys_engine::params::{Overrides, WorldParams};
+use tethys_engine::pipeline::{EngineError, Request, Run, Stage, StageRecord, generate};
 use tethys_engine::stages::PIPELINE;
-use tethys_engine::stages::crust::CrustParams;
+use tethys_engine::stages::crust::{COAST_ROUGHNESS_MAX_M, Crust, CrustParams, seafloor_depth_m};
+
+/// Provisional D-09 coastal-step limit per 400 m cell (plan 08 makes the report
+/// constant the single source; plan 11 sets it from the survey).
+const COAST_STEP_LIMIT_M: f32 = 400.0;
 
 fn fresh_dir(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -108,10 +114,14 @@ fn generate_in(overrides: &Overrides, out: &Path, no_cache: bool) -> Run {
 }
 
 fn crust(run: &Run) -> &StageRecord {
+    stage(run, "crust")
+}
+
+fn stage<'run>(run: &'run Run, name: &str) -> &'run StageRecord {
     run.stages
         .iter()
-        .find(|s| s.name == "crust")
-        .expect("crust stage ran")
+        .find(|s| s.name == name)
+        .unwrap_or_else(|| panic!("{name} stage ran"))
 }
 
 fn names_in(dir: &Path) -> Vec<String> {
@@ -308,6 +318,7 @@ struct CoastCase {
     label: String,
     heights: Vec<f32>,
     low_cause: Vec<u8>,
+    crust_type: Vec<u8>,
     w: usize,
     h: usize,
     metres_per_cell: f64,
@@ -325,9 +336,19 @@ impl CoastCase {
 /// 4096-block continent is 205 km across, and its history can thin all of its
 /// continental crust below sea level; the land floor is asserted at 8k-16k.)
 fn coast_cases(dir_name: &str) -> Vec<CoastCase> {
-    let out = fresh_dir(dir_name);
-    let default = Overrides::default();
-    let big = overrides(r#"{"world":{"size_min_blocks":8192,"size_max_blocks":8192}}"#);
+    coast_cases_in(&fresh_dir(dir_name), None)
+}
+
+/// `coast_cases` generated into `out` (kept, so the tectonics files come from
+/// the cache), with `crust.coast_roughness_m` set when `roughness` is given.
+fn coast_cases_in(out: &Path, roughness: Option<f32>) -> Vec<CoastCase> {
+    let section = roughness
+        .map(|r| format!(r#","crust":{{"coast_roughness_m":{r}}}"#))
+        .unwrap_or_default();
+    let default = overrides(&format!(r#"{{"world":{{}}{section}}}"#));
+    let big = overrides(&format!(
+        r#"{{"world":{{"size_min_blocks":8192,"size_max_blocks":8192}}{section}}}"#
+    ));
     let mut cases: Vec<(u64, (i32, i32), &Overrides)> = Vec::new();
     for kx in -1..=1 {
         for kz in -1..=1 {
@@ -344,16 +365,18 @@ fn coast_cases(dir_name: &str) -> Vec<CoastCase> {
                 seed,
                 k,
                 overrides,
-                out_dir: &out,
+                out_dir: out,
                 through: Some("crust"),
                 no_cache: false,
             };
             let run = generate(&req).expect("generate succeeds");
             let file = mapfile::read(&crust(&run).path).expect("crust file reads");
+            let tectonics = mapfile::read(&stage(&run, "tectonics").path).expect("tectonics reads");
             let case = CoastCase {
                 label: format!("seed {seed} k=({},{})", k.0, k.1),
                 heights: f32_named(&file, "elevation"),
                 low_cause: u8_named(&file, "low_cause"),
+                crust_type: u8_named(&tectonics, "crust_type"),
                 w: file.header.width as usize,
                 h: file.header.height as usize,
                 metres_per_cell: file.header.metres_per_cell,
@@ -399,26 +422,6 @@ fn no_land_within_half_the_edge_fade_band() {
     );
 }
 
-// note: moved here from tests/uplift_relief.rs, whose seam test went with the
-// plate-lite belts; plan 06 moves it into the engine when the report uses it too.
-/// Largest |v[a] - v[b]| over 4-adjacent cells a, b that both pass `keep`, with a.
-fn max_adjacent_step(v: &[f32], w: usize, keep: impl Fn(usize) -> bool) -> (f32, usize) {
-    let mut worst = (0.0f32, 0usize);
-    for a in 0..v.len() {
-        for b in [a + 1, a + w] {
-            let wraps = b == a + 1 && b % w == 0;
-            if wraps || b >= v.len() || !keep(a) || !keep(b) {
-                continue;
-            }
-            let step = (v[a] - v[b]).abs();
-            if step > worst.0 {
-                worst = (step, a);
-            }
-        }
-    }
-    worst
-}
-
 /// 4-connected cell distance to the coastline (cells with a 4-neighbour on the
 /// other side of sea level), by breadth-first search from the coastline.
 fn coast_distance(land: &[bool], w: usize, h: usize) -> Vec<u32> {
@@ -453,13 +456,9 @@ fn coast_distance(land: &[bool], w: usize, h: usize) -> Vec<u32> {
 }
 
 /// D-23 cliff regression (Phase 1 measured 5.9 km): no 4-adjacent elevation
-/// step within 3 cells of the coastline exceeds 1000 m. Prints the measured step
-/// per case so plan 01.2-06 can derive the D-09 limit and un-ignore this test.
+/// step within 3 cells of the coastline exceeds 1000 m (plan 04 handoff; the
+/// D-09 limit itself is `coastal_steps_stay_within_the_limit_at_every_roughness`).
 #[test]
-#[ignore = "measured max coastal step is about 1.1 km on 6/12 cases (1090-1120 m; \
-            Phase 1: 5.9 km); root cause is tectonics collision thickening and \
-            thickness ramps at coasts, not crust; plan 01.2-06 measures the step, \
-            derives the D-09 limit and un-ignores this test"]
 fn coastal_steps_stay_below_1000_m() {
     let mut failures = Vec::new();
     for c in coast_cases("coast-step") {
@@ -562,4 +561,312 @@ fn every_height_layer_is_in_metres() {
             }
         }
     }
+}
+
+/// Open sea of a coast case: below-sea cells not in an enclosed patch.
+fn open_sea(c: &CoastCase) -> Vec<bool> {
+    let below: Vec<bool> = c.heights.iter().map(|&v| v < c.sea).collect();
+    let mut open = below.clone();
+    for patch in enclosed_components(&below, c.w, c.h) {
+        for i in patch {
+            open[i] = false;
+        }
+    }
+    open
+}
+
+fn median(mut v: Vec<f32>) -> f32 {
+    assert!(!v.is_empty(), "median of no values");
+    v.sort_by(f32::total_cmp);
+    v[v.len() / 2]
+}
+
+/// D-10 shelf: the median elevation of open-sea continental-crust cells within
+/// 30 km of the coast lies in -200..=-80 m.
+#[test]
+fn thinned_margins_become_a_shelf() {
+    let mut failures = Vec::new();
+    for c in coast_cases("coast-shelf") {
+        let open = open_sea(&c);
+        let dist = coast_distance(&c.land(), c.w, c.h);
+        let near = (30_000.0 / c.metres_per_cell) as u32;
+        let shelf: Vec<f32> = (0..c.heights.len())
+            .filter(|&i| open[i] && c.crust_type[i] == 2 && dist[i] <= near)
+            .map(|i| c.heights[i] - c.sea)
+            .collect();
+        let cells = shelf.len();
+        let m = median(shelf);
+        println!("{}: shelf median {m:.0} m over {cells} cells", c.label);
+        if !(-200.0..=-80.0).contains(&m) {
+            failures.push(format!("{}: shelf median {m:.0} m", c.label));
+        }
+    }
+    assert!(failures.is_empty(), "no shelf: {failures:?}");
+}
+
+/// D-10 slope: the median gradient over open-sea cells at -2000..=-200 m, away
+/// from the D-15 edge-fade band (an artificial closure, not a margin), lies
+/// between 0.5 and 8 degrees.
+#[test]
+fn margins_have_a_continuous_slope() {
+    let fade_m = f64::from(CrustParams::default().edge_fade_m);
+    let mut failures = Vec::new();
+    for c in coast_cases("coast-slope") {
+        let open = open_sea(&c);
+        let cell = c.metres_per_cell as f32;
+        let mut slopes = Vec::new();
+        for z in 1..c.h - 1 {
+            for x in 1..c.w - 1 {
+                let i = z * c.w + x;
+                let e = c.heights[i] - c.sea;
+                let inside = border_distance_m(x, z, c.w, c.h, c.metres_per_cell) > fade_m;
+                if open[i] && inside && (-2000.0..=-200.0).contains(&e) {
+                    let gx = (c.heights[i + 1] - c.heights[i - 1]) / (2.0 * cell);
+                    let gz = (c.heights[i + c.w] - c.heights[i - c.w]) / (2.0 * cell);
+                    slopes.push(libm::atanf((gx * gx + gz * gz).sqrt()).to_degrees());
+                }
+            }
+        }
+        let cells = slopes.len();
+        let m = median(slopes);
+        println!(
+            "{}: slope median {m:.2} degrees over {cells} cells",
+            c.label
+        );
+        if !(0.5..=8.0).contains(&m) {
+            failures.push(format!("{}: slope median {m:.2} degrees", c.label));
+        }
+    }
+    assert!(failures.is_empty(), "no slope: {failures:?}");
+}
+
+/// D-09 coastal step: on every coast case the largest 4-adjacent step over pairs
+/// within 3 cells of the coastline stays within `COAST_STEP_LIMIT_M` with coast
+/// roughness off (S0), at the default (60 m) and at `COAST_ROUGHNESS_MAX_M`
+/// (S_cap), so no valid roughness breaches the limit. Prints every value and
+/// the proposed report limit L = ceil(max(1.25 S0 + 2 x cap, 1.25 S_cap) / 50) x 50.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "36 crust runs up to 16k run in release (D-17)"
+)]
+fn coastal_steps_stay_within_the_limit_at_every_roughness() {
+    let out = fresh_dir("coast-step-limit");
+    let settings = [
+        0.0,
+        CrustParams::default().coast_roughness_m,
+        COAST_ROUGHNESS_MAX_M,
+    ];
+    let mut worst = [0.0f32; 3];
+    let mut failures = Vec::new();
+    for (k, &roughness) in settings.iter().enumerate() {
+        for c in coast_cases_in(&out, Some(roughness)) {
+            let dist = coast_distance(&c.land(), c.w, c.h);
+            let (step, cell) = max_adjacent_step(&c.heights, c.w, |i| dist[i] <= 3);
+            println!(
+                "roughness {roughness} m, {}: max coastal step {step:.1} m at ({}, {})",
+                c.label,
+                cell % c.w,
+                cell / c.w
+            );
+            worst[k] = worst[k].max(step);
+            if step > COAST_STEP_LIMIT_M {
+                failures.push(format!("{}: {step:.1} m at roughness {roughness}", c.label));
+            }
+        }
+    }
+    let [s0, default, s_cap] = worst;
+    let reserve = 2.0 * COAST_ROUGHNESS_MAX_M;
+    let proposed = ((1.25 * s0 + reserve).max(1.25 * s_cap) / 50.0).ceil() * 50.0;
+    println!(
+        "S0 {s0:.1} m, default {default:.1} m, S_cap {s_cap:.1} m: proposed limit {proposed} m"
+    );
+    assert!(failures.is_empty(), "coastal cliffs: {failures:?}");
+    assert!(
+        proposed <= COAST_STEP_LIMIT_M,
+        "proposed limit {proposed} m"
+    );
+}
+
+/// D-20: crust's spec check pins `edge_fade_m` at 0.2 x the 204800 m side of a
+/// 4096-block continent (40960 m passes, 40961 m fails before any file is
+/// written).
+#[test]
+fn edge_fade_is_pinned_at_a_fifth_of_the_side() {
+    let at = |fade: f32| {
+        overrides(&format!(
+            r#"{{"world":{{"size_min_blocks":4096,"size_max_blocks":4096,"metres_per_block":50}},"crust":{{"edge_fade_m":{fade}}}}}"#
+        ))
+    };
+    run(&at(40_960.0), "fade-at-limit").expect("40960 m passes");
+    let out = fresh_dir("fade-above-limit");
+    let req = Request {
+        seed: 42,
+        k: (0, 0),
+        overrides: &at(40_961.0),
+        out_dir: &out,
+        through: None,
+        no_cache: false,
+    };
+    match generate(&req) {
+        Err(EngineError::Param(e)) => assert_eq!(e.field, "crust.edge_fade_m"),
+        Err(other) => panic!("expected a parameter error, got {other}"),
+        Ok(_) => panic!("expected a parameter error, generate succeeded"),
+    }
+    assert!(
+        !out.exists(),
+        "a failing spec check wrote {}",
+        out.display()
+    );
+}
+
+/// D-20, T-01.2-13: a flexure cell size whose padded transform would exceed
+/// 1024 cells fails the spec check naming `crust.flexure_cell_m` (996.5 m on a
+/// 16384-block continent needs 2048; 996.6 m fits in 1024). These sizes are
+/// below the validated range, so the check is called directly.
+#[test]
+fn flexure_transform_size_is_pinned_at_1024() {
+    let world = WorldParams {
+        size_min_blocks: 16_384,
+        size_max_blocks: 16_384,
+        ..WorldParams::default()
+    };
+    let spec = continent_spec(42, (0, 0), &world);
+    let check = |cell: f32| {
+        let p = CrustParams {
+            flexure_cell_m: cell,
+            ..CrustParams::default()
+        };
+        Crust.check_spec(&spec, &serde_json::to_vec(&p).expect("params serialise"))
+    };
+    assert_eq!(check(996.6), Ok(()));
+    let err = check(996.5).expect_err("2048-cell transform is rejected");
+    assert_eq!(err.field, "crust.flexure_cell_m");
+    assert!(err.message.contains("1024"), "{}", err.message);
+}
+
+/// One 16384-block continent of `seed` generated through crust into `out`
+/// with the given crust override section (may be empty).
+fn generate_16k(seed: u64, crust_section: &str, out: &Path) -> Run {
+    let crust = if crust_section.is_empty() {
+        String::new()
+    } else {
+        format!(r#","crust":{{{crust_section}}}"#)
+    };
+    let doc = overrides(&format!(
+        r#"{{"world":{{"size_min_blocks":16384,"size_max_blocks":16384}}{crust}}}"#
+    ));
+    let req = Request {
+        seed,
+        k: (0, 0),
+        overrides: &doc,
+        out_dir: out,
+        through: Some("crust"),
+        no_cache: false,
+    };
+    generate(&req).expect("generate succeeds")
+}
+
+/// D-10, D-14 (plan 06 Task 1, seed 2 has a collision belt at 16k): crust
+/// elevation is at least 50 m below the near-Airy elevation (`flow_length_m` at
+/// its 400 km cap, where the flexural part is low-passed away) somewhere within
+/// 300 km of the belt (crust thicker than 50 km): a foreland moat. And
+/// `crust.te_m` 40000 changes the crust file hash (flexure is wired).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn flexure_digs_a_moat_beside_the_belt_at_16k() {
+    let out = fresh_dir("flexure-16k");
+    let flexed = generate_16k(2, "", &out);
+    let airy = generate_16k(2, r#""flow_length_m":400000"#, &out);
+    let stiffer = generate_16k(2, r#""te_m":40000"#, &out);
+    assert_ne!(
+        crust(&flexed).file_hash,
+        crust(&stiffer).file_hash,
+        "te_m does not change crust"
+    );
+    let e = f32_named(
+        &mapfile::read(&crust(&flexed).path).expect("crust"),
+        "elevation",
+    );
+    let a = f32_named(
+        &mapfile::read(&crust(&airy).path).expect("crust"),
+        "elevation",
+    );
+    let tectonics = mapfile::read(&stage(&flexed, "tectonics").path).expect("tectonics");
+    let thickness = f32_named(&tectonics, "thickness");
+    let w = tectonics.header.width as usize;
+    let mpc = tectonics.header.metres_per_cell;
+    // Belt cells sampled every 8 cells (3.2 km) bound the distance well enough.
+    let belt: Vec<(f64, f64)> = (0..thickness.len())
+        .filter(|&i| {
+            thickness[i] > 50_000.0 && (i % w).is_multiple_of(8) && (i / w).is_multiple_of(8)
+        })
+        .map(|i| ((i % w) as f64, (i / w) as f64))
+        .collect();
+    assert!(!belt.is_empty(), "seed 2 has no belt");
+    let reach = 300_000.0 / mpc;
+    let mut deepest = 0.0f32;
+    for i in (0..e.len()).filter(|&i| (i % w).is_multiple_of(4) && (i / w).is_multiple_of(4)) {
+        let below = e[i] - a[i];
+        if below < deepest {
+            let (x, z) = ((i % w) as f64, (i / w) as f64);
+            if belt
+                .iter()
+                .any(|&(bx, bz)| ((bx - x) * (bx - x) + (bz - z) * (bz - z)).sqrt() <= reach)
+            {
+                deepest = below;
+            }
+        }
+    }
+    println!("seed 2: deepest moat {deepest:.1} m below the near-Airy elevation");
+    assert!(deepest <= -50.0, "moat only {deepest} m");
+}
+
+/// D-05: trenches deepen the seafloor along active subduction fronts. On seed 1
+/// at 16k, the deepest oceanic trench cell (tectonics trench_depth > 0, away
+/// from the edge-fade band) is at least 1500 m below the age-depth elevation of
+/// its crust, and the trench is continuous: its own 4-adjacent step between
+/// trench cells stays within half the step limit. (The total elevation step
+/// there is printed; it also holds the seafloor-age step where young and old
+/// crust meet at the plate boundary, about 390 m on this seed without the
+/// trench, which is outside the coastal check.)
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn trenches_deepen_the_seafloor_at_16k() {
+    let out = fresh_dir("trench-16k");
+    let run = generate_16k(1, "", &out);
+    let e = f32_named(
+        &mapfile::read(&crust(&run).path).expect("crust"),
+        "elevation",
+    );
+    let tectonics = mapfile::read(&stage(&run, "tectonics").path).expect("tectonics");
+    let trench = f32_named(&tectonics, "trench_depth");
+    let age = f32_named(&tectonics, "crust_age");
+    let crust_type = u8_named(&tectonics, "crust_type");
+    let (w, h) = (
+        tectonics.header.width as usize,
+        tectonics.header.height as usize,
+    );
+    let mpc = tectonics.header.metres_per_cell;
+    let fade_m = f64::from(CrustParams::default().edge_fade_m);
+    let sea = run.continent.sea_level_m;
+    let in_trench = |i: usize| {
+        let inside = border_distance_m(i % w, i / w, w, h, mpc) > fade_m;
+        trench[i] > 0.0 && crust_type[i] == 1 && inside
+    };
+    let deepest = (0..e.len())
+        .filter(|&i| in_trench(i))
+        .map(|i| e[i] - (sea - seafloor_depth_m(f64::from(age[i])) as f32))
+        .fold(0.0f32, f32::min);
+    let (step, _) = max_adjacent_step(&e, w, in_trench);
+    let (trench_step, _) = max_adjacent_step(&trench, w, in_trench);
+    println!(
+        "seed 1: trench {deepest:.0} m below age depth; largest step {step:.1} m, \
+         of the trench itself {trench_step:.1} m"
+    );
+    assert!(deepest <= -1500.0, "trench only {deepest} m deep");
+    assert!(
+        trench_step <= COAST_STEP_LIMIT_M / 2.0,
+        "trench step {trench_step} m"
+    );
 }
