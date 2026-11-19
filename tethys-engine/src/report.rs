@@ -636,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    fn coast_step_fails_on_a_coastal_cliff_and_names_the_cell() {
+    fn a_coastal_cliff_fails_and_is_named() {
         let check = coast_step(&cliff_field(5), W, H, 0.0);
         assert!(!check.passed, "{check:?}");
         assert!(
@@ -646,7 +646,7 @@ mod tests {
     }
 
     #[test]
-    fn coast_step_ignores_a_cliff_outside_the_coast_band() {
+    fn a_cliff_outside_the_coast_band_passes() {
         let check = coast_step(&cliff_field(24), W, H, 0.0);
         assert!(check.passed, "{check:?}");
         assert!(check.detail.starts_with("max step 150 m"), "{check:?}");
@@ -670,7 +670,7 @@ mod tests {
     }
 
     #[test]
-    fn enclosed_water_fails_on_an_unexplained_patch_and_names_it() {
+    fn an_unexplained_lake_fails_and_is_named() {
         let (height, low_cause) = lake_field(0);
         let check = enclosed_water(&height, &low_cause, 16, 16, 0.0);
         assert!(!check.passed, "{check:?}");
@@ -678,7 +678,7 @@ mod tests {
     }
 
     #[test]
-    fn enclosed_water_passes_a_rift_patch_and_ignores_border_water() {
+    fn a_rift_lake_passes_and_border_water_is_ignored() {
         let (height, low_cause) = lake_field(3);
         let check = enclosed_water(&height, &low_cause, 16, 16, 0.0);
         assert!(check.passed, "{check:?}");
