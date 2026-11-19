@@ -435,6 +435,14 @@ fn print_check(check: &Check) {
 }
 
 fn run_report(args: &ReportArgs) -> ExitCode {
+    let determinism_orders = match args.orders {
+        0 => None,
+        1 => {
+            eprintln!("error: --orders must be 0 or at least 2");
+            return ExitCode::FAILURE;
+        }
+        n => Some(n),
+    };
     let overrides = match build_overrides(&args.overrides) {
         Ok(overrides) => overrides,
         Err(message) => {
@@ -442,7 +450,13 @@ fn run_report(args: &ReportArgs) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let report = match report::report(args.seed, &args.k, &overrides, &args.out, None) {
+    let report = match report::report(
+        args.seed,
+        &args.k,
+        &overrides,
+        &args.out,
+        determinism_orders,
+    ) {
         Ok(report) => report,
         Err(e) => {
             eprintln!("error: {e}");
@@ -454,6 +468,23 @@ fn run_report(args: &ReportArgs) -> ExitCode {
         for check in &continent.checks {
             print_check(check);
         }
+        println!("event id kind plates start_myr end_myr peak_mm_yr");
+        for e in &continent.events {
+            println!(
+                "event {} {} {}-{} {:.1} {:.1} {:.1}",
+                e.id,
+                e.kind.as_str(),
+                e.plates.0,
+                e.plates.1,
+                e.t_start_myr,
+                e.t_end_myr,
+                e.peak_rate_mm_yr
+            );
+        }
+    }
+    match &report.determinism {
+        Some(check) => print_check(check),
+        None => println!("SKIP determinism: --orders 0"),
     }
     let failed = report.failures().count();
     println!("checks failed: {failed}");

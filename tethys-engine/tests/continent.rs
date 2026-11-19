@@ -9,12 +9,9 @@ use tethys_engine::grid::max_adjacent_step;
 use tethys_engine::mapfile::{self, LayerData};
 use tethys_engine::params::{Overrides, WorldParams};
 use tethys_engine::pipeline::{EngineError, Request, Run, Stage, StageRecord, generate};
+use tethys_engine::report::COAST_STEP_LIMIT_M;
 use tethys_engine::stages::PIPELINE;
 use tethys_engine::stages::crust::{COAST_ROUGHNESS_MAX_M, Crust, CrustParams, seafloor_depth_m};
-
-/// Provisional D-09 coastal-step limit per 400 m cell (plan 08 makes the report
-/// constant the single source; plan 11 sets it from the survey).
-const COAST_STEP_LIMIT_M: f32 = 400.0;
 
 fn fresh_dir(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))

@@ -1,8 +1,15 @@
 //! `tethys report` at default world sizes (D-21): the counted D-09 checks pass on
-//! fixed seeds, and the continent directory holds only what `generate` writes (D-22).
+//! fixed seeds, the event table covers every event id on the map, and the
+//! continent directory holds only what `generate` writes (D-22).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::Instant;
+
+use tethys_engine::mapfile::{self, LayerData};
+use tethys_engine::params::Overrides;
+use tethys_engine::report::report;
 
 /// A fresh `CARGO_TARGET_TMPDIR/{name}` directory.
 fn fresh_dir(name: &str) -> PathBuf {
@@ -40,25 +47,142 @@ fn foreign_files(dir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// The `tectonics/event_id` codes on the continent in `dir`, zero excluded.
+fn map_event_ids(dir: &Path) -> BTreeSet<u8> {
+    let tectonics = std::fs::read_dir(dir)
+        .expect("read continent dir")
+        .map(|e| e.expect("dir entry").path())
+        .find(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("tectonics-"))
+        })
+        .expect("tectonics map file");
+    let file = mapfile::read(&tectonics).expect("read tectonics map file");
+    let layer = file
+        .layers
+        .into_iter()
+        .find(|l| l.name == "event_id")
+        .expect("event_id layer");
+    let LayerData::U8(ids) = layer.data else {
+        panic!("event_id is not u8");
+    };
+    ids.into_iter().filter(|&id| id != 0).collect()
+}
+
 #[test]
 #[cfg_attr(
     debug_assertions,
     ignore = "full-size report runs in release (D-17): cargo test --release -p tethys-cli --test report"
 )]
-fn report_passes_on_seed_1_and_writes_nothing_extra() {
+fn report_passes_on_seed_1_with_determinism_and_lists_every_event() {
     let out = fresh_dir("report-it");
-    let output = tethys_report(&["--seed", "1", "--k", "0,0"], &out);
+    let started = Instant::now();
+    let output = tethys_report(&["--seed", "1", "--k", "0,0", "--orders", "2"], &out);
     let stdout = String::from_utf8_lossy(&output.stdout);
     println!("{stdout}");
+    println!("wall time: {:.1} s", started.elapsed().as_secs_f64());
     assert!(
         output.status.success(),
         "report failed:\n{stdout}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    for name in [
+        "coast_step",
+        "enclosed_water",
+        "belts_traced",
+        "criterion5",
+        "determinism",
+    ] {
+        let pass = format!("PASS {name}: ");
+        assert!(
+            stdout.lines().any(|l| l.starts_with(&pass)),
+            "{name}: {stdout}"
+        );
+    }
+    assert!(stdout.lines().any(|l| l == "checks failed: 0"), "{stdout}");
+
     assert!(
-        stdout.lines().any(|l| l.starts_with("PASS coast_step")),
+        stdout
+            .lines()
+            .any(|l| l == "event id kind plates start_myr end_myr peak_mm_yr"),
         "{stdout}"
     );
+    let rows: Vec<Vec<&str>> = stdout
+        .lines()
+        .filter(|l| l.starts_with("event ") && !l.starts_with("event id "))
+        .map(|l| l.split(' ').collect())
+        .collect();
+    assert!(rows.iter().all(|r| r.len() == 7), "{rows:?}");
+    let ids: Vec<u8> = rows
+        .iter()
+        .map(|r| r[1].parse().expect("event id"))
+        .collect();
+    let in_order: Vec<u8> = (1..=ids.len()).map(|i| i as u8).collect();
+    assert_eq!(ids, in_order, "one row per event, in id order");
+
     let continent = out.join("1").join("k0_0");
+    let table: BTreeSet<u8> = ids.into_iter().collect();
+    let missing: Vec<u8> = map_event_ids(&continent)
+        .difference(&table)
+        .copied()
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "event ids on the map but not in the table: {missing:?}"
+    );
     assert_eq!(foreign_files(&continent), Vec::<String>::new());
+    assert!(
+        !out.join("determinism-1").exists(),
+        "determinism trees removed"
+    );
+    assert!(
+        !out.join("criterion5-1").exists(),
+        "criterion-5 variants removed"
+    );
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "full-size report runs in release (D-17): cargo test --release -p tethys-cli --test report"
+)]
+fn orders_0_skips_determinism_and_orders_1_is_rejected() {
+    let out = fresh_dir("report-orders");
+    let output = tethys_report(&["--seed", "1", "--orders", "1"], &out);
+    assert!(!output.status.success(), "--orders 1 must fail");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("--orders must be 0 or at least 2"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let output = tethys_report(&["--seed", "1", "--orders", "0"], &out);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(
+        stdout.lines().any(|l| l == "SKIP determinism: --orders 0"),
+        "{stdout}"
+    );
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "full-size report runs in release (D-17): cargo test --release -p tethys-cli --test report"
+)]
+fn library_report_passes_on_seeds_2_and_3() {
+    let out = fresh_dir("report-lib");
+    for seed in [2, 3] {
+        let r = report(seed, &[(0, 0)], &Overrides::default(), &out, None)
+            .unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+        let continent = &r.continents[0];
+        for check in &continent.checks {
+            println!("seed {seed}: {} {}", check.name, check.detail);
+        }
+        assert_eq!(continent.checks.len(), 4, "seed {seed}");
+        assert!(!continent.events.is_empty(), "seed {seed}: event table");
+        assert!(r.determinism.is_none(), "seed {seed}");
+        let failed: Vec<_> = r.failures().collect();
+        assert!(failed.is_empty(), "seed {seed}: {failed:?}");
+    }
 }

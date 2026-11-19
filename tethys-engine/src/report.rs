@@ -3,13 +3,19 @@
 //! images and river checks. Nothing is written into a continent directory beyond
 //! what `generate` itself writes.
 
+use std::cmp::Reverse;
 use std::path::Path;
 
+use serde::de::DeserializeOwned;
+
+use crate::determinism::check_determinism;
 use crate::grid::max_adjacent_step;
 use crate::mapfile::{self, LayerData, MapFile};
 use crate::params::Overrides;
-use crate::pipeline::{EngineError, Request, Run, generate};
+use crate::pipeline::{EngineError, Request, Run, Stage, generate};
 use crate::stages::tectonics::history::Event;
+use crate::stages::tectonics::{Tectonics, TectonicsParams, history_for};
+use crate::stages::uplift::{Uplift, UpliftParams};
 
 /// D-09 coastal-step limit per 400 m cell on `relief/height` within
 /// [`COAST_BAND_CELLS`] of the coast; confirmed at UAT. Derived in plan 06 as
@@ -20,6 +26,22 @@ pub const COAST_STEP_LIMIT_M: f32 = 400.0;
 
 /// Chebyshev distance from a coastline cell within which the coastal step is measured.
 pub const COAST_BAND_CELLS: usize = 3;
+
+/// A cell rising at least this fast (`uplift/uplift_rate`, m/Myr) is in a belt (D-09).
+pub const BELT_RATE_M_PER_MYR: f32 = 200.0;
+
+/// A cell whose crust is this much thicker than `tectonics.continental_thickness_m`
+/// is in a belt (D-09), and high ground must stand on such crust (D-12).
+pub const BELT_EXCESS_M: f32 = 5000.0;
+
+/// Height from which a cell counts as high ground for criterion 5 (D-12).
+pub const HIGH_GROUND_M: f32 = 1500.0;
+
+/// Height of the range cells whose set a plate-speed change must move (criterion 5).
+const RANGE_M: f32 = 1000.0;
+
+/// Failing components named in a check's detail; the count is always given in full.
+const NAMED_FAILURES: usize = 5;
 
 /// One counted check: its name, whether it passed and the counted value behind it.
 #[derive(Debug, Clone, PartialEq)]
@@ -57,12 +79,16 @@ impl Report {
 }
 
 /// Generates the continent for `seed` at each k in `ks` into `work_dir` (the usual
-/// `{work_dir}/{seed}/kX_Z/` layout, reusing its cache) and runs the counted checks
-/// on it.
+/// `{work_dir}/{seed}/kX_Z/` layout, reusing its cache), runs the counted checks on
+/// it and re-derives its event history. Criterion-5 variants are generated under
+/// `{work_dir}/criterion5-{seed}/` and removed afterwards. With
+/// `determinism_orders` Some(n), the 3x3 grid is generated in n visit orders under
+/// `{work_dir}/determinism-{seed}/` (removed when it passes, kept otherwise).
 ///
 /// # Errors
 ///
-/// Any generate error, an unreadable map file or a missing layer.
+/// `determinism_orders` of Some(0) or Some(1), any generate error, an unreadable
+/// map file or a missing layer.
 pub fn report(
     seed: u64,
     ks: &[(i32, i32)],
@@ -70,16 +96,29 @@ pub fn report(
     work_dir: &Path,
     determinism_orders: Option<usize>,
 ) -> Result<Report, EngineError> {
+    if determinism_orders.is_some_and(|n| n < 2) {
+        return Err(EngineError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the determinism check needs at least 2 visit orders",
+        )));
+    }
+    // Only these integer-named directories below work_dir are ever removed (T-01-07).
+    let variant_dir = work_dir.join(format!("criterion5-{seed}"));
     let continents = ks
         .iter()
-        .map(|&k| continent_report(seed, k, overrides, work_dir))
+        .map(|&k| continent_report(seed, k, overrides, work_dir, &variant_dir))
         .collect::<Result<Vec<_>, _>>()?;
-    // Wired in the determinism task.
-    let _ = determinism_orders;
+    if variant_dir.exists() {
+        std::fs::remove_dir_all(&variant_dir)?;
+    }
+    let determinism = match determinism_orders {
+        Some(orders) => Some(determinism(seed, overrides, work_dir, orders)?),
+        None => None,
+    };
     Ok(Report {
         seed,
         continents,
-        determinism: None,
+        determinism,
     })
 }
 
@@ -88,6 +127,7 @@ fn continent_report(
     k: (i32, i32),
     overrides: &Overrides,
     work_dir: &Path,
+    variant_dir: &Path,
 ) -> Result<ContinentReport, EngineError> {
     let run = generate(&Request {
         seed,
@@ -97,18 +137,73 @@ fn continent_report(
         through: None,
         no_cache: false,
     })?;
-    let (w, h) = (
-        run.continent.width_cells as usize,
-        run.continent.height_cells as usize,
-    );
-    let relief = stage_file(&run, "relief")?;
-    let height = f32_layer(&relief, "relief", "height", w * h)?;
-    let checks = vec![coast_step(height, w, h, run.continent.sea_level_m)];
-    Ok(ContinentReport {
-        k,
-        checks,
-        events: Vec::new(),
+    let base = Rasters::load(&run)?;
+    // The same canonical bytes generate hashed and the stage ran on (D-22).
+    let tectonics_json = Tectonics.resolve_params(overrides.section("tectonics"))?;
+    let tectonics: TectonicsParams = parse_params(&tectonics_json, "tectonics")?;
+    let events = history_for(&run.continent, &tectonics_json)?.events;
+    let belt_thickness_m = tectonics.continental_thickness_m + BELT_EXCESS_M;
+    let (w, h, sea) = (base.w, base.h, base.sea);
+    let checks = vec![
+        coast_step(&base.height, w, h, sea),
+        enclosed_water(&base.height, &base.low_cause, w, h, sea),
+        belts_traced(
+            &base.uplift_rate,
+            &base.thickness,
+            &base.event_id,
+            w,
+            h,
+            belt_thickness_m,
+            &events,
+        ),
+        criterion5(seed, k, overrides, variant_dir, &base, &events, &tectonics)?,
+    ];
+    Ok(ContinentReport { k, checks, events })
+}
+
+fn parse_params<T: DeserializeOwned>(json: &[u8], stage: &'static str) -> Result<T, EngineError> {
+    serde_json::from_slice(json).map_err(|e| EngineError::Stage {
+        stage,
+        message: format!("bad resolved parameters: {e}"),
     })
+}
+
+/// The layers the checks read, for one generated continent.
+struct Rasters {
+    w: usize,
+    h: usize,
+    sea: f32,
+    height: Vec<f32>,
+    elevation: Vec<f32>,
+    low_cause: Vec<u8>,
+    uplift_rate: Vec<f32>,
+    thickness: Vec<f32>,
+    event_id: Vec<u8>,
+}
+
+impl Rasters {
+    fn load(run: &Run) -> Result<Rasters, EngineError> {
+        let (w, h) = (
+            run.continent.width_cells as usize,
+            run.continent.height_cells as usize,
+        );
+        let cells = w * h;
+        let mut tectonics = stage_file(run, "tectonics")?;
+        let mut crust = stage_file(run, "crust")?;
+        let mut uplift = stage_file(run, "uplift")?;
+        let mut relief = stage_file(run, "relief")?;
+        Ok(Rasters {
+            w,
+            h,
+            sea: run.continent.sea_level_m,
+            height: take_f32(&mut relief, "relief", "height", cells)?,
+            elevation: take_f32(&mut crust, "crust", "elevation", cells)?,
+            low_cause: take_u8(&mut crust, "crust", "low_cause", cells)?,
+            uplift_rate: take_f32(&mut uplift, "uplift", "uplift_rate", cells)?,
+            thickness: take_f32(&mut tectonics, "tectonics", "thickness", cells)?,
+            event_id: take_u8(&mut tectonics, "tectonics", "event_id", cells)?,
+        })
+    }
 }
 
 /// The map file `generate` wrote for `stage` in this run.
@@ -122,21 +217,21 @@ fn stage_file(run: &Run, stage: &'static str) -> Result<MapFile, EngineError> {
     Ok(mapfile::read(&record.path)?)
 }
 
-fn layer<'f>(
-    file: &'f MapFile,
+/// Moves layer `name` out of `file`, checking it has `cells` values.
+fn take(
+    file: &mut MapFile,
     stage: &'static str,
     name: &str,
     cells: usize,
-) -> Result<&'f LayerData, EngineError> {
-    let found = file
-        .layers
-        .iter()
-        .find(|l| l.name == name)
-        .ok_or_else(|| EngineError::Stage {
+) -> Result<LayerData, EngineError> {
+    let Some(at) = file.layers.iter().position(|l| l.name == name) else {
+        return Err(EngineError::Stage {
             stage,
             message: format!("map file lacks layer {name}"),
-        })?;
-    let len = match &found.data {
+        });
+    };
+    let data = file.layers.swap_remove(at).data;
+    let len = match &data {
         LayerData::F32(v) => v.len(),
         LayerData::U8(v) => v.len(),
     };
@@ -146,20 +241,35 @@ fn layer<'f>(
             message: format!("layer {name} has {len} cells, expected {cells}"),
         });
     }
-    Ok(&found.data)
+    Ok(data)
 }
 
-fn f32_layer<'f>(
-    file: &'f MapFile,
+fn take_f32(
+    file: &mut MapFile,
     stage: &'static str,
     name: &str,
     cells: usize,
-) -> Result<&'f [f32], EngineError> {
-    match layer(file, stage, name, cells)? {
+) -> Result<Vec<f32>, EngineError> {
+    match take(file, stage, name, cells)? {
         LayerData::F32(v) => Ok(v),
         LayerData::U8(_) => Err(EngineError::Stage {
             stage,
             message: format!("layer {name} is not f32"),
+        }),
+    }
+}
+
+fn take_u8(
+    file: &mut MapFile,
+    stage: &'static str,
+    name: &str,
+    cells: usize,
+) -> Result<Vec<u8>, EngineError> {
+    match take(file, stage, name, cells)? {
+        LayerData::U8(v) => Ok(v),
+        LayerData::F32(_) => Err(EngineError::Stage {
+            stage,
+            message: format!("layer {name} is not u8"),
         }),
     }
 }
@@ -215,13 +325,133 @@ fn coast_step(height: &[f32], w: usize, h: usize, sea: f32) -> Check {
     }
 }
 
-/// D-09 enclosed water (stub).
-fn enclosed_water(height: &[f32], low_cause: &[u8], w: usize, h: usize, sea: f32) -> Check {
-    let _ = (height, low_cause, w, h, sea);
-    todo!("enclosed_water")
+/// A 4-connected set of cells and whether it touches the domain edge.
+struct Component {
+    cells: Vec<usize>,
+    touches_edge: bool,
 }
 
-/// D-09 belts traced to events (stub).
+impl Component {
+    /// Mean cell position, rounded down.
+    fn centroid(&self, w: usize) -> (usize, usize) {
+        let n = self.cells.len().max(1);
+        let x: usize = self.cells.iter().map(|&i| i % w).sum();
+        let z: usize = self.cells.iter().map(|&i| i / w).sum();
+        (x / n, z / n)
+    }
+
+    /// How many cells carry each code.
+    fn histogram(&self, codes: &[u8]) -> [usize; 256] {
+        let mut counts = [0usize; 256];
+        for &i in &self.cells {
+            counts[usize::from(codes[i])] += 1;
+        }
+        counts
+    }
+}
+
+/// 4-connected components of the cells where `inside` holds, in row-major order of
+/// their first cell, found by an iterative flood with an explicit stack.
+// note: stages/crust.rs (explain_enclosed_water) floods below-sea patches the same
+// way; two uses, so the copies stay separate.
+fn components(inside: &[bool], w: usize, h: usize) -> Vec<Component> {
+    let mut seen = vec![false; inside.len()];
+    let mut stack = Vec::new();
+    let mut out = Vec::new();
+    for start in 0..inside.len() {
+        if seen[start] || !inside[start] {
+            continue;
+        }
+        seen[start] = true;
+        stack.push(start);
+        let mut component = Component {
+            cells: Vec::new(),
+            touches_edge: false,
+        };
+        while let Some(i) = stack.pop() {
+            component.cells.push(i);
+            let (x, z) = (i % w, i / w);
+            component.touches_edge |= x == 0 || z == 0 || x + 1 == w || z + 1 == h;
+            let neighbours = [
+                (x > 0).then(|| i - 1),
+                (x + 1 < w).then(|| i + 1),
+                (z > 0).then(|| i - w),
+                (z + 1 < h).then(|| i + w),
+            ];
+            for j in neighbours.into_iter().flatten() {
+                if !seen[j] && inside[j] {
+                    seen[j] = true;
+                    stack.push(j);
+                }
+            }
+        }
+        out.push(component);
+    }
+    out
+}
+
+/// The most common code among `counts`, the smaller code on a tie.
+fn majority(counts: &[usize; 256]) -> u8 {
+    (0..=u8::MAX)
+        .max_by_key(|&c| (counts[usize::from(c)], Reverse(c)))
+        .unwrap_or(0)
+}
+
+/// D-09 enclosed water: every below-sea patch that does not touch the domain edge
+/// has at least half its cells tagged with a `crust/low_cause`.
+fn enclosed_water(height: &[f32], low_cause: &[u8], w: usize, h: usize, sea: f32) -> Check {
+    let below: Vec<bool> = height.iter().map(|&v| v < sea).collect();
+    let patches: Vec<Component> = components(&below, w, h)
+        .into_iter()
+        .filter(|c| !c.touches_edge)
+        .collect();
+    let mut by_cause = [0usize; 256];
+    let mut failures = Vec::new();
+    for patch in &patches {
+        let mut counts = patch.histogram(low_cause);
+        let untagged = std::mem::take(&mut counts[0]);
+        if 2 * untagged > patch.cells.len() {
+            failures.push(patch);
+        } else {
+            by_cause[usize::from(majority(&counts))] += 1;
+        }
+    }
+    let mut detail = format!(
+        "{} enclosed patches (rift {}, foreland {}, thin crust {}), {} unexplained",
+        patches.len(),
+        by_cause[3],
+        by_cause[2],
+        by_cause[1],
+        failures.len()
+    );
+    for patch in failures.iter().take(NAMED_FAILURES) {
+        let (x, z) = patch.centroid(w);
+        detail.push_str(&format!("; patch at ({x}, {z}) size {}", patch.cells.len()));
+    }
+    Check {
+        name: "enclosed_water",
+        passed: failures.is_empty(),
+        detail,
+    }
+}
+
+/// Cells in a belt: rising at least [`BELT_RATE_M_PER_MYR`] or on crust at least
+/// `belt_thickness_m` thick.
+fn belt_mask(uplift_rate: &[f32], thickness: &[f32], belt_thickness_m: f32) -> Vec<bool> {
+    uplift_rate
+        .iter()
+        .zip(thickness)
+        .map(|(&u, &t)| u >= BELT_RATE_M_PER_MYR || t >= belt_thickness_m)
+        .collect()
+}
+
+fn logged(id: u8, events: &[Event]) -> bool {
+    id != 0 && events.iter().any(|e| e.id == id)
+}
+
+/// D-09 belts traced to events: every belt (4-connected component of
+/// [`belt_mask`]) has a non-zero majority `tectonics/event_id`, and every non-zero
+/// id on it is in the event table.
 fn belts_traced(
     uplift_rate: &[f32],
     thickness: &[f32],
@@ -231,16 +461,158 @@ fn belts_traced(
     belt_thickness_m: f32,
     events: &[Event],
 ) -> Check {
-    let _ = (
-        uplift_rate,
-        thickness,
-        event_id,
-        w,
-        h,
-        belt_thickness_m,
-        events,
+    let belts = components(&belt_mask(uplift_rate, thickness, belt_thickness_m), w, h);
+    let cells: usize = belts.iter().map(|b| b.cells.len()).sum();
+    let mut failures = Vec::new();
+    for belt in &belts {
+        let counts = belt.histogram(event_id);
+        let main = majority(&counts);
+        let missing: Vec<String> = (1..=u8::MAX)
+            .filter(|&id| counts[usize::from(id)] > 0 && !logged(id, events))
+            .map(|id| id.to_string())
+            .collect();
+        let why = match (main, missing.is_empty()) {
+            (0, _) => "majority event id 0".to_owned(),
+            (_, false) => format!("events {} not in the table", missing.join(", ")),
+            _ => continue,
+        };
+        failures.push((belt, why));
+    }
+    let mut detail = format!(
+        "{} belts ({cells} cells), {} untraced",
+        belts.len(),
+        failures.len()
     );
-    todo!("belts_traced")
+    for (belt, why) in failures.iter().take(NAMED_FAILURES) {
+        let (x, z) = belt.centroid(w);
+        detail.push_str(&format!(
+            "; belt at ({x}, {z}) size {}: {why}",
+            belt.cells.len()
+        ));
+    }
+    Check {
+        name: "belts_traced",
+        passed: failures.is_empty(),
+        detail,
+    }
+}
+
+/// Cells where two masks disagree.
+fn moved(a: &[bool], b: &[bool]) -> usize {
+    a.iter().zip(b).filter(|(x, y)| x != y).count()
+}
+
+/// Criterion 5 as restated in D-12: with zero noise `relief/height` equals
+/// `crust/elevation` bit for bit; high ground stands on thickened crust with a
+/// logged event; a plate-speed change moves the range cells and a fold-wavelength
+/// change moves the belt cells. Variants are generated into `variant_dir`.
+fn criterion5(
+    seed: u64,
+    k: (i32, i32),
+    overrides: &Overrides,
+    variant_dir: &Path,
+    base: &Rasters,
+    events: &[Event],
+    tectonics: &TectonicsParams,
+) -> Result<Check, EngineError> {
+    let variant = |field: &str, value: f32| -> Result<Rasters, EngineError> {
+        let mut changed = overrides.clone();
+        changed.set(field, &value.to_string())?;
+        let run = generate(&Request {
+            seed,
+            k,
+            overrides: &changed,
+            out_dir: variant_dir,
+            through: None,
+            no_cache: false,
+        })?;
+        Rasters::load(&run)
+    };
+    let belt_thickness_m = tectonics.continental_thickness_m + BELT_EXCESS_M;
+
+    let flat = variant("relief.noise_amplitude_m", 0.0)?;
+    let noisy = flat
+        .height
+        .iter()
+        .zip(&flat.elevation)
+        .filter(|(a, b)| a.to_bits() != b.to_bits())
+        .count();
+
+    let high: Vec<usize> = (0..base.height.len())
+        .filter(|&i| base.height[i] >= HIGH_GROUND_M)
+        .collect();
+    let stray: Vec<usize> = high
+        .iter()
+        .copied()
+        .filter(|&i| !(base.thickness[i] >= belt_thickness_m && logged(base.event_id[i], events)))
+        .collect();
+    let stray_at = stray
+        .first()
+        .map(|&i| format!(", first at ({}, {})", i % base.w, i / base.w))
+        .unwrap_or_default();
+
+    let speed = tectonics.speed_max_mm_yr * 2.0 / 3.0;
+    let slow = variant("tectonics.speed_max_mm_yr", speed)?;
+    let ranges = |r: &Rasters| -> Vec<bool> { r.height.iter().map(|&v| v >= RANGE_M).collect() };
+    let ranges_moved = moved(&ranges(base), &ranges(&slow));
+
+    let uplift_json = Uplift.resolve_params(overrides.section("uplift"))?;
+    let uplift: UpliftParams = parse_params(&uplift_json, "uplift")?;
+    let wavelength = if uplift.fold_wavelength_m == 7000.0 {
+        5000.0
+    } else {
+        7000.0
+    };
+    let folded = variant("uplift.fold_wavelength_m", wavelength)?;
+    let belts = |r: &Rasters| belt_mask(&r.uplift_rate, &r.thickness, belt_thickness_m);
+    let belts_moved = moved(&belts(base), &belts(&folded));
+
+    Ok(Check {
+        name: "criterion5",
+        passed: noisy == 0 && stray.is_empty() && ranges_moved > 0 && belts_moved > 0,
+        detail: format!(
+            "zero noise: {noisy} cells differ from crust elevation; high ground: {} cells >= \
+             {HIGH_GROUND_M:.0} m, {} not on thickened crust with a logged event{stray_at}; \
+             speed_max_mm_yr {} -> {speed}: {ranges_moved} cells >= {RANGE_M:.0} m change; \
+             fold_wavelength_m {} -> {wavelength}: {belts_moved} belt cells change",
+            high.len(),
+            stray.len(),
+            tectonics.speed_max_mm_yr,
+            uplift.fold_wavelength_m,
+        ),
+    })
+}
+
+/// The 3x3 byte-identical determinism check (ENG-05) in `orders` visit orders,
+/// in process, under `{work_dir}/determinism-{seed}/`, removed when it passes.
+fn determinism(
+    seed: u64,
+    overrides: &Overrides,
+    work_dir: &Path,
+    orders: usize,
+) -> Result<Check, EngineError> {
+    let dir = work_dir.join(format!("determinism-{seed}"));
+    let result = check_determinism(seed, overrides, &dir, orders, &[])?;
+    let passed = result.trees_compared >= 1 && result.differences.is_empty();
+    let mut detail = format!(
+        "trees compared {}, files per tree {}, differences {}",
+        result.trees_compared,
+        result.files_per_tree,
+        result.differences.len()
+    );
+    for d in result.differences.iter().take(NAMED_FAILURES) {
+        detail.push_str(&format!("; {} {} ({})", d.tree, d.path, d.kind));
+    }
+    if passed {
+        std::fs::remove_dir_all(&dir)?;
+    } else {
+        detail.push_str(&format!("; trees kept in {}", dir.display()));
+    }
+    Ok(Check {
+        name: "determinism",
+        passed,
+        detail,
+    })
 }
 
 #[cfg(test)]
