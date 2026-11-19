@@ -18,7 +18,7 @@ use tethys_engine::stages::{self, PIPELINE};
 use tethys_engine::{ENGINE_VERSION, SCHEMA_VERSION, hex};
 
 use tables::FONT8X8_BASIC;
-pub use tables::{VIK, VIRIDIS};
+pub use tables::{CYCLIC, VIK, VIRIDIS};
 
 /// Fixed palette for u8 code layers, indexed by `value % 16`. Hand-picked, not derived
 /// from any third-party palette.
@@ -41,11 +41,17 @@ pub const CATEGORICAL: [[u8; 3]; 16] = [
     [230, 230, 230],
 ];
 
+/// Units string of an axial direction layer (tectonics/fold_dir): such layers default
+/// to [`Cmap::Cyclic`] over 0..180 degrees (D-13).
+pub const AXIAL_UNITS: &str = "degrees (axial)";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cmap {
     Viridis,
     Vik,
     Categorical,
+    /// The periodic [`CYCLIC`] table, for directions where the range ends meet.
+    Cyclic,
 }
 
 impl Cmap {
@@ -54,6 +60,7 @@ impl Cmap {
             Cmap::Viridis => "viridis",
             Cmap::Vik => "vik",
             Cmap::Categorical => "categorical",
+            Cmap::Cyclic => "cyclic",
         }
     }
 
@@ -62,6 +69,7 @@ impl Cmap {
             "viridis" => Some(Cmap::Viridis),
             "vik" => Some(Cmap::Vik),
             "categorical" => Some(Cmap::Categorical),
+            "cyclic" => Some(Cmap::Cyclic),
             _ => None,
         }
     }
@@ -205,7 +213,9 @@ fn finite_range(data: &LayerData) -> (f32, f32) {
     if lo > hi { (0.0, 0.0) } else { (lo, hi) }
 }
 
-/// Fills in defaults and validates the caller's options against the layer.
+/// Fills in defaults and validates the caller's options against the layer. Code
+/// layers default to categorical, [`AXIAL_UNITS`] layers to cyclic over 0..180,
+/// signed layers to vik over a symmetric range, and the rest to viridis.
 pub fn resolve(
     spec: &LayerSpec,
     data: &LayerData,
@@ -213,8 +223,11 @@ pub fn resolve(
 ) -> Result<Resolved, RenderError> {
     let data_range = finite_range(data);
     let is_code = matches!(data, LayerData::U8(_));
+    let axial_default = opts.cmap.is_none() && spec.units == AXIAL_UNITS;
     let cmap = opts.cmap.unwrap_or(if is_code {
         Cmap::Categorical
+    } else if axial_default {
+        Cmap::Cyclic
     } else if spec.signed {
         Cmap::Vik
     } else {
@@ -229,6 +242,7 @@ pub fn resolve(
             }
             (lo, hi)
         }
+        None if axial_default => (0.0, 180.0),
         None if spec.signed => {
             let m = data_range.0.abs().max(data_range.1.abs());
             if m > 0.0 { (-m, m) } else { (-1.0, 1.0) }
@@ -299,6 +313,7 @@ pub fn render_layer(data: &LayerData, w: u32, h: u32, r: &Resolved, shade: Optio
         Cmap::Categorical => categorical(v),
         Cmap::Viridis => VIRIDIS[usize::from(colour_index(v, r))],
         Cmap::Vik => VIK[usize::from(colour_index(v, r))],
+        Cmap::Cyclic => CYCLIC[usize::from(colour_index(v, r))],
     };
     let values: Box<dyn Iterator<Item = f32>> = match data {
         LayerData::F32(v) => Box::new(v.iter().copied()),
@@ -570,6 +585,7 @@ pub fn legend(
             let rgb = match r.cmap {
                 Cmap::Viridis => VIRIDIS[idx],
                 Cmap::Vik => VIK[idx],
+                Cmap::Cyclic => CYCLIC[idx],
                 Cmap::Categorical => {
                     let (lo, hi) = (f64::from(r.range.0), f64::from(r.range.1));
                     // Range values are f32, so the interpolated value is too.
@@ -592,6 +608,20 @@ pub fn legend(
             &min_label,
             LEGEND_FG,
         );
+        if r.cmap == Cmap::Cyclic {
+            // The mid label (90 for 0..180 degrees) shows where the colour wheel turns.
+            let mid = r.range.0 + (r.range.1 - r.range.0) / 2.0;
+            let mid_y = (bar_top + bar_bottom) / 2;
+            let mid_label = value_label(mid, spec.units);
+            draw_text(
+                &mut img,
+                label_x,
+                mid_y.saturating_sub(ch / 2),
+                s,
+                &mid_label,
+                LEGEND_FG,
+            );
+        }
     }
     img
 }
@@ -827,6 +857,48 @@ mod tests {
         let both = compose_with_legend(&map, &strip);
         assert_eq!((both.width, both.height), (50 + LEGEND_WIDTH, 300));
         assert_eq!(both.pixels.len(), ((50 + LEGEND_WIDTH) * 300 * 4) as usize);
+    }
+
+    #[test]
+    fn cyclic_parses_and_prints_as_cyclic() {
+        assert_eq!(Cmap::parse("cyclic"), Some(Cmap::Cyclic));
+        assert_eq!(Cmap::Cyclic.as_str(), "cyclic");
+    }
+
+    #[test]
+    fn axial_layers_default_to_cyclic_over_0_to_180_unless_a_map_is_given() {
+        let data = LayerData::F32(vec![10.0, 95.0, 170.0]);
+        let axial = spec(false, DType::F32, AXIAL_UNITS);
+        let r = resolve(&axial, &data, &NO_OPTS).unwrap();
+        assert_eq!((r.cmap, r.range), (Cmap::Cyclic, (0.0, 180.0)));
+        let viridis = RenderOpts {
+            cmap: Some(Cmap::Viridis),
+            ..NO_OPTS
+        };
+        let r = resolve(&axial, &data, &viridis).unwrap();
+        assert_eq!(r.cmap, Cmap::Viridis);
+        let r = resolve(&spec(false, DType::F32, "degrees"), &data, &NO_OPTS).unwrap();
+        assert_eq!(
+            r.cmap,
+            Cmap::Viridis,
+            "only the exact axial units pick cyclic"
+        );
+    }
+
+    #[test]
+    fn cyclic_renders_from_the_cyclic_table_and_its_ends_match() {
+        let r = resolved(Cmap::Cyclic, (0.0, 180.0), false);
+        let img = render_layer(&LayerData::F32(vec![0.0, 180.0]), 2, 1, &r, None);
+        assert_eq!(&img.pixels[..3], &CYCLIC[0]);
+        assert_eq!(&img.pixels[4..7], &CYCLIC[255]);
+        let strip = legend(
+            &r,
+            &spec(false, DType::F32, AXIAL_UNITS),
+            "tectonics",
+            400.0,
+            300,
+        );
+        assert_eq!((strip.width, strip.height), (LEGEND_WIDTH, 300));
     }
 
     #[test]

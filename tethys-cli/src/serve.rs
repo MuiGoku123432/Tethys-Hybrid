@@ -278,7 +278,9 @@ fn parse_view(pairs: Vec<(String, String)>) -> Result<ViewQuery, Failure> {
                 render.cmap = Some(Cmap::parse(&value).ok_or_else(|| {
                     Failure::bad(
                         "cmap",
-                        format!("unknown colour map {value:?}; valid: viridis, vik, categorical"),
+                        format!(
+                            "unknown colour map {value:?}; valid: viridis, vik, categorical, cyclic"
+                        ),
                     )
                 })?);
             }

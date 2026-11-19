@@ -149,7 +149,8 @@ struct RenderArgs {
     cache: PathBuf,
     #[command(flatten)]
     overrides: OverrideArgs,
-    /// Colour map: viridis, vik or categorical (default chosen from the layer spec).
+    /// Colour map: viridis, vik, categorical or cyclic (default chosen from the layer
+    /// spec).
     #[arg(long, value_parser = parse_cmap)]
     cmap: Option<render::Cmap>,
     /// Colour range minimum (requires --max).
@@ -168,7 +169,8 @@ struct RenderArgs {
 }
 
 fn parse_cmap(s: &str) -> Result<render::Cmap, String> {
-    render::Cmap::parse(s).ok_or_else(|| format!("expected viridis, vik or categorical, got {s:?}"))
+    render::Cmap::parse(s)
+        .ok_or_else(|| format!("expected viridis, vik, categorical or cyclic, got {s:?}"))
 }
 
 fn main() -> ExitCode {

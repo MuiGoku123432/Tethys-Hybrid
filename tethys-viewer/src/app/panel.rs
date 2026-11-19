@@ -7,11 +7,12 @@ use tethys_render::Cmap;
 use super::App;
 use crate::view::step;
 
-const CMAPS: [Option<Cmap>; 4] = [
+const CMAPS: [Option<Cmap>; 5] = [
     None,
     Some(Cmap::Viridis),
     Some(Cmap::Vik),
     Some(Cmap::Categorical),
+    Some(Cmap::Cyclic),
 ];
 
 impl App {

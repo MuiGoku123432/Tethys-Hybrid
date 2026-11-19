@@ -3,7 +3,7 @@
 
 use eframe::egui;
 use tethys_engine::pipeline::LayerSpec;
-use tethys_render::{Cmap, Resolved, VIK, VIRIDIS, categorical, format_value, value_label};
+use tethys_render::{CYCLIC, Cmap, Resolved, VIK, VIRIDIS, categorical, format_value, value_label};
 
 /// Height of the colour bar in points.
 const BAR_HEIGHT: f32 = 256.0;
@@ -71,8 +71,12 @@ pub fn show(ui: &mut egui::Ui, r: &Resolved, spec: &LayerSpec, stage: &str) {
                 });
             }
         }
-        Cmap::Viridis | Cmap::Vik => {
-            let table = if r.cmap == Cmap::Vik { &VIK } else { &VIRIDIS };
+        Cmap::Viridis | Cmap::Vik | Cmap::Cyclic => {
+            let table = match r.cmap {
+                Cmap::Vik => &VIK,
+                Cmap::Cyclic => &CYCLIC,
+                _ => &VIRIDIS,
+            };
             let font = egui::TextStyle::Body.resolve(ui.style());
             let text = ui.visuals().text_color();
             let (rect, _) = ui.allocate_exact_size(
