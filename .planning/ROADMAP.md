@@ -96,7 +96,7 @@ Plans:
 **Requirements**: TBD (refines ENG-03 to ENG-07)
 **Source:** 01-UAT.md test 2, deferred follow-up (2026-11-18)
 **Depends on:** Phase 1; Phase 01.1 viewer recommended for judging the look
-**Plans:** 3/11 plans executed
+**Plans:** 4/11 plans executed
 
 Plans:
 **Wave 1**
@@ -105,7 +105,7 @@ Plans:
 
 **Wave 2** *(blocked on Wave 1 completion)*
 - [x] 01.2-03-PLAN.md — History geology: Wilson-cycle schedule, collisions, subduction arcs, rifts and failed rifts, strike-slip, event log and per-cell memory (wave 2)
-- [ ] 01.2-04-PLAN.md — Elevation from crust: crust/relief/uplift_rate flip at 50 m/block, fractal coast as roughness, shared noise module, thin-crust low-water cause; criterion 5 restated (wave 2)
+- [x] 01.2-04-PLAN.md — Elevation from crust: crust/relief/uplift_rate flip at 50 m/block, fractal coast as roughness, shared noise module, thin-crust low-water cause; criterion 5 restated (wave 2)
 
 **Wave 3** *(blocked on Wave 2 completion)*
 - [ ] 01.2-05-PLAN.md — Terrane accretion, orogen relaxation, strain and axial fold direction; warped outlines and code upsampling (wave 3)
@@ -193,7 +193,7 @@ Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 3 → 4 → 5 → 6
 |-------|----------------|--------|-----------|
 | 1. Deterministic Engine and First Look | 9/9 | Complete    | 2026-11-18 |
 | 01.1. Native Viewer Application (INSERTED) | 5/5 | Complete    | 2026-11-18 |
-| 01.2. Tectonic Continent Base (INSERTED) | 3/11 | In Progress | - |
+| 01.2. Tectonic Continent Base (INSERTED) | 4/11 | In Progress | - |
 | 2. Native Bridge and First Chunks | 0/TBD | Not started | - |
 | 3. Rivers Drain the Continent | 0/TBD | Not started | - |
 | 4. Climate and Coasts, Scenes Emerge | 0/TBD | Not started | - |
