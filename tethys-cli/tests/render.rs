@@ -138,32 +138,14 @@ fn height_like_layers_are_in_metres() {
     for stage in doc["stages"].as_array().expect("stages") {
         for layer in stage["layers"].as_array().expect("layers") {
             let name = layer["name"].as_str().unwrap();
-            if matches!(
-                name,
-                "base_height"
-                    | "boundary_dist"
-                    | "convergent_dist"
-                    | "divergent_dist"
-                    | "uplift"
-                    | "height"
-            ) {
+            if matches!(name, "elevation" | "height" | "thickness") {
                 assert_eq!(layer["units"], "m", "{name}");
                 seen.push(name.to_owned());
             }
         }
     }
     seen.sort();
-    assert_eq!(
-        seen,
-        [
-            "base_height",
-            "boundary_dist",
-            "convergent_dist",
-            "divergent_dist",
-            "height",
-            "uplift"
-        ]
-    );
+    assert_eq!(seen, ["elevation", "height", "thickness"]);
 }
 
 #[test]
@@ -221,14 +203,18 @@ fn unknown_layer_exits_1_lists_valid_names_and_writes_nothing() {
 }
 
 #[test]
-fn crust_boundary_class_uses_categorical_colour_map() {
+fn tectonics_boundary_type_uses_categorical_colour_map() {
     let work = work_dir("render-it-categorical");
-    let output = render(&work, "crust", "boundary_class");
+    let output = render(&work, "tectonics", "boundary_type");
     assert!(
         output.status.success(),
         "render failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let sidecar = read_json(&work.join("out").join("s42_k0_0_crust_boundary_class.json"));
+    let sidecar = read_json(
+        &work
+            .join("out")
+            .join("s42_k0_0_tectonics_boundary_type.json"),
+    );
     assert_eq!(sidecar["colour_map"], "categorical");
 }

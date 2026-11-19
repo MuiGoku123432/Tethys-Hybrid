@@ -40,7 +40,8 @@ impl std::error::Error for ParamError {}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct WorldParams {
-    /// Horizontal scale in metres per block (D-10).
+    /// Horizontal scale in metres per block (D-07, D-10); the plan 11 seed survey
+    /// compares 80.
     pub metres_per_block: f64,
     /// Height datum in metres; all heights are relative to it (D-10).
     pub sea_level_m: f32,
@@ -60,7 +61,7 @@ pub struct WorldParams {
 impl Default for WorldParams {
     fn default() -> Self {
         Self {
-            metres_per_block: 20.0,
+            metres_per_block: 50.0,
             sea_level_m: 0.0,
             size_min_blocks: 4096,
             size_max_blocks: 16384,

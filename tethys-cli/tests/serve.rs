@@ -347,7 +347,7 @@ fn catalogue_lists_stages_and_page_url_reproduces_the_view() {
     let server = Server::start("roundtrip");
     let twin = server
         .get_json(&format!(
-            "/?seed=42&k=0,0&stage=uplift&layer=uplift&{SIZE_4096}"
+            "/?seed=42&k=0,0&stage=uplift&layer=uplift_rate&{SIZE_4096}"
         ))
         .json();
     let names: Vec<&str> = twin["catalogue"]["stages"]

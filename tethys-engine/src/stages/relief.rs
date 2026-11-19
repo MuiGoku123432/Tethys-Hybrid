@@ -1,8 +1,11 @@
-//! Relief stage (D-11): the final surface `height = base_height + uplift + detail
-//! noise`, in metres relative to the sea-level datum. Noise amplitude is its own
-//! parameter, so ranges come only from the uplift layer (ENG-07). The noise is
-//! hand-written gradient noise over the splitmix hash using floor, multiply and
-//! add only (D-12).
+//! Relief stage (D-12): the final surface `height = crust elevation + detail
+//! noise`, in metres relative to the sea-level datum. Ranges are the isostatic
+//! highlands of thickened crust before erosion; fold ridges live in
+//! `uplift/uplift_rate` and the preview. Noise amplitude is its own parameter and
+//! tapers to zero at sea level, and noise never moves a cell across sea level
+//! (RESEARCH Pitfall 7), so noise never places land or ranges (ENG-07). The noise
+//! is hand-written gradient noise over the splitmix hash using floor, multiply
+//! and add only (D-12).
 
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +52,9 @@ pub struct ReliefParams {
     pub lacunarity: f32,
     /// Amplitude multiplier per octave.
     pub gain: f32,
+    /// Noise amplitude tapers to zero this far above or below sea level (0: no
+    /// taper).
+    pub noise_taper_m: f32,
 }
 
 impl Default for ReliefParams {
@@ -59,6 +65,7 @@ impl Default for ReliefParams {
             octaves: 5,
             lacunarity: 2.0,
             gain: 0.5,
+            noise_taper_m: 200.0,
         }
     }
 }
@@ -85,6 +92,9 @@ impl ReliefParams {
         if !(0.2..=0.8).contains(&self.gain) {
             return Err(relief_error("gain", "must be in 0.2..=0.8"));
         }
+        if !(0.0..=2000.0).contains(&self.noise_taper_m) {
+            return Err(relief_error("noise_taper_m", "must be in 0..=2000"));
+        }
         Ok(())
     }
 }
@@ -102,11 +112,11 @@ impl Stage for Relief {
     }
 
     fn code_version(&self) -> u32 {
-        2
+        3
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
-        &[("crust", "base_height"), ("uplift", "uplift")]
+        &[("crust", "elevation")]
     }
 
     fn outputs(&self) -> &'static [LayerSpec] {
@@ -130,23 +140,29 @@ impl Stage for Relief {
                 stage: "relief",
                 message: format!("bad resolved parameters: {e}"),
             })?;
-        let base = inputs.f32("crust", "base_height");
-        let uplift = inputs.f32("uplift", "uplift");
+        let elevation = inputs.f32("crust", "elevation");
         let spec = ctx.spec;
         let (w, h) = (spec.width_cells as usize, spec.height_cells as usize);
         let amplitude = f64::from(p.noise_amplitude_m);
+        let taper_m = f64::from(p.noise_taper_m);
         let scale = spec.metres_per_cell / f64::from(p.noise_wavelength_m);
+        let sea = spec.sea_level_m;
 
         let mut height = Vec::with_capacity(w * h);
         for z in 0..h {
             for x in 0..w {
-                let i = z * w + x;
-                let surface = base[i] + uplift[i];
+                let surface = elevation[z * w + x];
                 // Zero amplitude skips the noise term, so height is bit-exact.
                 if p.noise_amplitude_m == 0.0 {
                     height.push(surface);
                     continue;
                 }
+                // A zero taper distance means no taper (and no 0 / 0).
+                let taper = if taper_m > 0.0 {
+                    smoothstep(f64::from((surface - sea).abs()) / taper_m)
+                } else {
+                    1.0
+                };
                 let n = fbm(
                     spec.seed,
                     spec.k,
@@ -154,7 +170,14 @@ impl Stage for Relief {
                     (x as f64 + 0.5) * scale,
                     (z as f64 + 0.5) * scale,
                 );
-                height.push(surface + (amplitude * n) as f32);
+                let v = surface + (amplitude * taper * n) as f32;
+                // Noise never moves a cell across sea level: land stops at sea
+                // level, and water that would surface keeps its crust elevation.
+                height.push(match (surface >= sea, v >= sea) {
+                    (true, false) => sea,
+                    (false, true) => surface,
+                    _ => v,
+                });
             }
         }
         Ok(vec![Layer {
@@ -202,6 +225,14 @@ fn gradient_noise(seed: u64, k: (i32, i32), octave: u32, x: f64, z: f64) -> f64 
 /// Quintic fade 6t^5 - 15t^4 + 10t^3.
 fn fade(t: f64) -> f64 {
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+// note: duplicates `crust::smoothstep` (two uses); the shared noise module
+// replaces both.
+/// Polynomial smoothstep 3t^2 - 2t^3 with t clamped to [0, 1].
+fn smoothstep(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 #[cfg(test)]

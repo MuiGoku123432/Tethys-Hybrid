@@ -204,11 +204,9 @@ impl Default for TectonicsParams {
             plates_max: 8,
             fragments_max: 2,
             continent_area_frac: 0.30,
-            // note: the largest round band that passes check_spec (0.2 x side) for
-            // the smallest default continent, 4096 blocks at the current default
-            // world.metres_per_block of 20 (81920 m side). Raise to 40000 when
-            // plan 04 makes 50 m/block the default (0.2 x 204800 m = 40960 m).
-            edge_band_m: 16_000.0,
+            // 0.2 x the 204800 m side of the smallest default continent (4096
+            // blocks at 50 m per block) is 40960 m, so check_spec passes.
+            edge_band_m: 40_000.0,
             speed_max_mm_yr: 60.0,
             continental_thickness_m: 35_000.0,
             oceanic_thickness_m: 7000.0,
