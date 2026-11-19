@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use tethys_engine::continent::continent_spec;
 use tethys_engine::mapfile::{self, LayerData};
 use tethys_engine::params::{Overrides, WorldParams, resolve_section};
-use tethys_engine::pipeline::{Request, Run, StageRecord, generate};
+use tethys_engine::pipeline::{EngineError, Request, Run, StageRecord, generate};
 use tethys_engine::stages::tectonics::{TectonicsParams, history};
 
 /// A 4096-block continent (512 cells) at 50 m per block.
@@ -43,6 +43,23 @@ fn generate_at(seed: u64, overrides: &Overrides, out: &PathBuf, no_cache: bool) 
         no_cache,
     };
     generate(&req).expect("generate succeeds")
+}
+
+/// The field a failing generate names, through `tectonics` (WR-03 pre-flight).
+fn param_field(seed: u64, overrides: &Overrides, out: &PathBuf) -> String {
+    let req = Request {
+        seed,
+        k: (0, 0),
+        overrides,
+        out_dir: out,
+        through: Some("tectonics"),
+        no_cache: false,
+    };
+    match generate(&req) {
+        Err(EngineError::Param(e)) => e.field,
+        Err(other) => panic!("expected a parameter error, got {other}"),
+        Ok(_) => panic!("expected a parameter error, generate succeeded"),
+    }
 }
 
 fn tectonics(run: &Run) -> &StageRecord {
@@ -270,4 +287,28 @@ fn a_no_cache_repeat_gives_the_same_file_hash() {
     let second = generate_at(7, &doc, &out, true);
     assert!(!tectonics(&second).cached);
     assert_eq!(tectonics(&second).file_hash, first);
+}
+
+/// IN-05: at 4096 blocks and 50 m/block the side is 204800 m, so the edge band
+/// may be at most 0.2 x side = 40960 m.
+#[test]
+fn edge_band_is_pinned_at_a_fifth_of_the_side() {
+    let out = fresh_dir("edge-band-pin");
+    let at = |band: u32| {
+        overrides(
+            WORLD_4096,
+            &format!(r#""tectonics":{{"edge_band_m":{band}}}"#),
+        )
+    };
+    generate_at(1, &at(40_960), &out, false);
+    assert_eq!(param_field(1, &at(40_961), &out), "tectonics.edge_band_m");
+}
+
+/// WR-03: a failing pre-flight writes nothing, not even the continent JSON.
+#[test]
+fn a_failing_spec_check_writes_no_file() {
+    let out = fresh_dir("no-partial-output");
+    let doc = overrides(WORLD_4096, r#""tectonics":{"edge_band_m":40961}"#);
+    assert_eq!(param_field(1, &doc, &out), "tectonics.edge_band_m");
+    assert!(!out.exists(), "{} was created", out.display());
 }
