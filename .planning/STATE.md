@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "01.2"
 current_phase_name: Tectonic Continent Base (INSERTED)
 status: executing
-stopped_at: Completed 01.2-01-PLAN.md
-last_updated: "2026-11-19T14:56:29.204Z"
+stopped_at: Completed 01.2-02-PLAN.md
+last_updated: "2026-11-19T15:11:22.636Z"
 last_activity: 2026-11-19
 last_activity_desc: Phase 01.2 execution started
-state_head: 614fd143f96fa29e150673b3bbe9bc270fceca1c
+state_head: 31eff7ea7a8882ca56c196dddb28a1dc3e069f32
 progress:
   total_phases: 8
   completed_phases: 2
   total_plans: 25
-  completed_plans: 15
+  completed_plans: 16
 milestone_name: POC
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 ## Current Position
 
 Phase: 01.2 (Tectonic Continent Base (INSERTED)) — EXECUTING
-Plan: 2 of 11
+Plan: 3 of 11
 Status: Ready to execute
 Last activity: 2026-11-19 — Phase 01.2 execution started
 
@@ -73,6 +73,7 @@ Progress: [███░░░░░░░] 25%
 | Phase 01.1 P04 | 10min | 3 tasks | 10 files |
 | Phase 01.1 P05 | 5min | 2 tasks | 3 files |
 | Phase 01.2 P01 | 27 min | 3 tasks | 12 files |
+| Phase 01.2 P02 | 10min | 3 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -124,6 +125,8 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01.2]: tectonics.edge_band_m defaults to 16000 m while world.metres_per_block is 20; plan 04 must raise it to 40000 when 50 m/block becomes the default (0.2 x side check_spec limit)
 - [Phase 01.2]: Oceanic crust within edge_band + 2.5 coarse cells is reported no younger than 120 Myr (output floor); plate memory keeps true ages
 - [Phase 01.2]: History kinematics: one global per-step compression (about 0.02 at 16k), continent-fixed frame, wall clamp for continental plates; 16k tectonics costs about 0.5 s
+- [Phase 01.2]: 01.2-02 Task 2 (open question 4): option-a for now - hillshade keeps fixed 2.0 vertical exaggeration everywhere (CLI, agent twin, viewer); D-18 vertical scale drives only the cross-section aspect. User may revisit.
+- [Phase 01.2]: 01.2-02: D-18 vertical scale lives in tethys_render::profile::VERTICAL_M_PER_BLOCK_DEFAULT = 7.0 plus viewer field vertical_m_per_block (display only, never WorldParams/cache key, ENG-03)
 
 ### Pending Todos
 
@@ -158,6 +161,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-19T14:56:29.083Z
-Stopped at: Completed 01.2-01-PLAN.md
+Last session: 2026-11-19T15:11:22.511Z
+Stopped at: Completed 01.2-02-PLAN.md
 Resume file: None
