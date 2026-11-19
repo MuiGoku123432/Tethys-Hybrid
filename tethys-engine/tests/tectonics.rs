@@ -10,7 +10,9 @@ use tethys_engine::mapfile::{self, LayerData};
 use tethys_engine::params::{Overrides, WorldParams, resolve_section};
 use tethys_engine::pipeline::{EngineError, Request, Run, Stage, StageRecord, generate};
 use tethys_engine::stages::PIPELINE;
-use tethys_engine::stages::tectonics::history::{CONTINENTAL, EventKind, History};
+use tethys_engine::stages::tectonics::history::{
+    CONTINENTAL, CONVERGENT, EventKind, History, OCEANIC,
+};
 use tethys_engine::stages::tectonics::{Tectonics, TectonicsParams, history, history_for};
 
 /// A 4096-block continent (512 cells) at 50 m per block.
@@ -554,4 +556,191 @@ fn event_log_stays_bounded_at_the_largest_history() {
         );
         check_event_log(&h, &format!("seed {seed} max"));
     }
+}
+
+/// Coarse-cell distance from every cell to the nearest cell satisfying `pred`
+/// (brute force; infinite when none does).
+fn distance_to(h: &History, pred: impl Fn(usize) -> bool) -> Vec<f64> {
+    let n = h.n;
+    let sites: Vec<usize> = (0..n * n).filter(|&c| pred(c)).collect();
+    (0..n * n)
+        .map(|c| {
+            sites
+                .iter()
+                .map(|&s| cell_dist2(n, c, s))
+                .fold(f64::INFINITY, f64::min)
+                .sqrt()
+        })
+        .collect()
+}
+
+/// D-03: every default history logs subduction or collision, and both kinds
+/// occur across seeds 1..=8.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn subduction_and_collision_arise_from_the_history_at_16k() {
+    let mut totals = [0usize; 4];
+    for seed in 1..=8 {
+        let h = history_at(seed, WORLD_16K, "");
+        check_event_log(&h, &format!("seed {seed}"));
+        let counts = kind_counts(&h);
+        println!("seed {seed}: (collision, subduction, rift, transform) = {counts:?}");
+        assert!(
+            counts[0] + counts[1] > 0,
+            "seed {seed}: no Subduction or Collision event"
+        );
+        for k in 0..4 {
+            totals[k] += counts[k];
+        }
+    }
+    assert!(
+        totals[0] > 0 && totals[1] > 0,
+        "kinds over seeds {totals:?}"
+    );
+}
+
+/// Findings section 2: active arcs (orogeny_age 0) sit arc_distance_m +/-
+/// arc_width_m from an active convergent boundary on at least 90 percent of their
+/// cells (1.5 coarse cells of tolerance for the discrete trench line). Older arcs
+/// keep their memory while boundaries move on, so they are not checked.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn active_arcs_sit_at_the_arc_distance_from_the_trench_at_16k() {
+    let p = TectonicsParams::default();
+    let (centre, half) = (f64::from(p.arc_distance_m), f64::from(p.arc_width_m));
+    let mut seeds_with_arcs = 0;
+    for seed in 1..=8 {
+        let h = history_at(seed, WORLD_16K, "");
+        let arcs: Vec<usize> = (0..h.n * h.n)
+            .filter(|&c| h.orogeny_type[c] == 2 && h.orogeny_age[c] == 0.0)
+            .collect();
+        if arcs.is_empty() {
+            continue;
+        }
+        seeds_with_arcs += 1;
+        let tol = 1.5 * h.cell_m;
+        let dist = distance_to(&h, |c| h.boundary_type[c] == CONVERGENT);
+        let inside = arcs
+            .iter()
+            .filter(|&&c| (dist[c] * h.cell_m - centre).abs() <= half + tol)
+            .count();
+        println!(
+            "seed {seed}: {inside} of {} active arc cells in the band",
+            arcs.len()
+        );
+        assert!(
+            inside * 10 >= arcs.len() * 9,
+            "seed {seed}: {inside} of {} arc cells in the band",
+            arcs.len()
+        );
+    }
+    assert!(seeds_with_arcs > 0, "no active arc on seeds 1..=8");
+}
+
+/// plate_edge_dist is 0 on boundary cells and changes by at most one coarse cell
+/// between 4-neighbours (an exact distance is 1-Lipschitz).
+fn check_edge_distance(h: &History, label: &str) {
+    let n = h.n;
+    for c in 0..n * n {
+        if h.boundary_type[c] != 0 {
+            assert_eq!(h.plate_edge_dist[c], 0.0, "{label}: boundary cell {c}");
+        }
+        for nc in [c + 1, c + n] {
+            if (nc == c + 1 && c % n + 1 == n) || nc >= n * n {
+                continue;
+            }
+            let step = (h.plate_edge_dist[c] - h.plate_edge_dist[nc]).abs();
+            assert!(
+                step <= h.cell_m + 1.0,
+                "{label}: cells {c}, {nc} step {step} m"
+            );
+        }
+    }
+}
+
+#[test]
+fn plate_edge_distance_is_zero_on_boundaries_and_smooth() {
+    for seed in 1..=3 {
+        let h = history_at(seed, WORLD_4096, "");
+        check_edge_distance(&h, &format!("seed {seed}"));
+        assert!(h.plate_edge_dist.iter().any(|&d| d > 0.0), "seed {seed}");
+    }
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn plate_edge_distance_is_smooth_at_16k() {
+    for seed in [1, 2] {
+        let h = history_at(seed, WORLD_16K, "");
+        check_edge_distance(&h, &format!("seed {seed}"));
+    }
+}
+
+/// D-03: the Wilson-cycle count shapes the event list.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn wilson_cycle_count_changes_the_event_list() {
+    let two = history_at(1, WORLD_16K, "");
+    let one = history_at(1, WORLD_16K, r#""tectonics":{"wilson_cycles":1}"#);
+    assert!(!two.events.is_empty(), "seed 1 logs no events");
+    assert_ne!(two.events, one.events);
+}
+
+/// D-05: trench_depth is non-zero only on oceanic cells within trench_width_m of a
+/// convergent boundary of their own plate (the downgoing side), peaks at the front
+/// and tapers: mean depth falls over three distance bins.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn trenches_lie_on_the_downgoing_plate_and_taper_at_16k() {
+    let width = f64::from(TectonicsParams::default().trench_width_m);
+    let mut checked = 0;
+    for seed in 1..=8 {
+        let h = history_at(seed, WORLD_16K, "");
+        if h.trench_depth.iter().all(|&d| d == 0.0) {
+            continue;
+        }
+        let n = h.n;
+        let tol = 1.5 * h.cell_m;
+        let mut own_front = vec![f64::INFINITY; n * n];
+        for c in (0..n * n).filter(|&c| h.trench_depth[c] > 0.0) {
+            assert_eq!(h.crust_type[c], OCEANIC, "seed {seed}: trench on cell {c}");
+            own_front[c] = (0..n * n)
+                .filter(|&s| h.boundary_type[s] == CONVERGENT && h.plate_id[s] == h.plate_id[c])
+                .map(|s| cell_dist2(n, c, s))
+                .fold(f64::INFINITY, f64::min)
+                .sqrt()
+                * h.cell_m;
+            assert!(
+                own_front[c] <= width + tol,
+                "seed {seed}: trench cell {c} is {} m from its plate's convergent edge",
+                own_front[c]
+            );
+        }
+        let bins = 3;
+        let mut sum = vec![0.0; bins];
+        let mut count = vec![0usize; bins];
+        let mut peak = (0.0f64, f64::INFINITY);
+        for c in (0..n * n).filter(|&c| h.trench_depth[c] > 0.0) {
+            let bin = ((own_front[c] / (width + tol)) * bins as f64) as usize;
+            sum[bin.min(bins - 1)] += h.trench_depth[c];
+            count[bin.min(bins - 1)] += 1;
+            if h.trench_depth[c] > peak.0 {
+                peak = (h.trench_depth[c], own_front[c]);
+            }
+        }
+        assert!(
+            peak.1 <= h.cell_m + 1.0,
+            "seed {seed}: peak {peak:?} away from front"
+        );
+        let means: Vec<f64> = (0..bins)
+            .filter(|&k| count[k] > 0)
+            .map(|k| sum[k] / count[k] as f64)
+            .collect();
+        println!("seed {seed}: trench bin means {means:?}");
+        for w in means.windows(2) {
+            assert!(w[1] < w[0], "seed {seed}: trench does not taper {means:?}");
+        }
+        checked += 1;
+    }
+    assert!(checked > 0, "no active trench on seeds 1..=8");
 }
