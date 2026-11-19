@@ -1,7 +1,7 @@
 //! The background worker (D-08): one thread owns the generated run and does every
 //! generate, layer load, hillshade, render and cell read, so the UI thread never
-//! blocks. Queued jobs collapse to the newest view job and the newest cell job; each
-//! outcome carries its request id.
+//! blocks. Queued jobs collapse to the newest job of each kind (view, cell, profile);
+//! each outcome carries its request id.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -12,6 +12,7 @@ use eframe::egui;
 use tethys_engine::params::Overrides;
 use tethys_engine::pipeline::{EngineError, LayerSpec, Request, Run, generate};
 use tethys_render::cell::{CellError, CellValues};
+use tethys_render::profile::{PROFILE_SAMPLES_MAX, Profile};
 use tethys_render::view::View;
 use tethys_render::{RenderError, Resolved};
 
@@ -44,9 +45,19 @@ pub struct CellJob {
     pub z: u32,
 }
 
+/// The relief/height profile from `a` to `b` (cell-centre coordinates) of the run
+/// `view` names (D-25).
+pub struct ProfileJob {
+    pub id: u64,
+    pub view: View,
+    pub a: (f32, f32),
+    pub b: (f32, f32),
+}
+
 pub enum Job {
     View(ViewJob),
     Cell(CellJob),
+    Profile(ProfileJob),
 }
 
 /// One rendered map, ready to upload as a texture.
@@ -70,6 +81,12 @@ pub enum Outcome {
         id: u64,
         key: GenKey,
         result: Result<CellValues, FieldError>,
+    },
+    /// `key` names the run the profile was read from.
+    Profile {
+        id: u64,
+        key: GenKey,
+        result: Result<Profile, FieldError>,
     },
 }
 
@@ -102,8 +119,12 @@ pub fn spawn(
 fn work(jobs: &Receiver<Job>, outcomes: &Sender<Outcome>, ctx: &egui::Context, cache: &Path) {
     let mut cached: Option<Cached> = None;
     while let Ok(first) = jobs.recv() {
-        let (view, cell) = coalesce(std::iter::once(first).chain(jobs.try_iter()));
-        // The view first, so a cell read in the same batch reuses its run.
+        let Batch {
+            view,
+            cell,
+            profile,
+        } = coalesce(std::iter::once(first).chain(jobs.try_iter()));
+        // The view first, so cell and profile reads in the same batch reuse its run.
         if let Some(job) = view {
             let result = guarded(&mut cached, |c| run_view(&job, c, cache));
             if outcomes.send(Outcome::View { id: job.id, result }).is_err() {
@@ -114,6 +135,18 @@ fn work(jobs: &Receiver<Job>, outcomes: &Sender<Outcome>, ctx: &egui::Context, c
         if let Some(job) = cell {
             let result = guarded(&mut cached, |c| run_cell(&job, c, cache));
             let outcome = Outcome::Cell {
+                id: job.id,
+                key: gen_key(&job.view),
+                result,
+            };
+            if outcomes.send(outcome).is_err() {
+                return;
+            }
+            ctx.request_repaint();
+        }
+        if let Some(job) = profile {
+            let result = guarded(&mut cached, |c| run_profile(&job, c, cache));
+            let outcome = Outcome::Profile {
                 id: job.id,
                 key: gen_key(&job.view),
                 result,
@@ -149,16 +182,24 @@ fn guarded<T>(
     }
 }
 
-/// The newest view job and the newest cell job of a drained batch (latest wins).
-fn coalesce(jobs: impl IntoIterator<Item = Job>) -> (Option<ViewJob>, Option<CellJob>) {
-    let (mut view, mut cell) = (None, None);
+/// The newest job of each kind in a drained batch (latest wins).
+#[derive(Default)]
+struct Batch {
+    view: Option<ViewJob>,
+    cell: Option<CellJob>,
+    profile: Option<ProfileJob>,
+}
+
+fn coalesce(jobs: impl IntoIterator<Item = Job>) -> Batch {
+    let mut batch = Batch::default();
     for job in jobs {
         match job {
-            Job::View(v) => view = Some(v),
-            Job::Cell(c) => cell = Some(c),
+            Job::View(v) => batch.view = Some(v),
+            Job::Cell(c) => batch.cell = Some(c),
+            Job::Profile(p) => batch.profile = Some(p),
         }
     }
-    (view, cell)
+    batch
 }
 
 /// Generates when the generation key changed, then renders the requested layer.
@@ -207,6 +248,26 @@ fn run_cell(
             field: None,
             message,
         },
+    })
+}
+
+/// Samples relief/height along the job's line through the shared helper (D-25), one
+/// sample per cell of line length plus one, within 2..=`PROFILE_SAMPLES_MAX`.
+fn run_profile(
+    job: &ProfileJob,
+    cached: &mut Option<Cached>,
+    cache: &Path,
+) -> Result<Profile, FieldError> {
+    let c = ensure_run(&job.view, cached, cache)?;
+    let cells = f64::from(job.b.0 - job.a.0).hypot(f64::from(job.b.1 - job.a.1));
+    // Saturating cast: NaN becomes 0 and huge lengths clamp to the maximum.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let samples = (cells.ceil() as usize)
+        .saturating_add(1)
+        .clamp(2, PROFILE_SAMPLES_MAX);
+    tethys_render::profile::read_profile(&c.run, job.a, job.b, samples).map_err(|e| FieldError {
+        field: None,
+        message: e.to_string(),
     })
 }
 
@@ -338,15 +399,28 @@ mod tests {
         }
     }
 
-    fn ids(batch: (Option<ViewJob>, Option<CellJob>)) -> (Option<u64>, Option<u64>) {
-        (batch.0.map(|j| j.id), batch.1.map(|j| j.id))
+    fn profile(id: u64, overrides: &[(&str, &str)], a: (f32, f32), b: (f32, f32)) -> ProfileJob {
+        ProfileJob {
+            id,
+            view: job(id, overrides, true).view,
+            a,
+            b,
+        }
+    }
+
+    fn ids(batch: Batch) -> (Option<u64>, Option<u64>, Option<u64>) {
+        (
+            batch.view.map(|j| j.id),
+            batch.cell.map(|j| j.id),
+            batch.profile.map(|j| j.id),
+        )
     }
 
     #[test]
     fn coalesce_keeps_the_newest_view_job() {
         let jobs = [1, 2, 3].map(|id| Job::View(job(id, &[], true)));
-        assert_eq!(ids(coalesce(jobs)), (Some(3), None));
-        assert_eq!(ids(coalesce(Vec::new())), (None, None));
+        assert_eq!(ids(coalesce(jobs)), (Some(3), None, None));
+        assert_eq!(ids(coalesce(Vec::new())), (None, None, None));
     }
 
     #[test]
@@ -357,11 +431,42 @@ mod tests {
             Job::View(job(3, &[], true)),
             Job::Cell(cell(4, &[], 0, 0)),
         ];
-        assert_eq!(ids(coalesce(jobs)), (Some(3), Some(4)));
+        assert_eq!(ids(coalesce(jobs)), (Some(3), Some(4), None));
         assert_eq!(
             ids(coalesce(vec![Job::Cell(cell(1, &[], 0, 0))])),
-            (None, Some(1))
+            (None, Some(1), None)
         );
+    }
+
+    #[test]
+    fn coalesce_keeps_the_newest_profile_job_beside_view_and_cell() {
+        let line = ((0.0, 0.0), (5.0, 5.0));
+        let jobs = vec![
+            Job::Profile(profile(1, &[], line.0, line.1)),
+            Job::View(job(2, &[], true)),
+            Job::Cell(cell(3, &[], 0, 0)),
+            Job::Profile(profile(4, &[], line.0, line.1)),
+            Job::View(job(5, &[], true)),
+        ];
+        assert_eq!(ids(coalesce(jobs)), (Some(5), Some(3), Some(4)));
+    }
+
+    #[test]
+    fn profile_job_samples_relief_height_from_the_start_cell() {
+        let cache = TempCache::new("worker-profile");
+        let mut cached = None;
+        let job = profile(1, &SIZE_4K, (10.0, 20.0), (100.0, 50.0));
+        let got = run_profile(&job, &mut cached, &cache.0).unwrap();
+        assert!(got.heights.len() >= 2, "{} heights", got.heights.len());
+
+        let run = &cached.as_ref().unwrap().run;
+        let (header, layer, _) = tethys_render::load_layer(run, "relief", "height").unwrap();
+        let tethys_engine::mapfile::LayerData::F32(values) = &layer.data else {
+            panic!("relief/height is not f32");
+        };
+        let start = values[20 * header.width as usize + 10];
+        assert_eq!(got.heights[0], start);
+        assert!(got.length_m > 0.0);
     }
 
     #[test]

@@ -13,12 +13,13 @@ use tethys_engine::params::ParamError;
 use tethys_engine::pipeline::LayerSpec;
 use tethys_render::Resolved;
 use tethys_render::cell::CellValues;
+use tethys_render::profile::Profile;
 use tethys_render::view::View;
 
 use crate::params::ParamForm;
 use crate::view::{Controls, agent_url, cell_at, next_scene_rect, render_command};
-use crate::worker::{self, CellJob, FieldError, Frame, Job, Outcome, ViewJob, gen_key};
-use crate::{inspector, legend};
+use crate::worker::{self, CellJob, FieldError, Frame, Job, Outcome, ProfileJob, ViewJob, gen_key};
+use crate::{inspector, legend, section};
 
 /// Errors whose field names one of these controls are shown under it.
 const CONTROL_FIELDS: [&str; 7] = ["seed", "k", "stage", "layer", "min", "max", "log"];
@@ -49,6 +50,12 @@ pub struct App {
     selected: Option<(u32, u32)>,
     inspected: Option<Result<CellValues, FieldError>>,
     hover: Option<(u32, u32)>,
+    /// The cross-section line (D-25) in scene (cell) coordinates, start and end.
+    section_drag: Option<(egui::Pos2, egui::Pos2)>,
+    section: Option<Result<Profile, FieldError>>,
+    /// Id of the newest profile request, and of the one the section panel shows.
+    latest_profile: u64,
+    applied_profile: u64,
     controls: Controls,
     /// Seed, k and overrides of the last Regenerate (the fields apply only on
     /// Regenerate).
@@ -96,6 +103,10 @@ impl App {
             selected: None,
             inspected: None,
             hover: None,
+            section_drag: None,
+            section: None,
+            latest_profile: 0,
+            applied_profile: 0,
             controls: Controls::new(seed, k),
             seed,
             k,
@@ -151,6 +162,24 @@ impl App {
             view: s.view.clone(),
             x,
             z,
+        });
+        if self.jobs.send(job).is_err() {
+            self.worker_stopped = true;
+        }
+    }
+
+    /// Asks the worker for the profile along scene line `a` to `b` of the map on screen.
+    fn request_profile(&mut self, a: egui::Pos2, b: egui::Pos2) {
+        let Some(s) = &self.shown else { return };
+        self.next_id += 1;
+        self.latest_profile = self.next_id;
+        // Scene point (x, z) is a cell's top-left corner; profiles take cell centres.
+        let centre = |p: egui::Pos2| (p.x - 0.5, p.y - 0.5);
+        let job = Job::Profile(ProfileJob {
+            id: self.latest_profile,
+            view: s.view.clone(),
+            a: centre(a),
+            b: centre(b),
         });
         if self.jobs.send(job).is_err() {
             self.worker_stopped = true;
@@ -229,6 +258,10 @@ impl App {
         });
         if new_run {
             self.reinspect();
+            // The same line over the new run (endpoints clamp if the map shrank).
+            if let Some((a, b)) = self.section_drag {
+                self.request_profile(a, b);
+            }
         }
     }
 
@@ -293,18 +326,50 @@ impl App {
         };
         let [w, h] = shown.size;
         let size = egui::vec2(w as f32, h as f32);
+        // Cross-section tool (D-25): primary drag draws the line, right/middle drag pans.
+        let tool = ui.input(|i| i.modifiers.shift);
+        let pan = if tool {
+            egui::DragPanButtons::SECONDARY | egui::DragPanButtons::MIDDLE
+        } else {
+            egui::DragPanButtons::all()
+        };
+        // About two screen pixels, in scene units (last frame's zoom).
+        let line_width = 2.0 * self.scene_rect.width() / ui.available_width().max(1.0);
+        let line = self.section_drag;
         let resp = egui::Scene::new()
             .zoom_range(0.05..=64.0)
             .max_inner_size(size)
             .scroll_zooms(true)
+            .drag_pan_buttons(pan)
             .show(ui, &mut self.scene_rect, |ui| {
                 let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
                 let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
                 ui.painter().image(tex.id(), rect, uv, egui::Color32::WHITE);
+                if let Some((a, b)) = line {
+                    ui.painter()
+                        .line_segment([a, b], (line_width, egui::Color32::from_rgb(255, 80, 40)));
+                }
             })
             .response;
         // Scene positions are cell coordinates (RESEARCH Pattern 2).
         self.hover = resp.hover_pos().and_then(|p| cell_at(p, w, h));
+        if tool {
+            let primary = egui::PointerButton::Primary;
+            if resp.drag_started_by(primary)
+                && let Some(p) = resp.interact_pointer_pos()
+            {
+                self.section_drag = Some((p, p));
+            } else if resp.dragged_by(primary)
+                && let (Some(p), Some((a, _))) = (resp.interact_pointer_pos(), self.section_drag)
+            {
+                self.section_drag = Some((a, p));
+            }
+            if resp.drag_stopped_by(primary)
+                && let Some((a, b)) = self.section_drag
+            {
+                self.request_profile(a, b);
+            }
+        }
         if resp.clicked()
             && let Some((x, z)) = resp.interact_pointer_pos().and_then(|p| cell_at(p, w, h))
         {
@@ -343,6 +408,15 @@ impl eframe::App for App {
                     self.applied_cell = id;
                     self.inspected = Some(result);
                 }
+                Ok(Outcome::Profile { id, key, result }) => {
+                    // The same rule as cell reads (Pitfall 4).
+                    let current = self.shown.as_ref().map(|s| gen_key(&s.view));
+                    if id != self.latest_profile || current != Some(key) {
+                        continue;
+                    }
+                    self.applied_profile = id;
+                    self.section = Some(result);
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     self.worker_stopped = true;
@@ -355,6 +429,17 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let mut changed = self.keyboard(ui);
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        if let Some(result) = &self.section {
+            egui::Panel::bottom("section")
+                .resizable(true)
+                .default_size(220.0)
+                .show(ui, |ui| {
+                    if self.latest_profile != self.applied_profile {
+                        ui.spinner();
+                    }
+                    section::show(ui, result);
+                });
+        }
         egui::Panel::left("controls")
             .resizable(true)
             .default_size(300.0)

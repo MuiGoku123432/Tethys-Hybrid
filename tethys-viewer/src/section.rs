@@ -1,0 +1,87 @@
+//! The cross-section panel (D-25): the relief/height profile along the line drawn on
+//! the map, painted with the egui `Painter` (no plotting crate).
+
+use eframe::egui;
+use tethys_render::format_value;
+use tethys_render::profile::Profile;
+
+use crate::worker::FieldError;
+
+/// Min and max over the finite heights; `(0, 0)` when there are none.
+fn height_range(heights: &[f32]) -> (f32, f32) {
+    let mut finite = heights.iter().copied().filter(|v| v.is_finite());
+    let Some(first) = finite.next() else {
+        return (0.0, 0.0);
+    };
+    finite.fold((first, first), |(lo, hi), v| (lo.min(v), hi.max(v)))
+}
+
+/// Draws the profile, or the worker's error.
+pub fn show(ui: &mut egui::Ui, section: &Result<Profile, FieldError>) {
+    let p = match section {
+        Ok(p) => p,
+        Err(e) => {
+            ui.colored_label(ui.visuals().error_fg_color, &e.message);
+            return;
+        }
+    };
+    let (lo, hi) = height_range(&p.heights);
+    ui.label(format!(
+        "cross-section · {:.1} km · min {} m · max {} m",
+        p.length_m / 1000.0,
+        format_value(lo),
+        format_value(hi)
+    ));
+    let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
+    if rect.width() < 2.0 || rect.height() < 2.0 {
+        return;
+    }
+    let painter = ui.painter_at(rect);
+    // Sea level is always on the chart.
+    let (bottom, top) = (lo.min(0.0), hi.max(0.0));
+    let span = (top - bottom).max(1.0);
+    let y = |v: f32| rect.bottom() - rect.height() * (v - bottom) / span;
+    // Samples are at most 4096, exact in f32.
+    #[allow(clippy::cast_precision_loss)]
+    let last = (p.heights.len() - 1).max(1) as f32;
+    #[allow(clippy::cast_precision_loss)]
+    let points = p
+        .heights
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| egui::pos2(rect.left() + rect.width() * i as f32 / last, y(v)))
+        .collect();
+    let sea = y(0.0);
+    painter.line_segment(
+        [egui::pos2(rect.left(), sea), egui::pos2(rect.right(), sea)],
+        (1.0, egui::Color32::from_rgb(70, 130, 200)),
+    );
+    let text = ui.visuals().text_color();
+    painter.line(points, (1.5, text));
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    painter.text(
+        rect.left_top() + egui::vec2(4.0, 2.0),
+        egui::Align2::LEFT_TOP,
+        format!("{} m", format_value(top)),
+        font.clone(),
+        text,
+    );
+    painter.text(
+        rect.left_bottom() + egui::vec2(4.0, -2.0),
+        egui::Align2::LEFT_BOTTOM,
+        format!("{} m", format_value(bottom)),
+        font,
+        text,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn height_range_skips_non_finite_values() {
+        assert_eq!(height_range(&[3.0, f32::NAN, -2.0, 7.5]), (-2.0, 7.5));
+        assert_eq!(height_range(&[f32::NAN]), (0.0, 0.0));
+    }
+}

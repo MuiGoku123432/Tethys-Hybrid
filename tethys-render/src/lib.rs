@@ -4,6 +4,7 @@
 
 pub mod catalogue;
 pub mod cell;
+pub mod profile;
 mod tables;
 pub mod view;
 
