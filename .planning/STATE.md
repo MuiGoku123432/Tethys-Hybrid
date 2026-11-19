@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "01.2"
 current_phase_name: Tectonic Continent Base (INSERTED)
 status: executing
-stopped_at: Completed 01.2-06-PLAN.md
-last_updated: "2026-11-19T18:21:39.202Z"
+stopped_at: Completed 01.2-07-PLAN.md
+last_updated: "2026-11-19T19:02:18.751Z"
 last_activity: 2026-11-19
 last_activity_desc: Phase 01.2 execution started
-state_head: 680da9752888e9a5809b03ba0576d0a3d2501aa7
+state_head: 02e8fc179d00c494dc1e06ce2a5a8e85e1024f6e
 progress:
   total_phases: 8
   completed_phases: 2
   total_plans: 25
-  completed_plans: 20
+  completed_plans: 21
 milestone_name: POC
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 ## Current Position
 
 Phase: 01.2 (Tectonic Continent Base (INSERTED)) — EXECUTING
-Plan: 7 of 11
+Plan: 8 of 11
 Status: Ready to execute
 Last activity: 2026-11-19 — Phase 01.2 execution started
 
@@ -78,6 +78,7 @@ Progress: [███░░░░░░░] 25%
 | Phase 01.2 P04 | multi-session | 2 tasks | 11 files |
 | Phase 01.2 P05 | 37min | 3 tasks | 5 files |
 | Phase 01.2 P06 | 66 min | 3 tasks | 8 files |
+| Phase 01.2 P07 | 28min | 3 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -150,6 +151,10 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01.2]: Flexural load is continental share x max(0, H - reference_thickness_m); ocean and normal crust stay Airy; crust.flow_length_m 100 km low-passes the flexural part (corrections -199..+592 m)
 - [Phase 01.2]: Shelf and slope are a raise-only sediment profile at exact distance from land (shelf_depth_m -140, shelf_width_m 20 km, slope_deg 3), replacing the plan's shelf_floor_m band fill
 - [Phase 01.2]: Proposed coastal-step report limit L = 400 m (S0 171.3 m, S_cap 174.9 m) for plan 08; at the cap, re-measured in plan 11
+- [Phase 01.2]: Plan 07: fold-thrust trains drawn in 15-degree strike bins blended around fold_dir (projection on a varying axis shears ridges far from the origin); bands plunge out en echelon
+- [Phase 01.2]: Plan 07: strike-slip bends use history kinematics, bend = closing / (|shear| tan 15 deg) summed over strike-slip cells within 20 km; the planned fold_dir-deviation classifier did not match the history's closing
+- [Phase 01.2]: Plan 07: uplift zones are (setting, event) runs (orogens merged across events), one distance transform to zone edges; per-event half-width gives the medial coordinate for arcs, rifts, strike-slip
+- [Phase 01.2]: Plan 07: erodibility precedence soft fills over craton hardness; orogen band factor 1 - band_contrast x (2 ridge - 1), crests hard
 
 ### Pending Todos
 
@@ -184,6 +189,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-19T18:21:39.075Z
-Stopped at: Completed 01.2-06-PLAN.md
+Last session: 2026-11-19T19:02:18.623Z
+Stopped at: Completed 01.2-07-PLAN.md
 Resume file: None
