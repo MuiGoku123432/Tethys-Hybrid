@@ -432,11 +432,15 @@ fn event_ids_link_cells_to_the_log_at_4096() {
 }
 
 /// D-02, D-22: collisions are logged as episodes and thicken continental crust.
+/// Margin collapse (`margin_taper_m`) removes the excess next to oceanic or
+/// rifted crust while the collision memory stays, so a collision cell is never
+/// thinner than normal crust and the collision cells hold thickened crust.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn collisions_are_logged_and_thicken_continental_crust_at_16k() {
     let base = f64::from(TectonicsParams::default().continental_thickness_m);
     let mut collisions = 0;
+    let mut thickened = 0;
     for seed in 1..=8 {
         let h = history_at(seed, WORLD_16K, "");
         check_event_log(&h, &format!("seed {seed}"));
@@ -450,14 +454,16 @@ fn collisions_are_logged_and_thicken_continental_crust_at_16k() {
             if h.orogeny_type[c] == EventKind::Collision.code() {
                 assert_eq!(h.crust_type[c], CONTINENTAL, "seed {seed}: cell {c}");
                 assert!(
-                    h.thickness[c] > base,
+                    h.thickness[c] >= base,
                     "seed {seed}: collision cell {c} is {} m thick",
                     h.thickness[c]
                 );
+                thickened += usize::from(h.thickness[c] > base);
             }
         }
     }
     assert!(collisions > 0, "no Collision event on seeds 1..=8");
+    assert!(thickened > 0, "no collision cell holds thickened crust");
 }
 
 /// Squared coarse-cell distance between cells `a` and `b` of an n x n grid.
@@ -482,14 +488,21 @@ fn any_neighbour(n: usize, c: usize, pred: impl Fn(usize) -> bool) -> bool {
 /// plates still share a continent-continent boundary at the end, its cells are
 /// binned by distance to that boundary; mean thickness must not rise from bin to
 /// bin (bins with at least 10 cells) and must fall from the first to the last.
+/// Cells within reach of margin collapse (2.5 coarse cells, the history's
+/// upsampling reach, plus `margin_taper_m` from oceanic or thinned crust) are
+/// left out: there the margin, not the suture, sets the thickness.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn collision_belts_taper_away_from_the_suture_at_16k() {
-    let zone = f64::from(TectonicsParams::default().collision_zone_m);
+    let p = TectonicsParams::default();
+    let zone = f64::from(p.collision_zone_m);
+    let base = f64::from(p.continental_thickness_m);
     let mut checked = 0;
     for seed in 1..=8 {
         let h = history_at(seed, WORLD_16K, "");
         let n = h.n;
+        let reach = 2.5 + f64::from(p.margin_taper_m) / h.cell_m;
+        let margin = distance_to(&h, |c| h.crust_type[c] == OCEANIC || h.thickness[c] < base);
         for e in h.events.iter().filter(|e| e.kind == EventKind::Collision) {
             let (a, b) = e.plates;
             let suture: Vec<usize> = (0..n * n)
@@ -509,7 +522,7 @@ fn collision_belts_taper_away_from_the_suture_at_16k() {
             let bins = 3;
             let mut sum = vec![0.0; bins];
             let mut count = vec![0usize; bins];
-            for c in (0..n * n).filter(|&c| h.event_id[c] == e.id) {
+            for c in (0..n * n).filter(|&c| h.event_id[c] == e.id && margin[c] >= reach) {
                 let d2 = suture
                     .iter()
                     .map(|&s| cell_dist2(n, c, s))

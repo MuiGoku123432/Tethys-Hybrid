@@ -373,9 +373,11 @@ pub(super) struct CollisionParams {
 /// either plate of the pair within `zone_m` of that front (exact Euclidean
 /// distance on the coarse composite) thicken by the pair's mean closing rate x
 /// step x `COLLISION_M_PER_KM` x `thickening`, tapered by w = smoothstep(1 - d /
-/// zone_m). Crust thinner than `base_m` (a rifted margin closing again, the
-/// Wilson cycle) is first restored toward it by the same taper, since shortening
-/// stacks the stretched margin. Cells that end above `base_m` take the event id,
+/// zone_m), and never above the tapered ceiling `base_m` + (`MAX_THICKNESS_M` -
+/// `base_m`) x w, so the belt falls off toward the zone edge rather than
+/// saturating into a plateau. Crust thinner than `base_m` (a rifted margin
+/// closing again, the Wilson cycle) is first restored toward it by the same
+/// taper, since shortening stacks the stretched margin. Cells that end above `base_m` take the event id,
 /// orogeny code 1, the step end time and the local suture strike as their fold
 /// angle, so collision memory always marks thickened crust, and shorten by the
 /// step's convergence over `zone_m` with the same taper (strain). The overlap rule in `plates::resolve` still consumes the
@@ -428,8 +430,12 @@ pub(super) fn collision(
         let now = plates[plate].local.thickness[l];
         // Nominal convergence this step in km (mm/yr x Myr).
         let shortening_km = fronts[f].rate() * ctx.dt;
-        let add =
-            (p.base_m - now).max(0.0) * w + shortening_km * COLLISION_M_PER_KM * p.thickening * w;
+        // The ceiling tapers with the zone weight too, so repeated steps build a
+        // belt that falls off toward the zone edge instead of a capped plateau.
+        let ceiling = p.base_m + (MAX_THICKNESS_M - p.base_m) * w;
+        let add = ((p.base_m - now).max(0.0) * w
+            + shortening_km * COLLISION_M_PER_KM * p.thickening * w)
+            .min((ceiling - now).max(0.0));
         // Strain goes with the collision memory: crust still below `base_m` is a
         // rifted margin being restored and keeps its rift record.
         let stamped = now + add > p.base_m;

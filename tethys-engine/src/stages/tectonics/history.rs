@@ -520,7 +520,7 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         last = Some(comp);
     }
     let t_end = steps as f64 * dt;
-    let comp = last.unwrap_or_else(|| {
+    let mut comp = last.unwrap_or_else(|| {
         let rule = GapRule {
             edge_band,
             thickness: f64::from(p.oceanic_thickness_m),
@@ -529,6 +529,13 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         };
         composite(&mut plates, n, &rule)
     });
+
+    taper_margins(
+        &mut comp,
+        n,
+        collision.base_m,
+        f64::from(p.margin_taper_m) / cell_m,
+    );
 
     let floor_band = edge_band + UPSAMPLE_REACH_CELLS;
     let mut age = Vec::with_capacity(n * n);
@@ -594,6 +601,31 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         },
         initial_continental_cells,
         microplate,
+    }
+}
+
+/// Margin collapse: ramps the excess thickness of continental crust above
+/// `base_m` from zero within `UPSAMPLE_REACH_CELLS` of the nearest margin up to
+/// its full value `taper` cells farther inland, excess x smoothstep((d -
+/// UPSAMPLE_REACH_CELLS) / taper), d the exact distance in cells to the nearest
+/// oceanic or thinned (below `base_m`, e.g. rifted) cell, the crust that lies
+/// low enough to meet the sea. Thickened crust then never sits against the
+/// ocean or a rifted basin: the upsampled field near a coast sees only normal
+/// crust, and the excess gradient stays below 1.5 x excess / `taper`. Collision
+/// memory is kept, so a margin cell may record an orogen it no longer carries.
+fn taper_margins(comp: &mut Composite, n: usize, base_m: f64, taper: f64) {
+    let margin: Vec<bool> = comp
+        .crust_type
+        .iter()
+        .zip(&comp.thickness)
+        .map(|(&t, &h)| t == OCEANIC || h < base_m)
+        .collect();
+    let dist = rules::distance_transform(&margin, n);
+    for (c, thickness) in comp.thickness.iter_mut().enumerate() {
+        if comp.crust_type[c] == CONTINENTAL && *thickness > base_m {
+            let ramp = noise::smoothstep((dist[c] - UPSAMPLE_REACH_CELLS) / taper);
+            *thickness = base_m + (*thickness - base_m) * ramp;
+        }
     }
 }
 

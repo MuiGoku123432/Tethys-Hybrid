@@ -224,6 +224,11 @@ pub struct TectonicsParams {
     pub accrete_thickness_m: f32,
     /// E-folding time of an orogen's excess thickness once its episode ends.
     pub relax_myr: f32,
+    /// Distance over which continental excess thickness (above
+    /// `continental_thickness_m`) ramps up inland of oceanic or thinned crust,
+    /// so thickened crust never sits against the sea (orogens collapse and
+    /// erode at margins).
+    pub margin_taper_m: f32,
 }
 
 impl Default for TectonicsParams {
@@ -260,6 +265,7 @@ impl Default for TectonicsParams {
             // never reach it, so the threshold sits below that.
             accrete_thickness_m: 15_000.0,
             relax_myr: 150.0,
+            margin_taper_m: 30_000.0,
         }
     }
 }
@@ -267,7 +273,7 @@ impl Default for TectonicsParams {
 impl TectonicsParams {
     /// Range checks naming `tectonics.{field}`. NaN fails every range check.
     fn validate(&self) -> Result<(), ParamError> {
-        let ranges: [(&str, f32, f32, f32); 23] = [
+        let ranges: [(&str, f32, f32, f32); 24] = [
             ("coarse_cell_m", self.coarse_cell_m, 2000.0, 5000.0),
             ("step_myr", self.step_myr, 0.5, 5.0),
             ("cycle_myr", self.cycle_myr, 100.0, 400.0),
@@ -321,6 +327,7 @@ impl TectonicsParams {
                 35_000.0,
             ),
             ("relax_myr", self.relax_myr, 20.0, 1000.0),
+            ("margin_taper_m", self.margin_taper_m, 4000.0, 200_000.0),
         ];
         for (field, value, lo, hi) in ranges {
             if !(lo..=hi).contains(&value) {
@@ -391,7 +398,7 @@ impl Stage for Tectonics {
     }
 
     fn code_version(&self) -> u32 {
-        8
+        9
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
