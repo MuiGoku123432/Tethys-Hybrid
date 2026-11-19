@@ -96,10 +96,33 @@ Plans:
 **Requirements**: TBD (refines ENG-03 to ENG-07)
 **Source:** 01-UAT.md test 2, deferred follow-up (2026-11-18)
 **Depends on:** Phase 1; Phase 01.1 viewer recommended for judging the look
-**Plans:** 0 plans
+**Plans:** 11 plans
 
 Plans:
-- [ ] TBD (run /gsd-plan-phase 01.2 to break down)
+**Wave 1**
+- [ ] 01.2-01-PLAN.md — `tectonics` stage: deterministic kinematic plate history (per-plate rasters, gather composite, displacement budget) at full resolution, plus the `Stage::check_spec` pre-flight closing WR-03/IN-05 (wave 1)
+- [ ] 01.2-02-PLAN.md — Viewer cross-section tool (Shift+drag, worker profile job, shared `read_profile`) and the D-18 vertical-scale setting; checkpoint: does hillshade follow D-18 (wave 1)
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 01.2-03-PLAN.md — History geology: Wilson-cycle schedule, collisions, subduction arcs, rifts and failed rifts, strike-slip, event log and per-cell memory (wave 2)
+- [ ] 01.2-04-PLAN.md — Elevation from crust: crust/relief/uplift_rate flip at 50 m/block, fractal coast as roughness, shared noise module, thin-crust low-water cause; criterion 5 restated (wave 2)
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 01.2-05-PLAN.md — Terrane accretion, orogen relaxation, strain and axial fold direction; warped outlines and code upsampling (wave 3)
+- [ ] 01.2-06-PLAN.md — Spectral flexure (hand-written FFT), shelf and slope, rift and foreland-basin causes, crust check_spec, coastal-step limit measured (wave 3)
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [ ] 01.2-07-PLAN.md — Rule-based structure in `uplift_rate` (fold trains, arcs, half-grabens, bends, old orogens) plus erodibility and fabric (wave 4)
+
+**Wave 5** *(blocked on Wave 4 completion)*
+- [ ] 01.2-08-PLAN.md — `tethys report`: D-09 counted checks and the re-derived event history (wave 5)
+- [ ] 01.2-09-PLAN.md — Analytical erosion preview stage on a capped multigrid, read by nobody (wave 5)
+
+**Wave 6** *(blocked on Wave 5 completion)*
+- [ ] 01.2-10-PLAN.md — Render fixes: stages after relief render with hillshade, preview shaded from its own heights, cyclic colour map for fold direction (wave 6)
+
+**Wave 7** *(blocked on Wave 6 completion)*
+- [ ] 01.2-11-PLAN.md — 24-seed survey (50 vs 80 m/block), coastal-step limit from measurement, decision records and docs, end-of-phase visual sign-off (wave 7)
 
 ### Phase 2: Native Bridge and First Chunks
 **Goal**: A NeoForge 1.21.1 world generates Tethys terrain: chunks are built from the Rust column function through a Sable-style packaged native, up to y 1024, and the TerraBlender biome-source route is proven or its fallback chosen.
