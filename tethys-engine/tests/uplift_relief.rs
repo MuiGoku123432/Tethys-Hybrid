@@ -96,7 +96,12 @@ fn max(values: &[f32]) -> f32 {
 
 /// `tectonics/orogeny_type` codes.
 const COLLISION: u8 = 1;
+const ARC: u8 = 2;
+const RIFT: u8 = 3;
+const STRIKE_SLIP: u8 = 4;
 const TERRANE: u8 = 5;
+/// `tectonics/boundary_type` code of a transform boundary.
+const TRANSFORM: u8 = 3;
 
 /// Cells on the straight line through cell `start` in direction `deg` (degrees
 /// from +x toward +z), nearest-cell sampled one cell apart, in order, as far as
@@ -214,6 +219,168 @@ fn fold_wavelength_moves_the_uplift_belts() {
     ));
     assert!(!base.is_empty(), "seed 1 has uplift belts");
     assert_ne!(base, wide, "fold_wavelength_m moves the belts");
+}
+
+/// D-04: arcs draw a volcanic front along the band. Seed 4 has the most active
+/// arc of seeds 1-8 at 16k (its only belts are arcs, plan 05). On transects
+/// normal to `fold_dir` through active arc cells (orogeny_age 0) across their
+/// event's band (bands cut by the domain border skipped), every rate is
+/// positive somewhere and the peak lies within `tectonics.arc_width_m` of the
+/// band centre on at least 80 percent of transects. Arc rates are never
+/// negative.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn arcs_peak_along_their_volcanic_front() {
+    let out = fresh_dir("arcs");
+    let run = generate_at(4, (0, 0), &at_16384(""), &out);
+    let (w, mpc) = (
+        run.continent.width_cells as usize,
+        run.continent.metres_per_cell,
+    );
+    let arc_width = f64::from(TectonicsParams::default().arc_width_m);
+    let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
+    let event = u8_layer(&run, "tectonics", "event_id");
+    let age = f32_layer(&run, "tectonics", "orogeny_age");
+    let fold = f32_layer(&run, "tectonics", "fold_dir");
+    let rate = f32_layer(&run, "uplift", "uplift_rate");
+    let border = |j: usize| {
+        let (x, z) = (j % w, j / w);
+        x < 2 || z < 2 || x + 2 >= w || z + 2 >= w
+    };
+    let (mut transects, mut centred) = (0, 0);
+    for i in (0..orogeny.len()).step_by(499) {
+        if orogeny[i] != ARC {
+            continue;
+        }
+        assert!(rate[i] >= 0.0, "arc cell {i}: {}", rate[i]);
+        if age[i] > 0.0 {
+            continue;
+        }
+        let band = |j: usize| orogeny[j] == ARC && event[j] == event[i];
+        let cells = transect(i, w, f64::from(fold[i]) + 90.0, 1500, band);
+        let (first, last) = (cells[0], cells[cells.len() - 1]);
+        if cells.len() < 20 || border(first) || border(last) {
+            continue;
+        }
+        let peak = (0..cells.len())
+            .max_by(|&a, &b| rate[cells[a]].total_cmp(&rate[cells[b]]))
+            .expect("non-empty transect");
+        if rate[cells[peak]] <= 0.0 {
+            continue;
+        }
+        let centre = (cells.len() - 1) as f64 / 2.0;
+        transects += 1;
+        if (peak as f64 - centre).abs() * mpc <= arc_width {
+            centred += 1;
+        }
+    }
+    println!("seed 4: arc peak near the band centre on {centred} of {transects} transects");
+    assert!(transects >= 50, "only {transects} arc transects");
+    assert!(
+        centred * 5 >= transects * 4,
+        "{centred} of {transects} transects centred"
+    );
+}
+
+/// D-04: rifts subside in half-grabens and rise on their shoulders. Seed 6 has
+/// the most rift cells of seeds 1-8 at 16k. (The alternation of the graben
+/// side between segments is `structure::half_graben`'s unit test.)
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn rifts_have_grabens_and_shoulders() {
+    let out = fresh_dir("rifts");
+    let run = generate_at(6, (0, 0), &at_16384(""), &out);
+    let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
+    let rate = f32_layer(&run, "uplift", "uplift_rate");
+    let rift = |pred: fn(f32) -> bool| {
+        (0..rate.len())
+            .filter(|&i| orogeny[i] == RIFT && pred(rate[i]))
+            .count()
+    };
+    let (graben, shoulder) = (rift(|r| r < 0.0), rift(|r| r > 0.0));
+    println!("seed 6: {graben} graben cells, {shoulder} shoulder cells");
+    assert!(graben > 1000 && shoulder > 1000, "{graben} / {shoulder}");
+}
+
+/// D-04: strike-slip zones push up at restraining bends and pull apart at
+/// releasing ones. Seed 1 (transforms on every seed) has both, and the bends
+/// follow the history's kinematics: on active transform boundary cells, the
+/// mean closing rate under push-ups (rate above 50 m/Myr) exceeds the mean
+/// under pull-aparts (below -50 m/Myr).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn strike_slip_bends_push_up_and_pull_apart() {
+    let out = fresh_dir("bends");
+    let run = generate_at(1, (0, 0), &at_16384(""), &out);
+    let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
+    let boundary = u8_layer(&run, "tectonics", "boundary_type");
+    let closing = f32_layer(&run, "tectonics", "closing_rate");
+    let rate = f32_layer(&run, "uplift", "uplift_rate");
+    let fault = |i: usize| orogeny[i] == STRIKE_SLIP;
+    let up = (0..rate.len())
+        .filter(|&i| fault(i) && rate[i] > 0.0)
+        .count();
+    let down = (0..rate.len())
+        .filter(|&i| fault(i) && rate[i] < 0.0)
+        .count();
+    assert!(
+        up > 0 && down > 0,
+        "{up} push-up and {down} pull-apart cells"
+    );
+    let mean_closing = |pred: &dyn Fn(f32) -> bool| {
+        let v: Vec<f64> = (0..rate.len())
+            .filter(|&i| fault(i) && boundary[i] == TRANSFORM && pred(rate[i]))
+            .map(|i| f64::from(closing[i]))
+            .collect();
+        v.iter().sum::<f64>() / v.len().max(1) as f64
+    };
+    let (push, pull) = (mean_closing(&|r| r > 50.0), mean_closing(&|r| r < -50.0));
+    println!("seed 1: mean closing {push} mm/yr under push-ups, {pull} under pull-aparts");
+    assert!(push > pull, "{push} <= {pull}");
+}
+
+/// D-12 criterion 5: young orogens uplift faster than old ones. Seed 2 has
+/// both active (orogeny_age under 20 Myr) and old (over 100 Myr) collision
+/// belts at 16k.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn young_collisions_uplift_faster_than_old_ones() {
+    let out = fresh_dir("young-old");
+    let run = generate_at(2, (0, 0), &at_16384(""), &out);
+    let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
+    let age = f32_layer(&run, "tectonics", "orogeny_age");
+    let rate = f32_layer(&run, "uplift", "uplift_rate");
+    let mean = |pred: &dyn Fn(f32) -> bool| {
+        let v: Vec<f64> = (0..rate.len())
+            .filter(|&i| orogeny[i] == COLLISION && pred(age[i]))
+            .map(|i| f64::from(rate[i]))
+            .collect();
+        assert!(!v.is_empty(), "seed 2 has the age class");
+        v.iter().sum::<f64>() / v.len() as f64
+    };
+    let (young, old) = (mean(&|a| a < 20.0), mean(&|a| a > 100.0));
+    println!("seed 2: mean collision uplift young {young}, old {old} m/Myr");
+    assert!(young > old, "{young} <= {old}");
+}
+
+/// D-09/D-12: belts trace to logged events. Every cell uplifting at 200 m/Myr
+/// or more carries a non-zero `tectonics/event_id`.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn fast_uplift_traces_to_an_event() {
+    let out = fresh_dir("traced");
+    for seed in [1, 2, 3] {
+        let run = generate_at(seed, (0, 0), &at_16384(""), &out);
+        let event = u8_layer(&run, "tectonics", "event_id");
+        let rate = f32_layer(&run, "uplift", "uplift_rate");
+        let fast = (0..rate.len()).filter(|&i| rate[i] >= 200.0).count();
+        assert!(fast > 0, "seed {seed} has fast uplift");
+        for i in 0..rate.len() {
+            if rate[i] >= 200.0 {
+                assert_ne!(event[i], 0, "seed {seed}: cell {i} at {} m/Myr", rate[i]);
+            }
+        }
+    }
 }
 
 /// D-04: structure stays on the history's settings. Cells without an orogeny

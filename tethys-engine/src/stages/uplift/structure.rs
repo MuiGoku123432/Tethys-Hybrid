@@ -111,6 +111,105 @@ fn crest_profile(f: f64, crest: f64) -> f64 {
     0.5 - 0.5 * libm::cos(PI * t)
 }
 
+/// Share of the arc band's medial depth (1 at the band centre) the volcanic
+/// front occupies.
+const ARC_FRONT_FRAC: f64 = 0.4;
+/// Height of the trench-side coastal range relative to the volcanic front.
+const ARC_RANGE_SHARE: f64 = 0.5;
+
+/// Volcanic-arc profile in [0, 1] (D-04; findings section 2): a narrow
+/// volcanic front along the band centre (`medial` = depth inside the band over
+/// the band's half-width, 1 on the centre line) and a lower, broader coastal
+/// range on the trench-side half. `toward_trench` is the cosine between the
+/// direction into the band and the direction away from the trench (+1 on the
+/// trench-side half, -1 on the back-arc half). Both lines follow the band, so
+/// they run parallel to the arc's strike.
+pub(super) fn arc(medial: f64, toward_trench: f64) -> f64 {
+    let front = smoothstep((medial - (1.0 - ARC_FRONT_FRAC)) / ARC_FRONT_FRAC);
+    let trench_side = smoothstep(2.0 * toward_trench + 0.5);
+    let range = ARC_RANGE_SHARE * smoothstep(2.0 * medial) * trench_side;
+    front.max(range)
+}
+
+const SALT_RIFT_OFFSET: u64 = 0x524f_4646; // "ROFF"
+const SALT_RIFT_POLARITY: u64 = 0x5250_4f4c; // "RPOL"
+
+/// Position of the border fault across a half-graben, from -1 at the hinged
+/// zone edge to +1 at the edge behind the fault.
+const RIFT_FAULT: f64 = 0.5;
+/// Width of the fault ramp from graben floor to shoulder crest.
+const RIFT_FAULT_RAMP: f64 = 0.15;
+/// Footwall shoulder uplift relative to graben subsidence (findings section 2).
+const RIFT_SHOULDER: f64 = 0.3;
+
+/// Half-graben profile in [-1, `RIFT_SHOULDER`] (D-04; findings section 2):
+/// along strike the rift breaks into `rift_segment_m` segments, each with a
+/// hashed polarity that puts its border fault on one side or the other, so the
+/// graben side alternates between segments. `across` is the signed position
+/// from the rift axis, -1..1, positive on the fold-normal side (`fold_deg` + 90).
+/// The floor deepens toward the border fault, the footwall shoulder rises
+/// beyond it, and both taper to zero at segment ends (accommodation zones).
+/// A rift's strike is constant, so segments are laid out on the strike rounded
+/// to a whole degree.
+pub(super) fn half_graben(
+    p: &UpliftParams,
+    seed: u64,
+    k: (i32, i32),
+    x_m: f64,
+    z_m: f64,
+    fold_deg: f64,
+    across: f64,
+) -> f64 {
+    let bin = fold_deg.round().rem_euclid(180.0);
+    let angle = bin.to_radians();
+    let along = x_m * libm::cos(angle) + z_m * libm::sin(angle);
+    let bin = bin as u64;
+    let offset = unit(hash(seed, SALT_RIFT_OFFSET, k.0, k.1, bin));
+    let t = along / f64::from(p.rift_segment_m) + offset;
+    let segment = t.floor();
+    let g = t - segment;
+    let key = (bin << 32) | (segment as i64 as u64 & 0xffff_ffff);
+    let polarity = if hash(seed, SALT_RIFT_POLARITY, k.0, k.1, key) & 1 == 0 {
+        1.0
+    } else {
+        -1.0
+    };
+    let v = polarity * across.clamp(-1.0, 1.0);
+    let profile = if v <= RIFT_FAULT {
+        -smoothstep((v + 1.0) / (1.0 + RIFT_FAULT))
+    } else if v <= RIFT_FAULT + RIFT_FAULT_RAMP {
+        let s = smoothstep((v - RIFT_FAULT) / RIFT_FAULT_RAMP);
+        -1.0 + s * (1.0 + RIFT_SHOULDER)
+    } else {
+        let rest = 1.0 - RIFT_FAULT - RIFT_FAULT_RAMP;
+        RIFT_SHOULDER * smoothstep((1.0 - v) / rest)
+    };
+    profile * smoothstep(g.min(1.0 - g) / PLUNGE_FRAC)
+}
+
+/// Strike deviation, in degrees, at which a bend reaches its full rate.
+const BEND_FULL_DEG: f64 = 15.0;
+/// Shear below this (mm/yr, or summed mm/yr) counts as a fault that no
+/// longer slips.
+const MIN_SHEAR_MM_YR: f64 = 1.0;
+
+/// Strike-slip bend classifier in [-1, 1] (D-04; findings section 2): +1 for a
+/// full restraining bend (push-up), -1 for a full releasing bend
+/// (pull-apart), 0 on a stretch parallel to the slip. A stretch turned by
+/// delta from the local slip vector carries the slip at an angle: the
+/// history's boundary kinematics give `closing` = slip x sin(delta) and
+/// `shear` = slip x cos(delta) (`tectonics/closing_rate` and `shear_rate`,
+/// mm/yr), so closing over |shear| is tan(delta) with the sign of the bend.
+/// Positive closing is restraining. 0 when the fault no longer slips (|shear|
+/// below `MIN_SHEAR_MM_YR`, which also absorbs rounding in summed rates).
+pub(super) fn bend(closing: f64, shear: f64) -> f64 {
+    if shear.abs() < MIN_SHEAR_MM_YR {
+        return 0.0;
+    }
+    let tan_full = libm::tan(BEND_FULL_DEG.to_radians());
+    (closing / (shear.abs() * tan_full)).clamp(-1.0, 1.0)
+}
+
 fn unit(h: u64) -> f64 {
     f64::from(unit_f32(h))
 }
@@ -193,5 +292,95 @@ mod tests {
             (0.95 * wl..=1.05 * wl).contains(&spacing),
             "spacing {spacing} m"
         );
+    }
+
+    /// D-04 bend classifier on synthetic geometry. Plates slip at `slip` along
+    /// strike phi; a fault stretch is turned by delta from phi, with normal
+    /// n' = (-sin(phi + delta), cos(phi + delta)) toward the other plate. With
+    /// the history's formulas (dv = other minus own velocity, closing =
+    /// -(dv . n'), shear = dv x n'), a stretch turned against the slip sense
+    /// (slip x delta > 0: the other plate drives into it) is classified
+    /// restraining, one turned with it releasing, and a larger turn bends more.
+    #[test]
+    fn bend_classifier_matches_the_turned_stretch() {
+        let stretch = |slip: f64, phi: f64, delta: f64| {
+            let (pr, lr) = (f64::to_radians(phi), f64::to_radians(phi + delta));
+            let dv = (slip * libm::cos(pr), slip * libm::sin(pr));
+            let n = (-libm::sin(lr), libm::cos(lr));
+            let closing = -(dv.0 * n.0 + dv.1 * n.1);
+            let shear = dv.0 * n.1 - dv.1 * n.0;
+            bend(closing, shear)
+        };
+        let mut checked = 0;
+        for slip in [-30.0, -5.0, 5.0, 30.0] {
+            for phi in [0.0, 40.0, 95.0, 170.0] {
+                for delta in [-25.0, -8.0, -2.0, 2.0, 8.0, 25.0] {
+                    let b = stretch(slip, phi, delta);
+                    assert_eq!(
+                        b > 0.0,
+                        slip * delta > 0.0,
+                        "slip {slip} phi {phi} delta {delta}: bend {b}"
+                    );
+                    if delta.abs() < 10.0 {
+                        let wider = stretch(slip, phi, 1.5 * delta);
+                        assert!(wider.abs() > b.abs(), "{slip} {phi} {delta}");
+                    }
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, 96);
+        assert!(
+            stretch(10.0, 30.0, 0.0).abs() < 1e-12,
+            "a straight fault does not bend"
+        );
+        assert_eq!(bend(3.0, 0.0), 0.0, "no slip, no bend");
+    }
+
+    /// D-04: along a rift the graben side alternates. On lines either side of
+    /// the axis, the deeper side flips between segments at least once, and the
+    /// shoulder (positive) and graben (negative) both appear.
+    #[test]
+    fn half_graben_polarity_alternates_along_the_rift() {
+        let p = UpliftParams::default();
+        let seg = f64::from(p.rift_segment_m);
+        for deg in [0.0, 63.0] {
+            let (c, s) = (
+                libm::cos(f64::to_radians(deg)),
+                libm::sin(f64::to_radians(deg)),
+            );
+            let mut sides = Vec::new();
+            let (mut lowest, mut highest) = (0.0f64, 0.0f64);
+            for i in 0..2000 {
+                let a = i as f64 * seg / 100.0;
+                let (x, z) = (a * c, a * s);
+                let left = half_graben(&p, 11, (2, 3), x, z, deg, 0.3);
+                let right = half_graben(&p, 11, (2, 3), x, z, deg, -0.3);
+                for v in [half_graben(&p, 11, (2, 3), x, z, deg, 0.8), left, right] {
+                    lowest = lowest.min(v);
+                    highest = highest.max(v);
+                }
+                if (left - right).abs() > 0.05 {
+                    sides.push(left < right);
+                }
+            }
+            let flips = sides.windows(2).filter(|w| w[0] != w[1]).count();
+            assert!(flips >= 1, "{deg} deg: graben side never flips");
+            assert!(
+                lowest < -0.5 && highest > 0.1,
+                "{deg} deg: {lowest}..{highest}"
+            );
+        }
+    }
+
+    /// The volcanic front is the arc's peak, on the band centre; the coastal
+    /// range stands lower on the trench side only.
+    #[test]
+    fn arc_front_peaks_on_the_band_centre() {
+        assert_eq!(arc(1.0, 1.0), 1.0);
+        assert_eq!(arc(1.0, -1.0), 1.0);
+        assert!(arc(0.4, 1.0) > 0.4 && arc(0.4, 1.0) <= ARC_RANGE_SHARE);
+        assert_eq!(arc(0.4, -1.0), 0.0);
+        assert!((0..100).all(|i| arc(f64::from(i) / 100.0, 1.0) <= 1.0));
     }
 }
