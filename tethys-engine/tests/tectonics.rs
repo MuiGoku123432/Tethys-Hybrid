@@ -749,3 +749,66 @@ fn trenches_lie_on_the_downgoing_plate_and_taper_at_16k() {
     }
     assert!(checked > 0, "no active trench on seeds 1..=8");
 }
+
+/// A failed rift (D-02): a Rift event whose stamped cells are all still
+/// continental, average more than 5 km thinner than the initial crust, and keep
+/// the intact seam (stamped continental cells of both plates side by side).
+fn failed_rifts(h: &History) -> Vec<u8> {
+    let base = f64::from(TectonicsParams::default().continental_thickness_m);
+    let n = h.n;
+    h.events
+        .iter()
+        .filter(|e| e.kind == EventKind::Rift)
+        .filter(|e| {
+            let cells: Vec<usize> = (0..n * n).filter(|&c| h.event_id[c] == e.id).collect();
+            let (a, b) = e.plates;
+            let mean = cells.iter().map(|&c| h.thickness[c]).sum::<f64>() / cells.len() as f64;
+            let seam = cells.iter().any(|&c| {
+                let other = if h.plate_id[c] == a { b } else { a };
+                any_neighbour(n, c, |nc| h.event_id[nc] == e.id && h.plate_id[nc] == other)
+            });
+            !cells.is_empty()
+                && cells.iter().all(|&c| h.crust_type[c] == CONTINENTAL)
+                && mean < base - 5000.0
+                && seam
+        })
+        .map(|e| e.id)
+        .collect()
+}
+
+/// D-02, D-03, IN-01: rifts are logged and at least one fails as a thin-crust
+/// scar; strike-slip episodes stamp orogeny code 4; every declared orogeny code
+/// appears across seeds 1..=8; plate ids stay within 0..=15.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn rifts_failed_rifts_and_strike_slip_appear_across_seeds_at_16k() {
+    let mut rifts = 0;
+    let mut failed = 0;
+    let mut transform_stamped = false;
+    let mut codes = BTreeSet::new();
+    for seed in 1..=8 {
+        let h = history_at(seed, WORLD_16K, "");
+        check_event_log(&h, &format!("seed {seed}"));
+        let counts = kind_counts(&h);
+        let f = failed_rifts(&h);
+        println!(
+            "seed {seed}: {} events (collision, subduction, rift, transform) = {counts:?}, \
+             failed rifts {f:?}",
+            h.events.len()
+        );
+        rifts += counts[2];
+        failed += f.len();
+        transform_stamped |= counts[3] > 0
+            && h.orogeny_type.contains(&EventKind::Transform.code())
+            && h.events
+                .iter()
+                .any(|e| e.kind == EventKind::Transform && h.event_id.contains(&e.id));
+        codes.extend(h.orogeny_type.iter().copied());
+        let top = h.plate_id.iter().copied().max().unwrap_or(0);
+        assert!(top <= 15, "seed {seed}: plate id {top}");
+    }
+    assert!(rifts > 0, "no Rift event on seeds 1..=8");
+    assert!(failed > 0, "no failed rift on seeds 1..=8");
+    assert!(transform_stamped, "no Transform event with stamped cells");
+    assert_eq!(codes, BTreeSet::from([0, 1, 2, 3, 4]), "orogeny codes");
+}
