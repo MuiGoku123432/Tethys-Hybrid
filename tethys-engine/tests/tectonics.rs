@@ -8,8 +8,9 @@ use std::path::PathBuf;
 use tethys_engine::continent::continent_spec;
 use tethys_engine::mapfile::{self, LayerData};
 use tethys_engine::params::{Overrides, WorldParams, resolve_section};
-use tethys_engine::pipeline::{EngineError, Request, Run, StageRecord, generate};
-use tethys_engine::stages::tectonics::{TectonicsParams, history};
+use tethys_engine::pipeline::{EngineError, Request, Run, Stage, StageRecord, generate};
+use tethys_engine::stages::PIPELINE;
+use tethys_engine::stages::tectonics::{Tectonics, TectonicsParams, history};
 
 /// A 4096-block continent (512 cells) at 50 m per block.
 const WORLD_4096: &str =
@@ -154,7 +155,9 @@ const WORLD_16K: &str =
     r#""world":{"size_min_blocks":16384,"size_max_blocks":16384,"metres_per_block":50}"#;
 
 /// Default `tectonics.edge_band_m`.
-const EDGE_BAND_M: f64 = 40_000.0;
+fn edge_band_m() -> f64 {
+    f64::from(TectonicsParams::default().edge_band_m)
+}
 
 /// Distance in metres from the centre of full cell `i` to the nearest domain border.
 fn border_distance_m(run: &Run, i: usize) -> f64 {
@@ -217,7 +220,7 @@ fn check_edge_band_ages(run: &Run, seed: u64) -> f32 {
         if t != 1 {
             continue;
         }
-        if border_distance_m(run, i) < EDGE_BAND_M {
+        if border_distance_m(run, i) < edge_band_m() {
             assert!(
                 age >= 100.0,
                 "seed {seed}: edge-band cell {i} age {age} Myr"
@@ -266,7 +269,7 @@ fn history_at_16k_keeps_continents_inside_and_forms_new_seafloor() {
             if t == 2 {
                 let d = border_distance_m(&run, i);
                 assert!(
-                    d >= EDGE_BAND_M,
+                    d >= edge_band_m(),
                     "seed {seed}: continental cell {i} {d} m from border"
                 );
             }
@@ -302,6 +305,49 @@ fn edge_band_is_pinned_at_a_fifth_of_the_side() {
     };
     generate_at(1, &at(40_960), &out, false);
     assert_eq!(param_field(1, &at(40_961), &out), "tectonics.edge_band_m");
+}
+
+/// IN-05: the coarse grid needs at least 8 cells per side. Called directly so the
+/// pin does not depend on other stages' spec checks.
+#[test]
+fn coarse_cell_count_is_pinned_at_eight_per_side() {
+    let check = |size: i64| {
+        let world = WorldParams {
+            experimental_small_sizes: true,
+            metres_per_block: 20.0,
+            size_min_blocks: size,
+            size_max_blocks: size,
+            ..WorldParams::default()
+        };
+        let spec = continent_spec(1, (0, 0), &world);
+        let section = serde_json::json!({ "coarse_cell_m": 2000, "edge_band_m": 1000 });
+        let params = Tectonics
+            .resolve_params(Some(&section))
+            .expect("tectonics parameters resolve");
+        Tectonics.check_spec(&spec, &params)
+    };
+    assert_eq!(check(704), Ok(()), "704 blocks = 14080 m = 8 coarse cells");
+    assert_eq!(
+        check(696)
+            .expect_err("696 blocks = 13920 m = 7 coarse cells")
+            .field,
+        "tectonics.coarse_cell_m"
+    );
+}
+
+/// Pitfall 14: `generate` checks every PIPELINE stage, so stages after `through`
+/// are checked too; crust, uplift and relief keep the accepting default.
+#[test]
+fn later_stages_accept_through_the_default_spec_check() {
+    let world = WorldParams {
+        metres_per_block: 50.0,
+        ..WorldParams::default()
+    };
+    let spec = continent_spec(1, (0, 0), &world);
+    for stage in PIPELINE.iter().filter(|s| s.name() != "tectonics") {
+        let params = stage.resolve_params(None).expect("defaults resolve");
+        assert_eq!(stage.check_spec(&spec, &params), Ok(()), "{}", stage.name());
+    }
 }
 
 /// WR-03: a failing pre-flight writes nothing, not even the continent JSON.

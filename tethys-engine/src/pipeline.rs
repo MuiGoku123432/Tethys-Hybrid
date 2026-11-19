@@ -154,6 +154,11 @@ pub trait Stage: Sync {
     fn outputs(&self) -> &'static [LayerSpec];
     /// Canonical bytes of the stage's resolved, validated parameters.
     fn resolve_params(&self, section: Option<&serde_json::Value>) -> Result<Vec<u8>, ParamError>;
+    /// Cross-checks resolved parameters against the continent spec before any I/O
+    /// or cache lookup (D-20, WR-03). Errors name a `section.field`.
+    fn check_spec(&self, _spec: &ContinentSpec, _params_json: &[u8]) -> Result<(), ParamError> {
+        Ok(())
+    }
     /// Computes the output layers, in declared output order.
     fn run(
         &self,
@@ -222,6 +227,11 @@ pub fn generate(req: &Request) -> Result<Run, EngineError> {
         .map(|s| s.resolve_params(req.overrides.section(s.name())))
         .collect::<Result<Vec<_>, _>>()?;
     let continent = continent_spec(req.seed, req.k, &world);
+    // Every stage, not only those up to `through`, so validity never depends on
+    // `--through` or on cache state (Pitfall 14); nothing is written before this.
+    for (stage, params) in PIPELINE.iter().zip(&stage_bytes) {
+        stage.check_spec(&continent, params)?;
+    }
 
     let dir = continent_dir(req.out_dir, req.seed, req.k);
     std::fs::create_dir_all(&dir)?;

@@ -82,6 +82,16 @@ const OUTPUTS: &[LayerSpec] = &[
 /// parameter choice cannot make the history run unboundedly long (T-01.2-01).
 pub const MAX_STEPS: u32 = 600;
 
+/// Fewest coarse history cells per domain side (IN-05): below this the plates and
+/// fragments have no room to form.
+pub const MIN_COARSE_CELLS: u64 = 8;
+/// Most coarse history cells per domain side (IN-05, T-01.2-01): bounds the
+/// history's cost before any work starts.
+pub const MAX_COARSE_CELLS: u64 = 512;
+/// Largest edge band as a fraction of the domain side (IN-05): two bands of a fifth
+/// still leave three fifths of the side for continents.
+pub const MAX_EDGE_BAND_FRAC: f64 = 0.2;
+
 pub struct Tectonics;
 
 /// Plate history parameters. Lengths are metres, times Myr, speeds mm/yr.
@@ -131,7 +141,11 @@ impl Default for TectonicsParams {
             plates_max: 8,
             fragments_max: 2,
             continent_area_frac: 0.30,
-            edge_band_m: 40_000.0,
+            // note: the largest round band that passes check_spec (0.2 x side) for
+            // the smallest default continent, 4096 blocks at the current default
+            // world.metres_per_block of 20 (81920 m side). Raise to 40000 when
+            // plan 04 makes 50 m/block the default (0.2 x 204800 m = 40960 m).
+            edge_band_m: 16_000.0,
             speed_max_mm_yr: 60.0,
             continental_thickness_m: 35_000.0,
             oceanic_thickness_m: 7000.0,
@@ -249,6 +263,35 @@ impl Stage for Tectonics {
         let (params, bytes): (TectonicsParams, Vec<u8>) = resolve_section(section, "tectonics")?;
         params.validate()?;
         Ok(bytes)
+    }
+
+    fn check_spec(&self, spec: &ContinentSpec, params_json: &[u8]) -> Result<(), ParamError> {
+        let p: TectonicsParams = serde_json::from_slice(params_json).map_err(|e| ParamError {
+            field: "tectonics".to_owned(),
+            message: format!("bad resolved parameters: {e}"),
+        })?;
+        let side_m = f64::from(spec.width_cells) * spec.metres_per_cell;
+        let band_limit = MAX_EDGE_BAND_FRAC * side_m;
+        if f64::from(p.edge_band_m) > band_limit {
+            return Err(tectonics_error(
+                "edge_band_m",
+                &format!(
+                    "must be at most {band_limit} m (0.2 x the {side_m} m domain side) \
+                     for this continent"
+                ),
+            ));
+        }
+        let n = (side_m / f64::from(p.coarse_cell_m)).ceil() as u64;
+        if !(MIN_COARSE_CELLS..=MAX_COARSE_CELLS).contains(&n) {
+            return Err(tectonics_error(
+                "coarse_cell_m",
+                &format!(
+                    "gives {n} coarse cells across the {side_m} m domain side; \
+                     must give {MIN_COARSE_CELLS}..={MAX_COARSE_CELLS}"
+                ),
+            ));
+        }
+        Ok(())
     }
 
     fn run(
