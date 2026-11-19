@@ -18,12 +18,15 @@ use super::rules::{
 };
 use crate::continent::ContinentSpec;
 use crate::hash::{hash, unit_f32};
+use crate::noise;
 
 const SALT_LAYOUT: u64 = 0x544c_4159; // "TLAY"
 const SALT_FRAGMENT: u64 = 0x5446_5247; // "TFRG"
 const SALT_EPOCH: u64 = 0x5445_504f; // "TEPO"
 const SALT_RIFT: u64 = 0x5452_4654; // "TRFT"
 const SALT_MICRO: u64 = 0x544d_4943; // "TMIC"
+const SALT_WARP_U: u64 = 0x5457_5255; // "TWRU"
+const SALT_WARP_V: u64 = 0x5457_5256; // "TWRV"
 
 pub const OCEANIC: u8 = 1;
 pub const CONTINENTAL: u8 = 2;
@@ -67,6 +70,15 @@ const RIFT_BREAKUP_HALVES: (f64, f64) = (0.3, 1.6);
 /// Below this relative speed (mm/yr) two plates move as one (a failed rift's
 /// halves), and their shared edge is not an active boundary.
 const MIN_ACTIVE_RATE_MM_YR: f64 = 1e-9;
+/// Fragment outline domain warp, the approved Phase 1 outline style at coarse
+/// scale: base wavelength and displacement as fractions of the domain side (real
+/// lengths that scale with the fragments, D-17), octaves, and the Phase 1 coast
+/// noise lacunarity and gain.
+const OUTLINE_WARP_WAVELENGTH_FRAC: f64 = 0.35;
+const OUTLINE_WARP_FRAC: f64 = 0.25;
+const OUTLINE_WARP_OCTAVES: u32 = 3;
+const OUTLINE_WARP_LACUNARITY: f64 = 2.0;
+const OUTLINE_WARP_GAIN: f64 = 0.6;
 /// Area of a microcontinent as a fraction of the domain (D-03).
 const MICROCONTINENT_AREA_FRAC: f64 = 0.03;
 /// The microplate reaches this many microcontinent radii: the microcontinent
@@ -608,17 +620,15 @@ fn layout(spec: &ContinentSpec, p: &TectonicsParams, n: usize, band: f64) -> (Ve
     let side = n as f64;
     let seeds = seeds(spec, p, side);
     let fragments = fragments(spec, p, side);
-    let scale = fragment_scale(&fragments, p, n, band);
+    let warped = outline_warp(spec, n, OUTLINE_WARP_FRAC);
+    let scale = fragment_scale(&fragments, &warped, p, n, band);
     let fragment_plate: Vec<u8> = fragments
         .iter()
         .map(|f| nearest_seed(&seeds, f.x, f.z))
         .collect();
     let centre = |c: usize| ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5);
     let main: Vec<Option<usize>> = (0..n * n)
-        .map(|c| {
-            let (x, z) = centre(c);
-            continental_fragment(&fragments, scale, band, side, x, z)
-        })
+        .map(|c| continental_fragment(&fragments, scale, band, side, centre(c), warped[c]))
         .collect();
     let main_mask: Vec<bool> = main.iter().map(Option::is_some).collect();
     let micro = microcontinent(spec, p, n, band, &main_mask);
@@ -729,7 +739,8 @@ fn microcontinent(
 /// intent of the half it starts in. In an open epoch every other continental plate
 /// heads away from the reference continent's centre, in a close epoch toward it,
 /// rotated by a hashed angle within +/- 45 degrees at a hashed 0.3..=1.0 x
-/// speed_max. Oceanic plates keep their hashed directions.
+/// speed_max. The microplate heads toward it in every epoch. Oceanic plates keep
+/// their hashed directions.
 fn draw_motions(
     plates: &mut [Plate],
     spec: &ContinentSpec,
@@ -792,7 +803,9 @@ fn draw_motions(
         if len < 1e-9 {
             continue;
         }
-        if !opening {
+        // A microplate is a terrane on its way to docking: it always heads for
+        // the reference continent.
+        if !opening || plate.micro {
             (dx, dz) = (-dx, -dz);
         }
         let (cw, sw) = (libm::cos(wobble[i]), libm::sin(wobble[i]));
@@ -911,23 +924,54 @@ fn unit_dir(dx: f64, dz: f64) -> (f64, f64) {
     }
 }
 
-/// Index of the fragment covering (x, z) at scale `s` (largest field, ties to the
-/// lower index), or `None` when no fragment covers it or it lies within `band`
-/// cells of the domain border.
+/// Domain-warped coordinates of every coarse cell centre, where the fragment
+/// outlines are evaluated (rule of three: `noise::fbm`); the displacement is at
+/// most `amplitude_frac` of the side.
+fn outline_warp(spec: &ContinentSpec, n: usize, amplitude_frac: f64) -> Vec<(f64, f64)> {
+    let side = n as f64;
+    let (amplitude, wavelength) = (amplitude_frac * side, OUTLINE_WARP_WAVELENGTH_FRAC * side);
+    let fbm = |salt: u64, qx: f64, qz: f64| {
+        noise::fbm(
+            spec.seed,
+            salt,
+            spec.k,
+            OUTLINE_WARP_OCTAVES,
+            OUTLINE_WARP_LACUNARITY,
+            OUTLINE_WARP_GAIN,
+            qx,
+            qz,
+        )
+    };
+    (0..n * n)
+        .map(|c| {
+            let (x, z) = ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5);
+            let (qx, qz) = (x / wavelength, z / wavelength);
+            (
+                x + amplitude * fbm(SALT_WARP_U, qx, qz),
+                z + amplitude * fbm(SALT_WARP_V, qx, qz),
+            )
+        })
+        .collect()
+}
+
+/// Index of the fragment covering the cell centred at `at` at scale `s`, its
+/// outline evaluated at the warped point `warped` (largest field, ties to the
+/// lower index), or `None` when no fragment covers it or the centre lies within
+/// `band` cells of the domain border.
 fn continental_fragment(
     fragments: &[Fragment],
     s: f64,
     band: f64,
     side: f64,
-    x: f64,
-    z: f64,
+    (x, z): (f64, f64),
+    (wx, wz): (f64, f64),
 ) -> Option<usize> {
     if x.min(z).min(side - x).min(side - z) < band || s <= 0.0 {
         return None;
     }
     let mut best = (0.0, None);
     for (f, fragment) in fragments.iter().enumerate() {
-        let v = fragment.field(s, x, z);
+        let v = fragment.field(s, wx, wz);
         if v > best.0 {
             best = (v, Some(f));
         }
@@ -938,19 +982,21 @@ fn continental_fragment(
 /// Smallest fragment scale whose continental cell count reaches
 /// continent_area_frac of the domain, by fixed-count bisection (the union grows
 /// monotonically with scale); `SCALE_MAX` when the interior cannot hold that much.
-fn fragment_scale(fragments: &[Fragment], p: &TectonicsParams, n: usize, band: f64) -> f64 {
+fn fragment_scale(
+    fragments: &[Fragment],
+    warped: &[(f64, f64)],
+    p: &TectonicsParams,
+    n: usize,
+    band: f64,
+) -> f64 {
     let target = (f64::from(p.continent_area_frac) * (n * n) as f64).round() as usize;
     let count = |s: f64| {
-        let mut c = 0;
-        for j in 0..n {
-            for i in 0..n {
-                let (x, z) = (i as f64 + 0.5, j as f64 + 0.5);
-                if continental_fragment(fragments, s, band, n as f64, x, z).is_some() {
-                    c += 1;
-                }
-            }
-        }
-        c
+        (0..n * n)
+            .filter(|&c| {
+                let at = ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5);
+                continental_fragment(fragments, s, band, n as f64, at, warped[c]).is_some()
+            })
+            .count()
     };
     if count(SCALE_MAX) < target {
         return SCALE_MAX;
@@ -1042,5 +1088,71 @@ fn classify(
         closing,
         shear,
         other: others,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::continent::continent_spec;
+    use crate::params::WorldParams;
+
+    /// Continental mask of the layout's main fragments with the outline warp at
+    /// `amplitude_frac` of the side, for a 16384-block continent at 50 m/block.
+    fn fragment_mask(seed: u64, amplitude_frac: f64) -> (Vec<bool>, usize) {
+        let world = WorldParams {
+            metres_per_block: 50.0,
+            size_min_blocks: 16384,
+            size_max_blocks: 16384,
+            ..WorldParams::default()
+        };
+        let spec = continent_spec(seed, (0, 0), &world);
+        let p = TectonicsParams::default();
+        let side_m = f64::from(spec.width_cells) * spec.metres_per_cell;
+        let n = (side_m / f64::from(p.coarse_cell_m)).ceil() as usize;
+        let band = f64::from(p.edge_band_m) / (side_m / n as f64) + INTERIOR_MARGIN_CELLS;
+        let fragments = fragments(&spec, &p, n as f64);
+        let warped = outline_warp(&spec, n, amplitude_frac);
+        let scale = fragment_scale(&fragments, &warped, &p, n, band);
+        let mask = (0..n * n)
+            .map(|c| {
+                let at = ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5);
+                continental_fragment(&fragments, scale, band, n as f64, at, warped[c]).is_some()
+            })
+            .collect();
+        (mask, n)
+    }
+
+    /// Coast cells (land with a 4-neighbour that is sea or off the grid) over the
+    /// square root of the land area: about 3.5 for a disc, larger for a less
+    /// compact outline.
+    fn shape_index(land: &[bool], n: usize) -> f64 {
+        let at = |i: i64, j: i64| {
+            i >= 0 && j >= 0 && i < n as i64 && j < n as i64 && land[j as usize * n + i as usize]
+        };
+        let mut coast = 0usize;
+        for c in (0..n * n).filter(|&c| land[c]) {
+            let (i, j) = ((c % n) as i64, (c / n) as i64);
+            coast += usize::from(!(at(i - 1, j) && at(i + 1, j) && at(i, j - 1) && at(i, j + 1)));
+        }
+        let area = land.iter().filter(|&&l| l).count() as f64;
+        coast as f64 / area.sqrt()
+    }
+
+    /// Rule of three: fragment outlines are domain-warped with `noise::fbm`, so the
+    /// initial continent is less compact than the plain ellipse union, on every
+    /// seed 1..=8.
+    #[test]
+    fn fragment_outlines_are_warped() {
+        for seed in 1..=8 {
+            let (plain, n) = fragment_mask(seed, 0.0);
+            let (warped, _) = fragment_mask(seed, OUTLINE_WARP_FRAC);
+            let (a, b) = (shape_index(&plain, n), shape_index(&warped, n));
+            println!("seed {seed}: shape index plain {a:.3}, warped {b:.3}");
+            assert!(
+                b > a,
+                "seed {seed}: warped outline {b:.3} not rougher than plain {a:.3}"
+            );
+        }
     }
 }

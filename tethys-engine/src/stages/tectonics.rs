@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::continent::ContinentSpec;
 use crate::grid::upsample_bspline;
 use crate::mapfile::{DType, Layer, LayerData};
+use crate::noise;
 use crate::params::{ParamError, resolve_section};
 use crate::pipeline::{EngineError, Inputs, LayerSpec, Stage, StageCtx};
 
@@ -150,6 +151,16 @@ pub const MAX_COARSE_CELLS: u64 = 512;
 pub const MAX_EDGE_BAND_FRAC: f64 = 0.2;
 
 pub struct Tectonics;
+
+const SALT_CODE_WARP_U: u64 = 0x5443_5755; // "TCWU"
+const SALT_CODE_WARP_V: u64 = 0x5443_5756; // "TCWV"
+/// Largest displacement of the code-upsampling warp, in coarse cells. Below half
+/// a cell, so a code moves at most one coarse cell and coarse topology holds.
+const CODE_WARP_CELLS: f64 = 0.45;
+/// Base wavelength of the code-upsampling warp in coarse cells, and its octaves
+/// (the finest is half a coarse cell).
+const CODE_WARP_WAVELENGTH_CELLS: f64 = 2.0;
+const CODE_WARP_OCTAVES: u32 = 3;
 
 /// Plate history parameters. Lengths are metres, times Myr, speeds mm/yr.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -380,7 +391,7 @@ impl Stage for Tectonics {
     }
 
     fn code_version(&self) -> u32 {
-        7
+        8
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -436,33 +447,21 @@ impl Stage for Tectonics {
         let w = ctx.spec.width_cells as usize;
         debug_assert_eq!(ctx.spec.width_cells, ctx.spec.height_cells);
         // Continuous fields: cubic B-spline (no facet grid, stays inside `valid`);
-        // codes: nearest; fold direction: doubled angle (RESEARCH Pattern 6).
+        // codes: nearest at a warped coordinate; fold direction: doubled angle
+        // (RESEARCH Pattern 6).
         let continuous = |field: &[f64]| LayerData::F32(upsample_bspline(field, h.n, w));
+        let index = code_index(h.n, w, ctx.spec.seed, ctx.spec.k);
+        let code = |field: &[u8]| LayerData::U8(index.iter().map(|&k| field[k]).collect());
         let layers = [
-            (
-                "crust_type",
-                LayerData::U8(upsample_nearest(&h.crust_type, h.n, w)),
-            ),
+            ("crust_type", code(&h.crust_type)),
             ("thickness", continuous(&h.thickness)),
             ("crust_age", continuous(&h.age)),
-            (
-                "plate_id",
-                LayerData::U8(upsample_nearest(&h.plate_id, h.n, w)),
-            ),
-            (
-                "boundary_type",
-                LayerData::U8(upsample_nearest(&h.boundary_type, h.n, w)),
-            ),
+            ("plate_id", code(&h.plate_id)),
+            ("boundary_type", code(&h.boundary_type)),
             ("closing_rate", continuous(&h.closing_rate)),
             ("shear_rate", continuous(&h.shear_rate)),
-            (
-                "event_id",
-                LayerData::U8(upsample_nearest(&h.event_id, h.n, w)),
-            ),
-            (
-                "orogeny_type",
-                LayerData::U8(upsample_nearest(&h.orogeny_type, h.n, w)),
-            ),
+            ("event_id", code(&h.event_id)),
+            ("orogeny_type", code(&h.orogeny_type)),
             ("orogeny_age", continuous(&h.orogeny_age)),
             ("plate_edge_dist", continuous(&h.plate_edge_dist)),
             ("trench_depth", continuous(&h.trench_depth)),
@@ -510,16 +509,32 @@ fn axial_angle(c: f64, s: f64) -> f64 {
     plates::wrap_axial(libm::atan2(s, c).to_degrees() / 2.0)
 }
 
-/// Nearest-cell upsampling of an n x n coarse field to w x w: full cell (x, z)
-/// reads coarse cell (floor((x + 0.5) n / w), floor((z + 0.5) n / w)).
-fn upsample_nearest<T: Copy>(coarse: &[T], n: usize, w: usize) -> Vec<T> {
-    let index: Vec<usize> = (0..w)
-        .map(|x| ((2 * x + 1) * n / (2 * w)).min(n - 1))
-        .collect();
+/// For every full cell of a w x w grid, the index of the n x n coarse cell whose
+/// code it takes (RESEARCH Pattern 6): nearest lookup at the full cell's coarse
+/// coordinate displaced by a band-limited `noise::fbm` warp of at most
+/// `CODE_WARP_CELLS`, clamped to the grid. The 4 km staircase then does not show as
+/// 10-cell steps, and since the displacement stays below half a cell a code moves
+/// at most one coarse cell. Every code layer uses the same index, so codes stay
+/// consistent with each other.
+fn code_index(n: usize, w: usize, seed: u64, k: (i32, i32)) -> Vec<usize> {
+    let warp = |salt: u64, u: f64, v: f64| {
+        let (qu, qv) = (
+            u / CODE_WARP_WAVELENGTH_CELLS,
+            v / CODE_WARP_WAVELENGTH_CELLS,
+        );
+        let d = noise::fbm(seed, salt, k, CODE_WARP_OCTAVES, 2.0, 0.5, qu, qv);
+        (CODE_WARP_CELLS * d).clamp(-CODE_WARP_CELLS, CODE_WARP_CELLS)
+    };
+    let last = (n - 1) as f64;
     let mut out = Vec::with_capacity(w * w);
-    for &cz in &index {
-        for &cx in &index {
-            out.push(coarse[cz * n + cx]);
+    for z in 0..w {
+        for x in 0..w {
+            // Coarse coordinates: coarse cell k spans [k, k + 1).
+            let u = (x as f64 + 0.5) * n as f64 / w as f64;
+            let v = (z as f64 + 0.5) * n as f64 / w as f64;
+            let ci = (u + warp(SALT_CODE_WARP_U, u, v)).floor().clamp(0.0, last) as usize;
+            let cj = (v + warp(SALT_CODE_WARP_V, u, v)).floor().clamp(0.0, last) as usize;
+            out.push(cj * n + ci);
         }
     }
     out

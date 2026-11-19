@@ -295,7 +295,7 @@ fn stamp(plates: &mut [Plate], mut touches: Vec<Touch>, code: u8, t: f64) {
             .map(|(_, strike)| plates[tc.plate].axial_to_body(strike));
         let (l, local) = (tc.l, &mut plates[tc.plate].local);
         local.thickness[l] = (local.thickness[l] + tc.add).min(MAX_THICKNESS_M);
-        local.strain[l] = (local.strain[l] + tc.strain).clamp(STRAIN_MIN, STRAIN_MAX);
+        local.strain[l] = accumulate(local.strain[l], tc.strain);
         if let (Some((id, _)), Some(fold)) = (tc.stamp, fold) {
             local.event[l] = id;
             local.orogeny[l] = code;
@@ -303,6 +303,22 @@ fn stamp(plates: &mut [Plate], mut touches: Vec<Touch>, code: u8, t: f64) {
             local.fold[l] = fold;
         }
     }
+}
+
+/// Adds a strain increment to a cell's record, clamped to the layer range. An
+/// increment of the opposite sense first releases the record (inversion: a rift
+/// through an orogen collapses its shortening, a collision closing a rifted margin
+/// undoes its extension), so the sign of the record is the sense of the last
+/// straining episode and agrees with the cell's orogeny memory.
+fn accumulate(strain: f64, inc: f64) -> f64 {
+    let kept = if inc > 0.0 {
+        strain.max(0.0)
+    } else if inc < 0.0 {
+        strain.min(0.0)
+    } else {
+        strain
+    };
+    (kept + inc).clamp(STRAIN_MIN, STRAIN_MAX)
 }
 
 /// Local strike of every front cell in global axial degrees from +x toward +z
@@ -718,7 +734,8 @@ pub(super) struct RiftZone {
 /// the thickness of the stretched crust). Continental cells of both halves within
 /// `zone` of the split line thin by exp(-strain x dt x w), with w =
 /// smoothstep(1 - d / zone), never below `floor_m`, add the matching extension
-/// (thinned / before - 1, negative) to their strain, and take the event id,
+/// (thinned / before - 1, negative) to their strain after releasing any earlier
+/// shortening (see `accumulate`), and take the event id,
 /// orogeny code 3, the step end time and the rift strike as their fold angle. Each plate updates its own local cells (both share
 /// one body frame), so no global field is involved. Returns the thinnest crust
 /// within one cell of the axis (infinite if none), which the history compares with
@@ -745,9 +762,11 @@ pub(super) fn rift(plates: &mut [Plate], z: &RiftZone, ctx: &StepCtx, id: u8) ->
                 let thinned = (before * libm::exp(-z.strain * ctx.dt * w)).max(z.floor_m);
                 local.thickness[l] = thinned;
                 // Pure shear: crust thins by the factor the zone stretches by.
-                local.strain[l] =
-                    (local.strain[l] + thinned / before - 1.0).clamp(STRAIN_MIN, STRAIN_MAX);
+                local.strain[l] = accumulate(local.strain[l], thinned / before - 1.0);
             }
+            // A rift through shortened crust collapses that shortening, also once
+            // the axis has reached the breakup floor.
+            local.strain[l] = local.strain[l].min(0.0);
             local.event[l] = id;
             local.orogeny[l] = EventKind::Rift.code();
             local.orogeny_t[l] = ctx.t_end();
