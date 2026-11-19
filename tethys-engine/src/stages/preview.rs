@@ -3,8 +3,9 @@
 //! et al. (2024) build on. It shows how the continental base reads once rivers
 //! cut it. It is not the Phase 3 erosion, and no stage reads it.
 //!
-//! The solve runs on a capped grid of at most `grid_cap` cells per side with a
-//! fixed number of passes, so its cost per generate is bounded (Pitfall 9).
+//! The solve runs on multigrid levels from 128 cells per side up to a capped
+//! grid of at most `grid_cap` cells per side, with a fixed number of passes per
+//! level, so its cost per generate is bounded (Pitfall 9).
 //! Each pass routes the current surface (priority-flood from the outlets, then
 //! steepest-descent receivers, a receiver stack and drainage area) and rebuilds
 //! heights from the outlets up with the response time
@@ -42,7 +43,7 @@ const OUTPUTS: &[LayerSpec] = &[LayerSpec {
 /// Years per million years: `k_erod` is per year, times are in Myr.
 const YEARS_PER_MYR: f64 = 1.0e6;
 
-/// Receiver of an outlet: itself.
+/// Flood parent of a cell the flood has not reached (outlets keep it).
 const NO_PARENT: u32 = u32::MAX;
 
 pub struct ErosionPreview;
