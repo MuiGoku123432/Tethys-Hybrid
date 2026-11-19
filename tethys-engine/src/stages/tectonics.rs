@@ -16,6 +16,7 @@ use crate::pipeline::{EngineError, Inputs, LayerSpec, Stage, StageCtx};
 
 pub mod history;
 mod plates;
+mod rules;
 
 use history::History;
 
@@ -76,6 +77,30 @@ const OUTPUTS: &[LayerSpec] = &[
         dtype: DType::F32,
         signed: true,
     },
+    LayerSpec {
+        name: "event_id",
+        units: "code: 0 none, 1-255 event id in the tethys report event table",
+        meaning: "plate-history episode that last thickened, created or thinned the cell",
+        valid: (0.0, 255.0),
+        dtype: DType::U8,
+        signed: false,
+    },
+    LayerSpec {
+        name: "orogeny_type",
+        units: "code: 0 none, 1 collision",
+        meaning: "setting of the episode that last thickened, created or thinned the cell",
+        valid: (0.0, 1.0),
+        dtype: DType::U8,
+        signed: false,
+    },
+    LayerSpec {
+        name: "orogeny_age",
+        units: "Myr",
+        meaning: "Myr since the last orogenic episode touched the cell (0 while active or where orogeny_type is 0)",
+        valid: (0.0, 4000.0),
+        dtype: DType::F32,
+        signed: false,
+    },
 ];
 
 /// Upper bound on history steps, ceil(wilson_cycles x cycle_myr / step_myr), so a
@@ -127,6 +152,11 @@ pub struct TectonicsParams {
     pub oceanic_thickness_m: f32,
     /// A boundary is transform when |closing| < transform_ratio x |shear|.
     pub transform_ratio: f32,
+    /// Half-width of the thickened zone either side of a collision suture
+    /// (orogens are 200-900 km wide; findings section 2).
+    pub collision_zone_m: f32,
+    /// Multiplier on collision thickening per km of convergence.
+    pub collision_thickening: f32,
 }
 
 impl Default for TectonicsParams {
@@ -150,6 +180,8 @@ impl Default for TectonicsParams {
             continental_thickness_m: 35_000.0,
             oceanic_thickness_m: 7000.0,
             transform_ratio: 0.5,
+            collision_zone_m: 150_000.0,
+            collision_thickening: 1.0,
         }
     }
 }
@@ -157,7 +189,7 @@ impl Default for TectonicsParams {
 impl TectonicsParams {
     /// Range checks naming `tectonics.{field}`. NaN fails every range check.
     fn validate(&self) -> Result<(), ParamError> {
-        let ranges: [(&str, f32, f32, f32); 10] = [
+        let ranges: [(&str, f32, f32, f32); 12] = [
             ("coarse_cell_m", self.coarse_cell_m, 2000.0, 5000.0),
             ("step_myr", self.step_myr, 0.5, 5.0),
             ("cycle_myr", self.cycle_myr, 100.0, 400.0),
@@ -178,6 +210,13 @@ impl TectonicsParams {
                 10_000.0,
             ),
             ("transform_ratio", self.transform_ratio, 0.0, 4.0),
+            (
+                "collision_zone_m",
+                self.collision_zone_m,
+                20_000.0,
+                450_000.0,
+            ),
+            ("collision_thickening", self.collision_thickening, 0.0, 4.0),
         ];
         for (field, value, lo, hi) in ranges {
             if !(lo..=hi).contains(&value) {
@@ -248,7 +287,7 @@ impl Stage for Tectonics {
     }
 
     fn code_version(&self) -> u32 {
-        2
+        3
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -323,6 +362,15 @@ impl Stage for Tectonics {
             ),
             ("closing_rate", continuous(&h.closing_rate)),
             ("shear_rate", continuous(&h.shear_rate)),
+            (
+                "event_id",
+                LayerData::U8(upsample_nearest(&h.event_id, h.n, w)),
+            ),
+            (
+                "orogeny_type",
+                LayerData::U8(upsample_nearest(&h.orogeny_type, h.n, w)),
+            ),
+            ("orogeny_age", continuous(&h.orogeny_age)),
         ];
         Ok(layers
             .into_iter()

@@ -12,6 +12,7 @@
 
 use super::TectonicsParams;
 use super::plates::{Cell, Composite, GapRule, Plate, composite};
+use super::rules::{self, Boundaries, CollisionParams, Episodes, StepCtx};
 use crate::continent::ContinentSpec;
 use crate::hash::{hash, unit_f32};
 
@@ -49,6 +50,41 @@ const UPSAMPLE_REACH_CELLS: f64 = 2.5;
 /// Nominal rates are clamped to the `closing_rate`/`shear_rate` valid range.
 const RATE_LIMIT_MM_YR: f64 = 200.0;
 
+/// The setting of a logged episode (D-02).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventKind {
+    Collision,
+}
+
+impl EventKind {
+    /// The `orogeny_type` code a cell touched by this kind of episode carries.
+    pub fn code(self) -> u8 {
+        match self {
+            EventKind::Collision => 1,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EventKind::Collision => "collision",
+        }
+    }
+}
+
+/// One logged episode: consecutive steps of one kind of contact between one plate
+/// pair (RESEARCH Pattern 4). `id` is its index in `History::events` plus one, the
+/// value cells carry in `event_id`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Event {
+    pub id: u8,
+    pub kind: EventKind,
+    pub plates: (u8, u8),
+    pub t_start_myr: f64,
+    pub t_end_myr: f64,
+    /// Highest per-step mean rate over the episode's front (mm/yr).
+    pub peak_rate_mm_yr: f64,
+}
+
 /// Coarse history fields, row-major n x n.
 pub struct History {
     pub n: usize,
@@ -65,6 +101,15 @@ pub struct History {
     pub closing_rate: Vec<f64>,
     /// mm/yr, positive left-lateral.
     pub shear_rate: Vec<f64>,
+    /// The episode log in creation order; ids are 1..=events.len() (at most 255).
+    pub events: Vec<Event>,
+    /// Id of the episode that last thickened, created or thinned the cell (0 none).
+    pub event_id: Vec<u8>,
+    /// `EventKind::code` of that episode (0 none).
+    pub orogeny_type: Vec<u8>,
+    /// Myr since that episode last touched the cell (0 while active or where
+    /// `orogeny_type` is 0).
+    pub orogeny_age: Vec<f64>,
     /// Mean per-step kinematic compression: applied displacement over nominal
     /// displacement (1 means real speeds).
     pub compression: f64,
@@ -128,6 +173,11 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
     let mut epoch = None;
     let mut compression = 0.0;
     let mut last: Option<Composite> = None;
+    let mut book = Episodes::default();
+    let collision = CollisionParams {
+        zone_m: f64::from(p.collision_zone_m),
+        thickening: f64::from(p.collision_thickening),
+    };
     for step in 0..steps {
         let t = step as f64 * dt;
         let e = (t / f64::from(p.epoch_myr)).floor() as u64;
@@ -165,7 +215,15 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
             birth_new: t + dt,
             birth_edge: t + dt - EDGE_INFLOW_AGE_MYR,
         };
-        last = Some(composite(&mut plates, n, &rule));
+        let mut comp = composite(&mut plates, n, &rule);
+        let bounds = classify(n, &comp.plate_id, p, |id, x, z| {
+            plates[usize::from(id)].velocity_at(x, z, km_per_cell)
+        });
+        let ctx = StepCtx { n, cell_m, t, dt };
+        rules::collision(&mut plates, &comp, &bounds, &ctx, &collision, &mut book);
+        book.end_step();
+        comp.refresh(&plates);
+        last = Some(comp);
     }
     let t_end = steps as f64 * dt;
     let comp = last.unwrap_or_else(|| {
@@ -194,9 +252,15 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         }
     }
     // Plates are stored in rank order, so a plate id indexes `plates`.
-    let (boundary_type, closing_rate, shear_rate) = classify(n, &comp.plate_id, p, |id, x, z| {
+    let bounds = classify(n, &comp.plate_id, p, |id, x, z| {
         plates[usize::from(id)].velocity_at(x, z, km_per_cell)
     });
+    let orogeny_age = comp
+        .orogeny
+        .iter()
+        .zip(&comp.orogeny_t)
+        .map(|(&code, &t)| if code == 0 { 0.0 } else { t_end - t })
+        .collect();
     History {
         n,
         cell_m,
@@ -204,9 +268,13 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         thickness: comp.thickness,
         age,
         plate_id: comp.plate_id,
-        boundary_type,
-        closing_rate,
-        shear_rate,
+        boundary_type: bounds.kind,
+        closing_rate: bounds.closing,
+        shear_rate: bounds.shear,
+        events: book.into_events(),
+        event_id: comp.event,
+        orogeny_type: comp.orogeny,
+        orogeny_age,
         compression: if steps == 0 {
             1.0
         } else {
@@ -531,10 +599,11 @@ fn classify(
     plate_id: &[u8],
     p: &TectonicsParams,
     velocity: impl Fn(u8, f64, f64) -> (f64, f64),
-) -> (Vec<u8>, Vec<f64>, Vec<f64>) {
+) -> Boundaries {
     let mut kind = vec![INTERIOR; n * n];
     let mut closing = vec![0.0; n * n];
     let mut shear = vec![0.0; n * n];
+    let mut others = vec![0u8; n * n];
     let ratio = f64::from(p.transform_ratio);
     for j in 0..n {
         for i in 0..n {
@@ -581,7 +650,13 @@ fn classify(
             };
             closing[c] = cl.clamp(-RATE_LIMIT_MM_YR, RATE_LIMIT_MM_YR);
             shear[c] = sh.clamp(-RATE_LIMIT_MM_YR, RATE_LIMIT_MM_YR);
+            others[c] = other;
         }
     }
-    (kind, closing, shear)
+    Boundaries {
+        kind,
+        closing,
+        shear,
+        other: others,
+    }
 }

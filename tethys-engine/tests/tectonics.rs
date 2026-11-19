@@ -10,7 +10,8 @@ use tethys_engine::mapfile::{self, LayerData};
 use tethys_engine::params::{Overrides, WorldParams, resolve_section};
 use tethys_engine::pipeline::{EngineError, Request, Run, Stage, StageRecord, generate};
 use tethys_engine::stages::PIPELINE;
-use tethys_engine::stages::tectonics::{Tectonics, TectonicsParams, history};
+use tethys_engine::stages::tectonics::history::{CONTINENTAL, EventKind, History};
+use tethys_engine::stages::tectonics::{Tectonics, TectonicsParams, history, history_for};
 
 /// A 4096-block continent (512 cells) at 50 m per block.
 const WORLD_4096: &str =
@@ -102,7 +103,10 @@ fn every_layer_has_one_value_per_cell() {
             "plate_id",
             "boundary_type",
             "closing_rate",
-            "shear_rate"
+            "shear_rate",
+            "event_id",
+            "orogeny_type",
+            "orogeny_age"
         ]
     );
     for l in &file.layers {
@@ -180,11 +184,15 @@ fn history_runs_are_bit_identical() {
     assert_eq!(a.crust_type, b.crust_type);
     assert_eq!(a.plate_id, b.plate_id);
     assert_eq!(a.boundary_type, b.boundary_type);
+    assert_eq!(a.events, b.events);
+    assert_eq!(a.event_id, b.event_id);
+    assert_eq!(a.orogeny_type, b.orogeny_type);
     for (x, y) in [
         (&a.thickness, &b.thickness),
         (&a.age, &b.age),
         (&a.closing_rate, &b.closing_rate),
         (&a.shear_rate, &b.shear_rate),
+        (&a.orogeny_age, &b.orogeny_age),
     ] {
         assert_eq!(bits(x), bits(y));
     }
@@ -357,4 +365,193 @@ fn a_failing_spec_check_writes_no_file() {
     let doc = overrides(WORLD_4096, r#""tectonics":{"edge_band_m":40961}"#);
     assert_eq!(param_field(1, &doc, &out), "tectonics.edge_band_m");
     assert!(!out.exists(), "{} was created", out.display());
+}
+
+/// The coarse history for `seed` under `world` and the optional `extra` sections,
+/// from the same resolved parameter bytes the stage uses.
+fn history_at(seed: u64, world: &str, extra: &str) -> History {
+    let doc = overrides(world, extra);
+    let (world, _): (WorldParams, Vec<u8>) =
+        resolve_section(doc.section("world"), "world").expect("world resolves");
+    let spec = continent_spec(seed, (0, 0), &world);
+    let params = Tectonics
+        .resolve_params(doc.section("tectonics"))
+        .expect("tectonics parameters resolve");
+    history_for(&spec, &params).expect("history runs")
+}
+
+/// D-22, Pitfall 10: ids are exactly 1..=len in creation order, len <= 255, every
+/// non-zero event_id is in the log, and a cell's orogeny code is its event's.
+fn check_event_log(h: &History, label: &str) {
+    assert!(h.events.len() <= 255, "{label}: {} events", h.events.len());
+    for (k, e) in h.events.iter().enumerate() {
+        assert_eq!(usize::from(e.id), k + 1, "{label}: event order");
+        assert!(
+            e.t_start_myr <= e.t_end_myr,
+            "{label}: event {} times",
+            e.id
+        );
+    }
+    for (c, &id) in h.event_id.iter().enumerate() {
+        if id == 0 {
+            assert_eq!(h.orogeny_type[c], 0, "{label}: cell {c} code without event");
+            continue;
+        }
+        let e = h
+            .events
+            .get(usize::from(id) - 1)
+            .unwrap_or_else(|| panic!("{label}: cell {c} event {id} not in the log"));
+        assert_eq!(h.orogeny_type[c], e.kind.code(), "{label}: cell {c} code");
+    }
+}
+
+/// Event counts by kind, in `EventKind::code` order 1..=4.
+fn kind_counts(h: &History) -> [usize; 4] {
+    let mut counts = [0; 4];
+    for e in &h.events {
+        counts[usize::from(e.kind.code()) - 1] += 1;
+    }
+    counts
+}
+
+#[test]
+fn event_ids_link_cells_to_the_log_at_4096() {
+    for seed in 1..=3 {
+        let h = history_at(seed, WORLD_4096, "");
+        check_event_log(&h, &format!("seed {seed}"));
+    }
+}
+
+/// D-02, D-22: collisions are logged as episodes and thicken continental crust.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn collisions_are_logged_and_thicken_continental_crust_at_16k() {
+    let base = f64::from(TectonicsParams::default().continental_thickness_m);
+    let mut collisions = 0;
+    for seed in 1..=8 {
+        let h = history_at(seed, WORLD_16K, "");
+        check_event_log(&h, &format!("seed {seed}"));
+        let counts = kind_counts(&h);
+        println!(
+            "seed {seed}: {} events (collision, subduction, rift, transform) = {counts:?}",
+            h.events.len()
+        );
+        collisions += counts[0];
+        for c in 0..h.n * h.n {
+            if h.orogeny_type[c] == EventKind::Collision.code() {
+                assert_eq!(h.crust_type[c], CONTINENTAL, "seed {seed}: cell {c}");
+                assert!(
+                    h.thickness[c] > base,
+                    "seed {seed}: collision cell {c} is {} m thick",
+                    h.thickness[c]
+                );
+            }
+        }
+    }
+    assert!(collisions > 0, "no Collision event on seeds 1..=8");
+}
+
+/// Squared coarse-cell distance between cells `a` and `b` of an n x n grid.
+fn cell_dist2(n: usize, a: usize, b: usize) -> f64 {
+    let (dx, dz) = (
+        (a % n) as f64 - (b % n) as f64,
+        (a / n) as f64 - (b / n) as f64,
+    );
+    dx * dx + dz * dz
+}
+
+/// Whether a 4-neighbour of cell `c` satisfies `pred`.
+fn any_neighbour(n: usize, c: usize, pred: impl Fn(usize) -> bool) -> bool {
+    let (i, j) = (c % n, c / n);
+    (i + 1 < n && pred(c + 1))
+        || (j + 1 < n && pred(c + n))
+        || (i > 0 && pred(c - 1))
+        || (j > 0 && pred(c - n))
+}
+
+/// D-04: collision belts taper away from the suture. For every collision event whose
+/// plates still share a continent-continent boundary at the end, its cells are
+/// binned by distance to that boundary; mean thickness must not rise from bin to
+/// bin (bins with at least 10 cells) and must fall from the first to the last.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn collision_belts_taper_away_from_the_suture_at_16k() {
+    let zone = f64::from(TectonicsParams::default().collision_zone_m);
+    let mut checked = 0;
+    for seed in 1..=8 {
+        let h = history_at(seed, WORLD_16K, "");
+        let n = h.n;
+        for e in h.events.iter().filter(|e| e.kind == EventKind::Collision) {
+            let (a, b) = e.plates;
+            let suture: Vec<usize> = (0..n * n)
+                .filter(|&c| {
+                    let own = h.plate_id[c];
+                    let other = if own == a { b } else { a };
+                    (own == a || own == b)
+                        && h.crust_type[c] == CONTINENTAL
+                        && any_neighbour(n, c, |nc| {
+                            h.plate_id[nc] == other && h.crust_type[nc] == CONTINENTAL
+                        })
+                })
+                .collect();
+            if suture.is_empty() {
+                continue;
+            }
+            let bins = 3;
+            let mut sum = vec![0.0; bins];
+            let mut count = vec![0usize; bins];
+            for c in (0..n * n).filter(|&c| h.event_id[c] == e.id) {
+                let d2 = suture
+                    .iter()
+                    .map(|&s| cell_dist2(n, c, s))
+                    .fold(f64::INFINITY, f64::min);
+                let bin = (d2.sqrt() * h.cell_m / zone * bins as f64) as usize;
+                if bin < bins {
+                    sum[bin] += h.thickness[c];
+                    count[bin] += 1;
+                }
+            }
+            let means: Vec<(usize, f64)> = (0..bins)
+                .filter(|&k| count[k] >= 10)
+                .map(|k| (k, sum[k] / count[k] as f64))
+                .collect();
+            if means.len() < 2 {
+                continue;
+            }
+            println!("seed {seed} event {}: bin means {means:?}", e.id);
+            for w in means.windows(2) {
+                assert!(
+                    w[1].1 <= w[0].1,
+                    "seed {seed} event {}: thickness rises away from the suture {means:?}",
+                    e.id
+                );
+            }
+            assert!(
+                means[0].1 > means[means.len() - 1].1,
+                "seed {seed}: flat belt"
+            );
+            checked += 1;
+        }
+    }
+    assert!(
+        checked > 0,
+        "no collision belt with an active suture on seeds 1..=8"
+    );
+}
+
+/// Pitfall 10: the largest validated history keeps the log within 255 events.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "the 600-step history runs in release")]
+fn event_log_stays_bounded_at_the_largest_history() {
+    const WORLD_8K: &str =
+        r#""world":{"size_min_blocks":8192,"size_max_blocks":8192,"metres_per_block":50}"#;
+    let max = r#""tectonics":{"wilson_cycles":3,"cycle_myr":400,"step_myr":2,"plates_max":8}"#;
+    for seed in [1, 2] {
+        let h = history_at(seed, WORLD_8K, max);
+        println!(
+            "seed {seed} at maximum parameters: {} events",
+            h.events.len()
+        );
+        check_event_log(&h, &format!("seed {seed} max"));
+    }
 }

@@ -7,8 +7,12 @@
 
 use super::history::{CONTINENTAL, OCEANIC};
 
-/// Collision thickening cap (plan 03 adds episodes, events and zone widths).
+/// Thickening cap for every rule (Tibet, the thickest crust today, is 60-75 km;
+/// findings section 2, continent-continent collision).
 pub(super) const MAX_THICKNESS_M: f64 = 75_000.0;
+/// `Composite::local` value of a global cell with no local cell (cannot happen
+/// while recentring keeps the domain preimage inside the raster).
+pub(super) const NO_CELL: usize = usize::MAX;
 /// A gap is written into the plate with the nearest owned local cell within this
 /// many local cells.
 const GAP_SEARCH_CELLS: i64 = 2;
@@ -30,6 +34,12 @@ pub(super) struct Local {
     /// Formation time in history Myr (negative for crust older than the history),
     /// so a cell's age is `t - birth` and needs no per-step update.
     pub(super) birth: Vec<f64>,
+    /// Geological memory (D-02): the event id (1..=255, 0 none) that last
+    /// thickened, created or thinned the cell, its orogeny code (`EventKind::code`)
+    /// and the history time of that touch in Myr. New crust has zeros.
+    pub(super) event: Vec<u8>,
+    pub(super) orogeny: Vec<u8>,
+    pub(super) orogeny_t: Vec<f64>,
 }
 
 pub(super) struct Plate {
@@ -71,6 +81,9 @@ impl Plate {
             crust_type: vec![OCEANIC; side * side],
             thickness: vec![0.0; side * side],
             birth: vec![0.0; side * side],
+            event: vec![0; side * side],
+            orogeny: vec![0; side * side],
+            orogeny_t: vec![0.0; side * side],
         };
         let mut continental = false;
         for c in cells {
@@ -235,6 +248,9 @@ impl Plate {
         let mut crust_type = vec![OCEANIC; old.owned.len()];
         let mut thickness = vec![0.0; old.owned.len()];
         let mut birth = vec![0.0; old.owned.len()];
+        let mut event = vec![0; old.owned.len()];
+        let mut orogeny = vec![0; old.owned.len()];
+        let mut orogeny_t = vec![0.0; old.owned.len()];
         for lj in 0..side {
             for li in 0..side {
                 let (si, sj) = (li + sx, lj + sz);
@@ -246,6 +262,9 @@ impl Plate {
                 crust_type[to] = old.crust_type[from];
                 thickness[to] = old.thickness[from];
                 birth[to] = old.birth[from];
+                event[to] = old.event[from];
+                orogeny[to] = old.orogeny[from];
+                orogeny_t[to] = old.orogeny_t[from];
             }
         }
         self.local = Local {
@@ -256,6 +275,9 @@ impl Plate {
             crust_type,
             thickness,
             birth,
+            event,
+            orogeny,
+            orogeny_t,
         };
     }
 
@@ -291,9 +313,36 @@ impl Plate {
 /// The global composite of one step, row-major n x n.
 pub(super) struct Composite {
     pub(super) plate_id: Vec<u8>,
+    /// Raster index, in the owning plate, of the local cell each global cell
+    /// gathered (`NO_CELL` if none). Rules write plate memory through it, so every
+    /// write is a gather at `to_local` (RESEARCH Pattern 2).
+    pub(super) local: Vec<usize>,
     pub(super) crust_type: Vec<u8>,
     pub(super) thickness: Vec<f64>,
     pub(super) birth: Vec<f64>,
+    pub(super) event: Vec<u8>,
+    pub(super) orogeny: Vec<u8>,
+    pub(super) orogeny_t: Vec<f64>,
+}
+
+impl Composite {
+    /// Re-reads every per-cell field from the owning plate's local cell, after the
+    /// rules changed plate memory.
+    pub(super) fn refresh(&mut self, plates: &[Plate]) {
+        for c in 0..self.plate_id.len() {
+            let l = self.local[c];
+            if l == NO_CELL {
+                continue;
+            }
+            let local = &plates[usize::from(self.plate_id[c])].local;
+            self.crust_type[c] = local.crust_type[l];
+            self.thickness[c] = local.thickness[l];
+            self.birth[c] = local.birth[l];
+            self.event[c] = local.event[l];
+            self.orogeny[c] = local.orogeny[l];
+            self.orogeny_t[c] = local.orogeny_t[l];
+        }
+    }
 }
 
 /// What new crust a gap receives.
@@ -312,14 +361,18 @@ pub(super) struct GapRule {
 /// into the plate with the nearest owned local cell within two cells (ties to the
 /// lower rank). Several candidates is an overlap: continental beats oceanic, the
 /// younger oceanic beats the older, and between continents the lower rank keeps
-/// the cell and thickens by half the consumed thickness; every loser's local cell
-/// is consumed.
+/// the cell; every loser's local cell is consumed. Collision thickening is not
+/// applied here: `rules::collision` spreads it over the collision zone.
 pub(super) fn composite(plates: &mut [Plate], n: usize, rule: &GapRule) -> Composite {
     let mut out = Composite {
         plate_id: vec![0; n * n],
+        local: vec![NO_CELL; n * n],
         crust_type: vec![OCEANIC; n * n],
         thickness: vec![0.0; n * n],
         birth: vec![0.0; n * n],
+        event: vec![0; n * n],
+        orogeny: vec![0; n * n],
+        orogeny_t: vec![0.0; n * n],
     };
     let side = n as f64;
     let mut candidates: Vec<(usize, usize)> = Vec::with_capacity(plates.len());
@@ -344,8 +397,9 @@ pub(super) fn composite(plates: &mut [Plate], n: usize, rule: &GapRule) -> Compo
                     } else {
                         rule.birth_new
                     };
-                    let p = fill_gap(plates, x, z, rule.thickness, birth);
+                    let (p, l) = fill_gap(plates, x, z, rule.thickness, birth);
                     out.plate_id[c] = plates[p].rank;
+                    out.local[c] = l;
                     out.thickness[c] = rule.thickness;
                     out.birth[c] = birth;
                     continue;
@@ -355,9 +409,13 @@ pub(super) fn composite(plates: &mut [Plate], n: usize, rule: &GapRule) -> Compo
             };
             let local = &plates[p].local;
             out.plate_id[c] = plates[p].rank;
+            out.local[c] = l;
             out.crust_type[c] = local.crust_type[l];
             out.thickness[c] = local.thickness[l];
             out.birth[c] = local.birth[l];
+            out.event[c] = local.event[l];
+            out.orogeny[c] = local.orogeny[l];
+            out.orogeny_t[c] = local.orogeny_t[l];
         }
     }
     out
@@ -365,8 +423,9 @@ pub(super) fn composite(plates: &mut [Plate], n: usize, rule: &GapRule) -> Compo
 
 /// Writes new oceanic crust at global (x, z) into the plate with the nearest owned
 /// local cell within two cells (ties to the lower rank), falling back to the plate
-/// whose pivot is nearest. Returns the plate index.
-fn fill_gap(plates: &mut [Plate], x: f64, z: f64, thickness: f64, birth: f64) -> usize {
+/// whose pivot is nearest. Returns the plate index and the written raster index
+/// (`NO_CELL` if the point falls outside that plate's raster).
+fn fill_gap(plates: &mut [Plate], x: f64, z: f64, thickness: f64, birth: f64) -> (usize, usize) {
     let mut best: Option<(f64, usize)> = None;
     for (p, plate) in plates.iter().enumerate() {
         let (bx, bz) = plate.to_local(x, z);
@@ -392,13 +451,17 @@ fn fill_gap(plates: &mut [Plate], x: f64, z: f64, thickness: f64, birth: f64) ->
     );
     let plate = &mut plates[p];
     let (bx, bz) = plate.to_local(x, z);
-    if let Some(l) = plate.cell_at(bx, bz) {
-        plate.local.owned[l] = true;
-        plate.local.crust_type[l] = OCEANIC;
-        plate.local.thickness[l] = thickness;
-        plate.local.birth[l] = birth;
-    }
-    p
+    let Some(l) = plate.cell_at(bx, bz) else {
+        return (p, NO_CELL);
+    };
+    plate.local.owned[l] = true;
+    plate.local.crust_type[l] = OCEANIC;
+    plate.local.thickness[l] = thickness;
+    plate.local.birth[l] = birth;
+    plate.local.event[l] = 0;
+    plate.local.orogeny[l] = 0;
+    plate.local.orogeny_t[l] = 0.0;
+    (p, l)
 }
 
 /// Overlap rule with ties to (plate rank, cell index); `candidates` is in rank
@@ -418,15 +481,9 @@ fn resolve(plates: &mut [Plate], candidates: &[(usize, usize)]) -> (usize, usize
         best
     });
     for &(p, l) in candidates {
-        if (p, l) == winner {
-            continue;
+        if (p, l) != winner {
+            plates[p].local.owned[l] = false;
         }
-        if plates[p].local.crust_type[l] == CONTINENTAL {
-            let add = 0.5 * plates[p].local.thickness[l];
-            let kept = &mut plates[winner.0].local.thickness[winner.1];
-            *kept = (*kept + add).min(MAX_THICKNESS_M);
-        }
-        plates[p].local.owned[l] = false;
     }
     winner
 }
