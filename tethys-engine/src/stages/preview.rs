@@ -221,6 +221,12 @@ struct Capped {
     z_init: Vec<f64>,
     /// Side in cells.
     n: usize,
+    /// Routing-and-update passes run over all levels.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the pass count is checked by the unit tests")
+    )]
+    passes: u32,
 }
 
 /// Averages the inputs onto a grid of at most `grid_cap` cells per side and
@@ -252,7 +258,12 @@ fn solve_capped(f: &Fields, p: &PreviewParams) -> Capped {
         tan_critical: libm::tan(f64::from(p.critical_slope_deg).to_radians()),
     };
     let z = solve(&grid, &law, p.iterations);
-    Capped { z, z_init, n }
+    Capped {
+        z,
+        z_init,
+        n,
+        passes: p.iterations,
+    }
 }
 
 /// One solve grid: n x n cells, row-major.
@@ -578,6 +589,117 @@ mod tests {
         let (capped, outlet) = solved_grid(3, 4096);
         let receiver = receivers(&capped.z, &outlet, capped.n);
         assert!(all_drain(&receiver, &outlet));
+    }
+
+    /// Square full-resolution fields of side `w`: height from `height(x, z)`,
+    /// a uniform uplift rate and erodibility 1.
+    struct Synthetic {
+        height: Vec<f32>,
+        rate: Vec<f32>,
+        erodibility: Vec<f32>,
+        w: usize,
+    }
+
+    impl Synthetic {
+        fn new(w: usize, rate: f32, height: impl Fn(usize, usize) -> f32) -> Self {
+            Self {
+                height: (0..w * w).map(|i| height(i % w, i / w)).collect(),
+                rate: vec![rate; w * w],
+                erodibility: vec![1.0; w * w],
+                w,
+            }
+        }
+
+        fn fields(&self, metres_per_cell: f64) -> Fields<'_> {
+            Fields {
+                height: &self.height,
+                rate: &self.rate,
+                erodibility: &self.erodibility,
+                w: self.w,
+                metres_per_cell,
+                sea: 0.0,
+            }
+        }
+    }
+
+    /// A plane rising 10 m per cell in x from a sea column at x = 0.
+    fn tilted(w: usize, rate: f32) -> Synthetic {
+        Synthetic::new(w, rate, |x, _| if x == 0 { -10.0 } else { 10.0 * x as f32 })
+    }
+
+    #[test]
+    fn passes_are_iterations_times_levels_whatever_the_terrain() {
+        let p = PreviewParams::default();
+        // Levels: 128, 256, 512 | 128, 256 | 128, 200 | 100 alone.
+        for (w, grid_cap, levels) in [
+            (512, 1024, 3),
+            (512, 256, 2),
+            (200, 1024, 2),
+            (100, 1024, 1),
+        ] {
+            let p = PreviewParams {
+                grid_cap,
+                ..p.clone()
+            };
+            let plane = tilted(w, 50.0);
+            let bowl_f32: Vec<f32> = bowl(w).into_iter().map(|v| v as f32).collect();
+            let bowl = Synthetic {
+                height: bowl_f32,
+                ..tilted(w, 300.0)
+            };
+            for terrain in [&plane, &bowl] {
+                let capped = solve_capped(&terrain.fields(400.0), &p);
+                assert_eq!(
+                    capped.passes,
+                    levels * p.iterations,
+                    "w {w}, cap {grid_cap}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_tilted_plane_converges_to_the_steady_state_profile() {
+        // Uniform U and K: every row drains straight to the sea column, cell x
+        // gathers the n - 1 - x cells upslope of it (the far border is an
+        // outlet), and the steady state is z = U tau.
+        let (w, cell_m) = (256, 400.0);
+        let u = 100.0;
+        let p = PreviewParams {
+            k_erod: 1.0e-4,
+            grid_cap: 256,
+            ..PreviewParams::default()
+        };
+        let capped = solve_capped(&tilted(w, u as f32).fields(cell_m), &p);
+        let n = capped.n;
+        let (k, m) = (f64::from(p.k_erod) * YEARS_PER_MYR, f64::from(p.m));
+        let steps = (1..n - 1).scan(0.0f64, |tau, x| {
+            let area = cell_m * cell_m * (n - 1 - x) as f64;
+            *tau += cell_m / (k * libm::pow(area, m));
+            Some(*tau)
+        });
+        let tau: Vec<f64> = std::iter::once(0.0).chain(steps).collect();
+        assert!(tau[n - 2] < f64::from(p.time_myr), "steady everywhere");
+        for z in 2..n - 2 {
+            for (x, &tau_x) in tau.iter().enumerate().skip(1) {
+                let want = u * tau_x;
+                let got = capped.z[z * n + x];
+                assert!(
+                    (got - want).abs() <= 0.05 * want,
+                    "({x},{z}): {got} m, steady state {want} m"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+    fn every_land_cell_of_a_16k_preview_drains_to_an_outlet() {
+        for seed in 1..=3 {
+            let (capped, outlet) = solved_grid(seed, 16384);
+            let receiver = receivers(&capped.z, &outlet, capped.n);
+            assert!(all_drain(&receiver, &outlet), "seed {seed}");
+        }
     }
 
     #[test]

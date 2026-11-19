@@ -188,4 +188,50 @@ fn preview_alone_at_16k_runs_in_bounded_time() {
     let preview = stage(&run, "erosion_preview");
     assert!(!preview.cached);
     println!("erosion_preview at 16384 blocks: {} ms", preview.elapsed_ms);
+    assert!(
+        preview.elapsed_ms <= 4000,
+        "preview took {} ms",
+        preview.elapsed_ms
+    );
+}
+
+/// Seeds 1..=3 at 16k: the preview lies in its layer range, sea cells keep
+/// their relief height and a second uncached run is bit-identical.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn full_size_previews_are_in_range_keep_outlets_and_repeat() {
+    let overrides = sized(SIZE_16384, "");
+    let valid = PIPELINE.last().expect("pipeline is not empty").outputs()[0].valid;
+    for seed in 1..=3 {
+        let first = generate_at(
+            seed,
+            &overrides,
+            &fresh_dir(&format!("full-{seed}-a")),
+            true,
+        );
+        let sea = first.continent.sea_level_m;
+        let (relief, _, preview) = surfaces(&first);
+        for (i, (&r, &p)) in relief.iter().zip(&preview).enumerate() {
+            assert!(
+                (valid.0..=valid.1).contains(&p),
+                "seed {seed} cell {i}: {p}"
+            );
+            if r <= sea {
+                assert_eq!(p.to_bits(), r.to_bits(), "seed {seed} sea cell {i}");
+            }
+        }
+        let second = generate_at(
+            seed,
+            &overrides,
+            &fresh_dir(&format!("full-{seed}-b")),
+            true,
+        );
+        assert_eq!(
+            stage(&first, "erosion_preview").file_hash,
+            stage(&second, "erosion_preview").file_hash,
+            "seed {seed}"
+        );
+        let _ = std::fs::remove_dir_all(fresh_dir(&format!("full-{seed}-a")));
+        let _ = std::fs::remove_dir_all(fresh_dir(&format!("full-{seed}-b")));
+    }
 }
