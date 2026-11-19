@@ -117,6 +117,22 @@ const OUTPUTS: &[LayerSpec] = &[
         dtype: DType::F32,
         signed: false,
     },
+    LayerSpec {
+        name: "fold_dir",
+        units: "degrees (axial)",
+        meaning: "axial strike of the last orogeny's folds, from +x toward +z (0 where orogeny_type is 0)",
+        valid: (0.0, 180.0),
+        dtype: DType::F32,
+        signed: false,
+    },
+    LayerSpec {
+        name: "strain",
+        units: "ratio",
+        meaning: "accumulated horizontal strain (shortening positive, extension negative)",
+        valid: (-1.0, 4.0),
+        dtype: DType::F32,
+        signed: true,
+    },
 ];
 
 /// Upper bound on history steps, ceil(wilson_cycles x cycle_myr / step_myr), so a
@@ -195,6 +211,8 @@ pub struct TectonicsParams {
     /// Oceanic crust thicker than this (an island arc) accretes as a terrane
     /// instead of subducting under a continent.
     pub accrete_thickness_m: f32,
+    /// E-folding time of an orogen's excess thickness once its episode ends.
+    pub relax_myr: f32,
 }
 
 impl Default for TectonicsParams {
@@ -230,6 +248,7 @@ impl Default for TectonicsParams {
             // Island arcs grow toward 20 km (rules::ISLAND_ARC_THICKNESS_M) and
             // never reach it, so the threshold sits below that.
             accrete_thickness_m: 15_000.0,
+            relax_myr: 150.0,
         }
     }
 }
@@ -237,7 +256,7 @@ impl Default for TectonicsParams {
 impl TectonicsParams {
     /// Range checks naming `tectonics.{field}`. NaN fails every range check.
     fn validate(&self) -> Result<(), ParamError> {
-        let ranges: [(&str, f32, f32, f32); 22] = [
+        let ranges: [(&str, f32, f32, f32); 23] = [
             ("coarse_cell_m", self.coarse_cell_m, 2000.0, 5000.0),
             ("step_myr", self.step_myr, 0.5, 5.0),
             ("cycle_myr", self.cycle_myr, 100.0, 400.0),
@@ -290,6 +309,7 @@ impl TectonicsParams {
                 12_000.0,
                 35_000.0,
             ),
+            ("relax_myr", self.relax_myr, 20.0, 1000.0),
         ];
         for (field, value, lo, hi) in ranges {
             if !(lo..=hi).contains(&value) {
@@ -360,7 +380,7 @@ impl Stage for Tectonics {
     }
 
     fn code_version(&self) -> u32 {
-        6
+        7
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -416,7 +436,7 @@ impl Stage for Tectonics {
         let w = ctx.spec.width_cells as usize;
         debug_assert_eq!(ctx.spec.width_cells, ctx.spec.height_cells);
         // Continuous fields: cubic B-spline (no facet grid, stays inside `valid`);
-        // codes: nearest (RESEARCH Pattern 6).
+        // codes: nearest; fold direction: doubled angle (RESEARCH Pattern 6).
         let continuous = |field: &[f64]| LayerData::F32(upsample_bspline(field, h.n, w));
         let layers = [
             (
@@ -446,6 +466,11 @@ impl Stage for Tectonics {
             ("orogeny_age", continuous(&h.orogeny_age)),
             ("plate_edge_dist", continuous(&h.plate_edge_dist)),
             ("trench_depth", continuous(&h.trench_depth)),
+            (
+                "fold_dir",
+                LayerData::F32(upsample_axial(&h.fold_dir, h.n, w)),
+            ),
+            ("strain", continuous(&h.strain)),
         ];
         Ok(layers
             .into_iter()
@@ -455,6 +480,34 @@ impl Stage for Tectonics {
             })
             .collect())
     }
+}
+
+/// Doubled-angle upsampling of an n x n axial-angle field in degrees (RESEARCH
+/// Pattern 6): cos 2theta and sin 2theta are upsampled with the B-spline and
+/// theta = atan2(s, c) / 2, so the 0/180 wrap never blends through 90 (an angle is
+/// never interpolated as a scalar). atan2(0, 0) is 0, so there is no NaN.
+fn upsample_axial(coarse: &[f64], n: usize, w: usize) -> Vec<f32> {
+    let (c, s): (Vec<f64>, Vec<f64>) = coarse.iter().map(|&a| axial_vector(a)).unzip();
+    let (c, s) = (upsample_bspline(&c, n, w), upsample_bspline(&s, n, w));
+    c.iter()
+        .zip(&s)
+        .map(|(&c, &s)| {
+            // An angle just below 180 can round up to 180 in f32.
+            let v = axial_angle(f64::from(c), f64::from(s)) as f32;
+            if v >= 180.0 { 0.0 } else { v }
+        })
+        .collect()
+}
+
+/// The doubled-angle vector (cos 2theta, sin 2theta) of an axial angle in degrees.
+fn axial_vector(deg: f64) -> (f64, f64) {
+    let r = (2.0 * deg).to_radians();
+    (libm::cos(r), libm::sin(r))
+}
+
+/// The axial angle in degrees [0, 180) of a doubled-angle vector.
+fn axial_angle(c: f64, s: f64) -> f64 {
+    plates::wrap_axial(libm::atan2(s, c).to_degrees() / 2.0)
 }
 
 /// Nearest-cell upsampling of an n x n coarse field to w x w: full cell (x, z)

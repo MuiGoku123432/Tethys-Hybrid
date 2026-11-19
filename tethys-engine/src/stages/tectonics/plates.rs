@@ -40,6 +40,11 @@ pub(super) struct Local {
     pub(super) event: Vec<u8>,
     pub(super) orogeny: Vec<u8>,
     pub(super) orogeny_t: Vec<f64>,
+    /// Accumulated horizontal strain (shortening positive, extension negative).
+    pub(super) strain: Vec<f64>,
+    /// Axial strike of the last orogeny in degrees [0, 180), in the body frame,
+    /// so it turns with the plate.
+    pub(super) fold: Vec<f64>,
 }
 
 impl Local {
@@ -57,6 +62,8 @@ impl Local {
             event: vec![0; len],
             orogeny: vec![0; len],
             orogeny_t: vec![0.0; len],
+            strain: vec![0.0; len],
+            fold: vec![0.0; len],
         }
     }
 
@@ -69,7 +76,17 @@ impl Local {
         self.event[l] = src.event[s];
         self.orogeny[l] = src.orogeny[s];
         self.orogeny_t[l] = src.orogeny_t[s];
+        self.strain[l] = src.strain[s];
+        self.fold[l] = src.fold[s];
     }
+}
+
+/// `deg` wrapped into [0, 180): axial angles, where 0 and 180 are one strike.
+/// `rem_euclid` can round a tiny negative up to exactly 180, and adding 0 turns
+/// -0 into 0.
+pub(super) fn wrap_axial(deg: f64) -> f64 {
+    let w = deg.rem_euclid(180.0) + 0.0;
+    if w >= 180.0 { 0.0 } else { w }
 }
 
 pub(super) struct Plate {
@@ -164,6 +181,16 @@ impl Plate {
     /// Global position of the pivot.
     pub(super) fn pivot_global(&self) -> (f64, f64) {
         (self.pivot.0 + self.tx, self.pivot.1 + self.tz)
+    }
+
+    /// A global axial angle (degrees) in the body frame.
+    pub(super) fn axial_to_body(&self, deg: f64) -> f64 {
+        wrap_axial(deg - self.theta.to_degrees())
+    }
+
+    /// A body-frame axial angle (degrees) in the global frame.
+    pub(super) fn axial_to_global(&self, deg: f64) -> f64 {
+        wrap_axial(deg + self.theta.to_degrees())
     }
 
     /// A body-frame direction rotated into the global frame.
@@ -410,6 +437,9 @@ pub(super) struct Composite {
     pub(super) event: Vec<u8>,
     pub(super) orogeny: Vec<u8>,
     pub(super) orogeny_t: Vec<f64>,
+    pub(super) strain: Vec<f64>,
+    /// The owning plate's fold angle in the global frame (degrees, [0, 180)).
+    pub(super) fold: Vec<f64>,
 }
 
 impl Composite {
@@ -421,13 +451,16 @@ impl Composite {
             if l == NO_CELL {
                 continue;
             }
-            let local = &plates[usize::from(self.plate_id[c])].local;
+            let plate = &plates[usize::from(self.plate_id[c])];
+            let local = &plate.local;
             self.crust_type[c] = local.crust_type[l];
             self.thickness[c] = local.thickness[l];
             self.birth[c] = local.birth[l];
             self.event[c] = local.event[l];
             self.orogeny[c] = local.orogeny[l];
             self.orogeny_t[c] = local.orogeny_t[l];
+            self.strain[c] = local.strain[l];
+            self.fold[c] = plate.axial_to_global(local.fold[l]);
         }
     }
 }
@@ -460,6 +493,8 @@ pub(super) fn composite(plates: &mut [Plate], n: usize, rule: &GapRule) -> Compo
         event: vec![0; n * n],
         orogeny: vec![0; n * n],
         orogeny_t: vec![0.0; n * n],
+        strain: vec![0.0; n * n],
+        fold: vec![0.0; n * n],
     };
     let side = n as f64;
     let mut candidates: Vec<(usize, usize)> = Vec::with_capacity(plates.len());
@@ -503,6 +538,8 @@ pub(super) fn composite(plates: &mut [Plate], n: usize, rule: &GapRule) -> Compo
             out.event[c] = local.event[l];
             out.orogeny[c] = local.orogeny[l];
             out.orogeny_t[c] = local.orogeny_t[l];
+            out.strain[c] = local.strain[l];
+            out.fold[c] = plates[p].axial_to_global(local.fold[l]);
         }
     }
     out
@@ -548,6 +585,8 @@ fn fill_gap(plates: &mut [Plate], x: f64, z: f64, thickness: f64, birth: f64) ->
     plate.local.event[l] = 0;
     plate.local.orogeny[l] = 0;
     plate.local.orogeny_t[l] = 0.0;
+    plate.local.strain[l] = 0.0;
+    plate.local.fold[l] = 0.0;
     (p, l)
 }
 

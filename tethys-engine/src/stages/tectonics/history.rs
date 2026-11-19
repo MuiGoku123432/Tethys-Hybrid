@@ -149,6 +149,11 @@ pub struct History {
     pub plate_edge_dist: Vec<f64>,
     /// Extra seafloor depth of an active trench on the downgoing plate (m, D-05).
     pub trench_depth: Vec<f64>,
+    /// Accumulated horizontal strain (shortening positive, extension negative).
+    pub strain: Vec<f64>,
+    /// Axial strike of the last orogeny in degrees [0, 180) from +x toward +z (0
+    /// where `orogeny_type` is 0).
+    pub fold_dir: Vec<f64>,
     /// Mean per-step kinematic compression: applied displacement over nominal
     /// displacement (1 means real speeds).
     pub compression: f64,
@@ -373,6 +378,7 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         band: interior_band,
     };
     let transform_zone_m = f64::from(p.transform_zone_m);
+    let relax_factor = libm::exp(-dt / f64::from(p.relax_myr));
     let bounds_of = |plates: &[Plate], comp: &Composite| {
         classify(n, &comp.plate_id, p, |id, x, z| {
             plates[usize::from(id)].velocity_at(x, z, km_per_cell)
@@ -496,6 +502,7 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
                 r.drift_dir = plates[r.parent].dir_to_global(nx, nz);
             }
         }
+        rules::relax(&mut plates, relax_factor, collision.base_m, t + dt);
         book.end_step(t + dt);
         comp.refresh(&plates);
         last = Some(comp);
@@ -544,6 +551,12 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         .zip(&comp.orogeny_t)
         .map(|(&code, &t)| if code == 0 { 0.0 } else { t_end - t })
         .collect();
+    let fold_dir = comp
+        .orogeny
+        .iter()
+        .zip(&comp.fold)
+        .map(|(&code, &fold)| if code == 0 { 0.0 } else { fold })
+        .collect();
     History {
         n,
         cell_m,
@@ -560,6 +573,8 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         orogeny_age,
         plate_edge_dist,
         trench_depth,
+        strain: comp.strain,
+        fold_dir,
         compression: if steps == 0 {
             1.0
         } else {

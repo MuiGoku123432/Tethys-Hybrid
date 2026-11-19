@@ -931,17 +931,21 @@ fn mean_over(field: &[f64], cells: &[usize]) -> Option<f64> {
 /// D-02: orogens relax once their episode ends. On some seed, a collision that
 /// ended at least 2 x relax_myr before the end has a lower mean excess thickness
 /// (above continental_thickness_m) than every collision active in the final epoch.
+/// relax_myr is 100 here: at the default 150 no collision on seeds 1..=8 ends
+/// 300 Myr before the end of the 500 Myr history (the first close half ends at 250).
 #[test]
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn old_orogens_are_lower_than_young_ones_at_16k() {
     let p = TectonicsParams::default();
+    let relax_myr = 100.0;
+    let relax = format!(r#""tectonics":{{"relax_myr":{relax_myr}}}"#);
     let base = f64::from(p.continental_thickness_m);
     let total = f64::from(p.wilson_cycles) * f64::from(p.cycle_myr);
-    let old_before = total - 2.0 * f64::from(p.relax_myr);
+    let old_before = total - 2.0 * relax_myr;
     let young_after = total - f64::from(p.epoch_myr);
     let mut compared = 0;
     for seed in 1..=8 {
-        let h = history_at(seed, WORLD_16K, "");
+        let h = history_at(seed, WORLD_16K, &relax);
         let excess: Vec<f64> = h.thickness.iter().map(|&t| t - base).collect();
         let means = |keep: &dyn Fn(f64, f64) -> bool| -> Vec<(u8, f64)> {
             h.events
@@ -1028,7 +1032,7 @@ fn suture_strike(n: usize, suture: &[usize], s: usize) -> f64 {
         szz += (z - mz) * (z - mz);
         sxz += (x - mx) * (z - mz);
     }
-    (0.5 * (2.0 * sxz).atan2(sxx - szz))
+    (0.5 * libm::atan2(2.0 * sxz, sxx - szz))
         .to_degrees()
         .rem_euclid(180.0)
 }
