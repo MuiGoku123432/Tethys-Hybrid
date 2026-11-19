@@ -3,6 +3,92 @@
 //! platform. Used by crust (coast roughness), relief (detail noise) and
 //! tectonics (outline warps).
 
+use crate::hash::hash;
+
+/// Eight unit gradients: the axes and the diagonals (no trig).
+const GRADIENTS: [(f64, f64); 8] = [
+    (1.0, 0.0),
+    (-1.0, 0.0),
+    (0.0, 1.0),
+    (0.0, -1.0),
+    (0.707_106_77, 0.707_106_77),
+    (-0.707_106_77, 0.707_106_77),
+    (0.707_106_77, -0.707_106_77),
+    (-0.707_106_77, -0.707_106_77),
+];
+
+/// 2D gradient noise in about [-1, 1]: hashed unit gradients at the lattice
+/// corners, quintic fade, bilinear blend of the corner dot products. The hash
+/// key is (`seed`, `salt`, `cell`, corner and `octave`).
+pub(crate) fn gradient_noise(
+    seed: u64,
+    salt: u64,
+    cell: (i32, i32),
+    octave: u32,
+    x: f64,
+    z: f64,
+) -> f64 {
+    let (x0, z0) = (x.floor(), z.floor());
+    let (fx, fz) = (x - x0, z - z0);
+    let (ix, iz) = (x0 as i64, z0 as i64);
+    let corner = |dx: i64, dz: i64| {
+        // Corner indices fit 24 bits (16.7M) for every validated parameter set.
+        // Worst case is relief: a 16384-block side at 100 m per block over its
+        // 500 m minimum wavelength is 3277 lattice units, times 3^7 = 2187 at
+        // its eighth octave, 7.2M. Crust coast roughness at the default 400 m
+        // cells (50 m per block): 819.2 km over the 2000 m minimum wavelength is
+        // 410 units, times 2^7 = 52480.
+        let packed = ((ix + dx) as u64 & 0xff_ffff)
+            | (((iz + dz) as u64 & 0xff_ffff) << 24)
+            | (u64::from(octave) << 48);
+        let (gx, gz) = GRADIENTS[(hash(seed, salt, cell.0, cell.1, packed) % 8) as usize];
+        gx * (fx - dx as f64) + gz * (fz - dz as f64)
+    };
+    let (u, v) = (fade(fx), fade(fz));
+    let top = corner(0, 0) + u * (corner(1, 0) - corner(0, 0));
+    let bottom = corner(0, 1) + u * (corner(1, 1) - corner(0, 1));
+    top + v * (bottom - top)
+}
+
+/// Fractal sum of `octaves` gradient-noise octaves, coarsest first (a fixed-order
+/// reduction), normalised by the amplitude sum so the result stays in [-1, 1].
+/// Each octave multiplies frequency by `lacunarity` and amplitude by `gain`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "hash key (seed, salt, cell), octave shape and sample point are all independent"
+)]
+pub(crate) fn fbm(
+    seed: u64,
+    salt: u64,
+    cell: (i32, i32),
+    octaves: u32,
+    lacunarity: f64,
+    gain: f64,
+    x: f64,
+    z: f64,
+) -> f64 {
+    let (mut frequency, mut amplitude) = (1.0, 1.0);
+    let (mut sum, mut norm) = (0.0, 0.0);
+    for octave in 0..octaves {
+        sum += amplitude * gradient_noise(seed, salt, cell, octave, x * frequency, z * frequency);
+        norm += amplitude;
+        frequency *= lacunarity;
+        amplitude *= gain;
+    }
+    sum / norm
+}
+
+/// Quintic fade 6t^5 - 15t^4 + 10t^3.
+fn fade(t: f64) -> f64 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+/// Polynomial smoothstep 3t^2 - 2t^3 with t clamped to [0, 1].
+pub(crate) fn smoothstep(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

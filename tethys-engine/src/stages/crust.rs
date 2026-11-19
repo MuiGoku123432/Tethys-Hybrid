@@ -8,14 +8,14 @@
 //! Below sea level water replaces air above the column. Within `edge_fade_m` of
 //! the domain border the field fades to the one abyssal depth `ABYSS_DEPTH_M`
 //! (D-15). Band-limited coast roughness perturbs elevation near sea level only
-//! (D-23); it never moves a distance or decides where land is (ENG-07). The noise
-//! is hand-written gradient noise over the splitmix hash using floor, multiply
-//! and add only (D-12).
+//! (D-23); it never moves a distance or decides where land is (ENG-07), using the
+//! shared `crate::noise` (D-12). Every enclosed below-sea patch is then either
+//! tagged with a cause in `low_cause` or raised just above sea level (D-09).
 
 use serde::{Deserialize, Serialize};
 
-use crate::hash::hash;
 use crate::mapfile::{DType, Layer, LayerData};
+use crate::noise::{fbm, smoothstep};
 use crate::params::{ParamError, resolve_section};
 use crate::pipeline::{EngineError, Inputs, LayerSpec, Stage, StageCtx};
 
@@ -47,18 +47,6 @@ pub const COAST_MIN_WAVELENGTH_CELLS: f64 = 4.0;
 /// that limit (plan 06 step 6).
 pub const COAST_ROUGHNESS_MAX_M: f32 = 75.0;
 
-/// Eight unit gradients: the axes and the diagonals (no trig).
-const GRADIENTS: [(f64, f64); 8] = [
-    (1.0, 0.0),
-    (-1.0, 0.0),
-    (0.0, 1.0),
-    (0.0, -1.0),
-    (0.707_106_77, 0.707_106_77),
-    (-0.707_106_77, 0.707_106_77),
-    (0.707_106_77, -0.707_106_77),
-    (-0.707_106_77, -0.707_106_77),
-];
-
 /// `tectonics/crust_type` code for continental crust.
 const CONTINENTAL: u8 = 2;
 /// Half-width of the box over which the crust type is averaged into a
@@ -66,15 +54,29 @@ const CONTINENTAL: u8 = 2;
 /// default), the size of the nearest-upsampling staircase in `crust_type`.
 const TYPE_BLEND_M: f64 = 4000.0;
 
-const OUTPUTS: &[LayerSpec] = &[LayerSpec {
-    name: "elevation",
-    units: "m",
-    meaning: "surface elevation from crust (isostasy, seafloor age, edge fade, coast roughness) \
-              relative to the sea-level datum",
-    valid: (-11_000.0, 9000.0),
-    dtype: DType::F32,
-    signed: true,
-}];
+/// `low_cause` code of an enclosed below-sea patch on thin continental crust.
+const LOW_CAUSE_THIN_CRUST: u8 = 1;
+
+const OUTPUTS: &[LayerSpec] = &[
+    LayerSpec {
+        name: "elevation",
+        units: "m",
+        meaning: "surface elevation from crust (isostasy, seafloor age, edge fade, coast \
+                  roughness) relative to the sea-level datum",
+        valid: (-11_000.0, 9000.0),
+        dtype: DType::F32,
+        signed: true,
+    },
+    LayerSpec {
+        name: "low_cause",
+        units: "code: 0 none, 1 thin crust",
+        meaning: "cause of an enclosed below-sea patch (patch majority); plan 06 adds foreland \
+                  basin and rift",
+        valid: (0.0, 1.0),
+        dtype: DType::U8,
+        signed: false,
+    },
+];
 
 pub struct Crust;
 
@@ -96,6 +98,8 @@ pub struct CrustParams {
     pub coast_octaves: u32,
     /// Roughness tapers to zero this far above or below sea level.
     pub coast_band_m: f32,
+    /// Continental crust thinner than this explains an enclosed below-sea patch.
+    pub thin_crust_m: f32,
 }
 
 impl Default for CrustParams {
@@ -107,6 +111,7 @@ impl Default for CrustParams {
             coast_wavelength_m: 24_000.0,
             coast_octaves: 4,
             coast_band_m: 300.0,
+            thin_crust_m: 28_000.0,
         }
     }
 }
@@ -115,7 +120,7 @@ impl CrustParams {
     /// Range checks naming `crust.{field}` (bounded inputs, RESEARCH Pitfall 12).
     /// NaN fails every range check.
     fn validate(&self) -> Result<(), ParamError> {
-        let ranges: [(&str, f32, f32, f32); 5] = [
+        let ranges: [(&str, f32, f32, f32); 6] = [
             (
                 "reference_thickness_m",
                 self.reference_thickness_m,
@@ -137,6 +142,7 @@ impl CrustParams {
                 100_000.0,
             ),
             ("coast_band_m", self.coast_band_m, 50.0, 2000.0),
+            ("thin_crust_m", self.thin_crust_m, 15_000.0, 35_000.0),
         ];
         for (field, value, lo, hi) in ranges {
             if !(lo..=hi).contains(&value) {
@@ -164,7 +170,7 @@ impl Stage for Crust {
     }
 
     fn code_version(&self) -> u32 {
-        5
+        6
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -228,11 +234,81 @@ impl Stage for Crust {
                 elevation.push((sea + e) as f32);
             }
         }
-        Ok(vec![Layer {
-            name: "elevation".to_owned(),
-            data: LayerData::F32(elevation),
-        }])
+        let thin: Vec<bool> = mask
+            .iter()
+            .zip(thickness)
+            .map(|(&continental, &t)| continental && t < p.thin_crust_m)
+            .collect();
+        let low_cause = explain_enclosed_water(&mut elevation, &thin, w, h, spec.sea_level_m);
+        Ok(vec![
+            Layer {
+                name: "elevation".to_owned(),
+                data: LayerData::F32(elevation),
+            },
+            Layer {
+                name: "low_cause".to_owned(),
+                data: LayerData::U8(low_cause),
+            },
+        ])
     }
+}
+
+/// Explains or removes every enclosed below-sea patch (D-09 "explained or
+/// absent", RESEARCH Open Question 2): a 4-connected component of cells below
+/// `sea` that does not touch the domain edge. When at least half its cells are
+/// `thin` (continental crust thinner than `thin_crust_m`) every cell gets
+/// `LOW_CAUSE_THIN_CRUST`; otherwise every cell is raised to `sea` + 1 m. Edge
+/// components are open sea and keep code 0. Components are found in row-major
+/// order by an iterative flood with an explicit stack (no recursion).
+/// Returns the `low_cause` code per cell.
+fn explain_enclosed_water(
+    elevation: &mut [f32],
+    thin: &[bool],
+    w: usize,
+    h: usize,
+    sea: f32,
+) -> Vec<u8> {
+    let mut low_cause = vec![0u8; elevation.len()];
+    let mut seen = vec![false; elevation.len()];
+    let (mut stack, mut cells) = (Vec::new(), Vec::new());
+    for start in 0..elevation.len() {
+        if seen[start] || elevation[start] >= sea {
+            continue;
+        }
+        seen[start] = true;
+        stack.push(start);
+        cells.clear();
+        let mut touches_edge = false;
+        while let Some(i) = stack.pop() {
+            cells.push(i);
+            let (x, z) = (i % w, i / w);
+            touches_edge |= x == 0 || z == 0 || x + 1 == w || z + 1 == h;
+            let neighbours = [
+                (x > 0).then(|| i - 1),
+                (x + 1 < w).then(|| i + 1),
+                (z > 0).then(|| i - w),
+                (z + 1 < h).then(|| i + w),
+            ];
+            for j in neighbours.into_iter().flatten() {
+                if !seen[j] && elevation[j] < sea {
+                    seen[j] = true;
+                    stack.push(j);
+                }
+            }
+        }
+        if touches_edge {
+            continue;
+        }
+        let explained = 2 * cells.iter().filter(|&&i| thin[i]).count() >= cells.len();
+        for &i in &cells {
+            if explained {
+                low_cause[i] = LOW_CAUSE_THIN_CRUST;
+            } else {
+                elevation[i] = sea + 1.0;
+            }
+        }
+    }
+    low_cause
 }
 
 /// Continuous Parsons-Sclater seafloor depth below sea level, metres positive
@@ -319,54 +395,17 @@ fn coast_roughness_m(seed: u64, p: &CrustParams, octaves: u32, x_m: f64, z_m: f6
         return 0.0;
     }
     let scale = 1.0 / f64::from(p.coast_wavelength_m);
-    let n = fbm(seed, SALT_COAST, octaves, x_m * scale, z_m * scale);
+    let n = fbm(
+        seed,
+        SALT_COAST,
+        (0, 0),
+        octaves,
+        COAST_LACUNARITY,
+        COAST_GAIN,
+        x_m * scale,
+        z_m * scale,
+    );
     f64::from(p.coast_roughness_m) * n * taper
-}
-
-/// Fractal sum of `octaves` gradient-noise octaves, coarsest first (a fixed-order
-/// reduction), normalised by the amplitude sum so the result stays in [-1, 1].
-fn fbm(seed: u64, salt: u64, octaves: u32, x: f64, z: f64) -> f64 {
-    let (mut frequency, mut amplitude) = (1.0, 1.0);
-    let (mut sum, mut norm) = (0.0, 0.0);
-    for octave in 0..octaves {
-        sum += amplitude * gradient_noise(seed, salt, octave, x * frequency, z * frequency);
-        norm += amplitude;
-        frequency *= COAST_LACUNARITY;
-        amplitude *= COAST_GAIN;
-    }
-    sum / norm
-}
-
-/// 2D gradient noise: hashed unit gradients at the lattice corners, quintic fade,
-/// bilinear blend of the corner dot products. Floor, multiply and add only.
-fn gradient_noise(seed: u64, salt: u64, octave: u32, x: f64, z: f64) -> f64 {
-    let (x0, z0) = (x.floor(), z.floor());
-    let (fx, fz) = (x - x0, z - z0);
-    let (ix, iz) = (x0 as i64, z0 as i64);
-    let corner = |dx: i64, dz: i64| {
-        // Corner indices fit 24 bits: a 16384-block side at 100 m per block over
-        // a 2000 m wavelength is 820 lattice units, times 2^7 at octave 8.
-        let packed = ((ix + dx) as u64 & 0xff_ffff)
-            | (((iz + dz) as u64 & 0xff_ffff) << 24)
-            | (u64::from(octave) << 48);
-        let (gx, gz) = GRADIENTS[(hash(seed, salt, 0, 0, packed) % 8) as usize];
-        gx * (fx - dx as f64) + gz * (fz - dz as f64)
-    };
-    let (a, b) = (fade(fx), fade(fz));
-    let top = corner(0, 0) + a * (corner(1, 0) - corner(0, 0));
-    let bottom = corner(0, 1) + a * (corner(1, 1) - corner(0, 1));
-    top + b * (bottom - top)
-}
-
-/// Quintic fade 6t^5 - 15t^4 + 10t^3.
-fn fade(t: f64) -> f64 {
-    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
-}
-
-/// Polynomial smoothstep 3t^2 - 2t^3 with t clamped to [0, 1].
-fn smoothstep(t: f64) -> f64 {
-    let t = t.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 #[cfg(test)]
