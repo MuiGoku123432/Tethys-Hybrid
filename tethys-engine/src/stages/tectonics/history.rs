@@ -12,13 +12,16 @@
 
 use super::TectonicsParams;
 use super::plates::{Cell, Composite, GapRule, Plate, composite};
-use super::rules::{self, ArcParams, Boundaries, CollisionParams, Episodes, StepCtx, TrenchParams};
+use super::rules::{
+    self, ArcParams, Boundaries, CollisionParams, Episodes, RiftZone, StepCtx, TrenchParams,
+};
 use crate::continent::ContinentSpec;
 use crate::hash::{hash, unit_f32};
 
 const SALT_LAYOUT: u64 = 0x544c_4159; // "TLAY"
 const SALT_FRAGMENT: u64 = 0x5446_5247; // "TFRG"
 const SALT_EPOCH: u64 = 0x5445_504f; // "TEPO"
+const SALT_RIFT: u64 = 0x5452_4654; // "TRFT"
 
 pub const OCEANIC: u8 = 1;
 pub const CONTINENTAL: u8 = 2;
@@ -51,12 +54,25 @@ const UPSAMPLE_REACH_CELLS: f64 = 2.5;
 const RATE_LIMIT_MM_YR: f64 = 200.0;
 /// `plate_edge_dist` ceiling, its `valid` maximum (only reached with no boundary).
 const MAX_EDGE_DIST_M: f64 = 3.0e6;
+/// Most plates, layout plus rift halves: `plate_id` is a u8 code with valid range
+/// 0..=15, and the epoch hash reserves 16 slots per epoch.
+pub const MAX_PLATES: usize = 16;
+/// A rift split needs at least this many continental cells on each side.
+const MIN_RIFT_CELLS: usize = 8;
+/// A rift reaches breakup between 0.3 and 1.6 open half-cycles after it starts
+/// (hashed); past 1.0 the half ends first and the rift fails.
+const RIFT_BREAKUP_HALVES: (f64, f64) = (0.3, 1.6);
+/// Below this relative speed (mm/yr) two plates move as one (a failed rift's
+/// halves), and their shared edge is not an active boundary.
+const MIN_ACTIVE_RATE_MM_YR: f64 = 1e-9;
 
 /// The setting of a logged episode (D-02).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventKind {
     Collision,
     Subduction,
+    Rift,
+    Transform,
 }
 
 impl EventKind {
@@ -65,6 +81,8 @@ impl EventKind {
         match self {
             EventKind::Collision => 1,
             EventKind::Subduction => 2,
+            EventKind::Rift => 3,
+            EventKind::Transform => 4,
         }
     }
 
@@ -72,6 +90,8 @@ impl EventKind {
         match self {
             EventKind::Collision => "collision",
             EventKind::Subduction => "subduction",
+            EventKind::Rift => "rift",
+            EventKind::Transform => "strike-slip",
         }
     }
 }
@@ -122,6 +142,145 @@ pub struct History {
     /// Mean per-step kinematic compression: applied displacement over nominal
     /// displacement (1 means real speeds).
     pub compression: f64,
+}
+
+/// The phase of one rift (D-03).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RiftState {
+    /// The halves move as one while the zone thins toward breakup.
+    Rifting,
+    /// Broken up: the new half drifts away for the rest of the open half, and the
+    /// gap rule fills the opening with new seafloor.
+    Drifting,
+    /// The open half ended before breakup: the halves move as one for good and
+    /// the thinned crust stays continental with its rift memory.
+    Failed,
+    /// Drifting ended with the open half; the new half moves on its own.
+    Done,
+}
+
+/// One rift: a parent plate split into itself and a new plate (`child`).
+struct Rift {
+    parent: usize,
+    child: usize,
+    zone: RiftZone,
+    /// Breakup drift speed (mm/yr) and its global direction (set at breakup).
+    drift_speed: f64,
+    drift_dir: (f64, f64),
+    /// Episode rate: axis strain rate x zone width (mm/yr).
+    rate: f64,
+    state: RiftState,
+}
+
+impl Rift {
+    /// Whether the two halves move as one.
+    fn welded(&self) -> bool {
+        matches!(self.state, RiftState::Rifting | RiftState::Failed)
+    }
+}
+
+/// The plate a plate moves with: itself, or the root of the welded halves it
+/// belongs to (rifts are in creation order, so a parent's own weld comes first).
+fn weld_root(plate: usize, rifts: &[Rift]) -> usize {
+    rifts
+        .iter()
+        .find(|r| r.child == plate && r.welded())
+        .map_or(plate, |r| weld_root(r.parent, rifts))
+}
+
+/// At the start of open half-cycle `cycle`, with hashed chance `rift_chance`,
+/// splits the plate holding the most continental cells (ties to the lower rank)
+/// along a hashed line through its continental centroid (D-03). The new half gets
+/// the next rank; nothing happens at `MAX_PLATES` or when a side would hold fewer
+/// than `MIN_RIFT_CELLS` continental cells. Breakup is hashed between
+/// `RIFT_BREAKUP_HALVES` open halves away, which sets the axis strain rate.
+fn try_split(
+    plates: &mut Vec<Plate>,
+    rifts: &mut Vec<Rift>,
+    spec: &ContinentSpec,
+    p: &TectonicsParams,
+    cycle: u64,
+    cell_m: f64,
+) {
+    let (seed, k) = (spec.seed, spec.k);
+    let r = |j: u64| f64::from(unit_f32(hash(seed, SALT_RIFT, k.0, k.1, cycle * 8 + j)));
+    if r(0) >= f64::from(p.rift_chance) || plates.len() >= MAX_PLATES {
+        return;
+    }
+    let mut best = (0usize, 0usize);
+    for (i, plate) in plates.iter().enumerate() {
+        let count = plate.continental_cells().len();
+        if count > best.0 {
+            best = (count, i);
+        }
+    }
+    let parent = best.1;
+    let cells = plates[parent].continental_cells();
+    if cells.len() < 2 * MIN_RIFT_CELLS {
+        return;
+    }
+    let count = cells.len() as f64;
+    let point = (
+        cells.iter().map(|c| c.0).sum::<f64>() / count,
+        cells.iter().map(|c| c.1).sum::<f64>() / count,
+    );
+    let angle = std::f64::consts::PI * r(1);
+    let normal = (libm::cos(angle), libm::sin(angle));
+    let rank = plates.len() as u8;
+    let Some(child) = plates[parent].split(rank, point, normal, MIN_RIFT_CELLS) else {
+        return;
+    };
+    plates.push(child);
+    let child = plates.len() - 1;
+    let half = 0.5 * f64::from(p.cycle_myr);
+    let (lo, hi) = RIFT_BREAKUP_HALVES;
+    let breakup_myr = (lo + (hi - lo) * r(2)) * half;
+    let stretch = f64::from(p.continental_thickness_m) / f64::from(p.breakup_thickness_m);
+    let strain = libm::log(stretch) / breakup_myr;
+    let zone_m = f64::from(p.rift_zone_m);
+    rifts.push(Rift {
+        parent,
+        child,
+        zone: RiftZone {
+            plates: (parent, child),
+            point,
+            normal,
+            zone: zone_m / cell_m,
+            strain,
+            floor_m: f64::from(p.breakup_thickness_m),
+        },
+        drift_speed: (0.3 + 0.7 * r(3)) * f64::from(p.speed_max_mm_yr),
+        drift_dir: (0.0, 0.0),
+        rate: strain * 2.0 * zone_m * 1e-3,
+        state: RiftState::Rifting,
+    });
+}
+
+/// Overrides the drawn motion of rift halves: welded halves copy their parent's
+/// motion exactly (same pivot, so the same velocity field), and a drifting half
+/// moves with its parent's velocity at its own pivot plus the drift away from the
+/// split line.
+fn apply_rift_motions(plates: &mut [Plate], rifts: &[Rift], km_per_cell: f64) {
+    for r in rifts {
+        let (vx, vz, omega) = match r.state {
+            RiftState::Rifting | RiftState::Failed => {
+                let p = &plates[r.parent];
+                (p.vx, p.vz, p.omega)
+            }
+            RiftState::Drifting => {
+                let (cx, cz) = plates[r.child].pivot_global();
+                let (vx, vz) = plates[r.parent].velocity_at(cx, cz, km_per_cell);
+                (
+                    vx + r.drift_speed * r.drift_dir.0,
+                    vz + r.drift_speed * r.drift_dir.1,
+                    plates[r.parent].omega,
+                )
+            }
+            RiftState::Done => continue,
+        };
+        let child = &mut plates[r.child];
+        (child.vx, child.vz, child.omega) = (vx, vz, omega);
+    }
 }
 
 /// One plate seed (coarse cells) and the age of its initial ocean floor (Myr).
@@ -186,11 +345,15 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
     let collision = CollisionParams {
         zone_m: f64::from(p.collision_zone_m),
         thickening: f64::from(p.collision_thickening),
+        base_m: f64::from(p.continental_thickness_m),
     };
     let arc = ArcParams {
         distance_m: f64::from(p.arc_distance_m),
         width_m: f64::from(p.arc_width_m),
     };
+    let transform_zone_m = f64::from(p.transform_zone_m);
+    let mut rifts: Vec<Rift> = Vec::new();
+    let mut half_cycle = None;
     for step in 0..steps {
         let t = step as f64 * dt;
         let e = (t / f64::from(p.epoch_myr)).floor() as u64;
@@ -198,6 +361,22 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
             epoch = Some(e);
             draw_motions(&mut plates, spec, p, (e, t), reference, side, km_per_cell);
         }
+        // Wilson half-cycles: even halves open, odd halves close (D-03).
+        let half = (t / (0.5 * f64::from(p.cycle_myr))).floor() as u64;
+        if half_cycle != Some(half) {
+            half_cycle = Some(half);
+            for r in &mut rifts {
+                r.state = match r.state {
+                    RiftState::Rifting => RiftState::Failed,
+                    RiftState::Drifting => RiftState::Done,
+                    s => s,
+                };
+            }
+            if half.is_multiple_of(2) {
+                try_split(&mut plates, &mut rifts, spec, p, half / 2, cell_m);
+            }
+        }
+        apply_rift_motions(&mut plates, &rifts, km_per_cell);
         let reach = plates
             .iter()
             .map(|pl| pl.max_displacement(dt, side, km_per_cell))
@@ -208,18 +387,35 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
             1.0
         };
         compression += f;
-        for plate in &mut plates {
-            let step = (
-                plate.omega * dt * f,
-                plate.vx * dt * f / km_per_cell,
-                plate.vz * dt * f / km_per_cell,
-            );
-            let s = if plate.continental {
-                plate.wall_scale(step, side, interior_band)
-            } else {
-                1.0
-            };
-            plate.advance(step.0 * s, step.1 * s, step.2 * s);
+        let moves: Vec<(f64, f64, f64)> = plates
+            .iter()
+            .map(|pl| {
+                (
+                    pl.omega * dt * f,
+                    pl.vx * dt * f / km_per_cell,
+                    pl.vz * dt * f / km_per_cell,
+                )
+            })
+            .collect();
+        let mut scale: Vec<f64> = plates
+            .iter()
+            .zip(&moves)
+            .map(|(pl, &m)| {
+                if pl.continental {
+                    pl.wall_scale(m, side, interior_band)
+                } else {
+                    1.0
+                }
+            })
+            .collect();
+        // Welded halves share one transform, so they share the smallest scale.
+        let roots: Vec<usize> = (0..plates.len()).map(|i| weld_root(i, &rifts)).collect();
+        for (i, &root) in roots.iter().enumerate() {
+            scale[root] = scale[root].min(scale[i]);
+        }
+        for (i, plate) in plates.iter_mut().enumerate() {
+            let (m, s) = (moves[i], scale[roots[i]]);
+            plate.advance(m.0 * s, m.1 * s, m.2 * s);
             plate.recentre(side);
         }
         let rule = GapRule {
@@ -233,8 +429,27 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
             plates[usize::from(id)].velocity_at(x, z, km_per_cell)
         });
         let ctx = StepCtx { n, cell_m, t, dt };
+        // Strike-slip first: it changes no thickness, so the thickening and
+        // thinning rules that follow keep the cell's memory.
+        rules::transform(
+            &mut plates,
+            &comp,
+            &bounds,
+            &ctx,
+            transform_zone_m,
+            &mut book,
+        );
         rules::collision(&mut plates, &comp, &bounds, &ctx, &collision, &mut book);
         rules::subduction(&mut plates, &comp, &bounds, &ctx, &arc, &mut book);
+        for r in rifts.iter_mut().filter(|r| r.state == RiftState::Rifting) {
+            let pair = (plates[r.parent].rank, plates[r.child].rank);
+            let id = book.contact(EventKind::Rift, pair, (t, t + dt), r.rate);
+            if rules::rift(&mut plates, &r.zone, &ctx, id) <= r.zone.floor_m {
+                r.state = RiftState::Drifting;
+                let (nx, nz) = r.zone.normal;
+                r.drift_dir = plates[r.parent].dir_to_global(nx, nz);
+            }
+        }
         book.end_step(t + dt);
         comp.refresh(&plates);
         last = Some(comp);
@@ -670,6 +885,10 @@ fn classify(
             let (ax, az) = velocity(own, x, z);
             let (bx, bz) = velocity(other, x, z);
             let (dvx, dvz) = (bx - ax, bz - az);
+            if dvx.abs() + dvz.abs() < MIN_ACTIVE_RATE_MM_YR {
+                // Welded rift halves: a seam, not an active boundary.
+                continue;
+            }
             let cl = -(dvx * nx + dvz * nz);
             let sh = dvx * nz - dvz * nx;
             kind[c] = if cl.abs() < ratio * sh.abs() {

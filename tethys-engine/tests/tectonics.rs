@@ -11,7 +11,7 @@ use tethys_engine::params::{Overrides, WorldParams, resolve_section};
 use tethys_engine::pipeline::{EngineError, Request, Run, Stage, StageRecord, generate};
 use tethys_engine::stages::PIPELINE;
 use tethys_engine::stages::tectonics::history::{
-    CONTINENTAL, CONVERGENT, EventKind, History, OCEANIC,
+    CONTINENTAL, CONVERGENT, EventKind, History, MAX_PLATES, OCEANIC,
 };
 use tethys_engine::stages::tectonics::{Tectonics, TectonicsParams, history, history_for};
 
@@ -271,9 +271,10 @@ fn history_at_16k_keeps_continents_inside_and_forms_new_seafloor() {
         }
         let types = u8_layer(&run, "crust_type");
         assert!(types.contains(&2), "seed {seed}: no continental crust left");
+        // 4..=8 layout plates, plus one new plate per rift (D-03).
         let plates: BTreeSet<u8> = u8_layer(&run, "plate_id").into_iter().collect();
         assert!(
-            (4..=8).contains(&plates.len()),
+            (4..=MAX_PLATES).contains(&plates.len()),
             "seed {seed}: {} plates",
             plates.len()
         );

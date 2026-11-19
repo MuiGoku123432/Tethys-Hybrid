@@ -9,7 +9,7 @@
 //! gathers at `to_local` and never scatters (RESEARCH Pattern 2). Loops run in
 //! row-major global order, ties go to plate rank then cell index (D-19).
 
-use super::history::{CONTINENTAL, CONVERGENT, Event, EventKind, OCEANIC};
+use super::history::{CONTINENTAL, CONVERGENT, Event, EventKind, OCEANIC, TRANSFORM};
 use super::plates::{Composite, MAX_THICKNESS_M, NO_CELL, Plate};
 
 /// The `event_id` layer is u8 and 0 means none, so the log holds at most 255
@@ -266,8 +266,8 @@ fn neighbours(n: usize, c: usize) -> impl Iterator<Item = usize> {
 }
 
 /// One plate-memory update: plate index, raster index, thickness change in metres
-/// and event id.
-type Touch = (usize, usize, f64, u8);
+/// and the event id to stamp (`None`: thickness only).
+type Touch = (usize, usize, f64, Option<u8>);
 
 /// Applies `touches` in (plate, raster index) order, once per local cell (the first
 /// in row-major global order wins when rotation maps two global cells to one local
@@ -280,9 +280,11 @@ fn stamp(plates: &mut [Plate], mut touches: Vec<Touch>, code: u8, t: f64) {
     for (p, l, add, id) in touches {
         let local = &mut plates[p].local;
         local.thickness[l] = (local.thickness[l] + add).min(MAX_THICKNESS_M);
-        local.event[l] = id;
-        local.orogeny[l] = code;
-        local.orogeny_t[l] = t;
+        if let Some(id) = id {
+            local.event[l] = id;
+            local.orogeny[l] = code;
+            local.orogeny_t[l] = t;
+        }
     }
 }
 
@@ -292,6 +294,9 @@ pub(super) struct CollisionParams {
     pub(super) zone_m: f64,
     /// Multiplier on `COLLISION_M_PER_KM`.
     pub(super) thickening: f64,
+    /// Reference continental thickness (m): rifted crust in the zone is restored
+    /// toward it, and only crust above it carries the collision memory.
+    pub(super) base_m: f64,
 }
 
 /// Continent-continent collision (findings section 2). The suture front is every
@@ -299,9 +304,13 @@ pub(super) struct CollisionParams {
 /// the other plate. Each front's pair is a Collision contact. Continental cells of
 /// either plate of the pair within `zone_m` of that front (exact Euclidean
 /// distance on the coarse composite) thicken by the pair's mean closing rate x
-/// step x `COLLISION_M_PER_KM` x `thickening`, tapered by smoothstep(1 - d /
-/// zone_m), and take the event id, orogeny code 1 and the step end time. The
-/// overlap rule in `plates::resolve` still consumes the loser's cells.
+/// step x `COLLISION_M_PER_KM` x `thickening`, tapered by w = smoothstep(1 - d /
+/// zone_m). Crust thinner than `base_m` (a rifted margin closing again, the
+/// Wilson cycle) is first restored toward it by the same taper, since shortening
+/// stacks the stretched margin. Cells that end above `base_m` take the event id,
+/// orogeny code 1 and the step end time, so collision memory always marks
+/// thickened crust. The overlap rule in `plates::resolve` still consumes the
+/// loser's cells.
 pub(super) fn collision(
     plates: &mut [Plate],
     comp: &Composite,
@@ -344,12 +353,13 @@ pub(super) fn collision(
         if own != a && own != b {
             continue;
         }
-        let add = fronts[f].rate()
-            * ctx.dt
-            * COLLISION_M_PER_KM
-            * p.thickening
-            * smoothstep(1.0 - d / zone);
-        touches.push((usize::from(own), comp.local[c], add, ids[f]));
+        let (plate, l) = (usize::from(own), comp.local[c]);
+        let w = smoothstep(1.0 - d / zone);
+        let now = plates[plate].local.thickness[l];
+        let add = (p.base_m - now).max(0.0) * w
+            + fronts[f].rate() * ctx.dt * COLLISION_M_PER_KM * p.thickening * w;
+        let id = (now + add > p.base_m).then_some(ids[f]);
+        touches.push((plate, l, add, id));
     }
     stamp(plates, touches, EventKind::Collision.code(), ctx.t_end());
 }
@@ -452,7 +462,7 @@ pub(super) fn subduction(
         let growth = (fr.list[f].rate() / ARC_REF_RATE_MM_YR * ctx.dt / ARC_GROWTH_MYR).min(1.0);
         let gap = (target - plates[plate].local.thickness[l]).max(0.0);
         let add = gap * growth * smoothstep(1.0 - off / half);
-        touches.push((plate, l, add, ids[f]));
+        touches.push((plate, l, add, Some(ids[f])));
     }
     stamp(plates, touches, EventKind::Subduction.code(), ctx.t_end());
 }
@@ -494,6 +504,103 @@ pub(super) fn trench_depth(
         out[c] = p.depth_m * (1.0 - smoothstep(dist[c] / width)) * scale;
     }
     out
+}
+
+/// One rift zone (findings section 2, continental rift): a line in the shared body
+/// frame of the parent plate and its new half, which move as one while rifting.
+pub(super) struct RiftZone {
+    /// The plate indices of the parent and the new half.
+    pub(super) plates: (usize, usize),
+    /// A point on the split line and its unit normal, in body coordinates (cells).
+    pub(super) point: (f64, f64),
+    pub(super) normal: (f64, f64),
+    /// Half-width of the thinning zone in cells.
+    pub(super) zone: f64,
+    /// Stretching rate at the axis (1/Myr): thickness falls by exp(-strain x dt).
+    pub(super) strain: f64,
+    /// Thickness at which the crust breaks up (m); thinning stops there.
+    pub(super) floor_m: f64,
+}
+
+/// Continental rifting (findings section 2: rift valleys are 30-60 km wide, about
+/// the thickness of the stretched crust). Continental cells of both halves within
+/// `zone` of the split line thin by exp(-strain x dt x w), with w =
+/// smoothstep(1 - d / zone), never below `floor_m`, and take the event id, orogeny
+/// code 3 and the step end time. Each plate updates its own local cells (both share
+/// one body frame), so no global field is involved. Returns the thinnest crust
+/// within one cell of the axis (infinite if none), which the history compares with
+/// `floor_m` for breakup.
+pub(super) fn rift(plates: &mut [Plate], z: &RiftZone, ctx: &StepCtx, id: u8) -> f64 {
+    let mut axis = f64::INFINITY;
+    for p in [z.plates.0, z.plates.1] {
+        for l in 0..plates[p].local.owned.len() {
+            let local = &plates[p].local;
+            if !local.owned[l] || local.crust_type[l] != CONTINENTAL {
+                continue;
+            }
+            let (bx, bz) = plates[p].cell_centre(l);
+            let d = ((bx - z.point.0) * z.normal.0 + (bz - z.point.1) * z.normal.1).abs();
+            if d >= z.zone {
+                continue;
+            }
+            let local = &mut plates[p].local;
+            let w = smoothstep(1.0 - d / z.zone);
+            if local.thickness[l] > z.floor_m {
+                let thinned = local.thickness[l] * libm::exp(-z.strain * ctx.dt * w);
+                local.thickness[l] = thinned.max(z.floor_m);
+            }
+            local.event[l] = id;
+            local.orogeny[l] = EventKind::Rift.code();
+            local.orogeny_t[l] = ctx.t_end();
+            if d < 1.0 {
+                axis = axis.min(local.thickness[l]);
+            }
+        }
+    }
+    axis
+}
+
+/// Strike-slip boundaries (findings section 2, transform). Transform boundary
+/// cells between a pair are a Transform contact (rate: mean |shear|). Cells of
+/// either plate within `zone_m` of that front take the event id, orogeny code 4
+/// and the step end time; thickness does not change (the structure is drawn in
+/// uplift, D-04).
+pub(super) fn transform(
+    plates: &mut [Plate],
+    comp: &Composite,
+    bounds: &Boundaries,
+    ctx: &StepCtx,
+    zone_m: f64,
+    book: &mut Episodes,
+) {
+    let n = ctx.n;
+    let mut fr = Fronts::new(n);
+    for c in 0..n * n {
+        if bounds.kind[c] == TRANSFORM {
+            let (own, other) = (comp.plate_id[c], bounds.other[c]);
+            fr.add(c, (own.min(other), own.max(other)), bounds.shear[c].abs());
+        }
+    }
+    let fr = fr.prune();
+    if fr.list.is_empty() {
+        return;
+    }
+    let ids = fr.contacts(EventKind::Transform, ctx, book);
+    let (dist, site) = feature_transform(&fr.mask, n);
+    let zone = zone_m / ctx.cell_m;
+    let mut touches = Vec::new();
+    for c in 0..n * n {
+        if dist[c] >= zone || comp.local[c] == NO_CELL {
+            continue;
+        }
+        let f = fr.front_at[site[c]];
+        let (a, b) = fr.list[f].plates;
+        let own = comp.plate_id[c];
+        if own == a || own == b {
+            touches.push((usize::from(own), comp.local[c], 0.0, Some(ids[f])));
+        }
+    }
+    stamp(plates, touches, EventKind::Transform.code(), ctx.t_end());
 }
 
 /// Exact Euclidean distance, in cells, from every cell of an n x n grid to the

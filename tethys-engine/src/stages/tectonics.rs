@@ -87,9 +87,9 @@ const OUTPUTS: &[LayerSpec] = &[
     },
     LayerSpec {
         name: "orogeny_type",
-        units: "code: 0 none, 1 collision, 2 arc",
+        units: "code: 0 none, 1 collision, 2 arc, 3 rift, 4 strike-slip",
         meaning: "setting of the episode that last thickened, created or thinned the cell",
-        valid: (0.0, 2.0),
+        valid: (0.0, 4.0),
         dtype: DType::U8,
         signed: false,
     },
@@ -182,6 +182,14 @@ pub struct TectonicsParams {
     pub trench_width_m: f32,
     /// Extra seafloor depth at the trench axis at full closing rate (D-05).
     pub trench_depth_m: f32,
+    /// Chance that an open half-cycle starts by rifting the largest continent.
+    pub rift_chance: f32,
+    /// Half-width of the thinning zone either side of a rift axis.
+    pub rift_zone_m: f32,
+    /// Crust thickness at which a rift breaks up into new ocean.
+    pub breakup_thickness_m: f32,
+    /// Half-width of the strike-slip zone either side of a transform boundary.
+    pub transform_zone_m: f32,
 }
 
 impl Default for TectonicsParams {
@@ -211,6 +219,10 @@ impl Default for TectonicsParams {
             arc_width_m: 60_000.0,
             trench_width_m: 60_000.0,
             trench_depth_m: 2500.0,
+            rift_chance: 0.6,
+            rift_zone_m: 50_000.0,
+            breakup_thickness_m: 15_000.0,
+            transform_zone_m: 20_000.0,
         }
     }
 }
@@ -218,7 +230,7 @@ impl Default for TectonicsParams {
 impl TectonicsParams {
     /// Range checks naming `tectonics.{field}`. NaN fails every range check.
     fn validate(&self) -> Result<(), ParamError> {
-        let ranges: [(&str, f32, f32, f32); 16] = [
+        let ranges: [(&str, f32, f32, f32); 20] = [
             ("coarse_cell_m", self.coarse_cell_m, 2000.0, 5000.0),
             ("step_myr", self.step_myr, 0.5, 5.0),
             ("cycle_myr", self.cycle_myr, 100.0, 400.0),
@@ -250,6 +262,15 @@ impl TectonicsParams {
             ("arc_width_m", self.arc_width_m, 10_000.0, 150_000.0),
             ("trench_width_m", self.trench_width_m, 10_000.0, 200_000.0),
             ("trench_depth_m", self.trench_depth_m, 0.0, 5000.0),
+            ("rift_chance", self.rift_chance, 0.0, 1.0),
+            ("rift_zone_m", self.rift_zone_m, 10_000.0, 150_000.0),
+            (
+                "breakup_thickness_m",
+                self.breakup_thickness_m,
+                8000.0,
+                25_000.0,
+            ),
+            ("transform_zone_m", self.transform_zone_m, 5000.0, 80_000.0),
         ];
         for (field, value, lo, hi) in ranges {
             if !(lo..=hi).contains(&value) {
@@ -320,7 +341,7 @@ impl Stage for Tectonics {
     }
 
     fn code_version(&self) -> u32 {
-        4
+        5
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {

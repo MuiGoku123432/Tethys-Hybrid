@@ -139,6 +139,86 @@ impl Plate {
         (self.pivot.0 + self.tx, self.pivot.1 + self.tz)
     }
 
+    /// A body-frame direction rotated into the global frame.
+    pub(super) fn dir_to_global(&self, dx: f64, dz: f64) -> (f64, f64) {
+        (
+            self.cos_t * dx - self.sin_t * dz,
+            self.sin_t * dx + self.cos_t * dz,
+        )
+    }
+
+    /// Splits the plate along the line through body point `point` with body normal
+    /// `normal` (a rift, D-03): every owned cell whose centre lies on the positive
+    /// side moves to a new plate of rank `rank` with the same rigid transform and
+    /// motion, a lossless copy of its local cells and memory. Returns `None`, and
+    /// changes nothing, when either side would keep fewer than `min_continental`
+    /// continental cells.
+    pub(super) fn split(
+        &mut self,
+        rank: u8,
+        point: (f64, f64),
+        normal: (f64, f64),
+        min_continental: usize,
+    ) -> Option<Plate> {
+        let positive = |plate: &Plate, l: usize| {
+            let (bx, bz) = plate.cell_centre(l);
+            (bx - point.0) * normal.0 + (bz - point.1) * normal.1 > 0.0
+        };
+        let mut counts = (0usize, 0usize);
+        for l in 0..self.local.owned.len() {
+            if self.local.owned[l] && self.local.crust_type[l] == CONTINENTAL {
+                if positive(self, l) {
+                    counts.1 += 1;
+                } else {
+                    counts.0 += 1;
+                }
+            }
+        }
+        if counts.0 < min_continental || counts.1 < min_continental {
+            return None;
+        }
+        let len = self.local.owned.len();
+        let mut local = Local {
+            side: self.local.side,
+            ox: self.local.ox,
+            oz: self.local.oz,
+            owned: vec![false; len],
+            crust_type: vec![OCEANIC; len],
+            thickness: vec![0.0; len],
+            birth: vec![0.0; len],
+            event: vec![0; len],
+            orogeny: vec![0; len],
+            orogeny_t: vec![0.0; len],
+        };
+        for l in 0..len {
+            if !self.local.owned[l] || !positive(self, l) {
+                continue;
+            }
+            local.owned[l] = true;
+            local.crust_type[l] = self.local.crust_type[l];
+            local.thickness[l] = self.local.thickness[l];
+            local.birth[l] = self.local.birth[l];
+            local.event[l] = self.local.event[l];
+            local.orogeny[l] = self.local.orogeny[l];
+            local.orogeny_t[l] = self.local.orogeny_t[l];
+            self.local.owned[l] = false;
+        }
+        Some(Plate {
+            rank,
+            continental: true,
+            theta: self.theta,
+            cos_t: self.cos_t,
+            sin_t: self.sin_t,
+            tx: self.tx,
+            tz: self.tz,
+            pivot: self.pivot,
+            omega: self.omega,
+            vx: self.vx,
+            vz: self.vz,
+            local,
+        })
+    }
+
     /// Raster index of the local cell containing body point (bx, bz), if inside.
     fn cell_at(&self, bx: f64, bz: f64) -> Option<usize> {
         let li = bx.floor() as i64 - self.local.ox;
@@ -150,7 +230,8 @@ impl Plate {
         Some(lj as usize * self.local.side + li as usize)
     }
 
-    fn cell_centre(&self, l: usize) -> (f64, f64) {
+    /// Body coordinates of the centre of raster cell `l`.
+    pub(super) fn cell_centre(&self, l: usize) -> (f64, f64) {
         let side = self.local.side;
         (
             (l % side) as f64 + self.local.ox as f64 + 0.5,
