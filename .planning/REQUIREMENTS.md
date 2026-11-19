@@ -113,11 +113,11 @@ Which phases cover which requirements. Each requirement maps to exactly one phas
 |-------------|-------|--------|
 | ENG-01 | Phase 1 | Complete |
 | ENG-02 | Phase 1 | Complete |
-| ENG-03 | Phase 1 | Complete |
-| ENG-04 | Phase 1 | Complete |
-| ENG-05 | Phase 1 | Complete |
-| ENG-06 | Phase 1 | Complete |
-| ENG-07 | Phase 1 | Complete |
+| ENG-03 | Phase 1 (refined by Phase 01.2) | Complete |
+| ENG-04 | Phase 1 (refined by Phase 01.2) | Complete |
+| ENG-05 | Phase 1 (refined by Phase 01.2) | Complete |
+| ENG-06 | Phase 1 (refined by Phase 01.2) | Complete |
+| ENG-07 | Phase 1 (refined by Phase 01.2) | Complete |
 | VWR-01 | Phase 1 | Complete |
 | VWR-02 | Phase 1 | Complete |
 | VWR-03 | Phase 1 | Complete |

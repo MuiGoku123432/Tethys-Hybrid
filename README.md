@@ -68,7 +68,7 @@ analogues, never a template to copy.
 |---|---|
 | **Endless ocean, finite continents.** Continents sit on a jittered grid, each one closed: every drop of rain ends at its own coast or in a lake. | Built: engine |
 | **Byte-identical determinism.** The same seed gives the same files on any machine, in any generation order. Checked on a 3×3 grid of continents. | Built: engine |
-| **Tectonic mountain belts.** Plate-lite crust with convergent and divergent boundaries; ranges follow uplift, not noise. | Built: engine |
+| **Tectonic mountain belts.** A kinematic plate history (collisions, arcs, rifts, strike-slip, accreted terranes) sets crust thickness and structure; belts curve, taper and branch, and ranges follow the crust, not noise. | Built: engine |
 | **Every stage inspectable.** Each stage writes its own versioned map file, viewable as a heat map with legend, scale and per-cell values. | Built: engine + viewer |
 | **Built for AI co-working.** Every image has a JSON sidecar, every view has an agent URL with a JSON twin, and `layers.json` documents every layer. | Built: engine + viewer |
 | **Rivers and lakes that are correct by construction.** Lake-aware drainage and implicit stream-power erosion, with zero leaking rivers as a counted check. | Planned: phase 3 |
@@ -88,9 +88,37 @@ and good seeds are found by surveying many, never by special-casing one.
   <img src="docs/assets/architecture.svg" alt="Tethys architecture: a seed places a continent; the Rust engine runs crust, uplift and relief (built) then drainage, erosion and climate (planned); each stage writes a versioned map file; the CLI and viewer read the cache; a planned column function feeds the NeoForge mod through one JNI call per chunk" width="100%">
 </p>
 
-**Implemented stages today:** `crust` (continent footprint, plates and
-boundaries), `uplift` (mountain belts from convergent boundaries) and `relief`
-(height in metres). The later stages are on the roadmap.
+**Implemented stages today** run as `tectonics -> crust -> uplift -> relief ->
+erosion_preview`. The later stages are on the roadmap.
+
+- `tectonics` moves rigid plates over a few hundred million years on a coarse
+  grid and turns each setting (collision, arc, rift, strike-slip, accreted
+  terrane) into crust type, thickness, age and structure by rules, then writes
+  the result at full resolution.
+- `crust` turns that crust into elevation: isostasy and flexure on land,
+  seafloor age, trenches, shelf and slope at sea, a fade to plain abyssal depth
+  near the domain edge, and the cause of any enclosed low ground.
+- `uplift` gives the present-day rock uplift rate in m/Myr, the erodibility
+  that Phase 3 erosion will use, and the structural grain, with fold trains
+  along each belt.
+- `relief` is crust elevation plus detail noise. Ranges stand as smooth
+  highlands on thick crust; fold ridges show in the uplift rate and the preview.
+- `erosion_preview` is a labelled analytical stream-power preview of how the
+  ranges will look once eroded. No other stage reads it, and it is not the
+  Phase 3 erosion.
+
+Layers by stage (`tethys layers` lists every one with units and meaning):
+
+| Stage | Layers |
+|---|---|
+| `tectonics` | `crust_type`, `thickness`, `crust_age`, `plate_id`, `boundary_type`, `closing_rate`, `shear_rate`, `event_id`, `orogeny_type`, `orogeny_age`, `plate_edge_dist`, `trench_depth`, `fold_dir`, `strain` |
+| `crust` | `elevation`, `low_cause` (0 none, 1 thin crust, 2 foreland basin, 3 rift) |
+| `uplift` | `uplift_rate` (m/Myr), `erodibility`, `fabric` |
+| `relief` | `height` |
+| `erosion_preview` | `preview_height` (preview only) |
+
+The default horizontal scale is 50 m per block (`world.metres_per_block`, 400 m
+cells of 8 blocks); it is a setting.
 
 **Design rules the engine holds to:**
 
@@ -132,13 +160,21 @@ The binaries are `target/release/tethys` (CLI and agent server) and
 ```sh
 # Simulate the continent in grid cell (0,0) for seed 42.
 tethys generate --seed 42 --k 0,0
-# crust  c21a95503c1c9112  870 ms computed
-# uplift 1251d89055b46856   59 ms computed
-# relief 6f3f952fd1c07cf6  111 ms computed
+# tectonics       2345ebe21f33d273  1309 ms computed
+# crust           d7eebe268ee253e5   200 ms computed
+# uplift          f7786a989dfb0eb6   303 ms computed
+# relief          18a2ef35f4f3eb25   122 ms computed
+# erosion_preview 68c2cf9193146e8d  1482 ms computed
 ```
 
 Stage outputs land in `tethys-cache/42/k0_0/`. A rerun reuses the cache; pass
 `--no-cache` to recompute, or `--through <stage>` to stop after a stage.
+
+Map files are large: a 16k-block continent takes about 277 MB per generate
+(tectonics 172 MB, uplift 50, crust 21, relief 17, erosion preview 17); a
+6k-block continent takes about 34 MB. Files from earlier Tethys versions are
+never read again (each stage's code version is part of its cache key), so an
+old `tethys-cache/` can be deleted.
 
 ### Render a layer
 
@@ -149,8 +185,35 @@ tethys render --seed 42 --k 0,0 --stage relief --layer height --out renders/
 #                                      parameter hash, engine version
 ```
 
-Options include `--cmap viridis|vik|categorical`, `--min`/`--max`, `--log` and
-`--no-hillshade`.
+Options include `--cmap viridis|vik|categorical|cyclic`, `--min`/`--max`,
+`--log` and `--no-hillshade`. `tectonics/fold_dir` renders with a cyclic map by
+default, and the erosion preview is hillshaded from its own heights.
+
+### Run the counted checks
+
+```sh
+tethys report --seed 42                      # continent 0,0, determinism with 2 orders
+tethys report --seed 42 --k 0,0 --k 1,0 --orders 0 --out target/report
+```
+
+`tethys report` generates each continent under `--out` (default
+`target/report`) and prints one `PASS` or `FAIL` line per check, then the
+plate-history event table:
+
+- `coast_step`: the largest height step between neighbouring cells within 3
+  cells of the coast stays under the coastal-step limit (no coastal cliffs).
+- `enclosed_water`: every enclosed patch below sea level has a cause in
+  `crust/low_cause` (rift, foreland basin or thin crust).
+- `belts_traced`: every mountain belt traces back to a logged plate-history
+  event.
+- `criterion5`: with zero noise, height equals crust elevation; high ground
+  stands on thickened crust; changing plate speed or fold wavelength moves the
+  ranges.
+- `determinism`: the continent is generated in shuffled visit orders and the
+  files compared. `--orders 0` skips it, which is much faster.
+
+The command exits non-zero if any check fails, and ends with `checks failed: N`.
+`--params` and `--set` take the same overrides as `generate`.
 
 ### Check determinism
 
@@ -215,6 +278,11 @@ In the window you can:
 - Click a cell to see its values at every stage.
 - Edit any world or stage parameter and press Regenerate.
 - Copy the view as an agent URL or as the equivalent `tethys render` command.
+- Draw a cross-section: Shift+drag across the map, or tick the cross-section
+  tool and drag. Right or middle drag pans while the tool is on. The section
+  panel at the bottom plots `relief/height` along the line.
+- Set "vertical m/block" (default 7, D-18) for the section's vertical
+  exaggeration. It changes the display only, never the engine or the cache.
 
 ### Agent interface
 
@@ -302,7 +370,7 @@ the overworld.
 ```text
 tethys-engine/   Rust library: continent grid, stage pipeline, map files, determinism
 tethys-render/   Shared render core: heat maps, legend tables, catalogue, cell reader, view URLs
-tethys-cli/      `tethys` binary: generate, render, layers, serve (agent JSON twin), check-determinism
+tethys-cli/      `tethys` binary: generate, render, report, layers, serve (agent JSON twin), check-determinism
 tethys-viewer/   `tethys-viewer` binary: native egui/eframe viewer
 docs/ROADMAP.md  Public roadmap: phases, done-when criteria, beyond the POC
 docs/vision/     The full Tethys vision (v0.1)
