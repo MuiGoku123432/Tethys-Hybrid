@@ -9,6 +9,7 @@ pub mod determinism;
 pub mod grid;
 pub mod hash;
 pub mod mapfile;
+pub(crate) mod noise;
 pub mod params;
 pub mod pipeline;
 pub mod stages;

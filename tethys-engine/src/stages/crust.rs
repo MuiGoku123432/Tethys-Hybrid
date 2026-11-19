@@ -392,7 +392,7 @@ mod tests {
 
     #[test]
     fn every_field_is_range_checked() {
-        let cases: [(&str, Tweak); 12] = [
+        let cases: [(&str, Tweak); 14] = [
             ("reference_thickness_m", |p| {
                 p.reference_thickness_m = 19_999.0
             }),
@@ -408,6 +408,8 @@ mod tests {
             ("coast_octaves", |p| p.coast_octaves = 9),
             ("coast_band_m", |p| p.coast_band_m = 49.0),
             ("coast_band_m", |p| p.coast_band_m = 2001.0),
+            ("thin_crust_m", |p| p.thin_crust_m = 14_999.0),
+            ("thin_crust_m", |p| p.thin_crust_m = 35_001.0),
             ("edge_fade_m", |p| p.edge_fade_m = f32::NAN),
         ];
         for (field, f) in cases {
@@ -538,6 +540,49 @@ mod tests {
                     let r = coast_roughness_m(9, &p, octaves, x * mpc, z * mpc, e);
                     assert!(r.abs() <= cap, "{mpc} m cells: roughness {r} m at {i}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn enclosed_patches_are_tagged_thin_crust_or_raised() {
+        // 12 x 7 land at +100 m with three below-sea patches: a thin-crust
+        // majority patch (cells 2..=4 of rows 2..=4, 6 of 9 thin), a patch with
+        // no thin majority (cells 7..=9 of rows 2..=3, 2 of 6 thin), and a strip
+        // along row 6 that touches the domain edge (open sea).
+        let (w, h, sea) = (12, 7, 0.0f32);
+        let mut elevation = vec![100.0f32; w * h];
+        let mut thin = vec![false; w * h];
+        for z in 2..=4 {
+            for x in 2..=4 {
+                elevation[z * w + x] = -50.0;
+                thin[z * w + x] = x >= 3;
+            }
+        }
+        for z in 2..=3 {
+            for x in 7..=9 {
+                elevation[z * w + x] = -80.0;
+                thin[z * w + x] = x == 7;
+            }
+        }
+        for x in 0..w {
+            elevation[6 * w + x] = -3000.0;
+            thin[6 * w + x] = true;
+        }
+        let low_cause = explain_enclosed_water(&mut elevation, &thin, w, h, sea);
+        for z in 0..h {
+            for x in 0..w {
+                let i = z * w + x;
+                let tagged = (2..=4).contains(&x) && (2..=4).contains(&z);
+                let raised = (7..=9).contains(&x) && (2..=3).contains(&z);
+                assert_eq!(low_cause[i], u8::from(tagged), "cause at ({x},{z})");
+                let want = match (tagged, raised, z == 6) {
+                    (true, _, _) => -50.0,
+                    (_, true, _) => sea + 1.0,
+                    (_, _, true) => -3000.0,
+                    _ => 100.0,
+                };
+                assert_eq!(elevation[i], want, "elevation at ({x},{z})");
             }
         }
     }

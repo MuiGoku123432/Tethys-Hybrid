@@ -241,6 +241,14 @@ fn f32_named(file: &mapfile::MapFile, name: &str) -> Vec<f32> {
     }
 }
 
+/// The named u8 layer of a map file.
+fn u8_named(file: &mapfile::MapFile, name: &str) -> Vec<u8> {
+    match file.layers.iter().find(|l| l.name == name).map(|l| &l.data) {
+        Some(LayerData::U8(v)) => v.clone(),
+        _ => panic!("{name} is a u8 layer"),
+    }
+}
+
 /// Distance in metres from cell (x, z)'s centre to the nearest domain side.
 fn border_distance_m(x: usize, z: usize, w: usize, h: usize, metres_per_cell: f64) -> f64 {
     (x.min(w - 1 - x).min(z).min(h - 1 - z) as f64 + 0.5) * metres_per_cell
@@ -299,6 +307,7 @@ fn every_continent_of_the_3x3_grid_is_closed_by_ocean() {
 struct CoastCase {
     label: String,
     heights: Vec<f32>,
+    low_cause: Vec<u8>,
     w: usize,
     h: usize,
     metres_per_cell: f64,
@@ -344,6 +353,7 @@ fn coast_cases(dir_name: &str) -> Vec<CoastCase> {
             let case = CoastCase {
                 label: format!("seed {seed} k=({},{})", k.0, k.1),
                 heights: f32_named(&file, "elevation"),
+                low_cause: u8_named(&file, "low_cause"),
                 w: file.header.width as usize,
                 h: file.header.height as usize,
                 metres_per_cell: file.header.metres_per_cell,
@@ -466,6 +476,81 @@ fn coastal_steps_stay_below_1000_m() {
         }
     }
     assert!(failures.is_empty(), "coastal cliffs: {failures:?}");
+}
+
+/// 4-connected components of the cells where `below` holds that do not touch the
+/// domain edge, each as a list of cell indices.
+fn enclosed_components(below: &[bool], w: usize, h: usize) -> Vec<Vec<usize>> {
+    let mut seen = vec![false; below.len()];
+    let mut out = Vec::new();
+    for start in 0..below.len() {
+        if !below[start] || seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        let (mut stack, mut cells, mut edge) = (vec![start], Vec::new(), false);
+        while let Some(i) = stack.pop() {
+            cells.push(i);
+            let (x, z) = (i % w, i / w);
+            edge |= x == 0 || z == 0 || x + 1 == w || z + 1 == h;
+            let neighbours = [
+                (x > 0).then(|| i - 1),
+                (x + 1 < w).then(|| i + 1),
+                (z > 0).then(|| i - w),
+                (z + 1 < h).then(|| i + w),
+            ];
+            for j in neighbours.into_iter().flatten() {
+                if below[j] && !seen[j] {
+                    seen[j] = true;
+                    stack.push(j);
+                }
+            }
+        }
+        if !edge {
+            out.push(cells);
+        }
+    }
+    out
+}
+
+/// D-09 "explained or absent": every enclosed below-sea patch carries a cause on
+/// all of its cells, so none is left unexplained (unexplained patches were raised
+/// above sea), and every other cell has no cause.
+#[test]
+fn enclosed_water_is_explained_or_absent() {
+    let mut failures = Vec::new();
+    for c in coast_cases("coast-low-cause") {
+        let below: Vec<bool> = c.heights.iter().map(|&v| v < c.sea).collect();
+        let patches = enclosed_components(&below, c.w, c.h);
+        let mut enclosed = vec![false; below.len()];
+        for patch in &patches {
+            for &i in patch {
+                enclosed[i] = true;
+            }
+        }
+        let unexplained = patches
+            .iter()
+            .filter(|patch| patch.iter().any(|&i| c.low_cause[i] == 0))
+            .count();
+        let stray = (0..below.len())
+            .filter(|&i| !enclosed[i] && c.low_cause[i] != 0)
+            .count();
+        let raised = c.heights.iter().filter(|&&v| v == c.sea + 1.0).count();
+        println!(
+            "{}: {} enclosed patches ({} cells), {unexplained} unexplained, \
+             {stray} stray causes, {raised} cells at sea + 1 m",
+            c.label,
+            patches.len(),
+            patches.iter().map(Vec::len).sum::<usize>()
+        );
+        if unexplained > 0 || stray > 0 {
+            failures.push(format!(
+                "{}: {unexplained} unexplained patches, {stray} stray causes",
+                c.label
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "enclosed water: {failures:?}");
 }
 
 #[test]
