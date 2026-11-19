@@ -7,13 +7,20 @@
 //! one field with no continent-ocean seam (RESEARCH Pattern 5, Pitfall 13).
 //! Below sea level water replaces air above the column. Within `edge_fade_m` of
 //! the domain border the field fades to the one abyssal depth `ABYSS_DEPTH_M`
-//! (D-15). Band-limited coast roughness perturbs elevation near sea level only
+//! (D-15). Before water loading, a flexural correction computed on a coarse grid
+//! (`flexure`, D-14) flanks thickened continental crust with moats (foreland
+//! basins) and forebulges; only the continental thickening flexes, since ocean
+//! depth is thermally compensated. Band-limited coast roughness perturbs
+//! elevation near sea level only
 //! (D-23); it never moves a distance or decides where land is (ENG-07), using the
 //! shared `crate::noise` (D-12). Every enclosed below-sea patch is then either
 //! tagged with a cause in `low_cause` or raised just above sea level (D-09).
 
+mod flexure;
+
 use serde::{Deserialize, Serialize};
 
+use crate::grid::{downsample_mean, upsample_bspline};
 use crate::mapfile::{DType, Layer, LayerData};
 use crate::noise::{fbm, smoothstep};
 use crate::params::{ParamError, resolve_section};
@@ -61,8 +68,8 @@ const OUTPUTS: &[LayerSpec] = &[
     LayerSpec {
         name: "elevation",
         units: "m",
-        meaning: "surface elevation from crust (isostasy, seafloor age, edge fade, coast \
-                  roughness) relative to the sea-level datum",
+        meaning: "surface elevation from crust (isostasy, flexure, seafloor age, edge fade, \
+                  coast roughness) relative to the sea-level datum",
         valid: (-11_000.0, 9000.0),
         dtype: DType::F32,
         signed: true,
@@ -100,6 +107,14 @@ pub struct CrustParams {
     pub coast_band_m: f32,
     /// Continental crust thinner than this explains an enclosed below-sea patch.
     pub thin_crust_m: f32,
+    /// Effective elastic thickness of the lithosphere for flexure (RESEARCH A4).
+    pub te_m: f32,
+    /// Cell size of the coarse grid flexure runs on (D-14).
+    pub flexure_cell_m: f32,
+    /// Lower-crustal flow length: thickening narrower than about this is
+    /// compensated locally (Airy) by flow in the lower crust; broader
+    /// thickening flexes the plate (a Gaussian of this standard deviation).
+    pub flow_length_m: f32,
 }
 
 impl Default for CrustParams {
@@ -112,6 +127,9 @@ impl Default for CrustParams {
             coast_octaves: 4,
             coast_band_m: 300.0,
             thin_crust_m: 28_000.0,
+            te_m: 20_000.0,
+            flexure_cell_m: 4000.0,
+            flow_length_m: 100_000.0,
         }
     }
 }
@@ -120,7 +138,7 @@ impl CrustParams {
     /// Range checks naming `crust.{field}` (bounded inputs, RESEARCH Pitfall 12).
     /// NaN fails every range check.
     fn validate(&self) -> Result<(), ParamError> {
-        let ranges: [(&str, f32, f32, f32); 6] = [
+        let ranges: [(&str, f32, f32, f32); 9] = [
             (
                 "reference_thickness_m",
                 self.reference_thickness_m,
@@ -143,6 +161,9 @@ impl CrustParams {
             ),
             ("coast_band_m", self.coast_band_m, 50.0, 2000.0),
             ("thin_crust_m", self.thin_crust_m, 15_000.0, 35_000.0),
+            ("te_m", self.te_m, 5000.0, 80_000.0),
+            ("flexure_cell_m", self.flexure_cell_m, 2000.0, 8000.0),
+            ("flow_length_m", self.flow_length_m, 80_000.0, 400_000.0),
         ];
         for (field, value, lo, hi) in ranges {
             if !(lo..=hi).contains(&value) {
@@ -170,7 +191,7 @@ impl Stage for Crust {
     }
 
     fn code_version(&self) -> u32 {
-        6
+        7
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -214,6 +235,22 @@ impl Stage for Crust {
         let mask: Vec<bool> = crust_type.iter().map(|&t| t == CONTINENTAL).collect();
         let radius = (TYPE_BLEND_M / mpc).round() as usize;
         let continental = box_mean(&mask, w, h, radius);
+        debug_assert_eq!(w, h, "continents are square");
+        let delta_h: Vec<f64> = (0..w * h)
+            .map(|i| {
+                thickness_anomaly_m(
+                    continental[i],
+                    f64::from(thickness[i]),
+                    f64::from(age[i]),
+                    &p,
+                )
+            })
+            .collect();
+        let reference = f64::from(p.reference_thickness_m);
+        let load: Vec<f32> = (0..w * h)
+            .map(|i| (continental[i] * (f64::from(thickness[i]) - reference).max(0.0)) as f32)
+            .collect();
+        let correction = flexural_correction_m(&load, w, w as f64 * mpc, &p);
 
         let mut elevation = Vec::with_capacity(w * h);
         for z in 0..h {
@@ -221,12 +258,7 @@ impl Stage for Crust {
             for x in 0..w {
                 let xc = x as f64 + 0.5;
                 let i = z * w + x;
-                let mut e = isostatic_elevation_m(
-                    continental[i],
-                    f64::from(thickness[i]),
-                    f64::from(age[i]),
-                    &p,
-                );
+                let mut e = water_loaded(AIRY * delta_h[i] + f64::from(correction[i]));
                 e += coast_roughness_m(spec.shape_seed, &p, octaves, xc * mpc, zc * mpc, e);
                 let d_edge = xc.min(w as f64 - xc).min(zc).min(h as f64 - zc) * mpc;
                 let fade = smoothstep(1.0 - d_edge / fade_m);
@@ -321,21 +353,61 @@ pub fn seafloor_depth_m(age_myr: f64) -> f64 {
     young.min(old)
 }
 
-/// Elevation relative to sea level of one crust column before the edge fade.
+/// Isostatic thickness anomaly in metres of one crust column: its isostatic
+/// thickness minus `reference_thickness_m`, so `AIRY` times it is the Airy
+/// elevation above air.
 ///
 /// Continental columns float on their thickness. Oceanic columns use the
-/// thickness whose Airy elevation equals the seafloor depth for their age, plus
-/// any thickening above `OCEANIC_REF_M` (island arcs still rise).
+/// thickness whose water-loaded Airy elevation equals the seafloor depth for
+/// their age, plus any thickening above `OCEANIC_REF_M` (island arcs still rise).
 /// `continental` is the continental share of the column in [0, 1]: blending the
 /// two thickness rules by a continuous share, rather than switching on the
 /// nearest-upsampled crust type, keeps the field free of a step where the types
 /// meet (RESEARCH Pitfall 13).
-fn isostatic_elevation_m(continental: f64, thickness_m: f64, age_myr: f64, p: &CrustParams) -> f64 {
+fn thickness_anomaly_m(continental: f64, thickness_m: f64, age_myr: f64, p: &CrustParams) -> f64 {
     let reference = f64::from(p.reference_thickness_m);
     let oceanic_offset = reference - seafloor_depth_m(age_myr) / (AIRY * WATER) - OCEANIC_REF_M;
-    let isostatic = thickness_m + (1.0 - continental) * oceanic_offset;
-    let e = (isostatic - reference) * AIRY;
+    thickness_m + (1.0 - continental) * oceanic_offset - reference
+}
+
+/// Water instead of air above a column below sea level: the negative part of
+/// an air-loaded elevation scales by `WATER`. Continuous at 0 (a slope kink, no
+/// step).
+fn water_loaded(e: f64) -> f64 {
     if e < 0.0 { e * WATER } else { e }
+}
+
+/// Flexural correction in metres per full cell (D-10, D-14) for a w x w
+/// continental thickening `load` (metres of crust above the reference): the
+/// load is averaged onto a coarse grid of about `flexure_cell_m` cells across
+/// the `side_m` domain, filtered by `flexure::flexural_elevation`, and its
+/// difference from the coarse Airy elevation is upsampled with the shared
+/// B-spline. Adding it to the full-resolution Airy elevation keeps
+/// full-resolution detail and replaces only the coarse response. Oceanic depth
+/// is thermally compensated and normal crust floats by Airy, so neither is a
+/// flexural load.
+fn flexural_correction_m(load: &[f32], w: usize, side_m: f64, p: &CrustParams) -> Vec<f32> {
+    let n = flexure_cells(side_m, p);
+    let cell_m = side_m / n as f64;
+    let coarse = downsample_mean(load, w, n);
+    let flexed = flexure::flexural_elevation(
+        &coarse,
+        n,
+        cell_m,
+        f64::from(p.te_m),
+        f64::from(p.flow_length_m),
+    );
+    let correction: Vec<f64> = flexed
+        .iter()
+        .zip(&coarse)
+        .map(|(&e, &dh)| e - AIRY * dh)
+        .collect();
+    upsample_bspline(&correction, n, w)
+}
+
+/// Coarse flexure cells across a `side_m` domain: `ceil(side_m / flexure_cell_m)`.
+fn flexure_cells(side_m: f64, p: &CrustParams) -> usize {
+    (side_m / f64::from(p.flexure_cell_m)).ceil() as usize
 }
 
 /// Mean of `mask` over the (2 `radius` + 1)^2 box around each cell, clipped at
@@ -429,9 +501,19 @@ mod tests {
 
     type Tweak = fn(&mut CrustParams);
 
+    /// Airy elevation of one column (no flexure), water-loaded below sea level.
+    fn isostatic_elevation_m(
+        continental: f64,
+        thickness_m: f64,
+        age_myr: f64,
+        p: &CrustParams,
+    ) -> f64 {
+        water_loaded(AIRY * thickness_anomaly_m(continental, thickness_m, age_myr, p))
+    }
+
     #[test]
     fn every_field_is_range_checked() {
-        let cases: [(&str, Tweak); 14] = [
+        let cases: [(&str, Tweak); 20] = [
             ("reference_thickness_m", |p| {
                 p.reference_thickness_m = 19_999.0
             }),
@@ -450,6 +532,12 @@ mod tests {
             ("thin_crust_m", |p| p.thin_crust_m = 14_999.0),
             ("thin_crust_m", |p| p.thin_crust_m = 35_001.0),
             ("edge_fade_m", |p| p.edge_fade_m = f32::NAN),
+            ("te_m", |p| p.te_m = 4999.0),
+            ("te_m", |p| p.te_m = 80_001.0),
+            ("flexure_cell_m", |p| p.flexure_cell_m = 1999.0),
+            ("flexure_cell_m", |p| p.flexure_cell_m = 8001.0),
+            ("flow_length_m", |p| p.flow_length_m = 79_999.0),
+            ("flow_length_m", |p| p.flow_length_m = 400_001.0),
         ];
         for (field, f) in cases {
             assert_eq!(invalid_field(&with(f)), format!("crust.{field}"));

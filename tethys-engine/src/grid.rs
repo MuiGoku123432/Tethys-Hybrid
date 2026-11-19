@@ -44,6 +44,29 @@ pub(crate) fn upsample_bspline(coarse: &[f64], n: usize, w: usize) -> Vec<f32> {
     out
 }
 
+/// Mean of a w x w full field (row-major) over each cell of an n x n coarse grid.
+/// Full cell x belongs to coarse cell floor((x + 0.5) n / w), the cell its centre
+/// falls in. Sums accumulate in fixed row-major order, so the result is
+/// bit-identical on every platform. Two users: crust flexure and the erosion
+/// preview (plan 09).
+pub(crate) fn downsample_mean(full: &[f32], w: usize, n: usize) -> Vec<f64> {
+    let coarse_of = |x: usize| ((2 * x + 1) * n) / (2 * w);
+    let mut sum = vec![0.0f64; n * n];
+    let mut count = vec![0u32; n * n];
+    for z in 0..w {
+        let row = coarse_of(z) * n;
+        for x in 0..w {
+            let k = row + coarse_of(x);
+            sum[k] += f64::from(full[z * w + x]);
+            count[k] += 1;
+        }
+    }
+    sum.iter()
+        .zip(&count)
+        .map(|(&s, &c)| if c == 0 { 0.0 } else { s / f64::from(c) })
+        .collect()
+}
+
 /// `v[0] + sum(w[k] (v[k] - v[0]))`, clamped to the range of `v`.
 fn blend(v: [f64; 4], w: &[f64; 4]) -> f64 {
     let mut acc = 0.0;
@@ -81,5 +104,31 @@ mod tests {
         let coarse = vec![7000.3; 6 * 6];
         let full = upsample_bspline(&coarse, 6, 50);
         assert!(full.iter().all(|&v| v == 7000.3f64 as f32));
+    }
+
+    #[test]
+    fn a_constant_field_downsamples_to_that_constant() {
+        let full = vec![-2500.25f32; 50 * 50];
+        let coarse = downsample_mean(&full, 50, 6);
+        assert_eq!(coarse.len(), 36);
+        assert!(coarse.iter().all(|&v| v == -2500.25));
+    }
+
+    #[test]
+    fn downsample_then_upsample_keeps_a_smooth_ramp() {
+        // A ramp of 3 m per full cell along x; one coarse cell is 64 / 8 = 8 full
+        // cells, so its slope is 24 m. The round trip stays within that slope
+        // away from the clamped first and last coarse cells.
+        let (w, n) = (64, 8);
+        let ramp = |x: usize| 3.0 * x as f64;
+        let full: Vec<f32> = (0..w * w).map(|i| ramp(i % w) as f32).collect();
+        let back = upsample_bspline(&downsample_mean(&full, w, n), n, w);
+        let slope = 3.0 * (w / n) as f64;
+        for z in 0..w {
+            for x in w / n..w - w / n {
+                let err = (f64::from(back[z * w + x]) - ramp(x)).abs();
+                assert!(err <= slope, "({x},{z}): error {err} m");
+            }
+        }
     }
 }
