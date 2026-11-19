@@ -70,16 +70,20 @@
       "global:iterative-delivery"
     ],
     "gsd-code-fixer": [
-      "global:iterative-delivery"
+      "global:iterative-delivery",
+      "global:beautiful-rust:rust-best-practices"
     ],
     "gsd-code-reviewer": [
-      "global:iterative-delivery"
+      "global:iterative-delivery",
+      "global:beautiful-rust:rust-review",
+      "global:beautiful-rust:rust-best-practices"
     ],
     "gsd-codebase-mapper": [
       "global:iterative-delivery"
     ],
     "gsd-debugger": [
-      "global:iterative-delivery"
+      "global:iterative-delivery",
+      "global:beautiful-rust:rust-best-practices"
     ],
     "gsd-doc-writer": [
       "global:iterative-delivery"
@@ -88,7 +92,8 @@
       "global:iterative-delivery"
     ],
     "gsd-executor": [
-      "global:iterative-delivery"
+      "global:iterative-delivery",
+      "global:beautiful-rust:rust-best-practices"
     ],
     "gsd-integration-checker": [
       "global:iterative-delivery"
@@ -97,13 +102,15 @@
       "global:iterative-delivery"
     ],
     "gsd-phase-researcher": [
-      "global:iterative-delivery"
+      "global:iterative-delivery",
+      "global:beautiful-rust:rust-best-practices"
     ],
     "gsd-plan-checker": [
       "global:iterative-delivery"
     ],
     "gsd-planner": [
-      "global:iterative-delivery"
+      "global:iterative-delivery",
+      "global:beautiful-rust:rust-best-practices"
     ],
     "gsd-project-researcher": [
       "global:iterative-delivery"
