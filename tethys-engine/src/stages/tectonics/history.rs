@@ -3,14 +3,21 @@
 //! RESEARCH Pattern 6: n = ceil(side_m / coarse_cell_m) cells per side, each
 //! side_m / n metres, so the coarse grid exactly covers the domain. Coordinates
 //! below are in coarse cells; cell (i, j) has its centre at (i + 0.5, j + 0.5).
+//!
+//! Kinematics follow RESEARCH Pattern 3: the frame is fixed to the plate holding
+//! the largest continental fragment, and each step's motion is scaled so no domain
+//! point moves more than `MAX_STEP_CELLS`. The Myr clock (ages) still advances by
+//! `step_myr`, so kinematic rates are compressed while ages stay real; the mean
+//! factor is reported as `History::compression`.
 
 use super::TectonicsParams;
+use super::plates::{Cell, Composite, GapRule, Plate, composite};
 use crate::continent::ContinentSpec;
 use crate::hash::{hash, unit_f32};
 
 const SALT_LAYOUT: u64 = 0x544c_4159; // "TLAY"
 const SALT_FRAGMENT: u64 = 0x5446_5247; // "TFRG"
-const SALT_VELOCITY: u64 = 0x5456_454c; // "TVEL"
+const SALT_EPOCH: u64 = 0x5445_504f; // "TEPO"
 
 pub const OCEANIC: u8 = 1;
 pub const CONTINENTAL: u8 = 2;
@@ -21,6 +28,10 @@ pub const TRANSFORM: u8 = 3;
 
 /// Age given to continental crust at the start of the history.
 const CONTINENTAL_AGE_MYR: f64 = 1000.0;
+/// Age of oceanic crust entering the domain from outside (Pitfall 3).
+pub const EDGE_INFLOW_AGE_MYR: f64 = 120.0;
+/// Largest displacement of any domain point in one step, in coarse cells.
+pub const MAX_STEP_CELLS: f64 = 1.0;
 /// Fraction of a plate-seed slot the seed may move from the slot centre.
 const SEED_JITTER: f64 = 0.8;
 const ELLIPSES_PER_FRAGMENT: u32 = 3;
@@ -31,6 +42,10 @@ const SCALE_MAX: f64 = 16.0;
 /// Continental cell centres stay this many coarse cells beyond the edge band, so
 /// nearest sampling and upsampling never put continental crust inside the band.
 const INTERIOR_MARGIN_CELLS: f64 = 1.5;
+/// Reach of the cubic B-spline upsampler, in coarse cells: oceanic crust this far
+/// inside the edge band is reported no younger than `EDGE_INFLOW_AGE_MYR`, so the
+/// upsampled band holds only old ocean.
+const UPSAMPLE_REACH_CELLS: f64 = 2.5;
 /// Nominal rates are clamped to the `closing_rate`/`shear_rate` valid range.
 const RATE_LIMIT_MM_YR: f64 = 200.0;
 
@@ -50,15 +65,15 @@ pub struct History {
     pub closing_rate: Vec<f64>,
     /// mm/yr, positive left-lateral.
     pub shear_rate: Vec<f64>,
+    /// Mean per-step kinematic compression: applied displacement over nominal
+    /// displacement (1 means real speeds).
+    pub compression: f64,
 }
 
-/// One plate at the start of the history: seed position (coarse cells) and nominal
-/// velocity (mm/yr, equal to km/Myr).
+/// One plate seed (coarse cells) and the age of its initial ocean floor (Myr).
 struct Seed {
     x: f64,
     z: f64,
-    vx: f64,
-    vz: f64,
     ocean_age: f64,
 }
 
@@ -102,64 +117,257 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
     let side_m = f64::from(spec.width_cells) * spec.metres_per_cell;
     let n = ((side_m / f64::from(p.coarse_cell_m)).ceil() as usize).max(1);
     let cell_m = side_m / n as f64;
-    let seeds = seeds(spec, p, n as f64);
-    let fragments = fragments(spec, p, n as f64);
-    let band = f64::from(p.edge_band_m) / cell_m + INTERIOR_MARGIN_CELLS;
-    let scale = fragment_scale(&fragments, p, n, band);
+    let side = n as f64;
+    let km_per_cell = cell_m / 1000.0;
+    let edge_band = f64::from(p.edge_band_m) / cell_m;
+    let interior_band = edge_band + INTERIOR_MARGIN_CELLS;
+    let (mut plates, reference) = layout(spec, p, n, interior_band);
 
-    let mut crust_type = vec![OCEANIC; n * n];
-    let mut plate_id = vec![0u8; n * n];
-    let fragment_plate: Vec<u8> = fragments
-        .iter()
-        .map(|f| nearest_seed(&seeds, f.x, f.z))
-        .collect();
+    let dt = f64::from(p.step_myr);
+    let steps = p.steps();
+    let mut epoch = None;
+    let mut compression = 0.0;
+    let mut last: Option<Composite> = None;
+    for step in 0..steps {
+        let t = step as f64 * dt;
+        let e = (t / f64::from(p.epoch_myr)).floor() as u64;
+        if epoch != Some(e) {
+            epoch = Some(e);
+            draw_motions(&mut plates, spec, p, (e, t), reference, side, km_per_cell);
+        }
+        let reach = plates
+            .iter()
+            .map(|pl| pl.max_displacement(dt, side, km_per_cell))
+            .fold(0.0, f64::max);
+        let f = if reach > MAX_STEP_CELLS {
+            MAX_STEP_CELLS / reach
+        } else {
+            1.0
+        };
+        compression += f;
+        for plate in &mut plates {
+            let step = (
+                plate.omega * dt * f,
+                plate.vx * dt * f / km_per_cell,
+                plate.vz * dt * f / km_per_cell,
+            );
+            let s = if plate.continental {
+                plate.wall_scale(step, side, interior_band)
+            } else {
+                1.0
+            };
+            plate.advance(step.0 * s, step.1 * s, step.2 * s);
+            plate.recentre(side);
+        }
+        let rule = GapRule {
+            edge_band,
+            thickness: f64::from(p.oceanic_thickness_m),
+            birth_new: t + dt,
+            birth_edge: t + dt - EDGE_INFLOW_AGE_MYR,
+        };
+        last = Some(composite(&mut plates, n, &rule));
+    }
+    let t_end = steps as f64 * dt;
+    let comp = last.unwrap_or_else(|| {
+        let rule = GapRule {
+            edge_band,
+            thickness: f64::from(p.oceanic_thickness_m),
+            birth_new: 0.0,
+            birth_edge: -EDGE_INFLOW_AGE_MYR,
+        };
+        composite(&mut plates, n, &rule)
+    });
+
+    let floor_band = edge_band + UPSAMPLE_REACH_CELLS;
+    let mut age = Vec::with_capacity(n * n);
     for j in 0..n {
         for i in 0..n {
-            let (x, z) = (i as f64 + 0.5, j as f64 + 0.5);
             let c = j * n + i;
-            plate_id[c] = nearest_seed(&seeds, x, z);
-            if let Some(f) = continental_fragment(&fragments, scale, band, n as f64, x, z) {
-                crust_type[c] = CONTINENTAL;
-                plate_id[c] = fragment_plate[f];
-            }
+            let (x, z) = (i as f64 + 0.5, j as f64 + 0.5);
+            let a = t_end - comp.birth[c];
+            let in_band = x.min(z).min(side - x).min(side - z) < floor_band;
+            age.push(if comp.crust_type[c] == OCEANIC && in_band {
+                a.max(EDGE_INFLOW_AGE_MYR)
+            } else {
+                a
+            });
         }
     }
-    let thickness = crust_type
-        .iter()
-        .map(|&t| {
-            if t == CONTINENTAL {
-                f64::from(p.continental_thickness_m)
-            } else {
-                f64::from(p.oceanic_thickness_m)
-            }
-        })
-        .collect();
-    let age = crust_type
-        .iter()
-        .zip(&plate_id)
-        .map(|(&t, &id)| {
-            if t == CONTINENTAL {
-                CONTINENTAL_AGE_MYR
-            } else {
-                seeds[usize::from(id)].ocean_age
-            }
-        })
-        .collect();
-    let (boundary_type, closing_rate, shear_rate) = classify(n, &plate_id, p, |id, _, _| {
-        let s = &seeds[usize::from(id)];
-        (s.vx, s.vz)
+    // Plates are stored in rank order, so a plate id indexes `plates`.
+    let (boundary_type, closing_rate, shear_rate) = classify(n, &comp.plate_id, p, |id, x, z| {
+        plates[usize::from(id)].velocity_at(x, z, km_per_cell)
     });
     History {
         n,
         cell_m,
-        crust_type,
-        thickness,
+        crust_type: comp.crust_type,
+        thickness: comp.thickness,
         age,
-        plate_id,
+        plate_id: comp.plate_id,
         boundary_type,
         closing_rate,
         shear_rate,
+        compression: if steps == 0 {
+            1.0
+        } else {
+            compression / steps as f64
+        },
     }
+}
+
+/// The initial plates: seeds, Voronoi ownership (ties to the lower rank), and
+/// continental fragments owned by the plate holding each fragment centre. Returns
+/// the plates in rank order and the index of the reference plate, the one holding
+/// the largest fragment.
+fn layout(spec: &ContinentSpec, p: &TectonicsParams, n: usize, band: f64) -> (Vec<Plate>, usize) {
+    let side = n as f64;
+    let seeds = seeds(spec, p, side);
+    let fragments = fragments(spec, p, side);
+    let scale = fragment_scale(&fragments, p, n, band);
+    let fragment_plate: Vec<u8> = fragments
+        .iter()
+        .map(|f| nearest_seed(&seeds, f.x, f.z))
+        .collect();
+    let mut cells: Vec<Vec<Cell>> = seeds.iter().map(|_| Vec::new()).collect();
+    let mut fragment_cells = vec![0usize; fragments.len()];
+    for j in 0..n {
+        for i in 0..n {
+            let (x, z) = (i as f64 + 0.5, j as f64 + 0.5);
+            let (id, cell) = match continental_fragment(&fragments, scale, band, side, x, z) {
+                Some(f) => {
+                    fragment_cells[f] += 1;
+                    (
+                        fragment_plate[f],
+                        Cell {
+                            i,
+                            j,
+                            crust_type: CONTINENTAL,
+                            thickness: f64::from(p.continental_thickness_m),
+                            birth: -CONTINENTAL_AGE_MYR,
+                        },
+                    )
+                }
+                None => {
+                    let id = nearest_seed(&seeds, x, z);
+                    (
+                        id,
+                        Cell {
+                            i,
+                            j,
+                            crust_type: OCEANIC,
+                            thickness: f64::from(p.oceanic_thickness_m),
+                            birth: -seeds[usize::from(id)].ocean_age,
+                        },
+                    )
+                }
+            };
+            cells[usize::from(id)].push(cell);
+        }
+    }
+    let mut largest = (0, 0usize);
+    for (f, &count) in fragment_cells.iter().enumerate() {
+        if count > largest.0 {
+            largest = (count, usize::from(fragment_plate[f]));
+        }
+    }
+    let plates = seeds
+        .iter()
+        .zip(&cells)
+        .enumerate()
+        .map(|(rank, (s, cells))| Plate::new(rank as u8, (s.x, s.z), n, cells))
+        .collect();
+    (plates, largest.1)
+}
+
+/// Draws every plate's nominal motion for epoch `e` (starting at time `t`) from the
+/// seed, then moves to
+/// the continent-fixed frame (the reference plate never moves) and steers each
+/// other continental plate apart from the reference continent in the opening half
+/// of a Wilson cycle and toward it in the closing half (RESEARCH Pattern 3).
+fn draw_motions(
+    plates: &mut [Plate],
+    spec: &ContinentSpec,
+    p: &TectonicsParams,
+    (e, t): (u64, f64),
+    reference: usize,
+    side: f64,
+    km_per_cell: f64,
+) {
+    let (seed, k) = (spec.seed, spec.k);
+    let speed_max = f64::from(p.speed_max_mm_yr);
+    // Rotation adds at most half the top plate speed one domain side from the pivot,
+    // enough to vary rates along a boundary without dominating the motion.
+    let omega_max = 0.5 * speed_max / (side * km_per_cell);
+    let mut speeds = Vec::with_capacity(plates.len());
+    let mut wobble = Vec::with_capacity(plates.len());
+    for plate in plates.iter_mut() {
+        let base = (e * 16 + u64::from(plate.rank)) * 4;
+        let r = |j: u64| f64::from(unit_f32(hash(seed, SALT_EPOCH, k.0, k.1, base + j)));
+        let speed = (0.2 + 0.8 * r(0)) * speed_max;
+        let angle = std::f64::consts::TAU * r(1);
+        plate.vx = speed * libm::cos(angle);
+        plate.vz = speed * libm::sin(angle);
+        plate.omega = (2.0 * r(2) - 1.0) * omega_max;
+        speeds.push(speed);
+        wobble.push((r(3) - 0.5) * std::f64::consts::FRAC_PI_2);
+    }
+    let (rvx, rvz, romega) = {
+        let r = &plates[reference];
+        (r.vx, r.vz, r.omega)
+    };
+    let (rpx, rpz) = plates[reference].pivot_global();
+    for plate in plates.iter_mut() {
+        let (px, pz) = plate.pivot_global();
+        let (dx, dz) = ((px - rpx) * km_per_cell, (pz - rpz) * km_per_cell);
+        plate.vx -= rvx - romega * dz;
+        plate.vz -= rvz + romega * dx;
+        plate.omega -= romega;
+    }
+    plates[reference].vx = 0.0;
+    plates[reference].vz = 0.0;
+    plates[reference].omega = 0.0;
+
+    let cycle = f64::from(p.cycle_myr);
+    let opening = t - (t / cycle).floor() * cycle < 0.5 * cycle;
+    let Some(anchor) = continental_centroid(&plates[reference]) else {
+        return;
+    };
+    for (i, plate) in plates.iter_mut().enumerate() {
+        if i == reference || !plate.continental {
+            continue;
+        }
+        let Some(c) = continental_centroid(plate) else {
+            continue;
+        };
+        let (mut dx, mut dz) = (c.0 - anchor.0, c.1 - anchor.1);
+        let len = (dx * dx + dz * dz).sqrt();
+        if len < 1e-9 {
+            continue;
+        }
+        if !opening {
+            (dx, dz) = (-dx, -dz);
+        }
+        let (cw, sw) = (libm::cos(wobble[i]), libm::sin(wobble[i]));
+        let (ux, uz) = ((cw * dx - sw * dz) / len, (sw * dx + cw * dz) / len);
+        plate.vx = speeds[i] * ux;
+        plate.vz = speeds[i] * uz;
+    }
+}
+
+/// Global centroid of a plate's continental cells, if it has any.
+fn continental_centroid(plate: &Plate) -> Option<(f64, f64)> {
+    let cells = plate.continental_cells();
+    if cells.is_empty() {
+        return None;
+    }
+    let (mut sx, mut sz) = (0.0, 0.0);
+    for &(bx, bz) in &cells {
+        let (x, z) = plate.to_global(bx, bz);
+        sx += x;
+        sz += z;
+    }
+    let count = cells.len() as f64;
+    Some((sx / count, sz / count))
 }
 
 /// Plate count hashed in plates_min..=plates_max, then one jittered seed per slot
@@ -174,7 +382,6 @@ fn seeds(spec: &ContinentSpec, p: &TectonicsParams, side: f64) -> Vec<Seed> {
         cols += 1;
     }
     let rows = count.div_ceil(cols);
-    let speed_max = f64::from(p.speed_max_mm_yr);
     (0..count)
         .map(|rank| {
             let (row, col) = (rank / cols, rank % cols);
@@ -185,22 +392,9 @@ fn seeds(spec: &ContinentSpec, p: &TectonicsParams, side: f64) -> Vec<Seed> {
             };
             let (slot_w, slot_h) = (side / in_row as f64, side / rows as f64);
             let base = 1 + 8 * rank as u64;
-            let v = |i: u64| f64::from(unit_f32(hash(seed, SALT_VELOCITY, k.0, k.1, base + i)));
-            // note: same hashed-direction normalisation as `crust::plates`; two uses
-            // (crust.rs goes away in plan 04), so no shared helper.
-            let (dx, dz) = (2.0 * v(0) - 1.0, 2.0 * v(1) - 1.0);
-            let len = (dx * dx + dz * dz).sqrt();
-            let (ux, uz) = if len < 1e-3 {
-                (1.0, 0.0)
-            } else {
-                (dx / len, dz / len)
-            };
-            let speed = (0.2 + 0.8 * v(2)) * speed_max;
             Seed {
                 x: (col as f64 + 0.5 + (r(base) - 0.5) * SEED_JITTER) * slot_w,
                 z: (row as f64 + 0.5 + (r(base + 1) - 0.5) * SEED_JITTER) * slot_h,
-                vx: ux * speed,
-                vz: uz * speed,
                 ocean_age: 20.0 + 130.0 * r(base + 2),
             }
         })
@@ -258,6 +452,8 @@ fn fragments(spec: &ContinentSpec, p: &TectonicsParams, side: f64) -> Vec<Fragme
         .collect()
 }
 
+// note: same hashed-direction normalisation as `crust::ellipses` and
+// `crust::plates`; crust.rs goes away in plan 04, so no shared helper.
 fn unit_dir(dx: f64, dz: f64) -> (f64, f64) {
     let len = (dx * dx + dz * dz).sqrt();
     if len < 1e-3 {

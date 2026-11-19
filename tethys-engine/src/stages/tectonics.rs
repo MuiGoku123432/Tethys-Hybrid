@@ -9,11 +9,13 @@
 use serde::{Deserialize, Serialize};
 
 use crate::continent::ContinentSpec;
+use crate::grid::upsample_bspline;
 use crate::mapfile::{DType, Layer, LayerData};
 use crate::params::{ParamError, resolve_section};
 use crate::pipeline::{EngineError, Inputs, LayerSpec, Stage, StageCtx};
 
 pub mod history;
+mod plates;
 
 use history::History;
 
@@ -232,7 +234,7 @@ impl Stage for Tectonics {
     }
 
     fn code_version(&self) -> u32 {
-        1
+        2
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -258,14 +260,9 @@ impl Stage for Tectonics {
         let h = history_for(ctx.spec, params_json)?;
         let w = ctx.spec.width_cells as usize;
         debug_assert_eq!(ctx.spec.width_cells, ctx.spec.height_cells);
-        let continuous = |field: &[f64]| -> LayerData {
-            LayerData::F32(
-                upsample_nearest(field, h.n, w)
-                    .into_iter()
-                    .map(|v| v as f32)
-                    .collect(),
-            )
-        };
+        // Continuous fields: cubic B-spline (no facet grid, stays inside `valid`);
+        // codes: nearest (RESEARCH Pattern 6).
+        let continuous = |field: &[f64]| LayerData::F32(upsample_bspline(field, h.n, w));
         let layers = [
             (
                 "crust_type",

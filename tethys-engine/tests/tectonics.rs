@@ -103,9 +103,11 @@ fn crust_type_holds_both_codes_and_plate_count_is_in_range() {
         let run = generate_at(seed, &overrides(WORLD_4096, ""), &out, false);
         let types: BTreeSet<u8> = u8_layer(&run, "crust_type").into_iter().collect();
         assert_eq!(types, BTreeSet::from([1, 2]), "seed {seed}");
+        // A 205 km domain can lose plates over the history (subducted or carried
+        // out of the domain); the full 4..=8 range is checked at 16k.
         let plates: BTreeSet<u8> = u8_layer(&run, "plate_id").into_iter().collect();
         assert!(
-            (4..=8).contains(&plates.len()),
+            (2..=8).contains(&plates.len()),
             "seed {seed}: {} plates",
             plates.len()
         );
@@ -188,38 +190,44 @@ fn plate_motion_depends_on_the_cycle_length() {
     assert_ne!(u8_layer(&plain, "plate_id"), u8_layer(&short, "plate_id"));
 }
 
-#[test]
-fn edge_band_ocean_is_old_and_new_seafloor_forms_inside() {
-    let out = fresh_dir("ages");
+/// Asserts that no oceanic cell inside the edge band is younger than 100 Myr (edge
+/// inflow is old ocean, Pitfall 3) and returns the youngest oceanic age outside it.
+fn check_edge_band_ages(run: &Run, seed: u64) -> f32 {
+    let types = u8_layer(run, "crust_type");
+    let ages = f32_layer(run, "crust_age");
     let mut youngest_interior = f32::INFINITY;
-    for seed in 1..=5 {
-        let run = generate_at(seed, &overrides(WORLD_4096, ""), &out, false);
-        let types = u8_layer(&run, "crust_type");
-        let ages = f32_layer(&run, "crust_age");
-        for (i, (&t, &age)) in types.iter().zip(&ages).enumerate() {
-            if t != 1 {
-                continue;
-            }
-            if border_distance_m(&run, i) < EDGE_BAND_M {
-                assert!(
-                    age >= 100.0,
-                    "seed {seed}: edge-band cell {i} age {age} Myr"
-                );
-            } else {
-                youngest_interior = youngest_interior.min(age);
-            }
+    for (i, (&t, &age)) in types.iter().zip(&ages).enumerate() {
+        if t != 1 {
+            continue;
+        }
+        if border_distance_m(run, i) < EDGE_BAND_M {
+            assert!(
+                age >= 100.0,
+                "seed {seed}: edge-band cell {i} age {age} Myr"
+            );
+        } else {
+            youngest_interior = youngest_interior.min(age);
         }
     }
-    assert!(
-        youngest_interior < 20.0,
-        "no interior seafloor younger than 20 Myr (youngest {youngest_interior})"
-    );
+    youngest_interior
 }
 
 #[test]
+fn edge_band_ocean_is_old() {
+    let out = fresh_dir("ages");
+    for seed in 1..=5 {
+        let run = generate_at(seed, &overrides(WORLD_4096, ""), &out, false);
+        check_edge_band_ages(&run, seed);
+    }
+}
+
+/// D-17: a 4096-block domain is almost all edge band and continent, so new
+/// seafloor and the continental interior are checked at 16k.
+#[test]
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
-fn continental_crust_stays_inside_the_edge_band_at_16k() {
+fn history_at_16k_keeps_continents_inside_and_forms_new_seafloor() {
     let out = fresh_dir("interior16k");
+    let mut youngest_interior = f32::INFINITY;
     for seed in [42, 1, 2, 3, 4, 5] {
         let run = generate_at(seed, &overrides(WORLD_16K, ""), &out, true);
         if seed == 42 {
@@ -231,6 +239,12 @@ fn continental_crust_stays_inside_the_edge_band_at_16k() {
         }
         let types = u8_layer(&run, "crust_type");
         assert!(types.contains(&2), "seed {seed}: no continental crust left");
+        let plates: BTreeSet<u8> = u8_layer(&run, "plate_id").into_iter().collect();
+        assert!(
+            (4..=8).contains(&plates.len()),
+            "seed {seed}: {} plates",
+            plates.len()
+        );
         for (i, &t) in types.iter().enumerate() {
             if t == 2 {
                 let d = border_distance_m(&run, i);
@@ -240,7 +254,12 @@ fn continental_crust_stays_inside_the_edge_band_at_16k() {
                 );
             }
         }
+        youngest_interior = youngest_interior.min(check_edge_band_ages(&run, seed));
     }
+    assert!(
+        youngest_interior < 20.0,
+        "no interior seafloor younger than 20 Myr (youngest {youngest_interior})"
+    );
 }
 
 #[test]
