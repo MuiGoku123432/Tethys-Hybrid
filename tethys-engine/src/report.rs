@@ -215,9 +215,38 @@ fn coast_step(height: &[f32], w: usize, h: usize, sea: f32) -> Check {
     }
 }
 
+/// D-09 enclosed water (stub).
+fn enclosed_water(height: &[f32], low_cause: &[u8], w: usize, h: usize, sea: f32) -> Check {
+    let _ = (height, low_cause, w, h, sea);
+    todo!("enclosed_water")
+}
+
+/// D-09 belts traced to events (stub).
+fn belts_traced(
+    uplift_rate: &[f32],
+    thickness: &[f32],
+    event_id: &[u8],
+    w: usize,
+    h: usize,
+    belt_thickness_m: f32,
+    events: &[Event],
+) -> Check {
+    let _ = (
+        uplift_rate,
+        thickness,
+        event_id,
+        w,
+        h,
+        belt_thickness_m,
+        events,
+    );
+    todo!("belts_traced")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stages::tectonics::history::EventKind;
 
     const W: usize = 32;
     const H: usize = 16;
@@ -249,5 +278,82 @@ mod tests {
         let check = coast_step(&cliff_field(24), W, H, 0.0);
         assert!(check.passed, "{check:?}");
         assert!(check.detail.starts_with("max step 150 m"), "{check:?}");
+    }
+
+    /// 16 x 16 land at 100 m with a 3 x 3 below-sea patch at x, z in 5..8 coded
+    /// `cause`, and an uncoded below-sea column on the west border.
+    fn lake_field(cause: u8) -> (Vec<f32>, Vec<u8>) {
+        let mut height = vec![100.0f32; 16 * 16];
+        let mut low_cause = vec![0u8; 16 * 16];
+        for z in 0..16 {
+            height[z * 16] = -50.0;
+        }
+        for z in 5..8 {
+            for x in 5..8 {
+                height[z * 16 + x] = -50.0;
+                low_cause[z * 16 + x] = cause;
+            }
+        }
+        (height, low_cause)
+    }
+
+    #[test]
+    fn enclosed_water_fails_on_an_unexplained_patch_and_names_it() {
+        let (height, low_cause) = lake_field(0);
+        let check = enclosed_water(&height, &low_cause, 16, 16, 0.0);
+        assert!(!check.passed, "{check:?}");
+        assert!(check.detail.contains("(6, 6) size 9"), "{check:?}");
+    }
+
+    #[test]
+    fn enclosed_water_passes_a_rift_patch_and_ignores_border_water() {
+        let (height, low_cause) = lake_field(3);
+        let check = enclosed_water(&height, &low_cause, 16, 16, 0.0);
+        assert!(check.passed, "{check:?}");
+        assert!(check.detail.starts_with("1 enclosed patches"), "{check:?}");
+        assert!(check.detail.contains("rift 1"), "{check:?}");
+    }
+
+    fn event(id: u8) -> Event {
+        Event {
+            id,
+            kind: EventKind::Collision,
+            plates: (0, 1),
+            t_start_myr: 0.0,
+            t_end_myr: 10.0,
+            peak_rate_mm_yr: 30.0,
+        }
+    }
+
+    /// A 4 x 10 belt at 500 m/Myr whose cells carry `id`, on a 16 x 16 field.
+    fn belt_field(id: u8) -> (Vec<f32>, Vec<f32>, Vec<u8>) {
+        let mut uplift = vec![0.0f32; 16 * 16];
+        let mut event_id = vec![0u8; 16 * 16];
+        for z in 2..12 {
+            for x in 4..8 {
+                uplift[z * 16 + x] = 500.0;
+                event_id[z * 16 + x] = id;
+            }
+        }
+        (uplift, vec![35_000.0; 16 * 16], event_id)
+    }
+
+    #[test]
+    fn belts_trace_to_a_logged_event() {
+        let (uplift, thickness, ids) = belt_field(7);
+        let check = belts_traced(&uplift, &thickness, &ids, 16, 16, 40_000.0, &[event(7)]);
+        assert!(check.passed, "{check:?}");
+        assert!(check.detail.starts_with("1 belts"), "{check:?}");
+    }
+
+    #[test]
+    fn belts_fail_on_a_missing_event_or_no_event() {
+        let (uplift, thickness, ids) = belt_field(7);
+        let check = belts_traced(&uplift, &thickness, &ids, 16, 16, 40_000.0, &[event(1)]);
+        assert!(!check.passed, "missing event: {check:?}");
+        let (uplift, thickness, ids) = belt_field(0);
+        let check = belts_traced(&uplift, &thickness, &ids, 16, 16, 40_000.0, &[event(7)]);
+        assert!(!check.passed, "no event: {check:?}");
+        assert!(check.detail.contains("(5, 6)"), "{check:?}");
     }
 }
