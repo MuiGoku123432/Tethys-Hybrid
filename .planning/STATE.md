@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "01.2"
 current_phase_name: Tectonic Continent Base (INSERTED)
 status: executing
-stopped_at: Completed 01.2-09-PLAN.md
-last_updated: "2026-11-19T19:44:55.950Z"
+stopped_at: Completed 01.2-10-PLAN.md
+last_updated: "2026-11-19T19:57:43.997Z"
 last_activity: 2026-11-19
 last_activity_desc: Phase 01.2 execution started
-state_head: cbd9285a08ee4b491827588866eea9ef19ce7a28
+state_head: 37eddaa653daa61d61dd586ae9fbbd26737f64d5
 progress:
   total_phases: 8
   completed_phases: 2
   total_plans: 25
-  completed_plans: 23
+  completed_plans: 24
 milestone_name: POC
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 ## Current Position
 
 Phase: 01.2 (Tectonic Continent Base (INSERTED)) — EXECUTING
-Plan: 10 of 11
+Plan: 11 of 11
 Status: Ready to execute
 Last activity: 2026-11-19 — Phase 01.2 execution started
 
@@ -81,6 +81,7 @@ Progress: [███░░░░░░░] 25%
 | Phase 01.2 P07 | 28min | 3 tasks | 3 files |
 | Phase 01.2 P08 | 12min | 2 tasks | 5 files |
 | Phase 01.2 P09 | 23min | 2 tasks | 5 files |
+| Phase 01.2 P10 | 10min | 2 tasks | 8 files |
 
 ## Accumulated Context
 
@@ -163,6 +164,8 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01.2]: 01.2-09: erosion_preview grid_cap default stays 1024 (isolated 16k preview 1.3 s single-level, 1.5 s multigrid; under the 2 s rule)
 - [Phase 01.2]: 01.2-09: preview rivers take base level at sea level; full-res land clamped to [sea, relief + max(uplift_rate,0) x time_myr]
 - [Phase 01.2]: 01.2-09: preview defaults (K 2e-5, t 10 Myr) flatten low-uplift interiors; plan 11 survey tunes k_erod/time_myr
+- [Phase 01.2]: 01.2-10: hillshade_source(stage) shades the erosion preview from its own preview_height (names from the engine stage); tethys render generates through the later of stage and source by PIPELINE position
+- [Phase 01.2]: 01.2-10: layers with units exactly 'degrees (axial)' default to the hand-made Cmap::Cyclic over 0..180 when no cmap is given (OQ3 option a)
 
 ### Pending Todos
 
@@ -197,6 +200,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-19T19:44:55.819Z
-Stopped at: Completed 01.2-09-PLAN.md
+Last session: 2026-11-19T19:57:43.862Z
+Stopped at: Completed 01.2-10-PLAN.md
 Resume file: None
