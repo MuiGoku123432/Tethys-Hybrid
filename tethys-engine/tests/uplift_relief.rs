@@ -77,8 +77,162 @@ fn f32_layer(run: &Run, stage_name: &str, layer: &str) -> Vec<f32> {
     }
 }
 
+fn u8_layer(run: &Run, stage_name: &str, layer: &str) -> Vec<u8> {
+    let file = mapfile::read(&stage(run, stage_name).path).expect("map file reads");
+    match file
+        .layers
+        .into_iter()
+        .find(|l| l.name == layer)
+        .map(|l| l.data)
+    {
+        Some(LayerData::U8(v)) => v,
+        _ => panic!("{stage_name}/{layer} is a u8 layer"),
+    }
+}
+
 fn max(values: &[f32]) -> f32 {
     values.iter().copied().fold(f32::NEG_INFINITY, f32::max)
+}
+
+/// `tectonics/orogeny_type` codes.
+const COLLISION: u8 = 1;
+const TERRANE: u8 = 5;
+
+/// Cells on the straight line through cell `start` in direction `deg` (degrees
+/// from +x toward +z), nearest-cell sampled one cell apart, in order, as far as
+/// `max_steps` either way while `keep` holds.
+fn transect(
+    start: usize,
+    w: usize,
+    deg: f64,
+    max_steps: i64,
+    keep: impl Fn(usize) -> bool,
+) -> Vec<usize> {
+    let (c, s) = (libm::cos(deg.to_radians()), libm::sin(deg.to_radians()));
+    let (x0, z0) = ((start % w) as f64 + 0.5, (start / w) as f64 + 0.5);
+    let cell = |t: i64| {
+        let (x, z) = (x0 + t as f64 * c, z0 + t as f64 * s);
+        let inside = x >= 0.0 && z >= 0.0 && x < w as f64 && z < w as f64;
+        let j = z as usize * w + x as usize;
+        (inside && keep(j)).then_some(j)
+    };
+    let mut back: Vec<usize> = (1..=max_steps).map_while(|t| cell(-t)).collect();
+    back.reverse();
+    back.push(start);
+    back.extend((1..=max_steps).map_while(cell));
+    back
+}
+
+/// Indices of the ridge maxima of a transect: the largest value within 3
+/// samples either way, rising from the previous sample and at least 5 percent
+/// above the lowest value within 6 samples (so roughness on a flat top is not a
+/// ridge).
+fn ridge_maxima(v: &[f32]) -> Vec<usize> {
+    let n = v.len();
+    (1..n.saturating_sub(1))
+        .filter(|&i| {
+            let near = &v[i.saturating_sub(3)..(i + 4).min(n)];
+            let wide = &v[i.saturating_sub(6)..(i + 7).min(n)];
+            let top = near.iter().copied().fold(f32::MIN, f32::max);
+            let low = wide.iter().copied().fold(f32::MAX, f32::min);
+            v[i] == top && v[i] > v[i - 1] && v[i] - low > 0.05 * v[i]
+        })
+        .collect()
+}
+
+/// D-04: fold-thrust trains cross collision belts. Seed 2 has the largest
+/// active collision of seeds 1-8 at 16k (plan 05). On transects normal to
+/// `fold_dir` through strained young collision cells (at least 30 km of
+/// collision cells), the uplift rate has at least 3 ridge maxima, and the
+/// median spacing between maxima is a fold wavelength (3.5-7.5 km).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn fold_trains_cross_collision_belts_at_fold_spacing() {
+    let out = fresh_dir("fold-trains");
+    let run = generate_at(2, (0, 0), &at_16384(""), &out);
+    let (w, mpc) = (
+        run.continent.width_cells as usize,
+        run.continent.metres_per_cell,
+    );
+    let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
+    let age = f32_layer(&run, "tectonics", "orogeny_age");
+    let fold = f32_layer(&run, "tectonics", "fold_dir");
+    let strain = f32_layer(&run, "tectonics", "strain");
+    let rate = f32_layer(&run, "uplift", "uplift_rate");
+    let in_belt = |j: usize| orogeny[j] == COLLISION || orogeny[j] == TERRANE;
+    let min_cells = (30_000.0 / mpc) as usize;
+    let mut spacings = Vec::new();
+    let mut transects = 0;
+    for i in (0..orogeny.len()).step_by(997) {
+        if !(in_belt(i) && strain[i] > 0.5 && age[i] < 50.0) {
+            continue;
+        }
+        let cells = transect(i, w, f64::from(fold[i]) + 90.0, 100, in_belt);
+        if cells.len() < min_cells {
+            continue;
+        }
+        let profile: Vec<f32> = cells.iter().map(|&j| rate[j]).collect();
+        let maxima = ridge_maxima(&profile);
+        assert!(
+            maxima.len() >= 3,
+            "transect at cell {i}: {} maxima",
+            maxima.len()
+        );
+        spacings.extend(maxima.windows(2).map(|m| (m[1] - m[0]) as f64 * mpc));
+        transects += 1;
+    }
+    spacings.sort_by(f64::total_cmp);
+    let median = spacings[spacings.len() / 2];
+    println!(
+        "seed 2: {transects} transects, {} spacings, median {median} m",
+        spacings.len()
+    );
+    assert!(transects >= 100, "only {transects} transects");
+    assert!(
+        (3500.0..=7500.0).contains(&median),
+        "median spacing {median} m"
+    );
+}
+
+/// Criterion 5 (D-12): changing an uplift structure parameter moves the belts.
+/// Widening the fold wavelength from 5000 to 7000 m changes the set of cells
+/// with uplift rate at least 200 m/Myr.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn fold_wavelength_moves_the_uplift_belts() {
+    let out = fresh_dir("fold-wavelength");
+    let fast = |run: &Run| -> Vec<usize> {
+        let rate = f32_layer(run, "uplift", "uplift_rate");
+        (0..rate.len()).filter(|&i| rate[i] >= 200.0).collect()
+    };
+    let base = fast(&generate_at(1, (0, 0), &at_16384(""), &out));
+    let wide = fast(&generate_at(
+        1,
+        (0, 0),
+        &at_16384(r#""uplift":{"fold_wavelength_m":7000}"#),
+        &out,
+    ));
+    assert!(!base.is_empty(), "seed 1 has uplift belts");
+    assert_ne!(base, wide, "fold_wavelength_m moves the belts");
+}
+
+/// D-04: structure stays on the history's settings. Cells without an orogeny
+/// farther than 50 km from any active boundary do not uplift.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn no_uplift_far_from_orogens_and_boundaries() {
+    let out = fresh_dir("quiet-interiors");
+    for seed in [1, 2, 3] {
+        let run = generate_at(seed, (0, 0), &at_16384(""), &out);
+        let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
+        let edge = f32_layer(&run, "tectonics", "plate_edge_dist");
+        let rate = f32_layer(&run, "uplift", "uplift_rate");
+        for i in 0..rate.len() {
+            if orogeny[i] == 0 && edge[i] > 50_000.0 {
+                assert_eq!(rate[i], 0.0, "seed {seed}: cell {i}");
+            }
+        }
+    }
 }
 
 /// Criterion 5 / D-12: with zero noise every height is exactly the crust
@@ -151,12 +305,12 @@ fn ranges_move_with_tectonics_and_uplift_parameters() {
     let half = generate_at(
         1,
         (0, 0),
-        &at_16384(r#""uplift":{"uplift_per_closing":50}"#),
+        &at_16384(r#""uplift":{"orogen_rate_m_per_myr":1500}"#),
         &out,
     );
     let half_max = max(&f32_layer(&half, "uplift", "uplift_rate"));
     println!("max uplift rate {base_max} -> {half_max} m/Myr");
-    assert!(base_max > 0.0, "baseline has an active convergent boundary");
+    assert!(base_max > 0.0, "baseline has an uplifting orogen");
     assert!(half_max < base_max, "{half_max} < {base_max}");
 }
 
