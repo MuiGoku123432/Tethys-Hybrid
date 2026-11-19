@@ -63,6 +63,11 @@ fn tethys(args: &[&str]) -> Output {
 
 /// Runs `tethys render` for seed 42, k 0,0 at 4096 blocks, writing into `work/out`.
 fn render(work: &Path, stage: &str, layer: &str) -> Output {
+    render_with(work, stage, layer, &[])
+}
+
+/// `render` with `extra` arguments appended.
+fn render_with(work: &Path, stage: &str, layer: &str, extra: &[&str]) -> Output {
     let out = work.join("out");
     let cache = work.join("cache");
     let mut args = vec![
@@ -81,6 +86,7 @@ fn render(work: &Path, stage: &str, layer: &str) -> Output {
         cache.to_str().expect("utf-8 path"),
     ];
     args.extend(SIZE_4096);
+    args.extend(extra);
     tethys(&args)
 }
 
@@ -258,4 +264,28 @@ fn stages_before_the_preview_keep_relief_hillshade() {
     let sidecar = shaded_sidecar("render-it-tectonics-hillshade", "tectonics", "crust_type");
     assert_eq!(sidecar["stage"], "tectonics");
     assert_eq!(sidecar["hillshade_source"], "relief/height");
+}
+
+#[test]
+fn fold_direction_defaults_to_the_cyclic_colour_map_over_0_to_180() {
+    let sidecar = shaded_sidecar("render-it-fold-dir", "tectonics", "fold_dir");
+    assert_eq!(sidecar["colour_map"], "cyclic", "{sidecar}");
+    assert_eq!(
+        sidecar["range"],
+        serde_json::json!([0.0, 180.0]),
+        "{sidecar}"
+    );
+}
+
+#[test]
+fn cmap_cyclic_is_accepted_on_a_scalar_layer() {
+    let work = work_dir("render-it-cmap-cyclic");
+    let output = render_with(&work, "relief", "height", &["--cmap", "cyclic"]);
+    assert!(
+        output.status.success(),
+        "render --cmap cyclic failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let sidecar = read_json(&work.join("out").join("s42_k0_0_relief_height.json"));
+    assert_eq!(sidecar["colour_map"], "cyclic");
 }
