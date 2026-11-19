@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "01.2"
 current_phase_name: Tectonic Continent Base (INSERTED)
 status: executing
-stopped_at: Completed 01.2-04-PLAN.md
-last_updated: "2026-11-19T16:28:06.861Z"
+stopped_at: Completed 01.2-05-PLAN.md
+last_updated: "2026-11-19T17:11:40.582Z"
 last_activity: 2026-11-19
 last_activity_desc: Phase 01.2 execution started
-state_head: e99640cde02e87ada5dcb66398b18cb25aa9b78a
+state_head: a134fc632921771aabd2c415028838db363cce91
 progress:
   total_phases: 8
   completed_phases: 2
   total_plans: 25
-  completed_plans: 18
+  completed_plans: 19
 milestone_name: POC
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 ## Current Position
 
 Phase: 01.2 (Tectonic Continent Base (INSERTED)) — EXECUTING
-Plan: 5 of 11
+Plan: 6 of 11
 Status: Ready to execute
 Last activity: 2026-11-19 — Phase 01.2 execution started
 
@@ -76,6 +76,7 @@ Progress: [███░░░░░░░] 25%
 | Phase 01.2 P02 | 10min | 3 tasks | 7 files |
 | Phase 01.2 P03 | 21min | 3 tasks | 5 files |
 | Phase 01.2 P04 | multi-session | 2 tasks | 11 files |
+| Phase 01.2 P05 | 37min | 3 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -136,6 +137,13 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01.2]: D-23 amended (user decision 2026-11-19): fractal-ratio and straight-side coast tests retired (Phase 1 footprint-coast tests); coast roughness kept (cap 75 m, finest wavelength >= 4 cells), no fractal-ratio threshold asserted
 - [Phase 01.2]: Coastal-step regression deferred to plan 01.2-06 (user decision 2026-11-19): coastal_steps_stay_below_1000_m is #[ignore] with measured ~1.1 km on 6/12 cases (Phase 1: 5.9 km); root cause tectonics thickening/ramps; plan 06 derives the D-09 limit and un-ignores it
 - [Phase 01.2]: Crust type blended over a 4 km box (TYPE_BLEND_M) before isostasy so the nearest-upsampled crust_type staircase leaves no seam; uplift_per_closing bounded 0..=100
+- [Phase 01.2]: Continental collisions brake instead of consuming crust (wall_scale counts landings on another weld group's continental crust); continental area is conserved
+- [Phase 01.2]: A microcontinent docks as one block with its whole microplate, which disappears; island arcs dock within collision_zone_m outside the interior band
+- [Phase 01.2]: accrete_thickness_m defaults to 15000 m because island arcs approach 20 km asymptotically
+- [Phase 01.2]: Fold strike is the principal axis of the front around the nearest front cell, stored in the plate frame; fold_dir is upsampled by doubled angle only
+- [Phase 01.2]: Strain goes with stamping memory and an opposite-sense episode releases the earlier record, so strain sign agrees with orogeny_type
+- [Phase 01.2]: The microplate always heads for the reference continent so terranes dock
+- [Phase 01.2]: Outline warp is checked on the initial layout's shape index; the planned 4x4-majority coast ratio rewards the staircase the code warp removes (seed 1: 1.1092 before, 1.1028 after)
 
 ### Pending Todos
 
@@ -170,6 +178,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-19T16:28:06.730Z
-Stopped at: Completed 01.2-04-PLAN.md
+Last session: 2026-11-19T17:11:40.456Z
+Stopped at: Completed 01.2-05-PLAN.md
 Resume file: None
