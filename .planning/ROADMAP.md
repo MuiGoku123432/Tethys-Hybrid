@@ -96,11 +96,11 @@ Plans:
 **Requirements**: TBD (refines ENG-03 to ENG-07)
 **Source:** 01-UAT.md test 2, deferred follow-up (2026-11-18)
 **Depends on:** Phase 1; Phase 01.1 viewer recommended for judging the look
-**Plans:** 11 plans
+**Plans:** 1/11 plans executed
 
 Plans:
 **Wave 1**
-- [ ] 01.2-01-PLAN.md — `tectonics` stage: deterministic kinematic plate history (per-plate rasters, gather composite, displacement budget) at full resolution, plus the `Stage::check_spec` pre-flight closing WR-03/IN-05 (wave 1)
+- [x] 01.2-01-PLAN.md — `tectonics` stage: deterministic kinematic plate history (per-plate rasters, gather composite, displacement budget) at full resolution, plus the `Stage::check_spec` pre-flight closing WR-03/IN-05 (wave 1)
 - [ ] 01.2-02-PLAN.md — Viewer cross-section tool (Shift+drag, worker profile job, shared `read_profile`) and the D-18 vertical-scale setting; checkpoint: does hillshade follow D-18 (wave 1)
 
 **Wave 2** *(blocked on Wave 1 completion)*
@@ -193,7 +193,7 @@ Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 3 → 4 → 5 → 6
 |-------|----------------|--------|-----------|
 | 1. Deterministic Engine and First Look | 9/9 | Complete    | 2026-11-18 |
 | 01.1. Native Viewer Application (INSERTED) | 5/5 | Complete    | 2026-11-18 |
-| 01.2. Tectonic Continent Base (INSERTED) | 0/TBD | Not started | - |
+| 01.2. Tectonic Continent Base (INSERTED) | 1/11 | In Progress | - |
 | 2. Native Bridge and First Chunks | 0/TBD | Not started | - |
 | 3. Rivers Drain the Continent | 0/TBD | Not started | - |
 | 4. Climate and Coasts, Scenes Emerge | 0/TBD | Not started | - |

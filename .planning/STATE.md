@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "01.2"
 current_phase_name: Tectonic Continent Base (INSERTED)
 status: executing
-stopped_at: Phase 01.2 context gathered (assumptions mode)
-last_updated: "2026-11-19T14:19:53.596Z"
-last_activity: 2026-11-18
-last_activity_desc: Phase 01.1 complete, transitioned to Phase 01.2
-state_head: 996832cbc3bb63150987ef14447e1fa36c33475b
+stopped_at: Completed 01.2-01-PLAN.md
+last_updated: "2026-11-19T14:56:29.204Z"
+last_activity: 2026-11-19
+last_activity_desc: Phase 01.2 execution started
+state_head: 614fd143f96fa29e150673b3bbe9bc270fceca1c
 progress:
   total_phases: 8
   completed_phases: 2
   total_plans: 25
-  completed_plans: 14
+  completed_plans: 15
 milestone_name: POC
 ---
 
@@ -28,10 +28,10 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 
 ## Current Position
 
-Phase: 01.2 (Tectonic Continent Base (INSERTED)) — READY TO EXECUTE
-Plan: Not started
+Phase: 01.2 (Tectonic Continent Base (INSERTED)) — EXECUTING
+Plan: 2 of 11
 Status: Ready to execute
-Last activity: 2026-11-18 — Phase 01.1 complete, transitioned to Phase 01.2
+Last activity: 2026-11-19 — Phase 01.2 execution started
 
 Progress: [███░░░░░░░] 25%
 
@@ -72,6 +72,7 @@ Progress: [███░░░░░░░] 25%
 | Phase 01.1 P03 | 10min | 3 tasks | 8 files |
 | Phase 01.1 P04 | 10min | 3 tasks | 10 files |
 | Phase 01.1 P05 | 5min | 2 tasks | 3 files |
+| Phase 01.2 P01 | 27 min | 3 tasks | 12 files |
 
 ## Accumulated Context
 
@@ -120,6 +121,9 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01.1]: README documents tethys-viewer flags as a table copied from --help so drift is checkable against the binary
 - [Phase 01.1 UAT]: 10/10 passed; WR-01 (layer step after a failed Regenerate shows the parameter error, combos ahead of map) accepted for now; Nearest-in/Linear-out filtering (A2) and system fonts (A4) accepted; copied render command assumes `tethys` on PATH; trackpad pinch failure was a transient macOS fault (debug: .planning/debug/trackpad-pinch-zoom-not-working.md)
 - [Phase 01.1 UAT]: user dislikes current terrain look -> Phase 01.2 scope
+- [Phase 01.2]: tectonics.edge_band_m defaults to 16000 m while world.metres_per_block is 20; plan 04 must raise it to 40000 when 50 m/block becomes the default (0.2 x side check_spec limit)
+- [Phase 01.2]: Oceanic crust within edge_band + 2.5 coarse cells is reported no younger than 120 Myr (output floor); plate memory keeps true ages
+- [Phase 01.2]: History kinematics: one global per-step compression (about 0.02 at 16k), continent-fixed frame, wall clamp for continental plates; 16k tectonics costs about 0.5 s
 
 ### Pending Todos
 
@@ -154,6 +158,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-19T05:47:44.323Z
-Stopped at: Phase 01.2 context gathered (assumptions mode)
-Resume file: .planning/phases/01.2-tectonic-continent-base/01.2-CONTEXT.md
+Last session: 2026-11-19T14:56:29.083Z
+Stopped at: Completed 01.2-01-PLAN.md
+Resume file: None
