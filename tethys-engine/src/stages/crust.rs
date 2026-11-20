@@ -68,6 +68,18 @@ const TYPE_BLEND_M: f64 = 4000.0;
 
 /// `tectonics/orogeny_type` code of a rift.
 const OROGENY_RIFT: u8 = 3;
+/// Deepest water of an enclosed basin: an active rift lake (Tanganyika and
+/// Baikal are over a kilometre deep, most rift lakes far less), and a basin
+/// whose sediment has had `BASIN_FILL_MYR` several times over (old failed
+/// rifts are lowlands and shallow seas, not holes; findings section 2).
+const LAKE_YOUNG_M: f64 = 400.0;
+const LAKE_OLD_M: f64 = 40.0;
+/// E-folding time of a rift basin's water depth as sediment fills it.
+const BASIN_FILL_MYR: f64 = 60.0;
+/// Structural depth over which a basin floor reaches its deepest water.
+const BASIN_SHAPE_M: f64 = 800.0;
+/// Height of the rim of a filled, unexplained basin above its lowest point.
+const FILLED_PLAIN_M: f64 = 30.0;
 /// `tectonics/boundary_type` code of a convergent boundary.
 const BOUNDARY_CONVERGENT: u8 = 1;
 
@@ -245,7 +257,7 @@ impl Stage for Crust {
     }
 
     fn code_version(&self) -> u32 {
-        9
+        10
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -256,6 +268,7 @@ impl Stage for Crust {
             ("tectonics", "orogeny_type"),
             ("tectonics", "trench_depth"),
             ("tectonics", "boundary_type"),
+            ("tectonics", "orogeny_age"),
         ]
     }
 
@@ -371,8 +384,14 @@ impl Stage for Crust {
             (&foreland, LOW_CAUSE_FORELAND),
             (&thin, LOW_CAUSE_THIN_CRUST),
         ];
-        let (low_cause, open_sea) =
-            explain_enclosed_water(&mut elevation, &causes, w, h, spec.sea_level_m);
+        let (low_cause, open_sea) = explain_enclosed_water(
+            &mut elevation,
+            &causes,
+            inputs.f32("tectonics", "orogeny_age"),
+            w,
+            h,
+            spec.sea_level_m,
+        );
         let convergent: Vec<bool> = inputs
             .u8("tectonics", "boundary_type")
             .iter()
@@ -410,13 +429,15 @@ impl Stage for Crust {
 /// absent", RESEARCH Open Question 2): a 4-connected component of cells below
 /// `sea` that does not touch the domain edge. `causes` lists (cells holding a
 /// cause, its code) in priority order; every cell of the patch gets the code of
-/// the first cause held by at least half of its cells, or is raised to `sea` +
-/// 1 m when none is. Edge components are open sea and keep code 0. Components
+/// the first cause held by at least half of its cells and keeps shallow water
+/// over a sediment floor, or is filled to a low plain above `sea` when none is
+/// (`age_myr` is `tectonics/orogeny_age`). Edge components are open sea and keep code 0. Components
 /// are found in row-major order by an iterative flood with an explicit stack
 /// (no recursion). Returns the `low_cause` code per cell and the open-sea mask.
 fn explain_enclosed_water(
     elevation: &mut [f32],
     causes: &[(&[bool], u8)],
+    age_myr: &[f32],
     w: usize,
     h: usize,
     sea: f32,
@@ -458,12 +479,36 @@ fn explain_enclosed_water(
         }
         let cause = causes
             .iter()
-            .find(|(holds, _)| 2 * cells.iter().filter(|&&i| holds[i]).count() >= cells.len())
-            .map(|&(_, code)| code);
+            .find(|(holds, _)| 2 * cells.iter().filter(|&&i| holds[i]).count() >= cells.len());
+        // Sediment fills an enclosed basin: its water is at most `lake` metres
+        // deep. A rift basin starts at `LAKE_YOUNG_M` and fills toward
+        // `LAKE_OLD_M` with the mean age of its rift cells; other basins are
+        // old. The structural depth only shapes the floor.
+        let lake = match cause {
+            Some(&(holds, LOW_CAUSE_RIFT)) => {
+                let rift: Vec<f64> = cells
+                    .iter()
+                    .filter(|&&i| holds[i])
+                    .map(|&i| f64::from(age_myr[i]))
+                    .collect();
+                let age = rift.iter().sum::<f64>() / rift.len() as f64;
+                LAKE_OLD_M + (LAKE_YOUNG_M - LAKE_OLD_M) * libm::exp(-age / BASIN_FILL_MYR)
+            }
+            _ => LAKE_OLD_M,
+        };
         for &i in &cells {
+            let depth = f64::from(sea) - f64::from(elevation[i]);
+            let floor = 1.0 - libm::exp(-depth / BASIN_SHAPE_M);
             match cause {
-                Some(code) => low_cause[i] = code,
-                None => elevation[i] = sea + 1.0,
+                Some(&(_, code)) => {
+                    low_cause[i] = code;
+                    elevation[i] = (f64::from(sea) - lake * floor) as f32;
+                }
+                // Filled to a plain just above sea level, lowest where the
+                // basin was deepest.
+                None => {
+                    elevation[i] = (f64::from(sea) + 1.0 + FILLED_PLAIN_M * (1.0 - floor)) as f32
+                }
             }
         }
     }
@@ -905,7 +950,16 @@ mod tests {
             thin[6 * w + x] = true;
         }
         let causes: [(&[bool], u8); 1] = [(&thin, LOW_CAUSE_THIN_CRUST)];
-        let (low_cause, open_sea) = explain_enclosed_water(&mut elevation, &causes, w, h, sea);
+        let ages = vec![0.0f32; w * h];
+        let (low_cause, open_sea) =
+            explain_enclosed_water(&mut elevation, &causes, &ages, w, h, sea);
+        // A tagged basin keeps shallow water over sediment; an unexplained one
+        // is filled to a low plain.
+        let lake = -(LAKE_OLD_M * (1.0 - libm::exp(-50.0 / BASIN_SHAPE_M))) as f32;
+        let plain =
+            (1.0 + FILLED_PLAIN_M * (1.0 - (1.0 - libm::exp(-80.0 / BASIN_SHAPE_M)))) as f32;
+        assert!((-LAKE_OLD_M as f32..0.0).contains(&lake), "{lake}");
+        assert!(plain > sea + 1.0, "{plain}");
         for z in 0..h {
             for x in 0..w {
                 let i = z * w + x;
@@ -914,8 +968,8 @@ mod tests {
                 assert_eq!(low_cause[i], u8::from(tagged), "cause at ({x},{z})");
                 assert_eq!(open_sea[i], z == 6, "open sea at ({x},{z})");
                 let want = match (tagged, raised, z == 6) {
-                    (true, _, _) => -50.0,
-                    (_, true, _) => sea + 1.0,
+                    (true, _, _) => lake,
+                    (_, true, _) => plain,
                     (_, _, true) => -3000.0,
                     _ => 100.0,
                 };
@@ -959,13 +1013,35 @@ mod tests {
             (&foreland, LOW_CAUSE_FORELAND),
             (&thin, LOW_CAUSE_THIN_CRUST),
         ];
-        let (low_cause, _) = explain_enclosed_water(&mut elevation, &causes, w, h, sea);
+        let ages = vec![0.0f32; w * h];
+        let (low_cause, _) = explain_enclosed_water(&mut elevation, &causes, &ages, w, h, sea);
         for (z, want) in [(1, 3u8), (3, 2), (5, 1), (7, 0)] {
             for x in 2..=5 {
                 assert_eq!(low_cause[z * w + x], want, "cause at ({x},{z})");
             }
         }
-        assert!((2..=5).all(|x| elevation[7 * w + x] == sea + 1.0));
+        assert!((2..=5).all(|x| elevation[7 * w + x] > sea));
+        // A young rift (age 0) holds deeper water than a filled basin of the
+        // same structural depth, and both stay below sea level.
+        let (young_rift, foreland) = (elevation[w + 2], elevation[3 * w + 2]);
+        assert!(
+            young_rift < foreland && foreland < sea,
+            "{young_rift} {foreland}"
+        );
+        // The same rift 300 Myr old has filled to the old depth.
+        let mut old = vec![100.0f32; w * h];
+        for z in [1, 3, 5, 7] {
+            for x in 2..=5 {
+                old[z * w + x] = -30.0;
+            }
+        }
+        let old_ages = vec![300.0f32; w * h];
+        explain_enclosed_water(&mut old, &causes, &old_ages, w, h, sea);
+        assert!(
+            old[w + 2] > young_rift && (old[w + 2] - foreland).abs() < 0.1,
+            "{} {foreland}",
+            old[w + 2]
+        );
     }
 
     #[test]
