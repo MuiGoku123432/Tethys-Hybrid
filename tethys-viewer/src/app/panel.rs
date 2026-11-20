@@ -37,9 +37,18 @@ impl App {
         });
         self.field_error(ui, "seed");
         self.field_error(ui, "k");
-        if ui.button("Regenerate").clicked() {
-            self.regenerate();
-        }
+        ui.horizontal(|ui| {
+            if ui.button("Regenerate").clicked() {
+                self.regenerate();
+            }
+            let random = ui
+                .button("Random seed")
+                .on_hover_text("Pick a random seed and regenerate; k and parameters stay.");
+            if random.clicked() {
+                self.controls.randomize_seed();
+                self.regenerate();
+            }
+        });
         ui.separator();
 
         let c = &mut self.controls;

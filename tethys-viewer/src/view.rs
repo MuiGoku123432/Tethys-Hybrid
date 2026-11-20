@@ -11,6 +11,13 @@ use tethys_render::{Cmap, RenderOpts};
 
 use crate::worker::FieldError;
 
+/// A random u64 from std's randomly keyed hasher. Viewer-only: the engine bans
+/// randomness, and a run still depends only on the seed it is given.
+pub fn random_seed() -> u64 {
+    use std::hash::{BuildHasher, RandomState};
+    RandomState::new().hash_one(0u8)
+}
+
 /// What the controls show. Text fields stay text until a job is built from them.
 pub struct Controls {
     pub seed: String,
@@ -94,6 +101,11 @@ impl Controls {
             log: self.log,
             hillshade: self.hillshade,
         })
+    }
+
+    /// Puts a fresh random seed in the seed field; k and the parameter form stay.
+    pub fn randomize_seed(&mut self) {
+        self.seed = random_seed().to_string();
     }
 
     /// The seed and k fields: a strict decimal u64 and `X,Z`.
@@ -225,6 +237,17 @@ mod tests {
     use tethys_engine::mapfile::{DType, LayerData};
     use tethys_engine::pipeline::LayerSpec;
     use tethys_render::RenderError;
+
+    #[test]
+    fn randomize_seed_gives_a_valid_new_seed_and_keeps_k() {
+        let mut c = Controls::new(42, (-1, 2));
+        c.randomize_seed();
+        let (first, k) = c.seed_k().unwrap();
+        assert_eq!(k, (-1, 2));
+        // Two draws matching would need a 1-in-2^64 collision.
+        c.randomize_seed();
+        assert_ne!(c.seed_k().unwrap().0, first);
+    }
 
     fn controls(min: &str, max: &str) -> Controls {
         Controls {
