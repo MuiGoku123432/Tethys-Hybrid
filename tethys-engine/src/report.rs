@@ -507,7 +507,9 @@ fn moved(a: &[bool], b: &[bool]) -> usize {
 /// Criterion 5 as restated in D-12: with zero noise `relief/height` equals
 /// `crust/elevation` bit for bit; high ground stands on thickened crust with a
 /// logged event; a plate-speed change moves the range cells and a fold-wavelength
-/// change moves the belt cells. Variants are generated into `variant_dir`.
+/// change moves the belts' fast-uplift cells (`uplift_rate` >=
+/// [`BELT_RATE_M_PER_MYR`]); user gap decision 2026-11-19, 01.2-SURVEY option 3.
+/// Variants are generated into `variant_dir`.
 fn criterion5(
     seed: u64,
     k: (i32, i32),
@@ -566,17 +568,23 @@ fn criterion5(
         7000.0
     };
     let folded = variant("uplift.fold_wavelength_m", wavelength)?;
-    let belts = |r: &Rasters| belt_mask(&r.uplift_rate, &r.thickness, belt_thickness_m);
-    let belts_moved = moved(&belts(base), &belts(&folded));
+    let fast = |r: &Rasters| -> Vec<bool> {
+        r.uplift_rate
+            .iter()
+            .map(|&u| u >= BELT_RATE_M_PER_MYR)
+            .collect()
+    };
+    let fast_moved = moved(&fast(base), &fast(&folded));
 
     Ok(Check {
         name: "criterion5",
-        passed: noisy == 0 && stray.is_empty() && ranges_moved > 0 && belts_moved > 0,
+        passed: noisy == 0 && stray.is_empty() && ranges_moved > 0 && fast_moved > 0,
         detail: format!(
             "zero noise: {noisy} cells differ from crust elevation; high ground: {} cells >= \
              {HIGH_GROUND_M:.0} m, {} not on thickened crust with a logged event{stray_at}; \
              speed_max_mm_yr {} -> {speed}: {ranges_moved} cells >= {RANGE_M:.0} m change; \
-             fold_wavelength_m {} -> {wavelength}: {belts_moved} belt cells change",
+             fold_wavelength_m {} -> {wavelength}: {fast_moved} cells >= \
+             {BELT_RATE_M_PER_MYR:.0} m/Myr change",
             high.len(),
             stray.len(),
             tectonics.speed_max_mm_yr,
