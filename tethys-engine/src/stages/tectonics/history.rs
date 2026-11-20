@@ -384,6 +384,12 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         zone_m: f64::from(p.collision_zone_m),
         thickening: f64::from(p.collision_thickening),
         base_m: f64::from(p.continental_thickness_m),
+        // User decision A1 (01.2-CRITICAL-TAPER-RESEARCH.md): the widened
+        // half-width stops at the domain diagonal, never below the base zone.
+        zone_max_m: {
+            let zone_m = f64::from(p.collision_zone_m);
+            zone_m.max((rules::ZONE_WIDEN_MAX * zone_m).min(std::f64::consts::SQRT_2 * side_m))
+        },
     };
     let arc = ArcParams {
         distance_m: f64::from(p.arc_distance_m),

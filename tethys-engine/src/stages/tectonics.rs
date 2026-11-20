@@ -200,8 +200,10 @@ pub struct TectonicsParams {
     pub oceanic_thickness_m: f32,
     /// A boundary is transform when |closing| < transform_ratio x |shear|.
     pub transform_ratio: f32,
-    /// Half-width of the thickened zone either side of a collision suture
-    /// (orogens are 200-900 km wide; findings section 2).
+    /// Base half-width of the thickened zone either side of a collision suture
+    /// (orogens are 200-900 km wide; findings section 2). Once its columns reach
+    /// the thickness ceiling a collision widens up to min(2 x this, the domain
+    /// diagonal).
     pub collision_zone_m: f32,
     /// Multiplier on collision thickening per km of convergence.
     pub collision_thickening: f32,
@@ -408,7 +410,7 @@ impl Stage for Tectonics {
     }
 
     fn code_version(&self) -> u32 {
-        10
+        11
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {

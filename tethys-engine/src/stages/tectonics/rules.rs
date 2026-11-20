@@ -21,6 +21,18 @@ pub(super) const MAX_EVENTS: usize = 255;
 /// about 2500 km to double the crust under Tibet (35 to 70 km; findings section 2,
 /// continent-continent collision), about 14 m per km; tuned only by the survey.
 const COLLISION_M_PER_KM: f64 = 14.0;
+/// Largest critical-taper widened collision half-width, as a multiple of
+/// `collision_zone_m`: orogens are 200-900 km wide (findings section 2), so at
+/// most 600 km full width at the 150 km default (01.2-CRITICAL-TAPER-RESEARCH.md,
+/// 01.2-12 follow-up decision).
+pub(super) const ZONE_WIDEN_MAX: f64 = 2.0;
+/// Excess over `base_m` a cell in the widened collision band (beyond the base
+/// `collision_zone_m`) needs before it takes the collision memory, so young
+/// widened belts do not re-stamp cratons, rifts and old orogens
+/// (01.2-CRITICAL-TAPER-RESEARCH.md, 01.2-12 follow-up decision).
+// note: mirrors `report::BELT_EXCESS_M`, the excess that defines "belt" and
+// thickened crust in the report; stages do not import `crate::report`.
+const WIDENED_STAMP_EXCESS_M: f64 = 5000.0;
 /// Crust a continental margin arc grows toward (Andean and Cascade arc crust is
 /// 40-70 km thick; findings section 2, ocean-continent subduction).
 const ARC_THICKNESS_M: f64 = 45_000.0;
@@ -87,6 +99,9 @@ struct Open {
     event: usize,
     /// End time of the last step with contact (Myr).
     last_t: f64,
+    /// Half-width added to the base collision zone by critical-taper widening
+    /// (m); 0.0 for a new episode.
+    widen_m: f64,
 }
 
 /// The episode book: steps of contact of one kind between one plate pair, with
@@ -124,6 +139,7 @@ impl Episodes {
                     plates,
                     event,
                     last_t: t1,
+                    widen_m: 0.0,
                 });
                 event
             }
@@ -158,6 +174,27 @@ impl Episodes {
     /// before `t` (the end of the step just run).
     pub(super) fn end_step(&mut self, t: f64) {
         self.open.retain(|o| t - o.last_t <= EPISODE_GAP_MYR);
+    }
+
+    /// Widening (m) of the open episode of `kind` between `plates`; 0.0 when no
+    /// such episode is open.
+    fn widening(&self, kind: EventKind, plates: (u8, u8)) -> f64 {
+        self.open
+            .iter()
+            .find(|o| o.kind == kind && o.plates == plates)
+            .map_or(0.0, |o| o.widen_m)
+    }
+
+    /// Adds `dm` to the widening of the open episode of `kind` between `plates`,
+    /// clamped to `max_m`; does nothing when no such episode is open.
+    fn widen(&mut self, kind: EventKind, plates: (u8, u8), dm: f64, max_m: f64) {
+        if let Some(o) = self
+            .open
+            .iter_mut()
+            .find(|o| o.kind == kind && o.plates == plates)
+        {
+            o.widen_m = (o.widen_m + dm).min(max_m);
+        }
     }
 
     /// The downgoing plate of the open Subduction episode between plates `a` and
@@ -358,30 +395,47 @@ fn front_strikes(fr: &Fronts, n: usize) -> Vec<f64> {
 
 /// Collision parameters (`TectonicsParams` fields in f64).
 pub(super) struct CollisionParams {
-    /// Half-width of the thickened zone either side of the suture (m).
+    /// Base half-width of the thickened zone either side of the suture (m),
+    /// before critical-taper widening.
     pub(super) zone_m: f64,
     /// Multiplier on `COLLISION_M_PER_KM`.
     pub(super) thickening: f64,
     /// Reference continental thickness (m): rifted crust in the zone is restored
     /// toward it, and only crust above it carries the collision memory.
     pub(super) base_m: f64,
+    /// Domain-relative bound on the widened half-width (m), never below `zone_m`.
+    pub(super) zone_max_m: f64,
 }
 
 /// Continent-continent collision (findings section 2). The suture front is every
 /// convergent boundary cell of continental crust with a continental 4-neighbour on
 /// the other plate. Each front's pair is a Collision contact. Continental cells of
-/// either plate of the pair within `zone_m` of that front (exact Euclidean
-/// distance on the coarse composite) thicken by the pair's mean closing rate x
-/// step x `COLLISION_M_PER_KM` x `thickening`, tapered by w = smoothstep(1 - d /
-/// zone_m), and never above the tapered ceiling `base_m` + (`MAX_THICKNESS_M` -
-/// `base_m`) x w, so the belt falls off toward the zone edge rather than
-/// saturating into a plateau. Crust thinner than `base_m` (a rifted margin
-/// closing again, the Wilson cycle) is first restored toward it by the same
-/// taper, since shortening stacks the stretched margin. Cells that end above `base_m` take the event id,
-/// orogeny code 1, the step end time and the local suture strike as their fold
-/// angle, so collision memory always marks thickened crust, and shorten by the
-/// step's convergence over `zone_m` with the same taper (strain). The overlap rule in `plates::resolve` still consumes the
-/// loser's cells.
+/// either plate of the pair within the front's half-width W of that front (exact
+/// Euclidean distance on the coarse composite) thicken by the pair's mean closing
+/// rate x step x `COLLISION_M_PER_KM` x `thickening` x `zone_m` / W, tapered by
+/// w = smoothstep(1 - d / W), and never above the tapered ceiling `base_m` +
+/// (`MAX_THICKNESS_M` - `base_m`) x w, so the belt falls off toward the zone edge
+/// rather than saturating into a plateau. Crust thinner than `base_m` (a rifted
+/// margin closing again, the Wilson cycle) is first restored toward it by the
+/// same taper, since shortening stacks the stretched margin.
+///
+/// W starts at `zone_m`. Thickening the ceiling clips is not lost: at the
+/// gravitational thickness limit an orogen grows outward as a plateau (critical
+/// taper; 01.2-CRITICAL-TAPER-RESEARCH.md P3/P4). After each step the clipped
+/// share of a front's thickening times the base rule's excess area per step,
+/// divided by `MAX_THICKNESS_M` - `base_m`, widens the open episode's W by mass
+/// balance, up to `zone_max_m`; the factor `zone_m` / W spreads the same flux over
+/// the wider profile, so widening is linear. W resets to `zone_m` when the
+/// episode closes.
+///
+/// Within `zone_m`, cells that end above `base_m` take the event id, orogeny code
+/// 1, the step end time and the local suture strike as their fold angle, so
+/// collision memory always marks thickened crust, and shorten by the step's
+/// convergence over W with the same taper (strain). Beyond `zone_m` a cell takes
+/// that memory only once it ends `WIDENED_STAMP_EXCESS_M` above `base_m`, so the
+/// widened band does not erase older records; an unstamped band cell keeps its
+/// older `orogeny_t`, so `relax` decays the excess it gains. The overlap rule in
+/// `plates::resolve` still consumes the loser's cells.
 pub(super) fn collision(
     plates: &mut [Plate],
     comp: &Composite,
@@ -412,44 +466,81 @@ pub(super) fn collision(
     let (dist, site) = feature_transform(&fr.mask, n);
     let strikes = front_strikes(&fr, n);
     let fronts = &fr.list;
-    let zone = p.zone_m / ctx.cell_m;
+    // Half-widths at the start of the step; widening is applied after the cell
+    // loop so every cell sees the same zone whatever the front order.
+    let zone_m: Vec<f64> = fronts
+        .iter()
+        .map(|f| (p.zone_m + book.widening(EventKind::Collision, f.plates)).min(p.zone_max_m))
+        .collect();
+    let zone_cells: Vec<f64> = zone_m.iter().map(|z| z / ctx.cell_m).collect();
+    let reach = zone_cells.iter().copied().fold(0.0, f64::max);
+    let base_cells = p.zone_m / ctx.cell_m;
+    // Per-front nominal and clipped thickening, summed in row-major order.
+    let mut raw = vec![0.0; fronts.len()];
+    let mut clipped = vec![0.0; fronts.len()];
     let mut touches = Vec::new();
     for c in 0..n * n {
         let d = dist[c];
-        if d >= zone || comp.crust_type[c] != CONTINENTAL || comp.local[c] == NO_CELL {
+        if d >= reach || comp.crust_type[c] != CONTINENTAL || comp.local[c] == NO_CELL {
             continue;
         }
         let f = fr.front_at[site[c]];
+        if d >= zone_cells[f] {
+            continue;
+        }
         let (a, b) = fronts[f].plates;
         let own = comp.plate_id[c];
         if own != a && own != b {
             continue;
         }
         let (plate, l) = (usize::from(own), comp.local[c]);
-        let w = smoothstep(1.0 - d / zone);
+        let w = smoothstep(1.0 - d / zone_cells[f]);
         let now = plates[plate].local.thickness[l];
         // Nominal convergence this step in km (mm/yr x Myr).
         let shortening_km = fronts[f].rate() * ctx.dt;
         // The ceiling tapers with the zone weight too, so repeated steps build a
         // belt that falls off toward the zone edge instead of a capped plateau.
         let ceiling = p.base_m + (MAX_THICKNESS_M - p.base_m) * w;
-        let add = ((p.base_m - now).max(0.0) * w
-            + shortening_km * COLLISION_M_PER_KM * p.thickening * w)
-            .min((ceiling - now).max(0.0));
+        let restore = (p.base_m - now).max(0.0) * w;
+        // The base flux spread over the widened profile; the factor is exactly
+        // 1.0 while unwidened, and without it flux would grow with width.
+        let short = shortening_km * COLLISION_M_PER_KM * p.thickening * w * (p.zone_m / zone_m[f]);
+        let room = (ceiling - now).max(0.0);
+        let add = (restore + short).min(room);
+        raw[f] += short;
+        // `short` is never negative: `Fronts::add` sums only positive closing.
+        clipped[f] += (restore + short - room).clamp(0.0, short);
         // Strain goes with the collision memory: crust still below `base_m` is a
         // rifted margin being restored and keeps its rift record.
-        let stamped = now + add > p.base_m;
+        let stamped = if d < base_cells {
+            now + add > p.base_m
+        } else {
+            now + add >= p.base_m + WIDENED_STAMP_EXCESS_M
+        };
         touches.push(Touch {
             plate,
             l,
             add,
             strain: if stamped {
-                shortening_km * 1000.0 / p.zone_m * w
+                shortening_km * 1000.0 / zone_m[f] * w
             } else {
                 0.0
             },
             stamp: stamped.then_some((ids[f], strikes[site[c]])),
         });
+    }
+    for (f, front) in fronts.iter().enumerate() {
+        if raw[f] > 0.0 {
+            // The base rule's excess area per unit strike this step, both sides.
+            let flux = front.rate() * ctx.dt * COLLISION_M_PER_KM * p.thickening * p.zone_m;
+            let dm = clipped[f] / raw[f] * flux / (MAX_THICKNESS_M - p.base_m);
+            book.widen(
+                EventKind::Collision,
+                front.plates,
+                dm,
+                p.zone_max_m - p.zone_m,
+            );
+        }
     }
     stamp(plates, touches, EventKind::Collision.code(), ctx.t_end());
 }
