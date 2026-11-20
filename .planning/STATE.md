@@ -196,7 +196,7 @@ None yet.
 - New crates (oxscape, rayon, `libm`, blake3 and others) are candidates, not pre-approved; confirm at plan time per iterative-delivery
 - Phase 01.2: criterion5 fails on 11 of 24 survey seeds (collision-free continents); needs a user decision at UAT (01.2-SURVEY.md options 1-4)
 - 01.2-12: criterion5 speed part still 0 range cells at 4096 blocks on seed 2 (collision ceiling saturation); needs user decision (critical-taper widening or accept)
-- 01.2-14: release test fold_direction_follows_the_suture_strike_at_16k fails on seeds 6 (78.7%%) and 7 (65%%) after the final Wilson closure (three-plate pile-ups leave a remnant suture); needs a user decision (front keyed by weld group, home only the final rift child, or restate the test); WINDOWS entry 4
+- 01.2-14: release test fold_direction_follows_the_suture_strike_at_16k fails on seeds 6 (8920/11330) and 7 (6077/9393) at tectonics code_version 12; override accepted 2026-11-20 (01.2-12-DIAGNOSIS): non-blocking for the survey, pending visual check of seeds 6 and 7 at 16k in 01.2-15; WINDOWS entry 4 stays open
 
 ### Roadmap Evolution
 
