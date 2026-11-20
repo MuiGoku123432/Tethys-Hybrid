@@ -2,13 +2,15 @@
 //! restated by D-12): high ground stands on thickened crust, survives zero noise
 //! bit for bit, moves with tectonics and uplift parameters and is never placed by
 //! noise; a relief-only change restarts from the relief stage; the ocean ring
-//! holds on the final height.
+//! holds on the final height. Criterion 5 is also checked through
+//! `report::report` on the seeds and sizes the 01.2 survey and verifier saw fail.
 
 use std::path::PathBuf;
 
 use tethys_engine::mapfile::{self, LayerData};
 use tethys_engine::params::Overrides;
 use tethys_engine::pipeline::{Request, Run, StageRecord, generate};
+use tethys_engine::report;
 use tethys_engine::stages::PIPELINE;
 use tethys_engine::stages::crust::CrustParams;
 use tethys_engine::stages::relief::ReliefParams;
@@ -576,6 +578,49 @@ fn ranges_move_with_tectonics_and_uplift_parameters() {
     println!("max uplift rate {base_max} -> {half_max} m/Myr");
     assert!(base_max > 0.0, "baseline has an uplifting orogen");
     assert!(half_max < base_max, "{half_max} < {base_max}");
+}
+
+/// Criterion 5 / D-12 through `report::report` (the definition `tethys report`
+/// uses) on the cases the 01.2 survey and verifier saw fail: a flat (4), an
+/// arc-and-terrane (9) and an arc-only (15) continent at default size, and two
+/// collision seeds (1, 2) and a flat seed (8) at 4096 blocks. Every case runs and
+/// every failure is listed, so one failing case does not hide the others.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "six report runs (four generates each) run in release (D-17)"
+)]
+fn criterion5_holds_across_seeds_and_sizes() {
+    let cases = [
+        (4, "default", Overrides::default()),
+        (9, "default", Overrides::default()),
+        (15, "default", Overrides::default()),
+        (1, "4096", at_4096("")),
+        (2, "4096", at_4096("")),
+        (8, "4096", at_4096("")),
+    ];
+    let mut failures = Vec::new();
+    for (seed, label, overrides) in &cases {
+        let dir = fresh_dir(&format!("criterion5-{seed}-{label}"));
+        let rep = report::report(*seed, &[(0, 0)], overrides, &dir, None).expect("report runs");
+        let check = rep.continents[0]
+            .checks
+            .iter()
+            .find(|c| c.name == "criterion5")
+            .expect("the report has a criterion5 check");
+        let verdict = if check.passed { "PASS" } else { "FAIL" };
+        println!("seed {seed} {label}: {verdict} {}", check.detail);
+        if !check.passed {
+            failures.push(format!("seed {seed} {label}: {}", check.detail));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    assert!(
+        failures.is_empty(),
+        "criterion 5 failed on {} case(s):\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }
 
 /// ENG-07 / Pitfall 7: default noise adds bounded detail, never moves a cell
