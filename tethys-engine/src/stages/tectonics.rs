@@ -216,7 +216,9 @@ pub struct TectonicsParams {
     pub trench_width_m: f32,
     /// Extra seafloor depth at the trench axis at full closing rate (D-05).
     pub trench_depth_m: f32,
-    /// Chance that an open half-cycle starts by rifting the largest continent.
+    /// Chance that an open half-cycle starts by rifting the largest continent. It
+    /// applies to every open half except the last, which always rifts the
+    /// reference continent (user gap decision 2026-11-19).
     pub rift_chance: f32,
     /// Half-width of the thinning zone either side of a rift axis.
     pub rift_zone_m: f32,
@@ -410,7 +412,7 @@ impl Stage for Tectonics {
     }
 
     fn code_version(&self) -> u32 {
-        11
+        12
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {

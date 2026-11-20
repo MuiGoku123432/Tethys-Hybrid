@@ -70,6 +70,11 @@ const MIN_RIFT_CELLS: usize = 8;
 /// A rift reaches breakup between 0.3 and 1.6 open half-cycles after it starts
 /// (hashed); past 1.0 the half ends first and the rift fails.
 const RIFT_BREAKUP_HALVES: (f64, f64) = (0.3, 1.6);
+/// The final Wilson cycle's rift reaches breakup between these open half-cycles
+/// after it starts (hashed). Both bounds stay below 1.0, so the last rift always
+/// breaks up inside its open half and its new half has time to drift away and
+/// come back in the final close half (user gap decision 2026-11-19).
+const FINAL_RIFT_BREAKUP_HALVES: (f64, f64) = (0.3, 0.6);
 /// Below this relative speed (mm/yr) two plates move as one (a failed rift's
 /// halves), and their shared edge is not an active boundary.
 const MIN_ACTIVE_RATE_MM_YR: f64 = 1e-9;
@@ -226,31 +231,40 @@ fn weld_root(plate: usize, rifts: &[Rift]) -> usize {
 
 /// At the start of open half-cycle `cycle`, with hashed chance `rift_chance`,
 /// splits the plate holding the most continental cells (ties to the lower rank)
-/// along a hashed line through its continental centroid (D-03). The new half gets
-/// the next rank; nothing happens at `MAX_PLATES` or when a side would hold fewer
-/// than `MIN_RIFT_CELLS` continental cells. Breakup is hashed between
-/// `RIFT_BREAKUP_HALVES` open halves away, which sets the axis strain rate.
+/// along a hashed line through its continental centroid (D-03). The final Wilson
+/// cycle always rifts, and it splits the `reference` plate, with breakup hashed
+/// in `FINAL_RIFT_BREAKUP_HALVES`, so a half of the reference continent drifts
+/// away and returns in the final close half (user gap decision 2026-11-19). The
+/// new half gets the next rank; nothing happens at `MAX_PLATES` or when a side
+/// would hold fewer than `MIN_RIFT_CELLS` continental cells. Breakup is hashed
+/// between `RIFT_BREAKUP_HALVES` open halves away, which sets the axis strain rate.
 fn try_split(
     plates: &mut Vec<Plate>,
     rifts: &mut Vec<Rift>,
     spec: &ContinentSpec,
     p: &TectonicsParams,
     cycle: u64,
+    reference: usize,
     cell_m: f64,
 ) {
     let (seed, k) = (spec.seed, spec.k);
     let r = |j: u64| f64::from(unit_f32(hash(seed, SALT_RIFT, k.0, k.1, cycle * 8 + j)));
-    if r(0) >= f64::from(p.rift_chance) || plates.len() >= MAX_PLATES {
+    let last = cycle + 1 == u64::from(p.wilson_cycles);
+    if (!last && r(0) >= f64::from(p.rift_chance)) || plates.len() >= MAX_PLATES {
         return;
     }
-    let mut best = (0usize, 0usize);
-    for (i, plate) in plates.iter().enumerate() {
-        let count = plate.continental_cells().len();
-        if count > best.0 {
-            best = (count, i);
+    let parent = if last {
+        reference
+    } else {
+        let mut best = (0usize, 0usize);
+        for (i, plate) in plates.iter().enumerate() {
+            let count = plate.continental_cells().len();
+            if count > best.0 {
+                best = (count, i);
+            }
         }
-    }
-    let parent = best.1;
+        best.1
+    };
     let cells = plates[parent].continental_cells();
     if cells.len() < 2 * MIN_RIFT_CELLS {
         return;
@@ -269,7 +283,11 @@ fn try_split(
     plates.push(child);
     let child = plates.len() - 1;
     let half = 0.5 * f64::from(p.cycle_myr);
-    let (lo, hi) = RIFT_BREAKUP_HALVES;
+    let (lo, hi) = if last {
+        FINAL_RIFT_BREAKUP_HALVES
+    } else {
+        RIFT_BREAKUP_HALVES
+    };
     let breakup_myr = (lo + (hi - lo) * r(2)) * half;
     let stretch = f64::from(p.continental_thickness_m) / f64::from(p.breakup_thickness_m);
     let strain = libm::log(stretch) / breakup_myr;
@@ -428,7 +446,19 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
                 };
             }
             if half.is_multiple_of(2) {
-                try_split(&mut plates, &mut rifts, spec, p, half / 2, cell_m);
+                try_split(
+                    &mut plates,
+                    &mut rifts,
+                    spec,
+                    p,
+                    half / 2,
+                    reference,
+                    cell_m,
+                );
+            } else if half + 1 == 2 * u64::from(p.wilson_cycles) {
+                // The final close half steers home at once, with the last rift's
+                // drifting half now free (`draw_motions`).
+                draw_motions(&mut plates, spec, p, (e, t), reference, side, km_per_cell);
             }
         }
         apply_rift_motions(&mut plates, &rifts, km_per_cell);
@@ -788,6 +818,13 @@ fn microcontinent(
 /// rotated by a hashed angle within +/- 45 degrees at a hashed 0.3..=1.0 x
 /// speed_max. The microplate heads toward it in every epoch. Oceanic plates keep
 /// their hashed directions.
+///
+/// The final close half overrides the epoch rule: from its first step (`run`
+/// redraws at that boundary) every other continental plate, the microplate
+/// included, heads straight at the reference continent's centre at speed_max
+/// with no wobble and no rotation, so the history ends with a young
+/// continent-continent collision (user gap decision 2026-11-19). Welded rift
+/// halves still move with their parent (`apply_rift_motions`).
 fn draw_motions(
     plates: &mut [Plate],
     spec: &ContinentSpec,
@@ -835,6 +872,7 @@ fn draw_motions(
 
     let cycle = f64::from(p.cycle_myr);
     let opening = t - (t / cycle).floor() * cycle < 0.5 * cycle;
+    let homing = (t / (0.5 * cycle)).floor() as u64 + 1 == 2 * u64::from(p.wilson_cycles);
     let Some(anchor) = continental_centroid(&plates[reference]) else {
         return;
     };
@@ -848,6 +886,12 @@ fn draw_motions(
         let (mut dx, mut dz) = (c.0 - anchor.0, c.1 - anchor.1);
         let len = (dx * dx + dz * dz).sqrt();
         if len < 1e-9 {
+            continue;
+        }
+        if homing {
+            plate.vx = -speed_max * dx / len;
+            plate.vz = -speed_max * dz / len;
+            plate.omega = 0.0;
             continue;
         }
         // A microplate is a terrane on its way to docking: it always heads for
