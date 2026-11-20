@@ -9,6 +9,7 @@ use tethys_engine::continent::continent_spec;
 use tethys_engine::mapfile::{self, LayerData};
 use tethys_engine::params::{Overrides, WorldParams, resolve_section};
 use tethys_engine::pipeline::{EngineError, Request, Run, Stage, StageRecord, generate};
+use tethys_engine::report;
 use tethys_engine::stages::PIPELINE;
 use tethys_engine::stages::tectonics::history::{
     CONTINENTAL, CONVERGENT, EventKind, History, MAX_PLATES, OCEANIC,
@@ -464,6 +465,53 @@ fn collisions_are_logged_and_thicken_continental_crust_at_16k() {
     }
     assert!(collisions > 0, "no Collision event on seeds 1..=8");
     assert!(thickened > 0, "no collision cell holds thickened crust");
+}
+
+/// User gap decision 2026-11-19 (SURVEY option 1): every continent meets a
+/// convergent margin. On seeds 1..=24 at their default sizes and seeds 1, 2, 3, 5
+/// and 8 at 4096 blocks, a Collision episode is still active in the final close
+/// half, and young collision crust (orogeny code 1, at most half a cycle old)
+/// stands at least `report::BELT_EXCESS_M` above normal continental crust.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "29 histories up to 16k run in release (D-17)"
+)]
+fn every_continent_meets_a_convergent_margin() {
+    let p = TectonicsParams::default();
+    let half = 0.5 * f64::from(p.cycle_myr);
+    let final_close_start = f64::from(2 * p.wilson_cycles - 1) * half;
+    let belt_m = f64::from(p.continental_thickness_m + report::BELT_EXCESS_M);
+    let default_size = r#""world":{"metres_per_block":50}"#;
+    let cases = (1..=24u64)
+        .map(|seed| (seed, "default", default_size))
+        .chain([1u64, 2, 3, 5, 8].map(|seed| (seed, "4096", WORLD_4096)));
+    let mut failures = Vec::new();
+    for (seed, size, world) in cases {
+        let label = format!("seed {seed} at {size}");
+        let h = history_at(seed, world, "");
+        check_event_log(&h, &label);
+        let collisions = kind_counts(&h)[0];
+        let late = h
+            .events
+            .iter()
+            .any(|e| e.kind == EventKind::Collision && e.t_end_myr >= final_close_start);
+        let young = (0..h.n * h.n)
+            .filter(|&c| {
+                h.crust_type[c] == CONTINENTAL
+                    && h.orogeny_type[c] == EventKind::Collision.code()
+                    && h.orogeny_age[c] <= half
+                    && h.thickness[c] >= belt_m
+            })
+            .count();
+        println!("{label}: {collisions} collisions, {young} young thickened collision cells");
+        if !late || young == 0 {
+            failures.push(format!(
+                "{label}: collision active in final close half {late}, {young} qualifying cells"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 /// Squared coarse-cell distance between cells `a` and `b` of an n x n grid.

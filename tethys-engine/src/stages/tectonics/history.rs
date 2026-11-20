@@ -412,6 +412,7 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
     let arc = ArcParams {
         distance_m: f64::from(p.arc_distance_m),
         width_m: f64::from(p.arc_width_m),
+        base_m: f64::from(p.continental_thickness_m),
     };
     let accrete = AccretionParams {
         thickness_m: f64::from(p.accrete_thickness_m),

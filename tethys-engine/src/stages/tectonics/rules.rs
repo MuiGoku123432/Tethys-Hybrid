@@ -33,9 +33,14 @@ pub(super) const ZONE_WIDEN_MAX: f64 = 2.0;
 // note: mirrors `report::BELT_EXCESS_M`, the excess that defines "belt" and
 // thickened crust in the report; stages do not import `crate::report`.
 const WIDENED_STAMP_EXCESS_M: f64 = 5000.0;
-/// Crust a continental margin arc grows toward (Andean and Cascade arc crust is
-/// 40-70 km thick; findings section 2, ocean-continent subduction).
-const ARC_THICKNESS_M: f64 = 45_000.0;
+/// Crust a continental margin arc grows toward: 65 km, the middle of the 60-70 km
+/// Andean band (user gap decision 2026-11-19, SURVEY option 4). Findings section 2
+/// (ocean-continent subduction) gives Andean arc crust 40-70 km and about 4 km
+/// mean Andes height; section 3's Airy rule (about 1 km of uplift per 5-7 km of
+/// extra crust over 35-40 km normal crust) puts 65 km crust near
+/// (65 - 35) / 6, about 5 km, before flexure and margin taper. It stays below
+/// `MAX_THICKNESS_M` (75 km).
+const ARC_THICKNESS_M: f64 = 65_000.0;
 /// Crust an island arc grows toward on an oceanic overriding plate; it stays
 /// oceanic crust (Izu-Bonin arc crust is about 20 km; findings section 2,
 /// ocean-ocean subduction).
@@ -714,15 +719,21 @@ fn trench_fronts(n: usize, comp: &Composite, bounds: &Boundaries, book: &Episode
 pub(super) struct ArcParams {
     pub(super) distance_m: f64,
     pub(super) width_m: f64,
+    /// Normal continental crust thickness, where a margin arc's goal starts.
+    pub(super) base_m: f64,
 }
 
 /// Subduction with arcs (findings section 2). Each trench's (downgoing,
 /// overriding) pair is a Subduction contact. Overriding-plate cells whose distance
-/// to that trench lies within `distance_m` +/- `width_m` thicken toward
-/// `ARC_THICKNESS_M` (continental margin arc) or `ISLAND_ARC_THICKNESS_M` (island
-/// arc, still oceanic crust) at a rate proportional to the closing rate, tapered
-/// across the band, and take the event id, orogeny code 2, the step end time and
-/// the trench strike as their fold angle.
+/// to that trench lies within `distance_m` +/- `width_m` thicken at a rate
+/// proportional to the closing rate, tapered across the band, and take the event
+/// id, orogeny code 2, the step end time and the trench strike as their fold
+/// angle. A continental margin arc grows toward a goal that rises from `base_m`
+/// at the band edge to `ARC_THICKNESS_M` under the volcanic front (same taper),
+/// so the arc is thickest at its front and its edge meets unthickened crust
+/// without a step that the upsampled thickness would spread past the arc's
+/// event memory. An island arc grows toward `ISLAND_ARC_THICKNESS_M` (still
+/// oceanic crust).
 pub(super) fn subduction(
     plates: &mut [Plate],
     comp: &Composite,
@@ -753,14 +764,15 @@ pub(super) fn subduction(
             continue;
         }
         let plate = usize::from(over);
+        let taper = smoothstep(1.0 - off / half);
         let target = if comp.crust_type[c] == CONTINENTAL {
-            ARC_THICKNESS_M
+            p.base_m + (ARC_THICKNESS_M - p.base_m) * taper
         } else {
             ISLAND_ARC_THICKNESS_M
         };
         let growth = (fr.list[f].rate() / ARC_REF_RATE_MM_YR * ctx.dt / ARC_GROWTH_MYR).min(1.0);
         let gap = (target - plates[plate].local.thickness[l]).max(0.0);
-        let add = gap * growth * smoothstep(1.0 - off / half);
+        let add = gap * growth * taper;
         touches.push(Touch {
             plate,
             l,
