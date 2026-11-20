@@ -456,9 +456,16 @@ pub(super) fn collision(
             continue;
         }
         let (own, other) = (comp.plate_id[c], bounds.other[c]);
-        if !neighbours(n, c)
-            .any(|nc| comp.plate_id[nc] == other && comp.crust_type[nc] == CONTINENTAL)
-        {
+        // Corner contact counts: `Plate::wall_scale` can halt a plate whose crust
+        // meets the other continent only diagonally, and a plate steered
+        // straight home would then never form a front.
+        let (i, j) = ((c % n) as i64, (c / n) as i64);
+        let touching = (-1i64..=1)
+            .flat_map(|dj| (-1i64..=1).map(move |di| (i + di, j + dj)))
+            .filter(|&(ni, nj)| ni >= 0 && nj >= 0 && ni < n as i64 && nj < n as i64)
+            .map(|(ni, nj)| nj as usize * n + ni as usize)
+            .any(|nc| comp.plate_id[nc] == other && comp.crust_type[nc] == CONTINENTAL);
+        if !touching {
             continue;
         }
         fr.add(c, (own.min(other), own.max(other)), bounds.closing[c]);
