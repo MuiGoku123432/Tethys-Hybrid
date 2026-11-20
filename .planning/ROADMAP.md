@@ -96,7 +96,7 @@ Plans:
 **Requirements**: TBD (refines ENG-03 to ENG-07)
 **Source:** 01-UAT.md test 2, deferred follow-up (2026-11-18)
 **Depends on:** Phase 1; Phase 01.1 viewer recommended for judging the look
-**Plans:** 13/16 plans executed (11 executed, 5 gap closure)
+**Plans:** 13/17 plans executed (11 executed, 6 gap closure)
 
 Plans:
 **Wave 1**
@@ -131,13 +131,16 @@ Plans:
 - [x] 01.2-13-PLAN.md — criterion5 fold part on the uplift-rate pattern (SURVEY option 3); D-23 amendment and the 2026-11-19 gap decision in CONTEXT (gap wave 1)
 
 **Gap wave 2** *(blocked on gap wave 1 completion)*
-- [ ] 01.2-14-PLAN.md — Steer the history so every continent meets a convergent margin (final-cycle rift and closure, SURVEY option 1), ARC_THICKNESS_M 65 km (option 4), release-suite seed re-picks (gap wave 2)
+- [ ] 01.2-17-PLAN.md — Critical-taper widening in `rules::collision` (clipped thickening widens the collision episode's zone by mass balance, bounded by max(collision_zone_m, min(2 x collision_zone_m, sqrt(2) x side))): seed 2 at 4096 blocks passes criterion 5's speed part; tectonics code_version 11 (gap wave 2)
 
 **Gap wave 3** *(blocked on gap wave 2 completion)*
-- [ ] 01.2-15-PLAN.md — Multi-seed, multi-size criterion-5 regression test, WR-02 event-log saturation flag, 24-seed and 4096-block survey re-run recorded in SURVEY.md (gap wave 3)
+- [ ] 01.2-14-PLAN.md — Steer the history so every continent meets a convergent margin (final-cycle rift and closure, SURVEY option 1), ARC_THICKNESS_M 65 km (option 4), criterion 5 re-checked on seeds 1 and 2 at 4096, release-suite seed re-picks (gap wave 3)
 
 **Gap wave 4** *(blocked on gap wave 3 completion)*
-- [ ] 01.2-16-PLAN.md — Record close-out after the survey passes: WINDOWS entry 1 fixed, DEC-P12-01 outcome, STATE blocker removed, WR-02 fixed in the review disposition (gap wave 4)
+- [ ] 01.2-15-PLAN.md — Multi-seed, multi-size criterion-5 regression test, WR-02 event-log saturation flag, 24-seed and 4096-block survey re-run recorded in SURVEY.md (gap wave 4)
+
+**Gap wave 5** *(blocked on gap wave 4 completion)*
+- [ ] 01.2-16-PLAN.md — Record close-out after the survey passes: WINDOWS entries 1 and 2 fixed, DEC-P12-01 outcome, STATE blockers removed, WR-02 fixed in the review disposition (gap wave 5)
 
 ### Phase 2: Native Bridge and First Chunks
 **Goal**: A NeoForge 1.21.1 world generates Tethys terrain: chunks are built from the Rust column function through a Sable-style packaged native, up to y 1024, and the TerraBlender biome-source route is proven or its fallback chosen.
@@ -208,7 +211,7 @@ Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 3 → 4 → 5 → 6
 |-------|----------------|--------|-----------|
 | 1. Deterministic Engine and First Look | 9/9 | Complete    | 2026-11-18 |
 | 01.1. Native Viewer Application (INSERTED) | 5/5 | Complete    | 2026-11-18 |
-| 01.2. Tectonic Continent Base (INSERTED) | 13/16 | In Progress | - |
+| 01.2. Tectonic Continent Base (INSERTED) | 13/17 | In Progress | - |
 | 2. Native Bridge and First Chunks | 0/TBD | Not started | - |
 | 3. Rivers Drain the Continent | 0/TBD | Not started | - |
 | 4. Climate and Coasts, Scenes Emerge | 0/TBD | Not started | - |
