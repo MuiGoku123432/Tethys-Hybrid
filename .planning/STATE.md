@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "01.2"
 current_phase_name: Tectonic Continent Base (INSERTED)
 status: executing
-stopped_at: Completed 01.2-17-PLAN.md
-last_updated: "2026-11-20T05:07:01.179Z"
+stopped_at: Completed 01.2-14-PLAN.md
+last_updated: "2026-11-20T05:50:10.412Z"
 last_activity: 2026-11-19
 last_activity_desc: Phase 01.2 execution started
-state_head: e2072bb718b0af429c1113e4df7c82d757f48da3
+state_head: 16a6680bb10912d01e6f24c8d98b1fdcd313a292
 progress:
   total_phases: 8
   completed_phases: 2
   total_plans: 31
-  completed_plans: 28
+  completed_plans: 29
 milestone_name: POC
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 ## Current Position
 
 Phase: 01.2 (Tectonic Continent Base (INSERTED)) — EXECUTING
-Plan: 14 of 17 (next; order 17 -> 14 -> 15 -> 16, 01.2-17 done)
+Plan: 15 of 17 (next; order 17 -> 14 -> 15 -> 16, 01.2-17 and 01.2-14 done)
 Status: Ready to execute
 Last activity: 2026-11-19 — Phase 01.2 execution started
 
@@ -86,6 +86,7 @@ Progress: [███░░░░░░░] 25%
 | Phase 01.2 P12 | 50min | 3 tasks | 3 files |
 | Phase 01.2 P13 | 3min | 2 tasks | 3 files |
 | Phase 01.2 P17 | 11 min | 3 tasks | 4 files |
+| Phase 01.2 P14 | 40 min | 3 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -176,6 +177,9 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01.2]: 01.2-12: History kinematics are speed-scaled (user choice): step factor taken at fixed top speed SPEED_LIMIT_MM_YR = 100 mm/yr, so applied displacement scales with speed_max_mm_yr; replaces plan-01 'one global per-step compression'. 4096 seed 2 still moves 0 range cells (collision ceiling saturation) - open, needs user decision.
 - [Phase 01.2]: 01.2-13: criterion 5 fold-wavelength part counts cells with uplift_rate >= 200 m/Myr that change between fold_wavelength_m 5000 and 7000 (not the union belt mask; user gap decision 2026-11-19, SURVEY option 3); belts_traced keeps the union mask
 - [Phase 01.2]: 01.2-17: Critical-taper widening (user follow-up decision 2026-11-19, bound A1) is in force on top of speed-scaled kinematics: thickening the tapered ceiling clips widens the open collision episode's half-width by mass balance, bounded by max(collision_zone_m, min(2 x collision_zone_m, SQRT_2 x side_m)); beyond the base zone only cells >= 5 km above base_m take collision memory; tectonics code_version 11. Seed 2 at 4096 criterion5 speed part 0 -> 120 cells.
+- [Phase 01.2]: 01.2-14: Final Wilson cycle always rifts the reference plate (FINAL_RIFT_BREAKUP_HALVES (0.3, 0.6)); in the final close half every other continental plate heads straight at the reference continent at speed_max (no wobble, omega 0); all 29 tested histories end with a young collision; tectonics code_version 12.
+- [Phase 01.2]: 01.2-14: Margin arcs grow toward ARC_THICKNESS_M = 65 km under the volcanic front with the goal tapered from continental_thickness_m at the band edge (SURVEY option 4); the untapered 65 km plateau spilled upsampled thick crust past its event memory (seed 9 criterion5).
+- [Phase 01.2]: 01.2-14: rules::collision counts corner (8-neighbour) continental contact; a homing plate halted by wall_scale at a diagonal contact otherwise never collides (seed 3).
 
 ### Pending Todos
 
@@ -192,6 +196,7 @@ None yet.
 - New crates (oxscape, rayon, `libm`, blake3 and others) are candidates, not pre-approved; confirm at plan time per iterative-delivery
 - Phase 01.2: criterion5 fails on 11 of 24 survey seeds (collision-free continents); needs a user decision at UAT (01.2-SURVEY.md options 1-4)
 - 01.2-12: criterion5 speed part still 0 range cells at 4096 blocks on seed 2 (collision ceiling saturation); needs user decision (critical-taper widening or accept)
+- 01.2-14: release test fold_direction_follows_the_suture_strike_at_16k fails on seeds 6 (78.7%%) and 7 (65%%) after the final Wilson closure (three-plate pile-ups leave a remnant suture); needs a user decision (front keyed by weld group, home only the final rift child, or restate the test); WINDOWS entry 4
 
 ### Roadmap Evolution
 
@@ -212,6 +217,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-20T05:07:01.034Z
-Stopped at: Completed 01.2-17-PLAN.md
+Last session: 2026-11-20T05:50:10.271Z
+Stopped at: Completed 01.2-14-PLAN.md
 Resume file: None
