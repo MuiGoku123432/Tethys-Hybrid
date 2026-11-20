@@ -282,14 +282,15 @@ fn arcs_peak_along_their_volcanic_front() {
     );
 }
 
-/// D-04: rifts subside in half-grabens and rise on their shoulders. Seed 6 has
-/// the most rift cells of seeds 1-8 at 16k. (The alternation of the graben
+/// D-04: rifts subside in half-grabens and rise on their shoulders. Seed 3 has
+/// the most rift cells of seeds 1-8 at 16k (90237, after the 01.2-14 final
+/// Wilson closure). (The alternation of the graben
 /// side between segments is `structure::half_graben`'s unit test.)
 #[test]
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn rifts_have_grabens_and_shoulders() {
     let out = fresh_dir("rifts");
-    let run = generate_at(6, (0, 0), &at_16384(""), &out);
+    let run = generate_at(3, (0, 0), &at_16384(""), &out);
     let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
     let rate = f32_layer(&run, "uplift", "uplift_rate");
     let rift = |pred: fn(f32) -> bool| {
@@ -298,7 +299,7 @@ fn rifts_have_grabens_and_shoulders() {
             .count()
     };
     let (graben, shoulder) = (rift(|r| r < 0.0), rift(|r| r > 0.0));
-    println!("seed 6: {graben} graben cells, {shoulder} shoulder cells");
+    println!("seed 3: {graben} graben cells, {shoulder} shoulder cells");
     assert!(graben > 1000 && shoulder > 1000, "{graben} / {shoulder}");
 }
 
@@ -383,9 +384,11 @@ fn fast_uplift_traces_to_an_event() {
     }
 }
 
-/// D-10/D-11: erodibility marks hard cores and soft fills. On seeds 2, 3 and 6
-/// (collisions and rifts at 16k; seed 3 is the one of seeds 1-8 with a
-/// foreland basin, 1294 cells): cratons (continental, no
+/// D-10/D-11: erodibility marks hard cores and soft fills. On seeds 3, 7 and 10
+/// (the seeds of 1-10 with collisions and rifts at 16k after the 01.2-14 final
+/// Wilson closure; the range reaches 10 because no seed of 1-8 has both rifts
+/// and a foreland basin, and seed 10 is that seed, 2920 foreland cells):
+/// cratons (continental, no
 /// orogeny, crust older than 1000 Myr) average below 1, rift cells and
 /// foreland-basin cells (crust low_cause 2, where present) above 1.
 /// Erodibility stays in 0.1..=10 and fabric in 0..=1, 0 off orogens.
@@ -393,7 +396,7 @@ fn fast_uplift_traces_to_an_event() {
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn erodibility_is_hard_in_cratons_and_soft_in_fills() {
     let out = fresh_dir("erodibility");
-    for seed in [2, 3, 6] {
+    for seed in [3, 7, 10] {
         let run = generate_at(seed, (0, 0), &at_16384(""), &out);
         let crust_type = u8_layer(&run, "tectonics", "crust_type");
         let crust_age = f32_layer(&run, "tectonics", "crust_age");
@@ -437,15 +440,17 @@ fn erodibility_is_hard_in_cratons_and_soft_in_fills() {
     }
 }
 
-/// D-10: hard and soft bands follow an old orogen's grain. Seed 2 has old
-/// collision belts (orogeny_age over 100 Myr) at 16k. Along transects normal
+/// D-10: hard and soft bands follow an old orogen's grain. Seed 11 is the lowest
+/// seed with old collision belts (orogeny_age over 100 Myr) at 16k after the
+/// 01.2-14 final Wilson closure (240067 cells; the young final collision
+/// overprints the old belts of seeds 1-10, at most 10020 cells). Along transects normal
 /// to `fold_dir` across at least 20 km of old collision cells, erodibility
 /// minus its transect mean changes sign at least 3 times.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn old_orogens_band_erodibility_along_the_grain() {
     let out = fresh_dir("bands");
-    let run = generate_at(2, (0, 0), &at_16384(""), &out);
+    let run = generate_at(11, (0, 0), &at_16384(""), &out);
     let (w, mpc) = (
         run.continent.width_cells as usize,
         run.continent.metres_per_cell,
@@ -471,7 +476,7 @@ fn old_orogens_band_erodibility_along_the_grain() {
         assert!(changes >= 3, "transect at cell {i}: {changes} sign changes");
         transects += 1;
     }
-    println!("seed 2: {transects} old-orogen transects banded");
+    println!("seed 11: {transects} old-orogen transects banded");
     assert!(transects >= 20, "only {transects} transects");
 }
 
