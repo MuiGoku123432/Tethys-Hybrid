@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "01.2"
 current_phase_name: Tectonic Continent Base (INSERTED)
 status: executing
-stopped_at: Completed 01.2-13-PLAN.md
-last_updated: "2026-11-20T01:45:33.450Z"
+stopped_at: Completed 01.2-17-PLAN.md
+last_updated: "2026-11-20T05:07:01.179Z"
 last_activity: 2026-11-19
 last_activity_desc: Phase 01.2 execution started
-state_head: 2f5fce9323266466a4264973eb7456024b81b7b6
+state_head: e2072bb718b0af429c1113e4df7c82d757f48da3
 progress:
   total_phases: 8
   completed_phases: 2
   total_plans: 31
-  completed_plans: 27
+  completed_plans: 28
 milestone_name: POC
 ---
 
@@ -28,8 +28,8 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 
 ## Current Position
 
-Phase: 01.2 (Tectonic Continent Base (INSERTED)) — READY TO EXECUTE
-Plan: 14 of 16
+Phase: 01.2 (Tectonic Continent Base (INSERTED)) — EXECUTING
+Plan: 14 of 17 (next; order 17 -> 14 -> 15 -> 16, 01.2-17 done)
 Status: Ready to execute
 Last activity: 2026-11-19 — Phase 01.2 execution started
 
@@ -85,6 +85,7 @@ Progress: [███░░░░░░░] 25%
 | Phase 01.2 P11 | 30min | 3 tasks | 6 files |
 | Phase 01.2 P12 | 50min | 3 tasks | 3 files |
 | Phase 01.2 P13 | 3min | 2 tasks | 3 files |
+| Phase 01.2 P17 | 11 min | 3 tasks | 4 files |
 
 ## Accumulated Context
 
@@ -174,6 +175,7 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01.2]: Phase 01.2 plan 11: k_erod 2e-5 and metres_per_block 50 unchanged; K sweep and 80 m/block comparison handed to UAT items 5 and 8; Driftworld not used (THIRD_PARTY unchanged)
 - [Phase 01.2]: 01.2-12: History kinematics are speed-scaled (user choice): step factor taken at fixed top speed SPEED_LIMIT_MM_YR = 100 mm/yr, so applied displacement scales with speed_max_mm_yr; replaces plan-01 'one global per-step compression'. 4096 seed 2 still moves 0 range cells (collision ceiling saturation) - open, needs user decision.
 - [Phase 01.2]: 01.2-13: criterion 5 fold-wavelength part counts cells with uplift_rate >= 200 m/Myr that change between fold_wavelength_m 5000 and 7000 (not the union belt mask; user gap decision 2026-11-19, SURVEY option 3); belts_traced keeps the union mask
+- [Phase 01.2]: 01.2-17: Critical-taper widening (user follow-up decision 2026-11-19, bound A1) is in force on top of speed-scaled kinematics: thickening the tapered ceiling clips widens the open collision episode's half-width by mass balance, bounded by max(collision_zone_m, min(2 x collision_zone_m, SQRT_2 x side_m)); beyond the base zone only cells >= 5 km above base_m take collision memory; tectonics code_version 11. Seed 2 at 4096 criterion5 speed part 0 -> 120 cells.
 
 ### Pending Todos
 
@@ -210,6 +212,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-20T00:53:47.406Z
-Stopped at: Completed 01.2-13-PLAN.md
+Last session: 2026-11-20T05:07:01.034Z
+Stopped at: Completed 01.2-17-PLAN.md
 Resume file: None
