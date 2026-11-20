@@ -5,17 +5,20 @@
 //! below are in coarse cells; cell (i, j) has its centre at (i + 0.5, j + 0.5).
 //!
 //! Kinematics follow RESEARCH Pattern 3: the frame is fixed to the plate holding
-//! the largest continental fragment, and each step's motion is scaled so no domain
-//! point moves more than `MAX_STEP_CELLS`. The Myr clock (ages) still advances by
-//! `step_myr`, so kinematic rates are compressed while ages stay real; the mean
-//! factor is reported as `History::compression`.
+//! the largest continental fragment, and each step's motion is scaled so that, at
+//! the validated top speed `SPEED_LIMIT_MM_YR`, no domain point would move more
+//! than `MAX_STEP_CELLS`. The scale is taken at that fixed top speed rather than at
+//! `speed_max_mm_yr`, so applied displacement follows `speed_max_mm_yr` (at most
+//! speed_max / SPEED_LIMIT_MM_YR cells per step). The Myr clock (ages) still
+//! advances by `step_myr`, so kinematic rates are compressed while ages stay real;
+//! the mean factor is reported as `History::compression`.
 
-use super::TectonicsParams;
 use super::plates::{Cell, Composite, GapRule, Plate, composite};
 use super::rules::{
     self, AccretionParams, ArcParams, Boundaries, CollisionParams, Episodes, RiftZone, StepCtx,
     TrenchParams,
 };
+use super::{SPEED_LIMIT_MM_YR, TectonicsParams};
 use crate::continent::ContinentSpec;
 use crate::hash::{hash, unit_f32};
 use crate::noise;
@@ -167,7 +170,9 @@ pub struct History {
     /// where `orogeny_type` is 0).
     pub fold_dir: Vec<f64>,
     /// Mean per-step kinematic compression: applied displacement over nominal
-    /// displacement (1 means real speeds).
+    /// displacement (1 means real speeds). The factor is fixed by the top speed
+    /// `SPEED_LIMIT_MM_YR`, so it does not cancel `speed_max_mm_yr`: applied
+    /// displacement scales with speed_max.
     pub compression: f64,
     /// Continental cells of the initial layout (fragments and microcontinent).
     pub initial_continental_cells: usize,
@@ -425,8 +430,12 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
             .iter()
             .map(|pl| pl.max_displacement(dt, side, km_per_cell))
             .fold(0.0, f64::max);
-        let f = if reach > MAX_STEP_CELLS {
-            MAX_STEP_CELLS / reach
+        // Every drawn velocity is proportional to speed_max, so the reach the same
+        // motion would have at the top speed is independent of speed_max. Scaling
+        // to that reach keeps the one-cell cap and lets displacement follow speed.
+        let top_reach = reach * (f64::from(SPEED_LIMIT_MM_YR) / f64::from(p.speed_max_mm_yr));
+        let f = if top_reach > MAX_STEP_CELLS {
+            MAX_STEP_CELLS / top_reach
         } else {
             1.0
         };

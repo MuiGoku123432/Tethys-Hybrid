@@ -136,6 +136,11 @@ const OUTPUTS: &[LayerSpec] = &[
     },
 ];
 
+/// Fastest valid `speed_max_mm_yr`. The history scales each step's motion so this
+/// speed moves at most `history::MAX_STEP_CELLS` per step, so applied displacement
+/// follows `speed_max_mm_yr` (shared with `TectonicsParams::validate`).
+pub(super) const SPEED_LIMIT_MM_YR: f32 = 100.0;
+
 /// Upper bound on history steps, ceil(wilson_cycles x cycle_myr / step_myr), so a
 /// parameter choice cannot make the history run unboundedly long (T-01.2-01).
 pub const MAX_STEPS: u32 = 600;
@@ -280,7 +285,12 @@ impl TectonicsParams {
             ("epoch_myr", self.epoch_myr, 10.0, 200.0),
             ("continent_area_frac", self.continent_area_frac, 0.15, 0.60),
             ("edge_band_m", self.edge_band_m, 1000.0, 200_000.0),
-            ("speed_max_mm_yr", self.speed_max_mm_yr, 10.0, 100.0),
+            (
+                "speed_max_mm_yr",
+                self.speed_max_mm_yr,
+                10.0,
+                SPEED_LIMIT_MM_YR,
+            ),
             (
                 "continental_thickness_m",
                 self.continental_thickness_m,
@@ -398,7 +408,7 @@ impl Stage for Tectonics {
     }
 
     fn code_version(&self) -> u32 {
-        9
+        10
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
