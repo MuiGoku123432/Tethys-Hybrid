@@ -18,7 +18,7 @@ last_updated: 2026-11-20T05:48:04.578Z
 | 1 | 01.2 | unmet-truth | tethys-engine/src/report.rs |  | criterion5 fails on 11 of 24 survey seeds (collision-free continents: flat, or arc-only belts the fold-wavelength sub-test cannot see); open issue for 01.2 UAT, see 01.2-SURVEY.md | open |  | 2026-11-19T20:22:29.466Z |  |
 | 2 | 01.2 | unmet-truth | tethys-engine/src/stages/tectonics/rules.rs |  | criterion5 speed part still moves 0 range cells at 4096 blocks on seed 2 (collision columns saturate at the tapered thickness ceiling at both speeds); needs a user decision (critical-taper or accept) | open |  | 2026-11-20T00:48:52.966Z |  |
 | 3 | 01.2 | deviation | tethys-engine/tests/uplift_relief.rs |  | arcs_peak_along_their_volcanic_front fails after speed-scaled history (seed 4: 395/499 centred, needs 80%); handed to 01.2-14 Task 3 for re-pick | fixed |  | 2026-11-20T00:48:53.063Z | 2026-11-20T05:48:04.479Z |
-| 4 | 01.2 | unmet-truth | tethys-engine/tests/tectonics.rs |  | fold_direction_follows_the_suture_strike_at_16k fails after the 01.2-14 final Wilson closure: seed 6 8920/11330 aligned, seed 7 about 6077/9393 (needs 80%); the returning half meets two plates at once and one 4-neighbour suture survives as a 4-48 cell remnant while its zone stamps 4600-5700 cells; blocking, needs a user decision | open |  | 2026-11-20T05:48:04.578Z |  |
+| 4 | 01.2 | unmet-truth | tethys-engine/tests/tectonics.rs |  | fold_direction_follows_the_suture_strike_at_16k fails after the 01.2-14 final Wilson closure: seed 6 8920/11330 aligned, seed 7 about 6077/9393 (needs 80%); the returning half meets two plates at once and one 4-neighbour suture survives as a 4-48 cell remnant while its zone stamps 4600-5700 cells; override accepted 2026-11-20 (01.2-12-DIAGNOSIS, Decision (fold-direction override)): seed 6 8920/11330 and seed 7 6077/9393 at tectonics code_version 12 are non-blocking for the 01.2-15 survey; seeds 1-5 and 8 keep their counts; final acceptance after the 01.2-15 visual check of seeds 6 and 7 at 16k | open |  | 2026-11-20T05:48:04.578Z |  |
 
 ````json
 [
@@ -67,7 +67,7 @@ last_updated: 2026-11-20T05:48:04.578Z
     "phase": "01.2",
     "file": "tethys-engine/tests/tectonics.rs",
     "line": null,
-    "description": "fold_direction_follows_the_suture_strike_at_16k fails after the 01.2-14 final Wilson closure: seed 6 8920/11330 aligned, seed 7 about 6077/9393 (needs 80%); the returning half meets two plates at once and one 4-neighbour suture survives as a 4-48 cell remnant while its zone stamps 4600-5700 cells; blocking, needs a user decision",
+    "description": "fold_direction_follows_the_suture_strike_at_16k fails after the 01.2-14 final Wilson closure: seed 6 8920/11330 aligned, seed 7 about 6077/9393 (needs 80%); the returning half meets two plates at once and one 4-neighbour suture survives as a 4-48 cell remnant while its zone stamps 4600-5700 cells; override accepted 2026-11-20 (01.2-12-DIAGNOSIS, Decision (fold-direction override)): seed 6 8920/11330 and seed 7 6077/9393 at tectonics code_version 12 are non-blocking for the 01.2-15 survey; seeds 1-5 and 8 keep their counts; final acceptance after the 01.2-15 visual check of seeds 6 and 7 at 16k",
     "status": "open",
     "reason": "",
     "recorded_at": "2026-11-20T05:48:04.578Z",
