@@ -53,7 +53,8 @@
     "max_discuss_passes": 1,
     "tdd_mode": false,
     "ui_review": false,
-    "_auto_chain_active": false
+    "_auto_chain_active": false,
+    "use_worktrees": false
   },
   "ship": {
     "pr_body_sections": []
