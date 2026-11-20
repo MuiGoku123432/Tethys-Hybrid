@@ -96,7 +96,7 @@ Plans:
 **Requirements**: TBD (refines ENG-03 to ENG-07)
 **Source:** 01-UAT.md test 2, deferred follow-up (2026-11-18)
 **Depends on:** Phase 1; Phase 01.1 viewer recommended for judging the look
-**Plans:** 16 plans (11 executed, 5 gap closure)
+**Plans:** 12/16 plans executed (11 executed, 5 gap closure)
 
 Plans:
 **Wave 1**
@@ -127,7 +127,7 @@ Plans:
 **Gap closure (01.2-VERIFICATION gaps 1 and 2)**
 
 **Gap wave 1**
-- [ ] 01.2-12-PLAN.md — Diagnose and fix the 4096-block range-move failure (speed change moves 0 cells on collision seeds 1, 2); decision checkpoint if the cause needs a model decision (gap wave 1)
+- [x] 01.2-12-PLAN.md — Diagnose and fix the 4096-block range-move failure (speed change moves 0 cells on collision seeds 1, 2); decision checkpoint if the cause needs a model decision (gap wave 1)
 - [ ] 01.2-13-PLAN.md — criterion5 fold part on the uplift-rate pattern (SURVEY option 3); D-23 amendment and the 2026-11-19 gap decision in CONTEXT (gap wave 1)
 
 **Gap wave 2** *(blocked on gap wave 1 completion)*
@@ -208,7 +208,7 @@ Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 3 → 4 → 5 → 6
 |-------|----------------|--------|-----------|
 | 1. Deterministic Engine and First Look | 9/9 | Complete    | 2026-11-18 |
 | 01.1. Native Viewer Application (INSERTED) | 5/5 | Complete    | 2026-11-18 |
-| 01.2. Tectonic Continent Base (INSERTED) | 11/16 | In Progress | - |
+| 01.2. Tectonic Continent Base (INSERTED) | 12/16 | In Progress | - |
 | 2. Native Bridge and First Chunks | 0/TBD | Not started | - |
 | 3. Rivers Drain the Continent | 0/TBD | Not started | - |
 | 4. Climate and Coasts, Scenes Emerge | 0/TBD | Not started | - |

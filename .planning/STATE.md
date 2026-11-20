@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "01.2"
 current_phase_name: Tectonic Continent Base (INSERTED)
 status: executing
-stopped_at: Completed 01.2-11-PLAN.md
-last_updated: "2026-11-19T23:08:56.765Z"
+stopped_at: Completed 01.2-12-PLAN.md
+last_updated: "2026-11-20T00:49:00.448Z"
 last_activity: 2026-11-19
 last_activity_desc: Phase 01.2 execution started
-state_head: 256df7f666778c41b46fa31b3ca71664756101bb
+state_head: e9572122c2dee0318ca8a7642bd2209f7030d474
 progress:
   total_phases: 8
   completed_phases: 2
   total_plans: 30
-  completed_plans: 25
+  completed_plans: 26
 milestone_name: POC
 ---
 
@@ -28,8 +28,8 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 
 ## Current Position
 
-Phase: 01.2 (Tectonic Continent Base (INSERTED)) — READY TO EXECUTE
-Plan: 11 of 11
+Phase: 01.2 (Tectonic Continent Base (INSERTED)) — EXECUTING
+Plan: 13 of 16
 Status: Ready to execute
 Last activity: 2026-11-19 — Phase 01.2 execution started
 
@@ -83,6 +83,7 @@ Progress: [███░░░░░░░] 25%
 | Phase 01.2 P09 | 23min | 2 tasks | 5 files |
 | Phase 01.2 P10 | 10min | 2 tasks | 8 files |
 | Phase 01.2 P11 | 30min | 3 tasks | 6 files |
+| Phase 01.2 P12 | 50min | 3 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -170,6 +171,7 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01.2]: Phase 01.2 plan 11: COAST_STEP_LIMIT_M stays 400 m from the 24-seed survey (S0 189 m, S_cap 189 m); confirm at UAT
 - [Phase 01.2]: Phase 01.2 plan 11: criterion5 fails on 11 of 24 seeds (collision-free continents flat or arc-only); open issue for UAT with options in 01.2-SURVEY.md; no default changed, no seed swapped
 - [Phase 01.2]: Phase 01.2 plan 11: k_erod 2e-5 and metres_per_block 50 unchanged; K sweep and 80 m/block comparison handed to UAT items 5 and 8; Driftworld not used (THIRD_PARTY unchanged)
+- [Phase 01.2]: 01.2-12: History kinematics are speed-scaled (user choice): step factor taken at fixed top speed SPEED_LIMIT_MM_YR = 100 mm/yr, so applied displacement scales with speed_max_mm_yr; replaces plan-01 'one global per-step compression'. 4096 seed 2 still moves 0 range cells (collision ceiling saturation) - open, needs user decision.
 
 ### Pending Todos
 
@@ -185,6 +187,7 @@ None yet.
 - [Phase 01.1] `renders/` (tethys render default output) is not in .gitignore
 - New crates (oxscape, rayon, `libm`, blake3 and others) are candidates, not pre-approved; confirm at plan time per iterative-delivery
 - Phase 01.2: criterion5 fails on 11 of 24 survey seeds (collision-free continents); needs a user decision at UAT (01.2-SURVEY.md options 1-4)
+- 01.2-12: criterion5 speed part still 0 range cells at 4096 blocks on seed 2 (collision ceiling saturation); needs user decision (critical-taper widening or accept)
 
 ### Roadmap Evolution
 
@@ -205,6 +208,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-19T20:32:10.651Z
-Stopped at: Completed 01.2-11-PLAN.md
+Last session: 2026-11-20T00:49:00.295Z
+Stopped at: Completed 01.2-12-PLAN.md
 Resume file: None
