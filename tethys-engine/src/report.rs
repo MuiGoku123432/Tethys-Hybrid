@@ -738,4 +738,25 @@ mod tests {
         assert!(!check.passed, "no event: {check:?}");
         assert!(check.detail.contains("(5, 6)"), "{check:?}");
     }
+
+    #[test]
+    fn a_saturated_event_log_fails_belts_traced() {
+        let (uplift, thickness, ids) = belt_field(7);
+        let traced = belts_traced(&uplift, &thickness, &ids, 16, 16, 40_000.0, &[event(7)]);
+        assert!(traced.passed, "{traced:?}");
+
+        let mut unsaturated = traced.clone();
+        mark_saturation(&mut unsaturated, 0);
+        assert_eq!(unsaturated, traced);
+
+        let mut saturated = traced;
+        mark_saturation(&mut saturated, 3);
+        assert!(!saturated.passed, "{saturated:?}");
+        assert!(
+            saturated
+                .detail
+                .contains("event log saturated: 3 episodes reused an id"),
+            "{saturated:?}"
+        );
+    }
 }

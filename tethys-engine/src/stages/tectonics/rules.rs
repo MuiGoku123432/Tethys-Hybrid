@@ -1174,13 +1174,20 @@ mod tests {
     }
 
     /// Pitfall 10: 300 distinct episodes keep the log at 255 and reuse the newest
-    /// event of the same kind and pair, else the newest of the same kind.
+    /// event of the same kind and pair, else the newest of the same kind; every
+    /// episode opened on a full log is counted (REVIEW WR-02).
     #[test]
     fn event_log_is_capped_at_255_with_reuse() {
         let mut book = Episodes::default();
+        let mut opened_on_full_log = 0u32;
         for k in 0..300u32 {
             let pair = ((k % 16) as u8, (k / 16) as u8);
             let t = f64::from(k) * 20.0;
+            if book.events.len() == MAX_EVENTS {
+                opened_on_full_log += 1;
+            } else {
+                assert_eq!(book.reused(), 0, "episode {k}: the log still has room");
+            }
             let id = book.contact(EventKind::Collision, pair, (t, t + 1.0), 1.0);
             book.end_step(t + 1.0 + 2.0 * EPISODE_GAP_MYR);
             assert!(usize::from(id) <= MAX_EVENTS && id >= 1);
@@ -1189,9 +1196,11 @@ mod tests {
                 assert_eq!(id, 255);
             }
         }
+        assert_eq!(book.reused(), opened_on_full_log);
         // Pair (0, 1) (k = 16) exists: it is reused, not a new id.
         let id = book.contact(EventKind::Collision, (0, 1), (9000.0, 9001.0), 9.0);
         assert_eq!(id, 17);
+        assert_eq!(book.reused(), opened_on_full_log + 1);
         let events = book.into_events();
         assert_eq!(events.len(), MAX_EVENTS);
         assert_eq!(events[16].t_end_myr, 9001.0);
