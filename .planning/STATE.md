@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "01.2"
 current_phase_name: Tectonic Continent Base (INSERTED)
 status: executing
-stopped_at: Completed 01.2-18-PLAN.md
-last_updated: "2026-11-20T15:48:19.641Z"
+stopped_at: Completed 01.2-15-PLAN.md
+last_updated: "2026-11-20T16:06:01.071Z"
 last_activity: 2026-11-20
 last_activity_desc: Phase 01.2 execution started
-state_head: 617d53115493e91198cac569c03d6b6cc76d26ba
+state_head: 084c470d6cbf4311e06c7670be94d7c7a88d6b4a
 progress:
   total_phases: 8
   completed_phases: 2
   total_plans: 32
-  completed_plans: 30
+  completed_plans: 31
 milestone_name: POC
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 ## Current Position
 
 Phase: 01.2 (Tectonic Continent Base (INSERTED)) — READY TO EXECUTE
-Plan: 15 of 18 (next; order 17 -> 14 -> 18 -> 15 -> 16, 01.2-17, 01.2-14 and 01.2-18 done)
+Plan: 16 of 18 (next; order 17 -> 14 -> 18 -> 15 -> 16, 01.2-17, 01.2-14, 01.2-18 and 01.2-15 done)
 Status: Ready to execute
 Last activity: 2026-11-20 — Phase 01.2 execution started
 
@@ -88,6 +88,7 @@ Progress: [███░░░░░░░] 25%
 | Phase 01.2 P17 | 11 min | 3 tasks | 4 files |
 | Phase 01.2 P14 | 40 min | 3 tasks | 5 files |
 | Phase 01.2 P18 | multi-session | 3 tasks | 4 files |
+| Phase 01.2 P15 | 16 min | 3 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -182,6 +183,7 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01.2]: 01.2-14: Margin arcs grow toward ARC_THICKNESS_M = 65 km under the volcanic front with the goal tapered from continental_thickness_m at the band edge (SURVEY option 4); the untapered 65 km plateau spilled upsampled thick crust past its event memory (seed 9 criterion5).
 - [Phase 01.2]: 01.2-14: rules::collision counts corner (8-neighbour) continental contact; a homing plate halted by wall_scale at a diagonal contact otherwise never collides (seed 3).
 - [Phase 01.2]: 01.2-18: Merge fronts measured and dropped (no grouping rule fixes seeds 6/7: pile-up plates are their own weld roots, fronts never touch). Fold-direction override (user, 2026-11-20): seed 6 8920/11330 and seed 7 6077/9393 at tectonics code_version 12 are non-blocking for the 01.2-15 survey; seeds 1-5 and 8 keep their counts (verified); final acceptance pending the 01.2-15 visual check; WINDOWS entry 4 stays open.
+- [Phase 01.2]: 01.2-15: WR-02 event-log saturation now fails belts_traced (History::reused_episodes > 0); outside the 2026-11-19 gap decisions, adds only a failure condition, tectonics output and code_version 12 unchanged, fold override baseline exact
 
 ### Pending Todos
 
@@ -219,6 +221,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-20T15:48:19.489Z
-Stopped at: Completed 01.2-18-PLAN.md
+Last session: 2026-11-20T16:06:00.915Z
+Stopped at: Completed 01.2-15-PLAN.md
 Resume file: None
