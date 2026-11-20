@@ -198,8 +198,6 @@ None yet.
 - [Phase 01.2] Crust margin: final height cliffs up to 5.9 km where belts meet the coast; review WR-03 (margin rejection after continent JSON write, skipped on cache hit), IN-05, IN-06 open in 01-REVIEW-DISPOSITION.md
 - [Phase 01.1] `renders/` (tethys render default output) is not in .gitignore
 - New crates (oxscape, rayon, `libm`, blake3 and others) are candidates, not pre-approved; confirm at plan time per iterative-delivery
-- Phase 01.2: criterion5 fails on 11 of 24 survey seeds (collision-free continents); needs a user decision at UAT (01.2-SURVEY.md options 1-4)
-- 01.2-12: criterion5 speed part still 0 range cells at 4096 blocks on seed 2 (collision ceiling saturation); needs user decision (critical-taper widening or accept)
 - 01.2-14: release test fold_direction_follows_the_suture_strike_at_16k fails on seeds 6 (8920/11330) and 7 (6077/9393) at tectonics code_version 12; override accepted 2026-11-20 (01.2-12-DIAGNOSIS): non-blocking for the survey, pending visual check of seeds 6 and 7 at 16k in 01.2-15; WINDOWS entry 4 stays open
 
 ### Roadmap Evolution
