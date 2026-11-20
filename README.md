@@ -207,8 +207,9 @@ plate-history event table:
 - `belts_traced`: every mountain belt traces back to a logged plate-history
   event.
 - `criterion5`: with zero noise, height equals crust elevation; high ground
-  stands on thickened crust; changing plate speed or fold wavelength moves the
-  ranges.
+  stands on thickened crust; changing plate speed moves the cells at or above
+  1000 m; changing fold wavelength moves the fast-uplift cells (`uplift_rate`
+  at or above 200 m/Myr).
 - `determinism`: the continent is generated in shuffled visit orders and the
   files compared. `--orders 0` skips it, which is much faster.
 
