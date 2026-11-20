@@ -413,8 +413,8 @@ pub(super) struct CollisionParams {
 }
 
 /// Continent-continent collision (findings section 2). The suture front is every
-/// convergent boundary cell of continental crust with a continental 4-neighbour on
-/// the other plate. Each front's pair is a Collision contact. Continental cells of
+/// convergent boundary cell of continental crust with a continental 8-neighbour
+/// (corner contact included) on the other plate. Each front's pair is a Collision contact. Continental cells of
 /// either plate of the pair within the front's half-width W of that front (exact
 /// Euclidean distance on the coarse composite) thicken by the pair's mean closing
 /// rate x step x `COLLISION_M_PER_KM` x `thickening` x `zone_m` / W, tapered by
