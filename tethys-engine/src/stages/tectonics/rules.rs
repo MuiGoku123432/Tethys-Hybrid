@@ -1130,6 +1130,30 @@ mod tests {
         assert_eq!(events[1].t_start_myr, 18.0);
     }
 
+    /// Critical-taper widening lives on the open episode: it accumulates, clamps
+    /// at its bound and starts again at 0 when a later episode opens.
+    #[test]
+    fn episode_widening_accumulates_clamps_and_closes_with_the_episode() {
+        let mut book = Episodes::default();
+        let pair = (0, 1);
+        book.contact(EventKind::Collision, pair, (0.0, 2.0), 40.0);
+        book.end_step(2.0);
+        assert_eq!(book.widening(EventKind::Collision, pair), 0.0);
+        assert_eq!(book.widening(EventKind::Collision, (0, 2)), 0.0);
+        assert_eq!(book.widening(EventKind::Subduction, pair), 0.0);
+        book.widen(EventKind::Collision, pair, 3000.0, 10_000.0);
+        book.widen(EventKind::Collision, pair, 3000.0, 10_000.0);
+        assert_eq!(book.widening(EventKind::Collision, pair), 6000.0);
+        book.widen(EventKind::Collision, pair, 9000.0, 10_000.0);
+        assert_eq!(book.widening(EventKind::Collision, pair), 10_000.0);
+        // No contact for longer than EPISODE_GAP_MYR closes the episode.
+        for t in [4.0, 6.0, 8.0, 10.0, 12.0, 14.0] {
+            book.end_step(t);
+        }
+        book.contact(EventKind::Collision, pair, (14.0, 16.0), 40.0);
+        assert_eq!(book.widening(EventKind::Collision, pair), 0.0);
+    }
+
     /// Pitfall 10: 300 distinct episodes keep the log at 255 and reuse the newest
     /// event of the same kind and pair, else the newest of the same kind.
     #[test]
