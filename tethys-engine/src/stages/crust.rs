@@ -29,6 +29,7 @@ use crate::mapfile::{DType, Layer, LayerData};
 use crate::noise::{fbm, smoothstep};
 use crate::params::{ParamError, resolve_section};
 use crate::pipeline::{EngineError, Inputs, LayerSpec, Stage, StageCtx};
+use crate::stages::tectonics::EDGE_BAND_SIDE_FRAC;
 use crate::stages::tectonics::rules::distance_transform;
 
 const SALT_COAST: u64 = 0x434f_4153; // "COAS"
@@ -139,7 +140,8 @@ pub struct CrustParams {
     /// Crust thickness that floats exactly at sea level; normal 35 km continental
     /// crust then sits at about +250 m.
     pub reference_thickness_m: f32,
-    /// Band along the domain border over which elevation fades to the abyss (D-15).
+    /// Band along the domain border over which elevation fades to the abyss
+    /// (D-15). A small domain uses a narrower band (`edge_fade_m_for`).
     pub edge_fade_m: f32,
     /// Largest coast-roughness excursion (at most `COAST_ROUGHNESS_MAX_M`).
     pub coast_roughness_m: f32,
@@ -244,6 +246,13 @@ impl CrustParams {
     }
 }
 
+/// Width in metres of the band along the border of a `side_m` domain over which
+/// elevation fades to the abyss: `edge_fade_m`, or `EDGE_BAND_SIDE_FRAC` of the
+/// side if that is less, the same rule as the tectonic edge band it lies in.
+pub fn edge_fade_m_for(side_m: f64, p: &CrustParams) -> f64 {
+    f64::from(p.edge_fade_m).min(EDGE_BAND_SIDE_FRAC * side_m)
+}
+
 fn crust_error(field: &str, message: &str) -> ParamError {
     ParamError {
         field: format!("crust.{field}"),
@@ -257,7 +266,7 @@ impl Stage for Crust {
     }
 
     fn code_version(&self) -> u32 {
-        10
+        11
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -333,7 +342,7 @@ impl Stage for Crust {
         let mpc = spec.metres_per_cell;
         let sea = f64::from(spec.sea_level_m);
         let octaves = coast_octaves(&p, mpc);
-        let fade_m = f64::from(p.edge_fade_m);
+        let fade_m = edge_fade_m_for(f64::from(spec.width_cells) * mpc, &p);
         let mask: Vec<bool> = crust_type.iter().map(|&t| t == CONTINENTAL).collect();
         let radius = (TYPE_BLEND_M / mpc).round() as usize;
         let continental = box_mean(&mask, w, h, radius);

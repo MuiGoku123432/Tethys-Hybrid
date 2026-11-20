@@ -11,7 +11,9 @@ use tethys_engine::params::{Overrides, WorldParams};
 use tethys_engine::pipeline::{EngineError, Request, Run, Stage, StageRecord, generate};
 use tethys_engine::report::COAST_STEP_LIMIT_M;
 use tethys_engine::stages::PIPELINE;
-use tethys_engine::stages::crust::{COAST_ROUGHNESS_MAX_M, Crust, CrustParams, seafloor_depth_m};
+use tethys_engine::stages::crust::{
+    COAST_ROUGHNESS_MAX_M, Crust, CrustParams, edge_fade_m_for, seafloor_depth_m,
+};
 
 fn fresh_dir(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -267,7 +269,6 @@ fn border_distance_m(x: usize, z: usize, w: usize, h: usize, metres_per_cell: f6
 #[test]
 fn every_continent_of_the_3x3_grid_is_closed_by_ocean() {
     let out = fresh_dir("closure");
-    let ring_m = f64::from(CrustParams::default().edge_fade_m) / 4.0;
     for kx in -1..=1 {
         for kz in -1..=1 {
             let req = Request {
@@ -285,6 +286,9 @@ fn every_continent_of_the_3x3_grid_is_closed_by_ocean() {
             let sea = run.continent.sea_level_m;
             let heights = f32_named(&file, "elevation");
             let (w, ht) = (h.width as usize, h.height as usize);
+            // The fade band of this continent (narrower on a small domain).
+            let ring_m =
+                edge_fade_m_for(w as f64 * h.metres_per_cell, &CrustParams::default()) / 4.0;
             let mut land = 0usize;
             for z in 0..ht {
                 for x in 0..w {
@@ -315,7 +319,6 @@ struct CoastCase {
     label: String,
     heights: Vec<f32>,
     low_cause: Vec<u8>,
-    crust_type: Vec<u8>,
     w: usize,
     h: usize,
     metres_per_cell: f64,
@@ -368,12 +371,10 @@ fn coast_cases_in(out: &Path, roughness: Option<f32>) -> Vec<CoastCase> {
             };
             let run = generate(&req).expect("generate succeeds");
             let file = mapfile::read(&crust(&run).path).expect("crust file reads");
-            let tectonics = mapfile::read(&stage(&run, "tectonics").path).expect("tectonics reads");
             let case = CoastCase {
                 label: format!("seed {seed} k=({},{})", k.0, k.1),
                 heights: f32_named(&file, "elevation"),
                 low_cause: u8_named(&file, "low_cause"),
-                crust_type: u8_named(&tectonics, "crust_type"),
                 w: file.header.width as usize,
                 h: file.header.height as usize,
                 metres_per_cell: file.header.metres_per_cell,
@@ -578,17 +579,20 @@ fn median(mut v: Vec<f32>) -> f32 {
     v[v.len() / 2]
 }
 
-/// D-10 shelf: the median elevation of open-sea continental-crust cells within
-/// 30 km of the coast lies in -200..=-80 m.
+/// D-10 shelf: the median elevation of open-sea cells 3 to 6 km from the coast
+/// (past the 2.7 km ramp down from the shore, inside all but the narrowest
+/// active-margin shelves) lies in -200..=-80 m. Until 2026-11-20 this read
+/// continental-crust cells within 30 km; on a small domain's finer history grid
+/// the submerged continental fringe is only the ramp.
 #[test]
 fn thinned_margins_become_a_shelf() {
     let mut failures = Vec::new();
     for c in coast_cases("coast-shelf") {
         let open = open_sea(&c);
         let dist = coast_distance(&c.land(), c.w, c.h);
-        let near = (30_000.0 / c.metres_per_cell) as u32;
+        let band = (3000.0 / c.metres_per_cell) as u32..=(6000.0 / c.metres_per_cell) as u32;
         let shelf: Vec<f32> = (0..c.heights.len())
-            .filter(|&i| open[i] && c.crust_type[i] == 2 && dist[i] <= near)
+            .filter(|&i| open[i] && band.contains(&dist[i]))
             .map(|i| c.heights[i] - c.sea)
             .collect();
         let cells = shelf.len();

@@ -154,6 +154,32 @@ pub const MAX_COARSE_CELLS: u64 = 512;
 /// Largest edge band as a fraction of the domain side (IN-05): two bands of a fifth
 /// still leave three fifths of the side for continents.
 pub const MAX_EDGE_BAND_FRAC: f64 = 0.2;
+/// Fewest coarse history cells per domain side the history uses when the fine
+/// grid allows it: a small continent gets cells finer than `coarse_cell_m`, so
+/// its outline and belts are not a few blocks of a 4 km staircase (a 210 km
+/// domain is 53 cells at 4 km).
+pub const MIN_GRID_CELLS: usize = 160;
+/// The edge band (`edge_band_m`) and crust's edge fade are at most this fraction
+/// of the domain side, so a small domain keeps most of its side for land (two
+/// 40 km bands take 38 % of a 210 km side).
+pub const EDGE_BAND_SIDE_FRAC: f64 = 0.1;
+
+/// Coarse history cells per side of `spec`'s domain: enough for cells of at most
+/// `coarse_cell_m`, and at least `MIN_GRID_CELLS` (never more than the full grid).
+pub fn coarse_cells(spec: &ContinentSpec, p: &TectonicsParams) -> usize {
+    let side_m = f64::from(spec.width_cells) * spec.metres_per_cell;
+    let by_size = (side_m / f64::from(p.coarse_cell_m)).ceil() as usize;
+    by_size
+        .max(MIN_GRID_CELLS.min(spec.width_cells as usize))
+        .max(1)
+}
+
+/// Width in metres of the band along the border of a `side_m` domain kept free of
+/// continental crust: `edge_band_m`, or `EDGE_BAND_SIDE_FRAC` of the side if
+/// that is less.
+pub fn edge_band_m_for(side_m: f64, p: &TectonicsParams) -> f64 {
+    f64::from(p.edge_band_m).min(EDGE_BAND_SIDE_FRAC * side_m)
+}
 
 pub struct Tectonics;
 
@@ -178,7 +204,8 @@ const CODE_WARP_OCTAVES: u32 = 3;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct TectonicsParams {
-    /// Target side of one coarse history cell.
+    /// Largest side of one coarse history cell (`coarse_cells`: a small domain
+    /// gets finer cells).
     pub coarse_cell_m: f32,
     /// History time step.
     pub step_myr: f32,
@@ -197,7 +224,8 @@ pub struct TectonicsParams {
     /// Initial continental area as a fraction of the domain (the IN-06 land-floor input).
     pub continent_area_frac: f32,
     /// Band along the domain border kept free of continental crust; crust entering
-    /// it from outside is old ocean.
+    /// it from outside is old ocean. A small domain uses a narrower band
+    /// (`edge_band_m_for`).
     pub edge_band_m: f32,
     /// Fastest nominal plate speed.
     pub speed_max_mm_yr: f32,
@@ -426,7 +454,7 @@ impl Stage for Tectonics {
     }
 
     fn code_version(&self) -> u32 {
-        13
+        14
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -459,7 +487,14 @@ impl Stage for Tectonics {
                 ),
             ));
         }
-        let n = (side_m / f64::from(p.coarse_cell_m)).ceil() as u64;
+        // The floor is on what `coarse_cell_m` gives (IN-05: a domain narrower
+        // than eight of its cells is refused); the cap is on the cells used.
+        let by_size = (side_m / f64::from(p.coarse_cell_m)).ceil() as u64;
+        let n = if by_size < MIN_COARSE_CELLS {
+            by_size
+        } else {
+            coarse_cells(spec, &p) as u64
+        };
         if !(MIN_COARSE_CELLS..=MAX_COARSE_CELLS).contains(&n) {
             return Err(tectonics_error(
                 "coarse_cell_m",

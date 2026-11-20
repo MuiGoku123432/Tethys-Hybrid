@@ -18,7 +18,7 @@ use super::rules::{
     self, AccretionParams, ArcParams, Boundaries, CollisionParams, Episodes, RiftZone, StepCtx,
     TrenchParams,
 };
-use super::{SPEED_LIMIT_MM_YR, TectonicsParams};
+use super::{SPEED_LIMIT_MM_YR, TectonicsParams, coarse_cells, edge_band_m_for};
 use crate::continent::ContinentSpec;
 use crate::hash::{hash, unit_f32};
 use crate::noise;
@@ -400,11 +400,11 @@ impl Fragment {
 /// Runs the plate history for one continent.
 pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
     let side_m = f64::from(spec.width_cells) * spec.metres_per_cell;
-    let n = ((side_m / f64::from(p.coarse_cell_m)).ceil() as usize).max(1);
+    let n = coarse_cells(spec, p);
     let cell_m = side_m / n as f64;
     let side = n as f64;
     let km_per_cell = cell_m / 1000.0;
-    let edge_band = f64::from(p.edge_band_m) / cell_m;
+    let edge_band = edge_band_m_for(side_m, p) / cell_m;
     let interior_band = edge_band + INTERIOR_MARGIN_CELLS;
     let (mut plates, reference) = layout(spec, p, n, interior_band);
     let initial_continental_cells = plates.iter().map(|pl| pl.continental_cells().len()).sum();
@@ -1289,8 +1289,8 @@ mod tests {
         let spec = continent_spec(seed, (0, 0), &world);
         let p = TectonicsParams::default();
         let side_m = f64::from(spec.width_cells) * spec.metres_per_cell;
-        let n = (side_m / f64::from(p.coarse_cell_m)).ceil() as usize;
-        let band = f64::from(p.edge_band_m) / (side_m / n as f64) + INTERIOR_MARGIN_CELLS;
+        let n = coarse_cells(&spec, &p);
+        let band = edge_band_m_for(side_m, &p) / (side_m / n as f64) + INTERIOR_MARGIN_CELLS;
         let fragments = fragments(&spec, &p, n as f64);
         let warped = outline_warp(&spec, n, amplitude_frac);
         let scale = fragment_scale(&fragments, &warped, &p, n, band);

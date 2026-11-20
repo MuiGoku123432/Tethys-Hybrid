@@ -14,7 +14,9 @@ use tethys_engine::stages::PIPELINE;
 use tethys_engine::stages::tectonics::history::{
     CONTINENTAL, CONVERGENT, EventKind, History, MAX_PLATES, OCEANIC,
 };
-use tethys_engine::stages::tectonics::{Tectonics, TectonicsParams, history, history_for};
+use tethys_engine::stages::tectonics::{
+    Tectonics, TectonicsParams, edge_band_m_for, history, history_for,
+};
 
 /// A 4096-block continent (512 cells) at 50 m per block.
 const WORLD_4096: &str =
@@ -166,9 +168,14 @@ fn f32_layer(run: &Run, name: &str) -> Vec<f32> {
 const WORLD_16K: &str =
     r#""world":{"size_min_blocks":16384,"size_max_blocks":16384,"metres_per_block":50}"#;
 
-/// Default `tectonics.edge_band_m`.
-fn edge_band_m() -> f64 {
-    f64::from(TectonicsParams::default().edge_band_m)
+/// The edge band of `run`'s domain at default parameters (narrower than
+/// `tectonics.edge_band_m` on a small domain).
+fn edge_band_m(run: &Run) -> f64 {
+    let c = &run.continent;
+    edge_band_m_for(
+        f64::from(c.width_cells) * c.metres_per_cell,
+        &TectonicsParams::default(),
+    )
 }
 
 /// Distance in metres from the centre of full cell `i` to the nearest domain border.
@@ -238,7 +245,7 @@ fn check_edge_band_ages(run: &Run, seed: u64) -> f32 {
         if t != 1 {
             continue;
         }
-        if border_distance_m(run, i) < edge_band_m() {
+        if border_distance_m(run, i) < edge_band_m(run) {
             assert!(
                 age >= 100.0,
                 "seed {seed}: edge-band cell {i} age {age} Myr"
@@ -288,7 +295,7 @@ fn history_at_16k_keeps_continents_inside_and_forms_new_seafloor() {
             if t == 2 {
                 let d = border_distance_m(&run, i);
                 assert!(
-                    d >= edge_band_m(),
+                    d >= edge_band_m(&run),
                     "seed {seed}: continental cell {i} {d} m from border"
                 );
             }

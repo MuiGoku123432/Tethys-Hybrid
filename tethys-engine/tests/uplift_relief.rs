@@ -12,7 +12,7 @@ use tethys_engine::params::Overrides;
 use tethys_engine::pipeline::{Request, Run, StageRecord, generate};
 use tethys_engine::report;
 use tethys_engine::stages::PIPELINE;
-use tethys_engine::stages::crust::CrustParams;
+use tethys_engine::stages::crust::{CrustParams, edge_fade_m_for};
 use tethys_engine::stages::relief::ReliefParams;
 use tethys_engine::stages::tectonics::TectonicsParams;
 
@@ -696,7 +696,6 @@ fn relief_only_change_restarts_from_relief() {
 #[test]
 fn ocean_ring_holds_on_final_height() {
     let out = fresh_dir("ring");
-    let ring_m = f64::from(CrustParams::default().edge_fade_m) / 4.0;
     for kx in -1..=1 {
         for kz in -1..=1 {
             let run = generate_at(42, (kx, kz), &Overrides::default(), &out);
@@ -707,6 +706,8 @@ fn ocean_ring_holds_on_final_height() {
                 run.continent.width_cells as usize,
                 run.continent.height_cells as usize,
             );
+            // The fade band of this continent (narrower on a small domain).
+            let ring_m = edge_fade_m_for(w as f64 * mpc, &CrustParams::default()) / 4.0;
             for z in 0..h {
                 for x in 0..w {
                     let edge = x.min(w - 1 - x).min(z).min(h - 1 - z);
