@@ -18,7 +18,7 @@ use super::rules::{
     self, AccretionParams, ArcParams, Boundaries, CollisionParams, Episodes, RiftZone, StepCtx,
     TrenchParams,
 };
-use super::{SPEED_LIMIT_MM_YR, TectonicsParams, coarse_cells, edge_band_m_for};
+use super::{SPEED_LIMIT_MM_YR, TectonicsParams, arc_band_m_for, coarse_cells, edge_band_m_for};
 use crate::continent::ContinentSpec;
 use crate::hash::{hash, unit_f32};
 use crate::noise;
@@ -427,9 +427,10 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
             zone_m.max((rules::ZONE_WIDEN_MAX * zone_m).min(std::f64::consts::SQRT_2 * side_m))
         },
     };
+    let (arc_distance_m, arc_width_m) = arc_band_m_for(side_m, p);
     let arc = ArcParams {
-        distance_m: f64::from(p.arc_distance_m),
-        width_m: f64::from(p.arc_width_m),
+        distance_m: arc_distance_m,
+        width_m: arc_width_m,
         base_m: f64::from(p.continental_thickness_m),
     };
     let accrete = AccretionParams {

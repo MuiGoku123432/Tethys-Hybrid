@@ -174,6 +174,22 @@ pub fn coarse_cells(spec: &ContinentSpec, p: &TectonicsParams) -> usize {
         .max(1)
 }
 
+/// The volcanic arc sits at most this fraction of the domain side from the
+/// trench, and its half-width is at most `ARC_WIDTH_DISTANCE_FRAC` of that
+/// distance. A 300 km domain holds a landmass about 150 km across, where the
+/// full `arc_distance_m` is the middle of the continent, and arcs from several
+/// subduction episodes then criss-cross the interior instead of lining coasts.
+pub const ARC_DISTANCE_SIDE_FRAC: f64 = 0.08;
+pub const ARC_WIDTH_DISTANCE_FRAC: f64 = 0.4;
+
+/// Arc distance from the trench and arc half-width, in metres, on a `side_m`
+/// domain: `arc_distance_m` and `arc_width_m`, or less on a small domain.
+pub fn arc_band_m_for(side_m: f64, p: &TectonicsParams) -> (f64, f64) {
+    let distance = f64::from(p.arc_distance_m).min(ARC_DISTANCE_SIDE_FRAC * side_m);
+    let width = f64::from(p.arc_width_m).min(ARC_WIDTH_DISTANCE_FRAC * distance);
+    (distance, width)
+}
+
 /// Width in metres of the band along the border of a `side_m` domain kept free of
 /// continental crust: `edge_band_m`, or `EDGE_BAND_SIDE_FRAC` of the side if
 /// that is less.
@@ -244,7 +260,8 @@ pub struct TectonicsParams {
     /// Multiplier on collision thickening per km of convergence.
     pub collision_thickening: f32,
     /// Distance of the volcanic arc from the trench on the overriding plate
-    /// (really 100-300 km, findings section 2; compressed).
+    /// (really 100-300 km, findings section 2; compressed). A small domain
+    /// uses less, and a narrower arc (`arc_band_m_for`).
     pub arc_distance_m: f32,
     /// Half-width of the arc band around `arc_distance_m`.
     pub arc_width_m: f32,
@@ -296,10 +313,11 @@ impl Default for TectonicsParams {
             oceanic_thickness_m: 7000.0,
             transform_ratio: 0.5,
             collision_zone_m: 20_000.0,
-            // A fifth of the India-Asia rate (`rules::COLLISION_M_PER_KM`): only a
-            // long-lived collision reaches full height, so 12-20 % of land is
-            // above 1500 m on average (user target 2026-11-20) and not 40 %.
-            collision_thickening: 0.2,
+            // About a seventh of the India-Asia rate (`rules::COLLISION_M_PER_KM`):
+            // only a long-lived collision reaches full height, so 12-20 % of
+            // land is above 1500 m on average (user target 2026-11-20) and not
+            // 40 %.
+            collision_thickening: 0.15,
             arc_distance_m: 50_000.0,
             arc_width_m: 10_000.0,
             trench_width_m: 24_000.0,
@@ -454,7 +472,7 @@ impl Stage for Tectonics {
     }
 
     fn code_version(&self) -> u32 {
-        14
+        15
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
