@@ -96,7 +96,7 @@ Plans:
 **Requirements**: TBD (refines ENG-03 to ENG-07)
 **Source:** 01-UAT.md test 2, deferred follow-up (2026-11-18)
 **Depends on:** Phase 1; Phase 01.1 viewer recommended for judging the look
-**Plans:** 17/18 plans executed (11 executed, 7 gap closure)
+**Plans:** 18/18 plans executed (11 executed, 7 gap closure)
 
 Plans:
 **Wave 1**
@@ -143,7 +143,7 @@ Plans:
 - [x] 01.2-15-PLAN.md — Multi-seed, multi-size criterion-5 regression test, WR-02 event-log saturation flag, 24-seed and 4096-block survey re-run recorded in SURVEY.md, and the fold-direction visual check of seeds 6 and 7 at 16k as a pending reviewer item (gap wave 5)
 
 **Gap wave 6** *(blocked on gap wave 5 completion)*
-- [ ] 01.2-16-PLAN.md — Record close-out after the survey passes: WINDOWS entries 1 and 2 fixed, DEC-P12-01 outcome, STATE blockers removed, WR-02 fixed in the review disposition (gap wave 6)
+- [x] 01.2-16-PLAN.md — Record close-out after the survey passes: WINDOWS entries 1 and 2 fixed, DEC-P12-01 outcome, STATE blockers removed, WR-02 fixed in the review disposition (gap wave 6)
 
 ### Phase 2: Native Bridge and First Chunks
 **Goal**: A NeoForge 1.21.1 world generates Tethys terrain: chunks are built from the Rust column function through a Sable-style packaged native, up to y 1024, and the TerraBlender biome-source route is proven or its fallback chosen.
@@ -214,7 +214,7 @@ Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 3 → 4 → 5 → 6
 |-------|----------------|--------|-----------|
 | 1. Deterministic Engine and First Look | 9/9 | Complete    | 2026-11-18 |
 | 01.1. Native Viewer Application (INSERTED) | 5/5 | Complete    | 2026-11-18 |
-| 01.2. Tectonic Continent Base (INSERTED) | 17/18 | In Progress | - |
+| 01.2. Tectonic Continent Base (INSERTED) | 18/18 | In Progress | - |
 | 2. Native Bridge and First Chunks | 0/TBD | Not started | - |
 | 3. Rivers Drain the Continent | 0/TBD | Not started | - |
 | 4. Climate and Coasts, Scenes Emerge | 0/TBD | Not started | - |
