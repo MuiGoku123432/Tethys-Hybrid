@@ -718,8 +718,8 @@ fn edge_fade_is_pinned_at_a_fifth_of_the_side() {
 }
 
 /// D-20, T-01.2-13: a flexure cell size whose padded transform would exceed
-/// 1024 cells fails the spec check naming `crust.flexure_cell_m` (996.5 m on a
-/// 16384-block continent needs 2048; 996.6 m fits in 1024). These sizes are
+/// 1024 cells fails the spec check naming `crust.flexure_cell_m` (878.9 m on a
+/// 16384-block continent needs 2048; 879.0 m fits in 1024). These sizes are
 /// below the validated range, so the check is called directly.
 #[test]
 fn flexure_transform_size_is_pinned_at_1024() {
@@ -736,8 +736,8 @@ fn flexure_transform_size_is_pinned_at_1024() {
         };
         Crust.check_spec(&spec, &serde_json::to_vec(&p).expect("params serialise"))
     };
-    assert_eq!(check(996.6), Ok(()));
-    let err = check(996.5).expect_err("2048-cell transform is rejected");
+    assert_eq!(check(879.0), Ok(()));
+    let err = check(878.9).expect_err("2048-cell transform is rejected");
     assert_eq!(err.field, "crust.flexure_cell_m");
     assert!(err.message.contains("1024"), "{}", err.message);
 }
@@ -768,14 +768,14 @@ fn generate_16k(seed: u64, crust_section: &str, out: &Path) -> Run {
 /// elevation is at least 50 m below the near-Airy elevation (`flow_length_m` at
 /// its 400 km cap, where the flexural part is low-passed away) somewhere within
 /// 300 km of the belt (crust thicker than 50 km): a foreland moat. And
-/// `crust.te_m` 40000 changes the crust file hash (flexure is wired).
+/// `crust.te_m` 12000 changes the crust file hash (flexure is wired).
 #[test]
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn flexure_digs_a_moat_beside_the_belt_at_16k() {
     let out = fresh_dir("flexure-16k");
     let flexed = generate_16k(2, "", &out);
     let airy = generate_16k(2, r#""flow_length_m":400000"#, &out);
-    let stiffer = generate_16k(2, r#""te_m":40000"#, &out);
+    let stiffer = generate_16k(2, r#""te_m":12000"#, &out);
     assert_ne!(
         crust(&flexed).file_hash,
         crust(&stiffer).file_hash,

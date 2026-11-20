@@ -133,10 +133,11 @@ fn crust_type_holds_both_codes_and_plate_count_is_in_range() {
         let types: BTreeSet<u8> = u8_layer(&run, "crust_type").into_iter().collect();
         assert_eq!(types, BTreeSet::from([1, 2]), "seed {seed}");
         // A 205 km domain can lose plates over the history (subducted or carried
-        // out of the domain); the full 4..=8 range is checked at 16k.
+        // out of the domain); the full 4..=8 range is checked at 16k. A rift
+        // adds a plate per Wilson cycle and the microplate is one more.
         let plates: BTreeSet<u8> = u8_layer(&run, "plate_id").into_iter().collect();
         assert!(
-            (2..=8).contains(&plates.len()),
+            (2..=11).contains(&plates.len()),
             "seed {seed}: {} plates",
             plates.len()
         );
@@ -994,7 +995,10 @@ fn mean_over(field: &[f64], cells: &[usize]) -> Option<f64> {
 
 /// D-02: orogens relax once their episode ends. On some seed, a collision that
 /// ended at least 2 x relax_myr before the end has a lower mean excess thickness
-/// (above continental_thickness_m) than every collision active in the final epoch.
+/// (above continental_thickness_m) than the thickest collision active in the
+/// final epoch. (At the compressed zone widths of 2026-11-20 a young collision
+/// can be a short contact that has barely thickened, so the comparison is with
+/// the thickest young belt, not with every one.)
 /// relax_myr is 100 here: at the default 150 no collision on seeds 1..=8 ends
 /// 300 Myr before the end of the 500 Myr history (the first close half ends at 250).
 #[test]
@@ -1021,14 +1025,15 @@ fn old_orogens_are_lower_than_young_ones_at_16k() {
         let old = means(&|_, end| end <= old_before);
         let young = means(&|_, end| end >= young_after);
         println!("seed {seed}: old collisions {old:?}, young collisions {young:?}");
+        let Some(&(y, ym)) = young.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else {
+            continue;
+        };
         for &(o, om) in &old {
-            for &(y, ym) in &young {
-                assert!(
-                    om < ym,
-                    "seed {seed}: old event {o} ({om} m) not below young {y} ({ym} m)"
-                );
-                compared += 1;
-            }
+            assert!(
+                om < ym,
+                "seed {seed}: old event {o} ({om} m) not below young {y} ({ym} m)"
+            );
+            compared += 1;
         }
     }
     assert!(

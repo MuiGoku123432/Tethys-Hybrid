@@ -11,7 +11,7 @@
 
 use super::history::{CONTINENTAL, CONVERGENT, Event, EventKind, OCEANIC, TRANSFORM};
 use super::plates::{Composite, MAX_THICKNESS_M, NO_CELL, Plate, transfer, wrap_axial};
-use crate::noise::smoothstep;
+use crate::noise::{fbm, smoothstep};
 
 /// The `event_id` layer is u8 and 0 means none, so the log holds at most 255
 /// events (Pitfall 10). Once full, a new episode reuses the newest event with the
@@ -23,10 +23,19 @@ pub(super) const MAX_EVENTS: usize = 255;
 /// continent-continent collision), about 14 m per km; tuned only by the survey.
 const COLLISION_M_PER_KM: f64 = 14.0;
 /// Largest critical-taper widened collision half-width, as a multiple of
-/// `collision_zone_m`: orogens are 200-900 km wide (findings section 2), so at
-/// most 600 km full width at the 150 km default (01.2-CRITICAL-TAPER-RESEARCH.md,
-/// 01.2-12 follow-up decision).
-pub(super) const ZONE_WIDEN_MAX: f64 = 2.0;
+/// `collision_zone_m` (01.2-CRITICAL-TAPER-RESEARCH.md, 01.2-12 follow-up
+/// decision; lowered from 2.0 on 2026-11-20 with the mountain-share target).
+pub(super) const ZONE_WIDEN_MAX: f64 = 1.5;
+/// Excess thickness at which an ended orogen relaxes at half its full rate
+/// (`relax`): about 0.9 km of relief. Far above it the root decays with
+/// `relax_myr`; below it the decay stalls, so a belt 250-400 Myr old still stands
+/// several hundred metres to a kilometre high (the Appalachians and Urals are old
+/// worn ranges, not plains; findings section 5).
+const RESIDUAL_EXCESS_M: f64 = 6000.0;
+/// Thickness a collision restores thinned crust toward at the edge of its zone:
+/// the default `breakup_thickness_m`, the thinnest continental crust a rift
+/// leaves.
+const RESTORE_FLOOR_M: f64 = 15_000.0;
 /// Excess over `base_m` a cell in the widened collision band (beyond the base
 /// `collision_zone_m`) needs before it takes the collision memory, so young
 /// widened belts do not re-stamp cratons, rifts and old orogens
@@ -510,20 +519,24 @@ pub(super) fn collision(
         if d >= zone_cells[f] {
             continue;
         }
-        let (a, b) = fronts[f].plates;
-        let own = comp.plate_id[c];
-        if own != a && own != b {
-            continue;
-        }
-        let (plate, l) = (usize::from(own), comp.local[c]);
+        // Continental crust of any plate inside the zone thickens: a third
+        // plate sutured to the colliding pair is part of the same belt, and
+        // leaving it out cuts the belt off in a cliff along its boundary.
+        let (plate, l) = (usize::from(comp.plate_id[c]), comp.local[c]);
         let w = smoothstep(1.0 - d / zone_cells[f]);
         let now = plates[plate].local.thickness[l];
         // Nominal convergence this step in km (mm/yr x Myr).
         let shortening_km = fronts[f].rate() * ctx.dt;
         // The ceiling tapers with the zone weight too, so repeated steps build a
         // belt that falls off toward the zone edge instead of a capped plateau.
-        let ceiling = p.base_m + (MAX_THICKNESS_M - p.base_m) * w;
-        let restore = (p.base_m - now).max(0.0) * w;
+        let ceiling = p.base_m + (MAX_THICKNESS_M - p.base_m) * w * w;
+        // Thinned (rifted) crust is restored toward a thickness that rises with
+        // the zone weight from `RESTORE_FLOOR_M` at the zone edge to `base_m`
+        // from half weight inward. Restoring toward `base_m` everywhere
+        // saturates over the steps and leaves a step in thickness at the zone
+        // edge, a cliff where that edge is a rifted coast.
+        let restore_to = RESTORE_FLOOR_M + (p.base_m - RESTORE_FLOOR_M) * (2.0 * w).min(1.0);
+        let restore = (restore_to - now).max(0.0);
         // The base flux spread over the widened profile; the factor is exactly
         // 1.0 while unwidened, and without it flux would grow with width.
         let short = shortening_km * COLLISION_M_PER_KM * p.thickening * w * (p.zone_m / zone_m[f]);
@@ -783,7 +796,7 @@ pub(super) fn subduction(
         let plate = usize::from(over);
         let taper = smoothstep(1.0 - off / half);
         let target = if comp.crust_type[c] == CONTINENTAL {
-            p.base_m + (ARC_THICKNESS_M - p.base_m) * taper
+            p.base_m + (ARC_THICKNESS_M - p.base_m) * taper * taper
         } else {
             ISLAND_ARC_THICKNESS_M
         };
@@ -848,12 +861,42 @@ pub(super) struct RiftZone {
     /// A point on the split line and its unit normal, in body coordinates (cells).
     pub(super) point: (f64, f64),
     pub(super) normal: (f64, f64),
+    /// The split line wanders from the straight line by up to `warp` cells over
+    /// about `warp_wavelength` cells along strike, by noise keyed on `warp_key`
+    /// (seed, continent cell, rift index), so a rift is not a ruled line.
+    pub(super) warp: f64,
+    pub(super) warp_wavelength: f64,
+    pub(super) warp_key: (u64, (i32, i32), u64),
     /// Half-width of the thinning zone in cells.
     pub(super) zone: f64,
     /// Stretching rate at the axis (1/Myr): thickness falls by exp(-strain x dt).
     pub(super) strain: f64,
     /// Thickness at which the crust breaks up (m); thinning stops there.
     pub(super) floor_m: f64,
+}
+
+const SALT_RIFT_WARP: u64 = 0x5257_5250; // "RWRP"
+
+impl RiftZone {
+    /// Signed offset, in cells, of body point (bx, bz) from the warped split
+    /// line, positive on the `normal` side.
+    pub(super) fn offset(&self, bx: f64, bz: f64) -> f64 {
+        let (dx, dz) = (bx - self.point.0, bz - self.point.1);
+        let across = dx * self.normal.0 + dz * self.normal.1;
+        let along = dz * self.normal.0 - dx * self.normal.1;
+        let (seed, k, rift) = self.warp_key;
+        let wander = fbm(
+            seed,
+            SALT_RIFT_WARP,
+            k,
+            3,
+            2.0,
+            0.5,
+            along / self.warp_wavelength,
+            rift as f64 * 7.31 + 0.5,
+        );
+        across - self.warp * wander
+    }
 }
 
 /// Continental rifting (findings section 2: rift valleys are 30-60 km wide, about
@@ -877,7 +920,7 @@ pub(super) fn rift(plates: &mut [Plate], z: &RiftZone, ctx: &StepCtx, id: u8) ->
                 continue;
             }
             let (bx, bz) = plates[p].cell_centre(l);
-            let d = ((bx - z.point.0) * z.normal.0 + (bz - z.point.1) * z.normal.1).abs();
+            let d = z.offset(bx, bz).abs();
             if d >= z.zone {
                 continue;
             }
@@ -969,7 +1012,13 @@ pub(super) fn relax(plates: &mut [Plate], factor: f64, base_m: f64, t: f64) {
                 && local.thickness[l] > base_m
                 && local.orogeny_t[l] < t;
             if worn {
-                local.thickness[l] = base_m + (local.thickness[l] - base_m) * factor;
+                // The loss slows as the excess falls below
+                // `RESIDUAL_EXCESS_M`, so an old belt keeps a low root (a worn
+                // range) instead of going flat. The slowing is smooth in the
+                // excess, so a crest stays above its flanks.
+                let excess = local.thickness[l] - base_m;
+                let share = excess / (excess + RESIDUAL_EXCESS_M);
+                local.thickness[l] = base_m + excess * (1.0 - (1.0 - factor) * share);
             }
         }
     }

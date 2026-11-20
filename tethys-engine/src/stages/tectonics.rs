@@ -168,6 +168,13 @@ const CODE_WARP_WAVELENGTH_CELLS: f64 = 2.0;
 const CODE_WARP_OCTAVES: u32 = 3;
 
 /// Plate history parameters. Lengths are metres, times Myr, speeds mm/yr.
+///
+/// Tectonic compression (user decision 2026-11-20): the default zone widths are
+/// about a quarter of the real ones in findings section 2. A continent is
+/// 200-820 km across (4096-16384 blocks at 50 m per block), so real widths
+/// (orogens 200-900 km) fill it with one belt; compressed, a collision range
+/// is 800-1200 blocks across and one landmass holds several settings. Heights
+/// stay real metres (D-18 maps them to the 1024-block world height).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct TectonicsParams {
@@ -201,14 +208,15 @@ pub struct TectonicsParams {
     /// A boundary is transform when |closing| < transform_ratio x |shear|.
     pub transform_ratio: f32,
     /// Base half-width of the thickened zone either side of a collision suture
-    /// (orogens are 200-900 km wide; findings section 2). Once its columns reach
+    /// (real orogens are 200-900 km wide, findings section 2; compressed, see
+    /// the struct note). Once its columns reach
     /// the thickness ceiling a collision widens up to min(2 x this, the domain
     /// diagonal).
     pub collision_zone_m: f32,
     /// Multiplier on collision thickening per km of convergence.
     pub collision_thickening: f32,
     /// Distance of the volcanic arc from the trench on the overriding plate
-    /// (100-300 km; findings section 2).
+    /// (really 100-300 km, findings section 2; compressed).
     pub arc_distance_m: f32,
     /// Half-width of the arc band around `arc_distance_m`.
     pub arc_width_m: f32,
@@ -259,22 +267,28 @@ impl Default for TectonicsParams {
             continental_thickness_m: 35_000.0,
             oceanic_thickness_m: 7000.0,
             transform_ratio: 0.5,
-            collision_zone_m: 150_000.0,
-            collision_thickening: 1.0,
-            arc_distance_m: 200_000.0,
-            arc_width_m: 60_000.0,
-            trench_width_m: 60_000.0,
+            collision_zone_m: 20_000.0,
+            // A fifth of the India-Asia rate (`rules::COLLISION_M_PER_KM`): only a
+            // long-lived collision reaches full height, so 12-20 % of land is
+            // above 1500 m on average (user target 2026-11-20) and not 40 %.
+            collision_thickening: 0.2,
+            arc_distance_m: 50_000.0,
+            arc_width_m: 10_000.0,
+            trench_width_m: 24_000.0,
             trench_depth_m: 2500.0,
             rift_chance: 0.6,
-            rift_zone_m: 50_000.0,
+            // Narrower than `collision_zone_m`: the final Wilson cycle closes on
+            // a rifted margin, and a collision only rebuilds thinned crust inside
+            // its own zone. At 24 km the mountain share fell from 16 % to 8 %.
+            rift_zone_m: 16_000.0,
             breakup_thickness_m: 15_000.0,
-            transform_zone_m: 20_000.0,
+            transform_zone_m: 8000.0,
             microcontinent_chance: 0.35,
             // Island arcs grow toward 20 km (rules::ISLAND_ARC_THICKNESS_M) and
             // never reach it, so the threshold sits below that.
             accrete_thickness_m: 15_000.0,
             relax_myr: 150.0,
-            margin_taper_m: 30_000.0,
+            margin_taper_m: 24_000.0,
         }
     }
 }
@@ -315,7 +329,7 @@ impl TectonicsParams {
                 450_000.0,
             ),
             ("collision_thickening", self.collision_thickening, 0.0, 4.0),
-            ("arc_distance_m", self.arc_distance_m, 100_000.0, 300_000.0),
+            ("arc_distance_m", self.arc_distance_m, 20_000.0, 300_000.0),
             ("arc_width_m", self.arc_width_m, 10_000.0, 150_000.0),
             ("trench_width_m", self.trench_width_m, 10_000.0, 200_000.0),
             ("trench_depth_m", self.trench_depth_m, 0.0, 5000.0),
@@ -412,7 +426,7 @@ impl Stage for Tectonics {
     }
 
     fn code_version(&self) -> u32 {
-        12
+        13
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {

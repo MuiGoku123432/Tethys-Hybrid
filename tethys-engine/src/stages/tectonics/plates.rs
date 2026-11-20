@@ -16,6 +16,15 @@ pub(super) const NO_CELL: usize = usize::MAX;
 /// A gap is written into the plate with the nearest owned local cell within this
 /// many local cells.
 const GAP_SEARCH_CELLS: i64 = 2;
+/// Largest enclosed oceanic patch that `heal_sutures` closes, as a fraction of
+/// the domain's cells (at least `MIN_SUTURE_HOLE_CELLS`). It covers the remnant
+/// basin a closing ocean leaves between two sutured continents; a larger
+/// enclosed sea stays oceanic and `crust` explains or raises it.
+const MAX_SUTURE_HOLE_FRAC: f64 = 0.02;
+const MIN_SUTURE_HOLE_CELLS: usize = 12;
+/// Age at which a one-cell oceanic channel between continental crust is closed
+/// by `heal_sutures`.
+const SUTURE_CHANNEL_AGE_MYR: f64 = 30.0;
 /// A raster is recentred when the domain preimage comes this close to its edge.
 const RECENTRE_MARGIN_CELLS: f64 = 2.0;
 /// Displacement fractions tried, in order, when a move would put continental crust
@@ -201,22 +210,21 @@ impl Plate {
         )
     }
 
-    /// Splits the plate along the line through body point `point` with body normal
-    /// `normal` (a rift, D-03): every owned cell whose centre lies on the positive
-    /// side moves to a new plate of rank `rank` with the same rigid transform and
+    /// Splits the plate along the line where `offset` (a signed distance over body
+    /// coordinates, `RiftZone::offset`) is zero (a rift, D-03): every owned cell
+    /// whose centre lies on the positive side moves to a new plate of rank `rank` with the same rigid transform and
     /// motion, a lossless copy of its local cells and memory. Returns `None`, and
     /// changes nothing, when either side would keep fewer than `min_continental`
     /// continental cells.
     pub(super) fn split(
         &mut self,
         rank: u8,
-        point: (f64, f64),
-        normal: (f64, f64),
+        offset: impl Fn(f64, f64) -> f64,
         min_continental: usize,
     ) -> Option<Plate> {
         let positive = |plate: &Plate, l: usize| {
             let (bx, bz) = plate.cell_centre(l);
-            (bx - point.0) * normal.0 + (bz - point.1) * normal.1 > 0.0
+            offset(bx, bz) > 0.0
         };
         let mut counts = (0usize, 0usize);
         for l in 0..self.local.owned.len() {
@@ -474,6 +482,10 @@ pub(super) struct GapRule {
     pub(super) birth_new: f64,
     /// Formation time of edge inflow, which is old ocean (Pitfall 3).
     pub(super) birth_edge: f64,
+    /// Thickness and formation time of the continental crust that closes a
+    /// suture hole (`heal_sutures`).
+    pub(super) suture_thickness: f64,
+    pub(super) suture_birth: f64,
 }
 
 /// Rebuilds the global composite by gather, in fixed row-major global order and
@@ -542,7 +554,151 @@ pub(super) fn composite(plates: &mut [Plate], n: usize, rule: &GapRule) -> Compo
             out.fold[c] = plates[p].axial_to_global(local.fold[l]);
         }
     }
+    heal_sutures(plates, &mut out, n, rule);
     out
+}
+
+/// Closes suture holes. Where two continents meet at an angle the suture is a
+/// staircase, and the gather leaves uncovered cells and slits at its steps. The
+/// gap rule fills them with new oceanic crust: thin holes inside a collision
+/// belt, which the collision rule skips and the margin taper treats as a coast.
+/// Every 4-connected oceanic patch of at most `MAX_SUTURE_HOLE_FRAC` of the
+/// domain that does not touch the domain border becomes continental crust of the owning
+/// plates instead. A rift ocean opens along the whole split line, so it reaches
+/// the open sea and is never a hole. Patches are found in row-major order by an
+/// iterative flood. Every cell is chosen from the composite as gathered, so the
+/// result does not depend on the visit order.
+// note: same enclosed-patch flood as `crust::explain_enclosed_water`, which
+// floods elevations on the full grid; two uses, so no shared helper.
+fn heal_sutures(plates: &mut [Plate], comp: &mut Composite, n: usize, rule: &GapRule) {
+    let cap = ((MAX_SUTURE_HOLE_FRAC * (n * n) as f64) as usize).max(MIN_SUTURE_HOLE_CELLS);
+    let mut seen = vec![false; n * n];
+    let mut enclosed = Vec::new();
+    let (mut stack, mut cells) = (Vec::new(), Vec::new());
+    for start in 0..n * n {
+        if seen[start] || comp.crust_type[start] != OCEANIC {
+            continue;
+        }
+        seen[start] = true;
+        stack.push(start);
+        cells.clear();
+        let mut open = false;
+        while let Some(c) = stack.pop() {
+            let (i, j) = (c % n, c / n);
+            open |= i == 0 || j == 0 || i + 1 == n || j + 1 == n || comp.local[c] == NO_CELL;
+            if cells.len() <= cap {
+                cells.push(c);
+            }
+            let neighbours = [
+                (i > 0).then(|| c - 1),
+                (i + 1 < n).then(|| c + 1),
+                (j > 0).then(|| c - n),
+                (j + 1 < n).then(|| c + n),
+            ];
+            for nc in neighbours.into_iter().flatten() {
+                if !seen[nc] && comp.crust_type[nc] == OCEANIC {
+                    seen[nc] = true;
+                    stack.push(nc);
+                }
+            }
+        }
+        if !open && cells.len() <= cap {
+            enclosed.extend_from_slice(&cells);
+        }
+    }
+    // A one-cell channel between continental crust that has stayed that narrow
+    // for `SUTURE_CHANNEL_AGE_MYR` is a suture too: two continents stopped a
+    // cell apart. A rift ocean is wider than one cell long before that age.
+    let old = rule.birth_new - SUTURE_CHANNEL_AGE_MYR;
+    for c in 0..n * n {
+        let (i, j) = (c % n, c / n);
+        let inside = i > 0 && j > 0 && i + 1 < n && j + 1 < n;
+        if !inside
+            || comp.crust_type[c] != OCEANIC
+            || comp.local[c] == NO_CELL
+            || comp.birth[c] > old
+        {
+            continue;
+        }
+        let continental = |nc: usize| comp.crust_type[nc] == CONTINENTAL;
+        if (continental(c - 1) && continental(c + 1)) || (continental(c - n) && continental(c + n))
+        {
+            enclosed.push(c);
+        }
+    }
+    // A healed cell joins the crust around it: the mean thickness of its
+    // continental 4-neighbours and the memory of the thickest one (the first in
+    // W, E, N, S order on a tie), so a hole closed inside a belt is belt. A cell
+    // with no continental neighbour (the inside of a remnant basin) is plain
+    // crust. Every fill is read before any is written.
+    let fills: Vec<(usize, f64, Option<usize>)> = enclosed
+        .into_iter()
+        .map(|c| {
+            let mut rim = (0.0, 0usize, None::<usize>);
+            for nc in [c - 1, c + 1, c - n, c + n] {
+                if comp.crust_type[nc] != CONTINENTAL {
+                    continue;
+                }
+                rim.0 += comp.thickness[nc];
+                rim.1 += 1;
+                if rim.2.is_none_or(|d| comp.thickness[nc] > comp.thickness[d]) {
+                    rim.2 = Some(nc);
+                }
+            }
+            let thickness = if rim.1 == 0 {
+                rule.suture_thickness
+            } else {
+                rim.0 / rim.1 as f64
+            };
+            // Only crust at least `suture_thickness` thick carries belt memory:
+            // a hole closed inside thinned crust is plain thinned crust.
+            (
+                c,
+                thickness,
+                rim.2.filter(|_| thickness >= rule.suture_thickness),
+            )
+        })
+        .collect();
+    let memory: Vec<(u8, u8, f64, f64, f64)> = fills
+        .iter()
+        .map(|&(_, _, donor)| {
+            donor.map_or((0, 0, 0.0, 0.0, 0.0), |d| {
+                (
+                    comp.event[d],
+                    comp.orogeny[d],
+                    comp.orogeny_t[d],
+                    comp.strain[d],
+                    comp.fold[d],
+                )
+            })
+        })
+        .collect();
+    for (&(c, thickness, _), &(event, orogeny, orogeny_t, strain, fold)) in
+        fills.iter().zip(&memory)
+    {
+        // Plates are stored in rank order, so a plate id indexes `plates`.
+        let plate = &mut plates[usize::from(comp.plate_id[c])];
+        let l = comp.local[c];
+        plate.continental = true;
+        let body_fold = plate.axial_to_body(fold);
+        let local = &mut plate.local;
+        local.crust_type[l] = CONTINENTAL;
+        local.thickness[l] = thickness;
+        local.birth[l] = rule.suture_birth;
+        local.event[l] = event;
+        local.orogeny[l] = orogeny;
+        local.orogeny_t[l] = orogeny_t;
+        local.strain[l] = strain;
+        local.fold[l] = body_fold;
+        comp.crust_type[c] = CONTINENTAL;
+        comp.thickness[c] = thickness;
+        comp.birth[c] = rule.suture_birth;
+        comp.event[c] = event;
+        comp.orogeny[c] = orogeny;
+        comp.orogeny_t[c] = orogeny_t;
+        comp.strain[c] = strain;
+        comp.fold[c] = fold;
+    }
 }
 
 /// Writes new oceanic crust at global (x, z) into the plate with the nearest owned

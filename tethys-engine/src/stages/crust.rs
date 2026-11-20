@@ -68,6 +68,19 @@ const TYPE_BLEND_M: f64 = 4000.0;
 
 /// `tectonics/orogeny_type` code of a rift.
 const OROGENY_RIFT: u8 = 3;
+/// `tectonics/boundary_type` code of a convergent boundary.
+const BOUNDARY_CONVERGENT: u8 = 1;
+
+const SALT_SHELF: u64 = 0x5348_454c; // "SHEL"
+/// Shelf width at an active margin as a fraction of `shelf_width_m` (findings
+/// section 2: active margins have narrow shelves, passive margins wide ones).
+const ACTIVE_SHELF_FRAC: f64 = 0.2;
+/// The shelf reaches its passive width this far from a convergent boundary.
+const ACTIVE_MARGIN_REACH_M: f64 = 100_000.0;
+/// Largest relative change of the shelf width along the coast, and the
+/// wavelength of that change.
+const SHELF_VARIATION: f64 = 0.35;
+const SHELF_WAVELENGTH_M: f64 = 120_000.0;
 
 /// `low_cause` codes of an enclosed below-sea patch, lowest priority first.
 const LOW_CAUSE_THIN_CRUST: u8 = 1;
@@ -137,7 +150,9 @@ pub struct CrustParams {
     /// Depth of the sediment shelf below sea level (negative; findings
     /// section 3: shelf break about 140 m).
     pub shelf_depth_m: f32,
-    /// Width of the shelf from the coast.
+    /// Width of the shelf from the coast at a passive margin. Near a convergent
+    /// boundary it narrows to `ACTIVE_SHELF_FRAC` of this, and it varies by
+    /// `SHELF_VARIATION` along the coast (`shelf_width_at`).
     pub shelf_width_m: f32,
     /// Angle of the sediment slope from the coast down to the shelf and from
     /// the shelf edge down to the structural seafloor (findings: about 3 degrees).
@@ -154,11 +169,17 @@ impl Default for CrustParams {
             coast_octaves: 4,
             coast_band_m: 300.0,
             thin_crust_m: 28_000.0,
-            te_m: 20_000.0,
+            // Compressed with the tectonic widths (`TectonicsParams`): belts
+            // are about a quarter of real width, so the plate is softer and
+            // the lower crust flows over a shorter length.
+            // The flow length sets how far the flexural filter stiffens
+            // belt-scale thickening: shorter digs deeper moats and lifts peaks
+            // above Airy. 1024 blocks hold 6.7 km at 7 m per block (D-18).
+            te_m: 6000.0,
             flexure_cell_m: 4000.0,
-            flow_length_m: 100_000.0,
+            flow_length_m: 40_000.0,
             shelf_depth_m: -140.0,
-            shelf_width_m: 20_000.0,
+            shelf_width_m: 30_000.0,
             slope_deg: 3.0,
         }
     }
@@ -193,7 +214,7 @@ impl CrustParams {
             ("thin_crust_m", self.thin_crust_m, 15_000.0, 35_000.0),
             ("te_m", self.te_m, 5000.0, 80_000.0),
             ("flexure_cell_m", self.flexure_cell_m, 2000.0, 8000.0),
-            ("flow_length_m", self.flow_length_m, 80_000.0, 400_000.0),
+            ("flow_length_m", self.flow_length_m, 20_000.0, 400_000.0),
             ("shelf_depth_m", self.shelf_depth_m, -300.0, -50.0),
             ("shelf_width_m", self.shelf_width_m, 0.0, 100_000.0),
             ("slope_deg", self.slope_deg, 0.5, 10.0),
@@ -224,7 +245,7 @@ impl Stage for Crust {
     }
 
     fn code_version(&self) -> u32 {
-        8
+        9
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -234,6 +255,7 @@ impl Stage for Crust {
             ("tectonics", "crust_age"),
             ("tectonics", "orogeny_type"),
             ("tectonics", "trench_depth"),
+            ("tectonics", "boundary_type"),
         ]
     }
 
@@ -351,6 +373,16 @@ impl Stage for Crust {
         ];
         let (low_cause, open_sea) =
             explain_enclosed_water(&mut elevation, &causes, w, h, spec.sea_level_m);
+        let convergent: Vec<bool> = inputs
+            .u8("tectonics", "boundary_type")
+            .iter()
+            .map(|&b| b == BOUNDARY_CONVERGENT)
+            .collect();
+        let active_dist = distance_transform(&convergent, w);
+        let shelf_width = |i: usize| {
+            let (x_m, z_m) = (((i % w) as f64 + 0.5) * mpc, ((i / w) as f64 + 0.5) * mpc);
+            shelf_width_at(spec.shape_seed, &p, active_dist[i] * mpc, x_m, z_m)
+        };
         fill_margins(
             &mut elevation,
             &open_sea,
@@ -359,6 +391,7 @@ impl Stage for Crust {
             &p,
             spec.sea_level_m,
             fade_at,
+            shelf_width,
         );
         Ok(vec![
             Layer {
@@ -440,8 +473,13 @@ fn explain_enclosed_water(
 /// Sediment shelf and slope (D-10): every open-sea cell is raised to the margin
 /// profile at its exact distance from the nearest land cell (never lowered, and
 /// never to sea level), with the profile faded toward the abyss like the field
-/// (`fade_at`), so the domain border stays deep. Fills only raise below-sea
-/// cells, so land, coastlines and enclosed patches are unchanged.
+/// (`fade_at`), so the domain border stays deep. `shelf_width` gives the shelf
+/// width in metres at a cell. Fills only raise below-sea cells, so land,
+/// coastlines and enclosed patches are unchanged.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the field, its grid, the profile parameters and two per-cell closures are independent"
+)]
 fn fill_margins(
     elevation: &mut [f32],
     open_sea: &[bool],
@@ -450,6 +488,7 @@ fn fill_margins(
     p: &CrustParams,
     sea: f32,
     fade_at: impl Fn(usize) -> f64,
+    shelf_width: impl Fn(usize) -> f64,
 ) {
     let land: Vec<bool> = elevation.iter().map(|&v| v >= sea).collect();
     let dist = distance_transform(&land, w);
@@ -457,7 +496,7 @@ fn fill_margins(
         if !open_sea[i] {
             continue;
         }
-        let s = margin_profile_m(dist[i] * metres_per_cell, p);
+        let s = margin_profile_m(dist[i] * metres_per_cell, shelf_width(i), p);
         let faded = s + (-ABYSS_DEPTH_M - s) * fade_at(i);
         let fill = (f64::from(sea) + faded) as f32;
         if fill > *v {
@@ -466,14 +505,38 @@ fn fill_margins(
     }
 }
 
+/// Shelf width in metres at (`x_m`, `z_m`), `active_m` metres from the nearest
+/// convergent boundary: `ACTIVE_SHELF_FRAC` of `shelf_width_m` at the boundary,
+/// all of it from `ACTIVE_MARGIN_REACH_M` on, times a smooth variation of up to
+/// `SHELF_VARIATION` along the coast, so the shelf is not a constant-width
+/// buffer around the land.
+fn shelf_width_at(seed: u64, p: &CrustParams, active_m: f64, x_m: f64, z_m: f64) -> f64 {
+    let passive = smoothstep(active_m / ACTIVE_MARGIN_REACH_M);
+    let scale = 1.0 / SHELF_WAVELENGTH_M;
+    let n = fbm(
+        seed,
+        SALT_SHELF,
+        (0, 0),
+        2,
+        COAST_LACUNARITY,
+        COAST_GAIN,
+        x_m * scale,
+        z_m * scale,
+    );
+    f64::from(p.shelf_width_m)
+        * (ACTIVE_SHELF_FRAC + (1.0 - ACTIVE_SHELF_FRAC) * passive)
+        * (1.0 + SHELF_VARIATION * n)
+}
+
 /// Sediment margin profile in metres relative to sea level at `d_m` metres from
-/// the coast: down at `slope_deg` to `shelf_depth_m`, flat out to
-/// `shelf_width_m`, then down at `slope_deg` again. Continuous, never steeper
-/// than `slope_deg`, and negative for any `d_m` > 0 (no land is made).
-fn margin_profile_m(d_m: f64, p: &CrustParams) -> f64 {
+/// the coast for a shelf `width_m` wide: down at `slope_deg` to `shelf_depth_m`,
+/// flat out to `width_m`, then down at `slope_deg` again. Continuous in `d_m`,
+/// never steeper than `slope_deg` across the margin, and negative for any
+/// `d_m` > 0 (no land is made).
+fn margin_profile_m(d_m: f64, width_m: f64, p: &CrustParams) -> f64 {
     let tan = libm::tan(f64::from(p.slope_deg).to_radians());
     let shelf = -f64::from(p.shelf_depth_m);
-    let beyond = (d_m - f64::from(p.shelf_width_m)).max(0.0);
+    let beyond = (d_m - width_m).max(0.0);
     -((tan * d_m).min(shelf) + tan * beyond)
 }
 
@@ -676,7 +739,7 @@ mod tests {
             ("te_m", |p| p.te_m = 80_001.0),
             ("flexure_cell_m", |p| p.flexure_cell_m = 1999.0),
             ("flexure_cell_m", |p| p.flexure_cell_m = 8001.0),
-            ("flow_length_m", |p| p.flow_length_m = 79_999.0),
+            ("flow_length_m", |p| p.flow_length_m = 19_999.0),
             ("flow_length_m", |p| p.flow_length_m = 400_001.0),
             ("shelf_depth_m", |p| p.shelf_depth_m = -301.0),
             ("shelf_depth_m", |p| p.shelf_depth_m = -49.0),
@@ -910,16 +973,20 @@ mod tests {
         let p = CrustParams::default();
         let tan = libm::tan(f64::from(p.slope_deg).to_radians());
         let shelf = f64::from(p.shelf_depth_m);
-        assert_eq!(margin_profile_m(0.0, &p), 0.0);
+        let width = f64::from(p.shelf_width_m);
+        assert_eq!(margin_profile_m(0.0, width, &p), 0.0);
         // The shelf: flat at shelf_depth_m from where the inner slope reaches
         // it out to shelf_width_m.
-        for d in [-shelf / tan + 1.0, 10_000.0, f64::from(p.shelf_width_m)] {
-            assert!((margin_profile_m(d, &p) - shelf).abs() < 1e-9, "{d} m");
+        for d in [-shelf / tan + 1.0, 10_000.0, width] {
+            assert!(
+                (margin_profile_m(d, width, &p) - shelf).abs() < 1e-9,
+                "{d} m"
+            );
         }
         // Never steeper than the slope, always below sea level past the coast.
-        let mut prev = margin_profile_m(0.0, &p);
+        let mut prev = margin_profile_m(0.0, width, &p);
         for i in 1..2000 {
-            let e = margin_profile_m(f64::from(i) * 100.0, &p);
+            let e = margin_profile_m(f64::from(i) * 100.0, width, &p);
             assert!(e < 0.0 && e <= prev, "{e} m at {i}");
             assert!(prev - e <= tan * 100.0 + 1e-9, "step {} at {i}", prev - e);
             prev = e;
@@ -928,12 +995,13 @@ mod tests {
 
     #[test]
     fn padded_flexure_transform_is_pinned_at_1024() {
-        // 16384 blocks at 50 m: 822 + 2 x 100 cells at 996.6 m pad to 1024;
-        // 823 + 2 x 101 at 996.5 m need 2048.
+        // 16384 blocks at 50 m and the default te_m (flexural parameter about
+        // 20.2 km): 932 + 2 x 46 cells at 879.0 m pad to 1024; 933 + 2 x 46 at
+        // 878.9 m need 2048.
         let side_m = 16384.0 * 50.0;
         let at = |cell: f32| flexure_fft_size(side_m, &with(|p| p.flexure_cell_m = cell));
-        assert_eq!(at(996.6), 1024);
-        assert_eq!(at(996.5), 2048);
+        assert_eq!(at(879.0), 1024);
+        assert_eq!(at(878.9), 2048);
         assert_eq!(at(4000.0), 256, "default cells");
     }
 

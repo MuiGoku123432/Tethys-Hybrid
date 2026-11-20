@@ -102,7 +102,8 @@ pub struct UpliftParams {
     pub roughness: f32,
     /// Peak uplift rate of an active volcanic arc's front.
     pub arc_rate_m_per_myr: f32,
-    /// Length of one half-graben segment along a rift (about 100 km).
+    /// Length of one half-graben segment along a rift (really about 100 km;
+    /// compressed with the tectonic widths, see `TectonicsParams`).
     pub rift_segment_m: f32,
     /// Subsidence rate of an active graben floor at its border fault.
     pub rift_rate_m_per_myr: f32,
@@ -134,7 +135,7 @@ impl Default for UpliftParams {
             fold_relief: 0.6,
             roughness: 0.15,
             arc_rate_m_per_myr: 800.0,
-            rift_segment_m: 100_000.0,
+            rift_segment_m: 30_000.0,
             rift_rate_m_per_myr: 600.0,
             bend_rate_m_per_myr: 500.0,
             old_orogen_rate_m_per_myr: 50.0,
@@ -163,7 +164,7 @@ impl UpliftParams {
             ("fold_relief", self.fold_relief, 0.0, 1.0),
             ("roughness", self.roughness, 0.0, 0.5),
             ("arc_rate_m_per_myr", self.arc_rate_m_per_myr, 0.0, 5000.0),
-            ("rift_segment_m", self.rift_segment_m, 50_000.0, 200_000.0),
+            ("rift_segment_m", self.rift_segment_m, 15_000.0, 200_000.0),
             ("rift_rate_m_per_myr", self.rift_rate_m_per_myr, 0.0, 5000.0),
             ("bend_rate_m_per_myr", self.bend_rate_m_per_myr, 0.0, 5000.0),
             (
@@ -579,7 +580,7 @@ mod tests {
             ),
             (
                 UpliftParams {
-                    rift_segment_m: 49_999.0,
+                    rift_segment_m: 14_999.0,
                     ..d()
                 },
                 "uplift.rift_segment_m",

@@ -78,6 +78,11 @@ const FINAL_RIFT_BREAKUP_HALVES: (f64, f64) = (0.3, 0.6);
 /// Below this relative speed (mm/yr) two plates move as one (a failed rift's
 /// halves), and their shared edge is not an active boundary.
 const MIN_ACTIVE_RATE_MM_YR: f64 = 1e-9;
+/// A rift line wanders from straight by up to this fraction of the continent's
+/// extent (the square root of its cell count), over a wavelength of
+/// `RIFT_WARP_WAVELENGTH_FRAC` of it (`RiftZone::offset`).
+const RIFT_WARP_FRAC: f64 = 0.3;
+const RIFT_WARP_WAVELENGTH_FRAC: f64 = 0.6;
 /// Fragment outline domain warp, the approved Phase 1 outline style at coarse
 /// scale: base wavelength and displacement as fractions of the domain side (real
 /// lengths that scale with the fragments, D-17), octaves, and the Phase 1 coast
@@ -85,6 +90,9 @@ const MIN_ACTIVE_RATE_MM_YR: f64 = 1e-9;
 const OUTLINE_WARP_WAVELENGTH_FRAC: f64 = 0.35;
 const OUTLINE_WARP_FRAC: f64 = 0.25;
 const OUTLINE_WARP_OCTAVES: u32 = 3;
+/// Distance from the edge band, as a fraction of the domain side, over which
+/// the fragment outline is pulled inward (`continental_fragment`).
+const EDGE_SOFT_FRAC: f64 = 0.15;
 const OUTLINE_WARP_LACUNARITY: f64 = 2.0;
 const OUTLINE_WARP_GAIN: f64 = 0.6;
 /// Area of a microcontinent as a fraction of the domain (D-03).
@@ -279,12 +287,7 @@ fn try_split(
     );
     let angle = std::f64::consts::PI * r(1);
     let normal = (libm::cos(angle), libm::sin(angle));
-    let rank = plates.len() as u8;
-    let Some(child) = plates[parent].split(rank, point, normal, MIN_RIFT_CELLS) else {
-        return;
-    };
-    plates.push(child);
-    let child = plates.len() - 1;
+    let child = plates.len();
     let half = 0.5 * f64::from(p.cycle_myr);
     let (lo, hi) = if last {
         FINAL_RIFT_BREAKUP_HALVES
@@ -295,17 +298,29 @@ fn try_split(
     let stretch = f64::from(p.continental_thickness_m) / f64::from(p.breakup_thickness_m);
     let strain = libm::log(stretch) / breakup_myr;
     let zone_m = f64::from(p.rift_zone_m);
+    // The continent is about `extent` cells across.
+    let extent = count.sqrt();
+    let zone = RiftZone {
+        plates: (parent, child),
+        point,
+        normal,
+        warp: RIFT_WARP_FRAC * extent,
+        warp_wavelength: RIFT_WARP_WAVELENGTH_FRAC * extent,
+        warp_key: (seed, k, cycle),
+        zone: zone_m / cell_m,
+        strain,
+        floor_m: f64::from(p.breakup_thickness_m),
+    };
+    let Some(half_plate) =
+        plates[parent].split(child as u8, |bx, bz| zone.offset(bx, bz), MIN_RIFT_CELLS)
+    else {
+        return;
+    };
+    plates.push(half_plate);
     rifts.push(Rift {
         parent,
         child,
-        zone: RiftZone {
-            plates: (parent, child),
-            point,
-            normal,
-            zone: zone_m / cell_m,
-            strain,
-            floor_m: f64::from(p.breakup_thickness_m),
-        },
+        zone,
         drift_speed: (0.3 + 0.7 * r(3)) * f64::from(p.speed_max_mm_yr),
         drift_dir: (0.0, 0.0),
         rate: strain * 2.0 * zone_m * 1e-3,
@@ -533,6 +548,8 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
             thickness: f64::from(p.oceanic_thickness_m),
             birth_new: t + dt,
             birth_edge: t + dt - EDGE_INFLOW_AGE_MYR,
+            suture_thickness: collision.base_m,
+            suture_birth: -CONTINENTAL_AGE_MYR,
         };
         let mut comp = composite(&mut plates, n, &rule);
         let mut bounds = bounds_of(&plates, &comp);
@@ -575,6 +592,8 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
             thickness: f64::from(p.oceanic_thickness_m),
             birth_new: 0.0,
             birth_edge: -EDGE_INFLOW_AGE_MYR,
+            suture_thickness: collision.base_m,
+            suture_birth: -CONTINENTAL_AGE_MYR,
         };
         composite(&mut plates, n, &rule)
     });
@@ -585,6 +604,7 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         collision.base_m,
         f64::from(p.margin_taper_m) / cell_m,
     );
+    extend_belt_memory(&mut comp, n, collision.base_m);
 
     let floor_band = edge_band + UPSAMPLE_REACH_CELLS;
     let mut age = Vec::with_capacity(n * n);
@@ -677,6 +697,59 @@ fn taper_margins(comp: &mut Composite, n: usize, base_m: f64, taper: f64) {
             let ramp = noise::smoothstep((dist[c] - UPSAMPLE_REACH_CELLS) / taper);
             *thickness = base_m + (*thickness - base_m) * ramp;
         }
+    }
+}
+
+/// Belt memory covers the upsampling reach: a continental cell with no event,
+/// at least `base_m` thick, that touches (8 neighbours) thickened collision crust takes the event,
+/// orogeny code, time and fold angle of the thickest such neighbour (the first
+/// in row-major order on a tie). The full-resolution thickness is a smooth
+/// upsampling of this grid, so beside a steep belt edge it stands high one cell
+/// out, and that high ground must trace to the belt's event (criterion 5).
+/// Thickness is not changed, and every donor is read before any cell is written.
+fn extend_belt_memory(comp: &mut Composite, n: usize, base_m: f64) {
+    let side = n as i64;
+    let fills: Vec<(usize, usize)> = (0..n * n)
+        .filter(|&c| {
+            // Thinned crust cannot stand high, and collision memory is only ever
+            // on crust at least `base_m` thick.
+            comp.crust_type[c] == CONTINENTAL && comp.event[c] == 0 && comp.thickness[c] >= base_m
+        })
+        .filter_map(|c| {
+            let (i, j) = ((c % n) as i64, (c / n) as i64);
+            let mut donor: Option<usize> = None;
+            for (ni, nj) in (-1..=1).flat_map(|dj| (-1..=1).map(move |di| (i + di, j + dj))) {
+                if ni < 0 || nj < 0 || ni >= side || nj >= side {
+                    continue;
+                }
+                let nc = nj as usize * n + ni as usize;
+                if comp.event[nc] != 0
+                    && comp.orogeny[nc] == EventKind::Collision.code()
+                    && comp.thickness[nc] > base_m
+                    && donor.is_none_or(|d| comp.thickness[nc] > comp.thickness[d])
+                {
+                    donor = Some(nc);
+                }
+            }
+            donor.map(|d| (c, d))
+        })
+        .collect();
+    let memory: Vec<(u8, u8, f64, f64)> = fills
+        .iter()
+        .map(|&(_, d)| {
+            (
+                comp.event[d],
+                comp.orogeny[d],
+                comp.orogeny_t[d],
+                comp.fold[d],
+            )
+        })
+        .collect();
+    for (&(c, _), &(event, orogeny, orogeny_t, fold)) in fills.iter().zip(&memory) {
+        comp.event[c] = event;
+        comp.orogeny[c] = orogeny;
+        comp.orogeny_t[c] = orogeny_t;
+        comp.fold[c] = fold;
     }
 }
 
@@ -1063,12 +1136,22 @@ fn continental_fragment(
     (x, z): (f64, f64),
     (wx, wz): (f64, f64),
 ) -> Option<usize> {
-    if x.min(z).min(side - x).min(side - z) < band || s <= 0.0 {
+    let d = x.min(z).min(side - x).min(side - z);
+    if d < band || s <= 0.0 {
         return None;
     }
+    // Soft edge: the outline field falls by up to 1 (its largest value) toward
+    // the band, so a large fragment bends away from the border instead of being
+    // cut along it. The fall is measured to the circle inscribed in the domain,
+    // at the warped point, so a fragment that fills the domain is a warped disc
+    // and not a rounded square.
+    let half = 0.5 * side;
+    let round = half - ((wx - half) * (wx - half) + (wz - half) * (wz - half)).sqrt();
+    let soft = EDGE_SOFT_FRAC * side;
+    let pull = 1.0 - noise::smoothstep((d.min(round) - band) / soft);
     let mut best = (0.0, None);
     for (f, fragment) in fragments.iter().enumerate() {
-        let v = fragment.field(s, wx, wz);
+        let v = fragment.field(s, wx, wz) - pull;
         if v > best.0 {
             best = (v, Some(f));
         }
