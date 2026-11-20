@@ -13,7 +13,7 @@ use crate::grid::max_adjacent_step;
 use crate::mapfile::{self, LayerData, MapFile};
 use crate::params::Overrides;
 use crate::pipeline::{EngineError, Request, Run, Stage, generate};
-use crate::stages::tectonics::history::Event;
+use crate::stages::tectonics::history::{Event, History};
 use crate::stages::tectonics::{Tectonics, TectonicsParams, history_for};
 use crate::stages::uplift::{Uplift, UpliftParams};
 
@@ -143,21 +143,27 @@ fn continent_report(
     // The same canonical bytes generate hashed and the stage ran on (D-22).
     let tectonics_json = Tectonics.resolve_params(overrides.section("tectonics"))?;
     let tectonics: TectonicsParams = parse_params(&tectonics_json, "tectonics")?;
-    let events = history_for(&run.continent, &tectonics_json)?.events;
+    let History {
+        events,
+        reused_episodes,
+        ..
+    } = history_for(&run.continent, &tectonics_json)?;
     let belt_thickness_m = tectonics.continental_thickness_m + BELT_EXCESS_M;
     let (w, h, sea) = (base.w, base.h, base.sea);
+    let mut traced = belts_traced(
+        &base.uplift_rate,
+        &base.thickness,
+        &base.event_id,
+        w,
+        h,
+        belt_thickness_m,
+        &events,
+    );
+    mark_saturation(&mut traced, reused_episodes);
     let checks = vec![
         coast_step(&base.height, w, h, sea),
         enclosed_water(&base.height, &base.low_cause, w, h, sea),
-        belts_traced(
-            &base.uplift_rate,
-            &base.thickness,
-            &base.event_id,
-            w,
-            h,
-            belt_thickness_m,
-            &events,
-        ),
+        traced,
         criterion5(seed, k, overrides, variant_dir, &base, &events, &tectonics)?,
     ];
     Ok(ContinentReport { k, checks, events })
@@ -496,6 +502,17 @@ fn belts_traced(
         name: "belts_traced",
         passed: failures.is_empty(),
         detail,
+    }
+}
+
+/// Fails `check` (belts_traced) when `reused` episodes found the event log full
+/// and reused an id, since an id could then name the wrong episode (REVIEW WR-02).
+fn mark_saturation(check: &mut Check, reused: u32) {
+    if reused > 0 {
+        check.passed = false;
+        check.detail.push_str(&format!(
+            "; event log saturated: {reused} episodes reused an id"
+        ));
     }
 }
 

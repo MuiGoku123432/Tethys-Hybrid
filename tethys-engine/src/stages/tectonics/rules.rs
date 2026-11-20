@@ -15,7 +15,8 @@ use crate::noise::smoothstep;
 
 /// The `event_id` layer is u8 and 0 means none, so the log holds at most 255
 /// events (Pitfall 10). Once full, a new episode reuses the newest event with the
-/// same kind and plate pair, else the newest of the same kind, else the newest.
+/// same kind and plate pair, else the newest of the same kind, else the newest;
+/// each reuse is counted (`Episodes::reused`, REVIEW WR-02).
 pub(super) const MAX_EVENTS: usize = 255;
 /// Crust thickening at the suture per km of nominal convergence. India-Asia closed
 /// about 2500 km to double the crust under Tibet (35 to 70 km; findings section 2,
@@ -115,6 +116,8 @@ struct Open {
 pub(super) struct Episodes {
     events: Vec<Event>,
     open: Vec<Open>,
+    /// Episodes that found the log full and reused an existing id.
+    reused: u32,
 }
 
 impl Episodes {
@@ -169,6 +172,7 @@ impl Episodes {
             });
             return self.events.len() - 1;
         }
+        self.reused = self.reused.saturating_add(1);
         let newest = |same: &dyn Fn(&Event) -> bool| self.events.iter().rposition(same);
         newest(&|e| e.kind == kind && e.plates == plates)
             .or_else(|| newest(&|e| e.kind == kind))
@@ -209,6 +213,12 @@ impl Episodes {
             .iter()
             .find(|o| o.kind == EventKind::Subduction && (o.plates == (a, b) || o.plates == (b, a)))
             .map(|o| o.plates.0)
+    }
+
+    /// Episodes that found the log at `MAX_EVENTS` and reused an existing id; 0
+    /// means every event id names its own episode.
+    pub(super) fn reused(&self) -> u32 {
+        self.reused
     }
 
     pub(super) fn into_events(self) -> Vec<Event> {

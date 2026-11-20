@@ -205,7 +205,9 @@ plate-history event table:
 - `enclosed_water`: every enclosed patch below sea level has a cause in
   `crust/low_cause` (rift, foreland basin or thin crust).
 - `belts_traced`: every mountain belt traces back to a logged plate-history
-  event.
+  event. It also fails when the event log saturated (more than 255
+  plate-history episodes), since an event id could then name the wrong
+  episode.
 - `criterion5`: with zero noise, height equals crust elevation; high ground
   stands on thickened crust; changing plate speed moves the cells at or above
   1000 m; changing fold wavelength moves the fast-uplift cells (`uplift_rate`

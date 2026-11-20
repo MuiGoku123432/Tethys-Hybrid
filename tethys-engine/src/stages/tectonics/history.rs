@@ -158,6 +158,9 @@ pub struct History {
     pub shear_rate: Vec<f64>,
     /// The episode log in creation order; ids are 1..=events.len() (at most 255).
     pub events: Vec<Event>,
+    /// Episodes that found the 255-event log full and reused an existing id
+    /// (REVIEW WR-02); 0 means every event id names its own episode.
+    pub reused_episodes: u32,
     /// Id of the episode that last thickened, created or thinned the cell (0 none).
     pub event_id: Vec<u8>,
     /// `EventKind::code` of that episode (0 none).
@@ -622,6 +625,7 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         .zip(&comp.fold)
         .map(|(&code, &fold)| if code == 0 { 0.0 } else { fold })
         .collect();
+    let reused_episodes = book.reused();
     History {
         n,
         cell_m,
@@ -632,6 +636,7 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         boundary_type: bounds.kind,
         closing_rate: bounds.closing,
         shear_rate: bounds.shear,
+        reused_episodes,
         events: book.into_events(),
         event_id: comp.event,
         orogeny_type: comp.orogeny,
