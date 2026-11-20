@@ -11,6 +11,7 @@
 
 use super::history::{CONTINENTAL, CONVERGENT, Event, EventKind, OCEANIC, TRANSFORM};
 use super::plates::{Composite, MAX_THICKNESS_M, NO_CELL, Plate, transfer, wrap_axial};
+use crate::hash::{hash, splitmix64, unit_f32};
 use crate::noise::{fbm, smoothstep};
 
 /// The `event_id` layer is u8 and 0 means none, so the log holds at most 255
@@ -32,6 +33,19 @@ pub(super) const ZONE_WIDEN_MAX: f64 = 1.5;
 /// several hundred metres to a kilometre high (the Appalachians and Urals are old
 /// worn ranges, not plains; findings section 5).
 const RESIDUAL_EXCESS_M: f64 = 6000.0;
+const SALT_PLATEAU: u64 = 0x504c_4154; // "PLAT"
+/// A plateau-kind collision starts to grow its plateau once it has lasted
+/// `PLATEAU_FROM_MYR` and has a full one at `PLATEAU_FULL_MYR` (the Tibetan
+/// plateau has grown through the 45-50 Myr of the India-Asia collision).
+const PLATEAU_FROM_MYR: f64 = 20.0;
+const PLATEAU_FULL_MYR: f64 = 80.0;
+/// A full plateau widens its collision zone by this fraction.
+const PLATEAU_WIDEN: f64 = 1.5;
+/// Plateau ceiling and thickening rate as a share of the crest's (Tibet stands
+/// about 5 km against Himalayan crests of 7-8 km).
+const PLATEAU_HEIGHT: f64 = 0.7;
+/// Zone weight from which the plateau is level.
+const PLATEAU_EDGE: f64 = 0.4;
 /// Thickness a collision restores thinned crust toward at the edge of its zone:
 /// the default `breakup_thickness_m`, the thinnest continental crust a rift
 /// leaves.
@@ -192,6 +206,15 @@ impl Episodes {
     /// before `t` (the end of the step just run).
     pub(super) fn end_step(&mut self, t: f64) {
         self.open.retain(|o| t - o.last_t <= EPISODE_GAP_MYR);
+    }
+
+    /// How long (Myr) the open episode of `kind` between `plates` has run at
+    /// time `t`; 0.0 when no such episode is open.
+    fn duration(&self, kind: EventKind, plates: (u8, u8), t: f64) -> f64 {
+        self.open
+            .iter()
+            .find(|o| o.kind == kind && o.plates == plates)
+            .map_or(0.0, |o| (t - self.events[o.event].t_start_myr).max(0.0))
     }
 
     /// Widening (m) of the open episode of `kind` between `plates`; 0.0 when no
@@ -429,6 +452,10 @@ pub(super) struct CollisionParams {
     pub(super) base_m: f64,
     /// Domain-relative bound on the widened half-width (m), never below `zone_m`.
     pub(super) zone_max_m: f64,
+    /// Chance that a collision is the plateau kind, and the hash key (seed,
+    /// continent cell) its draw uses.
+    pub(super) plateau_chance: f64,
+    pub(super) key: (u64, (i32, i32)),
 }
 
 /// Continent-continent collision (findings section 2). The suture front is every
@@ -504,8 +531,45 @@ pub(super) fn collision(
         .map(|f| (p.zone_m + book.widening(EventKind::Collision, f.plates)).min(p.zone_max_m))
         .collect();
     let zone_cells: Vec<f64> = zone_m.iter().map(|z| z / ctx.cell_m).collect();
-    let reach = zone_cells.iter().copied().fold(0.0, f64::max);
     let base_cells = p.zone_m / ctx.cell_m;
+    // Some collisions grow a plateau behind the range (Tibet behind the
+    // Himalaya): the strength-controlled kind of orogen (Wolf et al. 2022,
+    // type 1; findings section 4). A wide plateau forms where the crust of one
+    // plate is weak and stays a narrow high wedge where it is strong (Chen et
+    // al. 2017), so the kind is a property of the plate pair: with hashed
+    // chance `plateau_chance` one of the two plates, also hashed, is weak.
+    // Only a front at least as long as its belt is wide grows one. On the weak
+    // plate the zone widens by up to `PLATEAU_WIDEN` and its inner part fills
+    // level at `PLATEAU_HEIGHT` of the crest, as the collision ages from
+    // `PLATEAU_FROM_MYR` to `PLATEAU_FULL_MYR`. Per front: (growth 0..=1, weak
+    // plate).
+    let plateau: Vec<(f64, u8)> = fronts
+        .iter()
+        .map(|f| {
+            let (seed, k) = p.key;
+            let (a, b) = f.plates;
+            let h = hash(
+                seed,
+                SALT_PLATEAU,
+                k.0,
+                k.1,
+                (u64::from(a) << 8) | u64::from(b),
+            );
+            let weak = if splitmix64(h) & 1 == 0 { a } else { b };
+            if f64::from(unit_f32(h)) >= p.plateau_chance || (f.cells as f64) < 2.0 * base_cells {
+                return (0.0, weak);
+            }
+            let age = book.duration(EventKind::Collision, f.plates, ctx.t);
+            let grown =
+                smoothstep((age - PLATEAU_FROM_MYR) / (PLATEAU_FULL_MYR - PLATEAU_FROM_MYR));
+            (grown, weak)
+        })
+        .collect();
+    let reach = zone_cells
+        .iter()
+        .zip(&plateau)
+        .map(|(z, (grown, _))| z * (1.0 + PLATEAU_WIDEN * grown))
+        .fold(0.0, f64::max);
     // Per-front nominal and clipped thickening, summed in row-major order.
     let mut raw = vec![0.0; fronts.len()];
     let mut clipped = vec![0.0; fronts.len()];
@@ -516,20 +580,27 @@ pub(super) fn collision(
             continue;
         }
         let f = fr.front_at[site[c]];
-        if d >= zone_cells[f] {
+        let (grown, weak) = plateau[f];
+        let pl = if comp.plate_id[c] == weak { grown } else { 0.0 };
+        let zone = zone_cells[f] * (1.0 + PLATEAU_WIDEN * pl);
+        if d >= zone {
             continue;
         }
         // Continental crust of any plate inside the zone thickens: a third
         // plate sutured to the colliding pair is part of the same belt, and
         // leaving it out cuts the belt off in a cliff along its boundary.
         let (plate, l) = (usize::from(comp.plate_id[c]), comp.local[c]);
-        let w = smoothstep(1.0 - d / zone_cells[f]);
+        let w = smoothstep(1.0 - d / zone);
         let now = plates[plate].local.thickness[l];
         // Nominal convergence this step in km (mm/yr x Myr).
         let shortening_km = fronts[f].rate() * ctx.dt;
+        // The plateau's share of the crest: level where the zone weight is at
+        // least `PLATEAU_EDGE`, falling to nothing at the zone edge.
+        let top = pl * PLATEAU_HEIGHT * smoothstep((w / PLATEAU_EDGE).min(1.0));
         // The ceiling tapers with the zone weight too, so repeated steps build a
-        // belt that falls off toward the zone edge instead of a capped plateau.
-        let ceiling = p.base_m + (MAX_THICKNESS_M - p.base_m) * w * w;
+        // belt that falls off toward the zone edge; only a plateau levels off,
+        // below the crest.
+        let ceiling = p.base_m + (MAX_THICKNESS_M - p.base_m) * (w * w).max(top);
         // Thinned (rifted) crust is restored toward a thickness that rises with
         // the zone weight from `RESTORE_FLOOR_M` at the zone edge to `base_m`
         // from half weight inward. Restoring toward `base_m` everywhere
@@ -537,9 +608,11 @@ pub(super) fn collision(
         // edge, a cliff where that edge is a rifted coast.
         let restore_to = RESTORE_FLOOR_M + (p.base_m - RESTORE_FLOOR_M) * (2.0 * w).min(1.0);
         let restore = (restore_to - now).max(0.0);
-        // The base flux spread over the widened profile; the factor is exactly
-        // 1.0 while unwidened, and without it flux would grow with width.
-        let short = shortening_km * COLLISION_M_PER_KM * p.thickening * w * (p.zone_m / zone_m[f]);
+        // The base flux spread over the critical-taper widened profile; the
+        // factor is exactly 1.0 while unwidened, and without it flux would grow
+        // with width. A plateau thickens level at its share of the crest rate.
+        let short =
+            shortening_km * COLLISION_M_PER_KM * p.thickening * w.max(top) * (p.zone_m / zone_m[f]);
         let room = (ceiling - now).max(0.0);
         let add = (restore + short).min(room);
         raw[f] += short;

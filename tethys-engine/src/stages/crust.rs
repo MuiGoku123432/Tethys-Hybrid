@@ -84,6 +84,27 @@ const FILLED_PLAIN_M: f64 = 30.0;
 /// `tectonics/boundary_type` code of a convergent boundary.
 const BOUNDARY_CONVERGENT: u8 = 1;
 
+const SALT_SWELL: u64 = 0x5357_454c; // "SWEL"
+/// Upper bound on `swell_m`. The swell fades out over `SWELL_FADE_OVER_M` of
+/// elevation, where a smoothstep falls at most 1.5 / `SWELL_FADE_OVER_M` per
+/// metre; 600 x 1.5 / 1000 is 0.9, below 1, so higher ground stays higher.
+pub const SWELL_MAX_M: f32 = 600.0;
+/// A lowland is this fraction of `swell_m` below the level interior.
+const SWELL_BASIN_FRAC: f64 = 0.2;
+/// The swell is zero at the shore and full this far inland, so it never moves
+/// a coast and adds at most 600 x 1.5 / 30000, 12 m per 400 m cell, to a
+/// coastal slope (ramping it over elevation instead steepened coasts fourfold).
+const SWELL_SHORE_M: f64 = 30_000.0;
+/// The swell fades from `SWELL_FADE_FROM_M` to nothing `SWELL_FADE_OVER_M`
+/// higher (1400 m): it shapes the interior and adds nothing to a belt, so the
+/// high ground of criterion 5 (1500 m) still comes only from thickened crust.
+const SWELL_FADE_FROM_M: f64 = 400.0;
+const SWELL_FADE_OVER_M: f64 = 1000.0;
+/// The swell wavelength is at most this fraction of the domain side, so a small
+/// continent still has an upland and a lowland.
+const SWELL_SIDE_FRAC: f64 = 0.3;
+const SWELL_OCTAVES: u32 = 3;
+
 const SALT_SHELF: u64 = 0x5348_454c; // "SHEL"
 /// Shelf width at an active margin as a fraction of `shelf_width_m` (findings
 /// section 2: active margins have narrow shelves, passive margins wide ones).
@@ -171,6 +192,13 @@ pub struct CrustParams {
     /// Angle of the sediment slope from the coast down to the shelf and from
     /// the shelf edge down to the structural seafloor (findings: about 3 degrees).
     pub slope_deg: f32,
+    /// Height of the largest interior swell: mantle-supported (dynamic)
+    /// topography that lifts parts of the continental interior into uplands and
+    /// leaves others as lowlands (`swell_at`). 0 gives a level interior.
+    pub swell_m: f32,
+    /// Wavelength of the interior swells (at most `SWELL_SIDE_FRAC` of the
+    /// domain side).
+    pub swell_wavelength_m: f32,
 }
 
 impl Default for CrustParams {
@@ -195,6 +223,8 @@ impl Default for CrustParams {
             shelf_depth_m: -140.0,
             shelf_width_m: 30_000.0,
             slope_deg: 3.0,
+            swell_m: 600.0,
+            swell_wavelength_m: 150_000.0,
         }
     }
 }
@@ -203,7 +233,7 @@ impl CrustParams {
     /// Range checks naming `crust.{field}` (bounded inputs, RESEARCH Pitfall 12).
     /// NaN fails every range check.
     fn validate(&self) -> Result<(), ParamError> {
-        let ranges: [(&str, f32, f32, f32); 12] = [
+        let ranges: [(&str, f32, f32, f32); 14] = [
             (
                 "reference_thickness_m",
                 self.reference_thickness_m,
@@ -232,6 +262,15 @@ impl CrustParams {
             ("shelf_depth_m", self.shelf_depth_m, -300.0, -50.0),
             ("shelf_width_m", self.shelf_width_m, 0.0, 100_000.0),
             ("slope_deg", self.slope_deg, 0.5, 10.0),
+            // Above `SWELL_MAX_M` the swelled elevation would no longer rise
+            // with the elevation under it (`swell_at`).
+            ("swell_m", self.swell_m, 0.0, SWELL_MAX_M),
+            (
+                "swell_wavelength_m",
+                self.swell_wavelength_m,
+                20_000.0,
+                1_000_000.0,
+            ),
         ];
         for (field, value, lo, hi) in ranges {
             if !(lo..=hi).contains(&value) {
@@ -266,7 +305,7 @@ impl Stage for Crust {
     }
 
     fn code_version(&self) -> u32 {
-        11
+        12
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -370,13 +409,32 @@ impl Stage for Crust {
             smoothstep(1.0 - d_edge / fade_m)
         };
 
+        let swell_wavelength =
+            f64::from(p.swell_wavelength_m).min(SWELL_SIDE_FRAC * w as f64 * mpc);
+        // Structural elevation: isostasy, flexure and trenches.
+        let structural: Vec<f64> = (0..w * h)
+            .map(|i| {
+                let e = water_loaded(AIRY * delta_h[i] + f64::from(correction[i]));
+                // D-05: the trench deepens the oceanic share of the column; the
+                // tectonics trench tapers to zero, so there is no step.
+                e - f64::from(trench[i]) * (1.0 - continental[i])
+            })
+            .collect();
+        // Distance of every land cell from the nearest water, open or enclosed.
+        let water: Vec<bool> = structural.iter().map(|&e| e <= 0.0).collect();
+        let shore = distance_transform(&water, w);
         let mut elevation = Vec::with_capacity(w * h);
         for i in 0..w * h {
             let (xc, zc) = ((i % w) as f64 + 0.5, (i / w) as f64 + 0.5);
-            let mut e = water_loaded(AIRY * delta_h[i] + f64::from(correction[i]));
-            // D-05: the trench deepens the oceanic share of the column; the
-            // tectonics trench tapers to zero, so there is no step.
-            e -= f64::from(trench[i]) * (1.0 - continental[i]);
+            let mut e = structural[i];
+            e += swell_at(
+                spec.shape_seed,
+                &p,
+                swell_wavelength,
+                (xc * mpc, zc * mpc),
+                shore[i] * mpc,
+                e,
+            );
             e += coast_roughness_m(spec.shape_seed, &p, octaves, xc * mpc, zc * mpc, e);
             e += (-ABYSS_DEPTH_M - e) * fade_at(i);
             elevation.push((sea + e) as f32);
@@ -712,6 +770,47 @@ fn coast_octaves(p: &CrustParams, metres_per_cell: f64) -> u32 {
     octaves
 }
 
+/// Interior swell in metres at (`x_m`, `z_m`) for land at elevation `e`:
+/// long-wavelength dynamic topography (the mantle holds parts of a continental
+/// interior up and lets others sag; southern Africa stands a kilometre high on
+/// it). Up to `swell_m` on an upland and `SWELL_BASIN_FRAC` of it down in a
+/// lowland, zero at the shore (`shore_m` metres from the nearest water) and
+/// full `SWELL_SHORE_M` inland, fading out on high ground. A lowland takes at
+/// most half the elevation under it, so no land goes under water. It is low and
+/// smooth: it is never the reason a range or a coast exists (ENG-07).
+fn swell_at(
+    seed: u64,
+    p: &CrustParams,
+    wavelength_m: f64,
+    (x_m, z_m): (f64, f64),
+    shore_m: f64,
+    e: f64,
+) -> f64 {
+    if e <= 0.0 || p.swell_m == 0.0 {
+        return 0.0;
+    }
+    let weight = smoothstep(shore_m / SWELL_SHORE_M)
+        * (1.0 - smoothstep((e - SWELL_FADE_FROM_M) / SWELL_FADE_OVER_M));
+    if weight == 0.0 {
+        return 0.0;
+    }
+    let scale = 1.0 / wavelength_m;
+    let n = fbm(
+        seed,
+        SALT_SWELL,
+        (0, 0),
+        SWELL_OCTAVES,
+        COAST_LACUNARITY,
+        0.5,
+        x_m * scale,
+        z_m * scale,
+    );
+    // The noise rarely leaves half its range; doubled, uplands reach `swell_m`.
+    let n = (2.0 * n).clamp(-1.0, 1.0);
+    let shape = if n > 0.0 { n } else { SWELL_BASIN_FRAC * n };
+    (f64::from(p.swell_m) * shape * weight).max(-0.5 * e)
+}
+
 /// Coast roughness at (`x_m`, `z_m`) metres for a cell at elevation `e`: at most
 /// `p.coast_roughness_m` in magnitude, tapered to zero `p.coast_band_m` from sea
 /// level.
@@ -770,7 +869,7 @@ mod tests {
 
     #[test]
     fn every_field_is_range_checked() {
-        let cases: [(&str, Tweak); 25] = [
+        let cases: [(&str, Tweak); 28] = [
             ("reference_thickness_m", |p| {
                 p.reference_thickness_m = 19_999.0
             }),
@@ -800,6 +899,9 @@ mod tests {
             ("shelf_width_m", |p| p.shelf_width_m = 100_001.0),
             ("slope_deg", |p| p.slope_deg = 0.49),
             ("slope_deg", |p| p.slope_deg = 10.01),
+            ("swell_m", |p| p.swell_m = -0.01),
+            ("swell_m", |p| p.swell_m = 600.01),
+            ("swell_wavelength_m", |p| p.swell_wavelength_m = 19_999.0),
         ];
         for (field, f) in cases {
             assert_eq!(invalid_field(&with(f)), format!("crust.{field}"));

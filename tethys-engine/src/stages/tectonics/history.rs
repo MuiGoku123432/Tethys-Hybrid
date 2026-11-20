@@ -426,6 +426,8 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
             let zone_m = f64::from(p.collision_zone_m);
             zone_m.max((rules::ZONE_WIDEN_MAX * zone_m).min(std::f64::consts::SQRT_2 * side_m))
         },
+        plateau_chance: f64::from(p.plateau_chance),
+        key: (spec.seed, spec.k),
     };
     let (arc_distance_m, arc_width_m) = arc_band_m_for(side_m, p);
     let arc = ArcParams {

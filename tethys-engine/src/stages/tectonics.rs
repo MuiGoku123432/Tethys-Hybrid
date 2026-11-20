@@ -259,6 +259,9 @@ pub struct TectonicsParams {
     pub collision_zone_m: f32,
     /// Multiplier on collision thickening per km of convergence.
     pub collision_thickening: f32,
+    /// Chance that a collision is the plateau kind: a wider belt whose inner
+    /// part fills level below the crest (`rules::collision`).
+    pub plateau_chance: f32,
     /// Distance of the volcanic arc from the trench on the overriding plate
     /// (really 100-300 km, findings section 2; compressed). A small domain
     /// uses less, and a narrower arc (`arc_band_m_for`).
@@ -317,7 +320,8 @@ impl Default for TectonicsParams {
             // only a long-lived collision reaches full height, so 12-20 % of
             // land is above 1500 m on average (user target 2026-11-20) and not
             // 40 %.
-            collision_thickening: 0.15,
+            collision_thickening: 0.13,
+            plateau_chance: 0.25,
             arc_distance_m: 50_000.0,
             arc_width_m: 10_000.0,
             trench_width_m: 24_000.0,
@@ -342,7 +346,7 @@ impl Default for TectonicsParams {
 impl TectonicsParams {
     /// Range checks naming `tectonics.{field}`. NaN fails every range check.
     fn validate(&self) -> Result<(), ParamError> {
-        let ranges: [(&str, f32, f32, f32); 24] = [
+        let ranges: [(&str, f32, f32, f32); 25] = [
             ("coarse_cell_m", self.coarse_cell_m, 2000.0, 5000.0),
             ("step_myr", self.step_myr, 0.5, 5.0),
             ("cycle_myr", self.cycle_myr, 100.0, 400.0),
@@ -375,6 +379,7 @@ impl TectonicsParams {
                 450_000.0,
             ),
             ("collision_thickening", self.collision_thickening, 0.0, 4.0),
+            ("plateau_chance", self.plateau_chance, 0.0, 1.0),
             ("arc_distance_m", self.arc_distance_m, 20_000.0, 300_000.0),
             ("arc_width_m", self.arc_width_m, 10_000.0, 150_000.0),
             ("trench_width_m", self.trench_width_m, 10_000.0, 200_000.0),
@@ -472,7 +477,7 @@ impl Stage for Tectonics {
     }
 
     fn code_version(&self) -> u32 {
-        15
+        16
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
