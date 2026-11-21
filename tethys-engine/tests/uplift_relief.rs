@@ -238,7 +238,7 @@ fn fold_wavelength_moves_the_uplift_belts() {
 /// D-04: arcs draw a volcanic front along the band. Seed 4 has the most active
 /// arc of seeds 1-8 at 16k (its only belts are arcs, plan 05). On transects
 /// normal to `fold_dir` through active arc cells (orogeny_age 0) across their
-/// event's band (bands cut by the domain border skipped), every rate is
+/// event's active band (bands cut by the domain border skipped), every rate is
 /// positive somewhere and the peak lies within `tectonics.arc_width_m` of the
 /// band centre on at least 80 percent of transects. Arc rates are never
 /// negative.
@@ -270,7 +270,7 @@ fn arcs_peak_along_their_volcanic_front() {
         if age[i] > 0.0 {
             continue;
         }
-        let band = |j: usize| orogeny[j] == ARC && event[j] == event[i];
+        let band = |j: usize| orogeny[j] == ARC && event[j] == event[i] && age[j] == 0.0;
         let cells = transect(i, w, f64::from(fold[i]) + 90.0, 1500, band);
         let (first, last) = (cells[0], cells[cells.len() - 1]);
         if cells.len() < 20 || border(first) || border(last) {

@@ -1022,10 +1022,11 @@ pub(super) fn rift(plates: &mut [Plate], z: &RiftZone, ctx: &StepCtx, id: u8) ->
 }
 
 /// Strike-slip boundaries (findings section 2, transform). Transform boundary
-/// cells between a pair are a Transform contact (rate: mean |shear|). Cells of
-/// either plate within `zone_m` of that front take the event id, orogeny code 4,
-/// the step end time and the fault strike as their fold angle; thickness does not
-/// change (the structure is drawn in uplift, D-04).
+/// cells between a pair are a Transform contact (rate: mean |shear|). Continental
+/// cells of either plate within `zone_m` of that front that carry no collision,
+/// terrane or rift memory take the event id, orogeny code 4, the step end time and the fault
+/// strike as their fold angle; thickness does not change (the structure is
+/// drawn in uplift, D-04).
 pub(super) fn transform(
     plates: &mut [Plate],
     comp: &Composite,
@@ -1051,8 +1052,18 @@ pub(super) fn transform(
     let strikes = front_strikes(&fr, n);
     let zone = zone_m / ctx.cell_m;
     let mut touches = Vec::new();
+    let strike_slip = EventKind::Transform.code();
     for c in 0..n * n {
         if dist[c] >= zone || comp.local[c] == NO_CELL {
+            continue;
+        }
+        // A fault zone is recorded on continental crust. Ocean floor keeps no
+        // fault memory (stamping it painted most of the sea floor as
+        // strike-slip over a history). A fault through a collision belt, a
+        // terrane or a rift leaves that crust what it is; a margin that turns
+        // from subduction to strike-slip (an arc) takes the newer setting.
+        let keeps = [0, strike_slip, EventKind::Subduction.code()];
+        if comp.crust_type[c] != CONTINENTAL || !keeps.contains(&comp.orogeny[c]) {
             continue;
         }
         let f = fr.front_at[site[c]];
@@ -1068,7 +1079,7 @@ pub(super) fn transform(
             });
         }
     }
-    stamp(plates, touches, EventKind::Transform.code(), ctx.t_end());
+    stamp(plates, touches, strike_slip, ctx.t_end());
 }
 
 /// Orogen relaxation (D-02; findings section 2: old ranges wear down while young

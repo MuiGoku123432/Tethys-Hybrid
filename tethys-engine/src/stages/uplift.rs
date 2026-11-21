@@ -266,12 +266,15 @@ fn fabric(setting: Setting, strain: f32, fabric_strain: f32) -> f32 {
 /// centre to the zone's edge. A zone is a connected run of one setting and,
 /// except for orogens (whose events merge into one belt), one event, so an
 /// active arc or rift band is measured on its own and not across older bands
-/// of the same kind beside it. Edge cells (a 4-neighbour in another zone) are
-/// half a cell deep; one distance transform to them serves every zone.
-fn zone_depth(settings: &[Setting], event: &[u8], w: usize) -> Vec<f64> {
+/// of the same kind beside it. An arc's active cells (`zone_slot`) are a zone
+/// apart from the older crust the same episode left as its trench moved, so
+/// the volcanic front follows the arc of today and not the middle of
+/// everything the episode ever built. Edge cells (a 4-neighbour in another
+/// zone) are half a cell deep; one distance transform to them serves every zone.
+fn zone_depth(settings: &[Setting], event: &[u8], age: &[f32], w: usize) -> Vec<f64> {
     let key = |i: usize| match settings[i] {
         Setting::Orogen => (Setting::Orogen, 0),
-        s => (s, event[i]),
+        s => (s, zone_slot(s, event[i], age[i])),
     };
     let edge: Vec<bool> = (0..w * w)
         .map(|i| {
@@ -289,12 +292,32 @@ fn zone_depth(settings: &[Setting], event: &[u8], w: usize) -> Vec<f64> {
         .collect()
 }
 
-/// Largest zone depth over each event's cells, in cells (at least 1): the
-/// half-width of the event's band, so depth over it is 1 on the centre line.
-fn event_half_width(depth: &[f64], event: &[u8]) -> [f64; 256] {
-    let mut half = [1.0f64; 256];
-    for (&d, &e) in depth.iter().zip(event) {
-        let h = &mut half[usize::from(e)];
+/// Slot of a cell's band among `ZONE_SLOTS`: its event id, plus 256 for the
+/// active cells of an arc (orogeny age 0).
+fn zone_slot(setting: Setting, event: u8, age_myr: f32) -> usize {
+    usize::from(event)
+        + if setting == Setting::Arc && age_myr == 0.0 {
+            256
+        } else {
+            0
+        }
+}
+
+/// Band slots: one per event id, and one more per event for an arc's active
+/// cells.
+const ZONE_SLOTS: usize = 512;
+
+/// Largest zone depth over each band's cells, in cells (at least 1): the
+/// half-width of the band, so depth over it is 1 on the centre line.
+fn band_half_width(
+    depth: &[f64],
+    settings: &[Setting],
+    event: &[u8],
+    age: &[f32],
+) -> [f64; ZONE_SLOTS] {
+    let mut half = [1.0f64; ZONE_SLOTS];
+    for (i, &d) in depth.iter().enumerate() {
+        let h = &mut half[zone_slot(settings[i], event[i], age[i])];
         *h = h.max(d);
     }
     half
@@ -384,7 +407,7 @@ impl Stage for Uplift {
     }
 
     fn code_version(&self) -> u32 {
-        6
+        7
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -443,8 +466,8 @@ impl Stage for Uplift {
         let w = spec.width_cells as usize;
         debug_assert_eq!(spec.width_cells, spec.height_cells, "continents are square");
         let mpc = spec.metres_per_cell;
-        let depth = zone_depth(&settings, event, w);
-        let half = event_half_width(&depth, event);
+        let depth = zone_depth(&settings, event, age, w);
+        let half = band_half_width(&depth, &settings, event, age);
         let (fault_closing, fault_shear) = fault_kinematics(&settings, closing, shear, w, mpc);
         let rough_wavelength = f64::from(p.fold_segment_m);
         let sea = f64::from(spec.sea_level_m);
@@ -453,7 +476,7 @@ impl Stage for Uplift {
             let x_m = ((i % w) as f64 + 0.5) * mpc;
             let z_m = ((i / w) as f64 + 0.5) * mpc;
             let fold_deg = f64::from(fold[i]);
-            let medial = (depth[i] / half[usize::from(event[i])]).min(1.0);
+            let medial = (depth[i] / half[zone_slot(settings[i], event[i], age[i])]).min(1.0);
             let (rate, rock) = match settings[i] {
                 Setting::None => return (0.0, Rock::Plain),
                 Setting::Orogen => {
