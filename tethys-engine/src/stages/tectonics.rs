@@ -477,7 +477,7 @@ impl Stage for Tectonics {
     }
 
     fn code_version(&self) -> u32 {
-        17
+        18
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {

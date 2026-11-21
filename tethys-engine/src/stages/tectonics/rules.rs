@@ -440,6 +440,67 @@ fn front_strikes(fr: &Fronts, n: usize) -> Vec<f64> {
     out
 }
 
+/// Strike of the suture at every collision front cell, in global axial degrees
+/// (0 off the fronts): the principal axis of every suture cell of the front's
+/// plate pair within `FRONT_STRIKE_CELLS`, where a suture cell is continental
+/// crust of one plate of the pair with a continental 8-neighbour on the other.
+/// `front_strikes` would read only the front's own cells, the convergent ones,
+/// and along an oblique suture those are a scattered subset: the boundary
+/// normal follows the raster's stair steps, so cells of one suture classify as
+/// convergent, transform and divergent in turn, and the axis of the few
+/// convergent ones in reach is noise. (Reading the nearest suture cell of any
+/// pair instead was measured and is worse: at a junction it mixes sutures.)
+fn suture_strikes(fr: &Fronts, comp: &Composite, n: usize) -> Vec<f64> {
+    let side = n as i64;
+    let continental_of = |i: i64, j: i64, plate: u8| {
+        i >= 0 && j >= 0 && i < side && j < side && {
+            let o = j as usize * n + i as usize;
+            comp.plate_id[o] == plate && comp.crust_type[o] == CONTINENTAL
+        }
+    };
+    let mut out = vec![0.0; n * n];
+    let r = FRONT_STRIKE_CELLS;
+    for c in (0..n * n).filter(|&c| fr.mask[c]) {
+        let (a, b) = fr.list[fr.front_at[c]].plates;
+        let (ci, cj) = ((c % n) as i64, (c / n) as i64);
+        let mut cells = Vec::new();
+        for j in (cj - r).max(0)..=(cj + r).min(side - 1) {
+            for i in (ci - r).max(0)..=(ci + r).min(side - 1) {
+                if (i - ci).pow(2) + (j - cj).pow(2) > r * r {
+                    continue;
+                }
+                let other = if continental_of(i, j, a) {
+                    b
+                } else if continental_of(i, j, b) {
+                    a
+                } else {
+                    continue;
+                };
+                let on_suture = (-1..=1)
+                    .flat_map(|dj| (-1..=1).map(move |di| (di, dj)))
+                    .any(|(di, dj)| continental_of(i + di, j + dj, other));
+                if on_suture {
+                    cells.push((i as f64, j as f64));
+                }
+            }
+        }
+        if cells.is_empty() {
+            continue;
+        }
+        let count = cells.len() as f64;
+        let mx = cells.iter().map(|p| p.0).sum::<f64>() / count;
+        let mz = cells.iter().map(|p| p.1).sum::<f64>() / count;
+        let (mut sxx, mut szz, mut sxz) = (0.0, 0.0, 0.0);
+        for (x, z) in cells {
+            sxx += (x - mx) * (x - mx);
+            szz += (z - mz) * (z - mz);
+            sxz += (x - mx) * (z - mz);
+        }
+        out[c] = wrap_axial(0.5 * libm::atan2(2.0 * sxz, sxx - szz).to_degrees());
+    }
+    out
+}
+
 /// Collision parameters (`TectonicsParams` fields in f64).
 pub(super) struct CollisionParams {
     /// Base half-width of the thickened zone either side of the suture (m),
@@ -522,7 +583,7 @@ pub(super) fn collision(
     }
     let ids = fr.contacts(EventKind::Collision, ctx, book);
     let (dist, site) = feature_transform(&fr.mask, n);
-    let strikes = front_strikes(&fr, n);
+    let strikes = suture_strikes(&fr, comp, n);
     let fronts = &fr.list;
     // Half-widths at the start of the step; widening is applied after the cell
     // loop so every cell sees the same zone whatever the front order.
