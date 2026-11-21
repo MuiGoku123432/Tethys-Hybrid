@@ -440,6 +440,11 @@ fn front_strikes(fr: &Fronts, n: usize) -> Vec<f64> {
     out
 }
 
+/// A suture with fewer cells than this within twice `FRONT_STRIKE_CELLS` is a
+/// contact, not a line: two continents touching at a corner. (The tip of a long
+/// suture still has about 2 x 2 x `FRONT_STRIKE_CELLS` cells in that reach.)
+const SHORT_SUTURE_CELLS: usize = 10;
+
 /// Strike of the suture at every collision front cell, in global axial degrees
 /// (0 off the fronts): the principal axis of every suture cell of the front's
 /// plate pair within `FRONT_STRIKE_CELLS`, where a suture cell is continental
@@ -450,6 +455,11 @@ fn front_strikes(fr: &Fronts, n: usize) -> Vec<f64> {
 /// convergent, transform and divergent in turn, and the axis of the few
 /// convergent ones in reach is noise. (Reading the nearest suture cell of any
 /// pair instead was measured and is worse: at a junction it mixes sutures.)
+///
+/// A contact of fewer than `SHORT_SUTURE_CELLS` cells has no axis: the
+/// principal axis of a 2 x 2 block is arbitrary. There folds run across the
+/// line between the two plates' continental crust within twice the reach, the
+/// direction the two blocks meet in.
 fn suture_strikes(fr: &Fronts, comp: &Composite, n: usize) -> Vec<f64> {
     let side = n as i64;
     let continental_of = |i: i64, j: i64, plate: u8| {
@@ -463,28 +473,44 @@ fn suture_strikes(fr: &Fronts, comp: &Composite, n: usize) -> Vec<f64> {
     for c in (0..n * n).filter(|&c| fr.mask[c]) {
         let (a, b) = fr.list[fr.front_at[c]].plates;
         let (ci, cj) = ((c % n) as i64, (c / n) as i64);
+        // Suture cells within the reach, the count within twice the reach, and
+        // the sums (x, z, count) of each plate's continental cells there.
         let mut cells = Vec::new();
-        for j in (cj - r).max(0)..=(cj + r).min(side - 1) {
-            for i in (ci - r).max(0)..=(ci + r).min(side - 1) {
-                if (i - ci).pow(2) + (j - cj).pow(2) > r * r {
+        let mut in_wide_reach = 0usize;
+        let mut crust = [(0.0, 0.0, 0.0); 2];
+        for j in (cj - 2 * r).max(0)..=(cj + 2 * r).min(side - 1) {
+            for i in (ci - 2 * r).max(0)..=(ci + 2 * r).min(side - 1) {
+                let d2 = (i - ci).pow(2) + (j - cj).pow(2);
+                if d2 > 4 * r * r {
                     continue;
                 }
-                let other = if continental_of(i, j, a) {
-                    b
+                let (which, other) = if continental_of(i, j, a) {
+                    (0, b)
                 } else if continental_of(i, j, b) {
-                    a
+                    (1, a)
                 } else {
                     continue;
                 };
+                crust[which].0 += i as f64;
+                crust[which].1 += j as f64;
+                crust[which].2 += 1.0;
                 let on_suture = (-1..=1)
                     .flat_map(|dj| (-1..=1).map(move |di| (di, dj)))
                     .any(|(di, dj)| continental_of(i + di, j + dj, other));
                 if on_suture {
-                    cells.push((i as f64, j as f64));
+                    in_wide_reach += 1;
+                    if d2 <= r * r {
+                        cells.push((i as f64, j as f64));
+                    }
                 }
             }
         }
-        if cells.is_empty() {
+        if in_wide_reach < SHORT_SUTURE_CELLS {
+            // A front cell is continental crust of one plate with a continental
+            // neighbour on the other, so both plates have cells in reach.
+            let [(ax, az, an), (bx, bz, bn)] = crust;
+            let across = libm::atan2(bz / bn - az / an, bx / bn - ax / an);
+            out[c] = wrap_axial(across.to_degrees() + 90.0);
             continue;
         }
         let count = cells.len() as f64;
