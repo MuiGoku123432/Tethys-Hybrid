@@ -52,7 +52,7 @@ Scope of milestone v1.0 (the POC, DEC-05). Each maps to exactly one roadmap phas
 - [ ] **CLM-01**: Climate maps exist: temperature from the continent's climate band, elevation and ocean proximity; rainfall with orographic lift and rain shadow; humidity that includes river and lake moisture.
 - [ ] **CLM-02**: Riparian corridors: humidity is raised in a band along rivers so dry regions get green river valleys.
 - [ ] **CLM-03**: The engine writes maps of the six vanilla multi-noise parameters (temperature, humidity, continentalness, erosion, weirdness, depth) from the simulation; river corridors write "valley" values with width scaling with discharge (streams narrower than a vanilla biome cell stay in the surrounding biome); a minimal explicit override layer exists only where the vanilla table cannot express the answer (lakes, delta or estuary transitions, fjord walls).
-- [ ] **BIO-01**: Spike: a Tethys-fed `MultiNoiseBiomeSource` is tried in a pack with TerraBlender and Regions Unexplored; Regions Unexplored biomes appear with no per-biome mapping, or the failure is recorded and the explicit climate-to-biome mapping fallback is adopted. The outcome is recorded in PROJECT.md decisions.
+- [x] **BIO-01**: Spike: a Tethys-fed `MultiNoiseBiomeSource` is tried in a pack with TerraBlender and Regions Unexplored; Regions Unexplored biomes appear with no per-biome mapping, or the failure is recorded and the explicit climate-to-biome mapping fallback is adopted. The outcome is recorded in PROJECT.md decisions.
 - [ ] **BIO-02**: In game, biomes come from the continent's climate parameters: river biomes cover the simulated river corridors, no ocean biomes appear inland unless deliberately chosen, and Regions Unexplored biomes appear in a TerraBlender pack (through the route BIO-01 settled).
 
 ### Native bridge and Minecraft integration
@@ -128,7 +128,7 @@ Which phases cover which requirements. Each requirement maps to exactly one phas
 | COL-01 | Phase 2 | Complete |
 | COL-02 | Phase 2 | Complete |
 | COL-03 | Phase 2 | Complete |
-| BIO-01 | Phase 2 | Pending |
+| BIO-01 | Phase 2 | Complete |
 | GEO-01 | Phase 3 | Pending |
 | WAT-01 | Phase 3 | Pending |
 | WAT-02 | Phase 3 | Pending |
