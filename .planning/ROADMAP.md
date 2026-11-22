@@ -155,11 +155,11 @@ Plans:
   3. A deliberately injected Rust panic or engine error during chunk fill surfaces as a Java exception and does not crash the JVM.
   4. CI builds all six targets and the blake3 hashes of every stage output match across them.
   5. In a pack with TerraBlender and Regions Unexplored, a Tethys-fed `MultiNoiseBiomeSource` is shown either to bring Regions Unexplored biomes along with no per-biome mapping, or to fail; the outcome is recorded in PROJECT.md decisions, with the explicit climate-to-biome mapping adopted if it fails.
-**Plans:** 9 plans
+**Plans:** 1/9 plans executed
 
 Plans:
 **Wave 1**
-- [ ] 02-01-PLAN.md — Engine column function `tethys_engine::column`: bilinear relief/height at block resolution, surface/water/material per D-06..D-10, outside-domain ocean, nearest-land spawn; render reuses the moved bilinear (wave 1)
+- [x] 02-01-PLAN.md — Engine column function `tethys_engine::column`: bilinear relief/height at block resolution, surface/water/material per D-06..D-10, outside-domain ocean, nearest-land spawn; render reuses the moved bilinear (wave 1)
 - [ ] 02-02-PLAN.md — `tethys-mod/` ModDevGradle project with pinned wrapper and the Sable-style `NativeLibrary` loader (platform entry name, content-addressed LZ4 zip extraction, lazy load); checkpoint: Java test framework (wave 1)
 - [ ] 02-03-PLAN.md — ENG-08 machinery: `tethys manifest`, fixed-set script, local macOS-vs-Linux comparison, CI `hashes` + `compare` on six native runners (wave 1)
 
@@ -239,7 +239,7 @@ Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 3 → 4 → 5 → 6
 | 1. Deterministic Engine and First Look | 9/9 | Complete    | 2026-11-18 |
 | 01.1. Native Viewer Application (INSERTED) | 5/5 | Complete    | 2026-11-18 |
 | 01.2. Tectonic Continent Base (INSERTED) | 18/18 | Complete    | 2026-11-21 |
-| 2. Native Bridge and First Chunks | 0/TBD | Not started | - |
+| 2. Native Bridge and First Chunks | 1/9 | In Progress | - |
 | 3. Rivers Drain the Continent | 0/TBD | Not started | - |
 | 4. Climate and Coasts, Scenes Emerge | 0/TBD | Not started | - |
 | 5. Block-Scale World | 0/TBD | Not started | - |

@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: 02
 current_phase_name: Native Bridge and First Chunks
 status: executing
-stopped_at: Phase 2 context gathered (assumptions mode)
-last_updated: "2026-11-22T06:35:29.105Z"
-last_activity: 2026-11-21
-last_activity_desc: Phase 01.2 complete, transitioned to Phase 2
-state_head: b7d2ac5fe293ed1c17216047aad5303a121124d0
+stopped_at: Completed 02-01-PLAN.md
+last_updated: "2026-11-22T07:56:49.385Z"
+last_activity: 2026-11-22
+last_activity_desc: Phase 02 execution started
+state_head: bdfa5030e6057d4125c13a5abcc09430c6efba36
 progress:
   total_phases: 8
   completed_phases: 3
   total_plans: 41
-  completed_plans: 32
+  completed_plans: 33
 milestone_name: POC
 ---
 
@@ -24,14 +24,14 @@ milestone_name: POC
 See: .planning/PROJECT.md (updated 2026-11-21)
 
 **Core value:** Geography first, terrain second: a seed becomes a whole continent whose landforms are consequences of simulated processes, and what the viewer inspects is exactly what Minecraft builds.
-**Current focus:** Phase 2 — Native Bridge and First Chunks
+**Current focus:** Phase 02 — Native Bridge and First Chunks
 
 ## Current Position
 
-Phase: 02 (Native Bridge and First Chunks) — READY TO EXECUTE
-Plan: Not started
+Phase: 02 (Native Bridge and First Chunks) — EXECUTING
+Plan: 2 of 9
 Status: Ready to execute
-Last activity: 2026-11-21 — Phase 01.2 complete, transitioned to Phase 2
+Last activity: 2026-11-22 — Phase 02 execution started
 
 Progress: [████░░░░░░] 38%
 
@@ -91,6 +91,7 @@ Progress: [████░░░░░░] 38%
 | Phase 01.2 P18 | multi-session | 3 tasks | 4 files |
 | Phase 01.2 P15 | 16 min | 3 tasks | 6 files |
 | Phase 01.2 P16 | 2 min | 2 tasks | 4 files |
+| Phase 02 P01 | 25min | 2 tasks | 4 files |
 
 ## Accumulated Context
 
@@ -188,6 +189,7 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01.2]: 01.2-15: WR-02 event-log saturation now fails belts_traced (History::reused_episodes > 0); outside the 2026-11-19 gap decisions, adds only a failure condition, tectonics output and code_version 12 unchanged, fold override baseline exact
 - [Phase 01.2]: 01.2-16: criterion-5 gap closed in the records only after re-checking the 29 01.2-15 gap reports (no FAIL, seed 1 determinism PASS, seed 2 at 4096 speed move 18 cells); WINDOWS 1 and 2 fixed via gsd-tools; WINDOWS 4 (fold-direction override) stays open for the end-of-phase UAT (SURVEY item 10).
 - [Phase 01.2]: Close-out UAT 2026-11-21 (session 3, engine d88f824, 13/13 passed): 2026-11-20 tectonic compression and rework accepted; COAST_STEP_LIMIT_M confirmed at 400 m; 50 m/block kept as an assumption to re-evaluate in Phase 2; k_erod 2e-5 kept (preview is temporary); WINDOWS entry 4 fixed. Details in 01.2-CONTEXT.md amendment 2026-11-21.
+- [Phase 02]: 02-01: cell-centre block sampling is not exact at a cell value (u = i + 0.0625); tests restate the bilinear rule
 
 ### Pending Todos
 
@@ -224,6 +226,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-22T05:13:17.768Z
-Stopped at: Phase 2 context gathered (assumptions mode)
-Resume file: .planning/phases/02-native-bridge-and-first-chunks/02-CONTEXT.md
+Last session: 2026-11-22T07:56:49.120Z
+Stopped at: Completed 02-01-PLAN.md
+Resume file: None

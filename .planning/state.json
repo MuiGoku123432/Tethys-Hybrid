@@ -21,7 +21,7 @@
     {
       "number": "2",
       "name": "Native Bridge and First Chunks",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "number": "3",
@@ -49,5 +49,5 @@
     "label": "Advance to the next step",
     "reason": "Phase 4 of 8 · executing"
   },
-  "updated_at": "2026-11-22T06:35:29.122Z"
+  "updated_at": "2026-11-22T07:56:48.225Z"
 }
