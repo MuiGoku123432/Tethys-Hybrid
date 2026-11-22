@@ -1,3 +1,6 @@
 /target
 /tethys-cache
 /docs/research/papers/*.pdf
+/tethys-mod/build
+/tethys-mod/.gradle
+/tethys-mod/run
