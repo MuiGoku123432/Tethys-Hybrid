@@ -2,6 +2,8 @@
 //! relief/height, shared by the native viewer now and the agent twin later. Line
 //! endpoints are cell-centre coordinates: (x, z) is the centre of cell (x, z).
 
+pub use tethys_engine::column::VERTICAL_M_PER_BLOCK_DEFAULT;
+use tethys_engine::column::bilinear;
 use tethys_engine::continent::BLOCKS_PER_CELL;
 use tethys_engine::mapfile::LayerData;
 use tethys_engine::pipeline::{EngineError, Run};
@@ -10,9 +12,6 @@ use crate::{RenderError, load_layer};
 
 /// Upper bound on the samples of one profile (T-01.2-05).
 pub const PROFILE_SAMPLES_MAX: usize = 4096;
-
-/// Default D-18 vertical scale: metres of real height per Minecraft block.
-pub const VERTICAL_M_PER_BLOCK_DEFAULT: f64 = 7.0;
 
 /// D-18 vertical exaggeration: horizontal metres per block over vertical metres per
 /// block, `metres_per_cell / BLOCKS_PER_CELL / vertical_m_per_block` (about 7.1 for
@@ -42,21 +41,6 @@ fn clamp_point(p: (f32, f32), w: u32, h: u32) -> (f32, f32) {
     #[allow(clippy::cast_precision_loss)]
     let (max_x, max_z) = ((w - 1) as f32, (h - 1) as f32);
     (p.0.clamp(0.0, max_x), p.1.clamp(0.0, max_z))
-}
-
-/// Bilinear value at cell-centre point (x, z), neighbour indices clamped to the map.
-fn bilinear(values: &[f32], w: usize, h: usize, x: f64, z: f64) -> f64 {
-    // x and z are clamped to [0, w-1] and [0, h-1] (or NaN, which casts to 0).
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let (x0, z0) = (x.floor() as usize, z.floor() as usize);
-    let (x0, z0) = (x0.min(w - 1), z0.min(h - 1));
-    let (x1, z1) = ((x0 + 1).min(w - 1), (z0 + 1).min(h - 1));
-    #[allow(clippy::cast_precision_loss)]
-    let (fx, fz) = (x - x0 as f64, z - z0 as f64);
-    let at = |cx: usize, cz: usize| f64::from(values[cz * w + cx]);
-    let top = at(x0, z0) + (at(x1, z0) - at(x0, z0)) * fx;
-    let bottom = at(x0, z1) + (at(x1, z1) - at(x0, z1)) * fx;
-    top + (bottom - top) * fz
 }
 
 /// `samples` values of the `w` x `h` field `values` (row-major) evenly spaced from

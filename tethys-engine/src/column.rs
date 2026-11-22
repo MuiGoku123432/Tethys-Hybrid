@@ -1,0 +1,201 @@
+//! The one column rule: block position to surface y, water y and a material code.
+//!
+//! Chunk fill, base-height queries and the viewer's block zoom all sample through
+//! this module (DEC-06). Heights stay in metres inside the engine; the mapping to
+//! blocks is a chunk-time setting ([`ColumnSettings`]) that never enters
+//! `WorldParams` or a cache key.
+
+use std::path::Path;
+
+use crate::continent::BLOCKS_PER_CELL;
+use crate::mapfile::{self, LayerData};
+use crate::params::Overrides;
+use crate::pipeline::{EngineError, Request, generate};
+
+/// Default D-18 vertical scale: metres of real height per Minecraft block.
+pub const VERTICAL_M_PER_BLOCK_DEFAULT: f64 = 7.0;
+
+/// Sea floor at or above this height relative to sea level is sand (the shelf
+/// D-09 keeps real); deeper floor is gravel.
+pub const SAND_FLOOR_M: f64 = -150.0;
+
+/// Chunk-time mapping from metres to blocks. Never part of `WorldParams`, a stage
+/// parameter section or any cache key (DEC-A08, DEC-P12-03).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColumnSettings {
+    /// Metres of real height per block.
+    pub vertical_m_per_block: f64,
+    /// Block y of the sea surface: the highest water block is `sea_level_y - 1`.
+    pub sea_level_y: i32,
+    /// Lowest block y of the dimension.
+    pub min_y: i32,
+    /// Highest block y of the dimension.
+    pub max_y: i32,
+}
+
+impl Default for ColumnSettings {
+    /// Dimension y -64 ..= 1023 (height 1088) with the sea surface at y 64.
+    fn default() -> Self {
+        Self {
+            vertical_m_per_block: VERTICAL_M_PER_BLOCK_DEFAULT,
+            sea_level_y: 64,
+            min_y: -64,
+            max_y: 1023,
+        }
+    }
+}
+
+/// What caps the stone body of a column (D-10). Java maps the codes to blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Material {
+    /// Soil and grass cap on land.
+    Soil = 1,
+    /// Sea floor at or above [`SAND_FLOOR_M`].
+    Sand = 2,
+    /// Sea floor below [`SAND_FLOOR_M`].
+    Gravel = 3,
+}
+
+impl Material {
+    /// The stable numeric code handed across the native boundary.
+    #[must_use]
+    pub fn code(self) -> u8 {
+        self as u8
+    }
+}
+
+/// One block column. Water fills `surface_y + 1 ..= water_y`, so
+/// `water_y == surface_y` means a dry column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Column {
+    /// Highest solid block y.
+    pub surface_y: i32,
+    /// Highest water block y, or `surface_y` when the column is dry.
+    pub water_y: i32,
+    /// Cap material of the solid column.
+    pub material: Material,
+}
+
+/// Bilinear value at cell-centre point (x, z), neighbour indices clamped to the map.
+///
+/// # Panics
+///
+/// If the map is empty or `values` is shorter than `w * h`.
+#[must_use]
+pub fn bilinear(values: &[f32], w: usize, h: usize, x: f64, z: f64) -> f64 {
+    // x and z are clamped to [0, w-1] and [0, h-1] (or NaN, which casts to 0).
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (x0, z0) = (x.floor() as usize, z.floor() as usize);
+    let (x0, z0) = (x0.min(w - 1), z0.min(h - 1));
+    let (x1, z1) = ((x0 + 1).min(w - 1), (z0 + 1).min(h - 1));
+    #[allow(clippy::cast_precision_loss)]
+    let (fx, fz) = (x - x0 as f64, z - z0 as f64);
+    let at = |cx: usize, cz: usize| f64::from(values[cz * w + cx]);
+    let top = at(x0, z0) + (at(x1, z0) - at(x0, z0)) * fx;
+    let bottom = at(x0, z1) + (at(x1, z1) - at(x0, z1)) * fx;
+    top + (bottom - top) * fz
+}
+
+/// One continent's `relief/height` with its placement: all a column query needs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContinentColumns {
+    origin_x: i64,
+    origin_z: i64,
+    width: usize,
+    height: usize,
+    sea_level_m: f64,
+    heights: Vec<f32>,
+}
+
+impl ContinentColumns {
+    /// Generates (or loads from the cache) continent `k` of `seed` through the
+    /// relief stage and keeps only `relief/height` (D-11).
+    ///
+    /// # Errors
+    ///
+    /// Any [`EngineError`] from the pipeline or from reading the cached map file,
+    /// and `EngineError::Stage` when `relief/height` is missing or not f32.
+    pub fn load(
+        seed: u64,
+        k: (i32, i32),
+        overrides: &Overrides,
+        out_dir: &Path,
+    ) -> Result<Self, EngineError> {
+        let run = generate(&Request {
+            seed,
+            k,
+            overrides,
+            out_dir,
+            through: Some("relief"),
+            no_cache: false,
+        })?;
+        // note: the same lookup as `tethys_render::load_layer`, which needs render types.
+        let stage_error = |message: &str| EngineError::Stage {
+            stage: "relief",
+            message: message.to_owned(),
+        };
+        let record = run
+            .stages
+            .iter()
+            .find(|s| s.name == "relief")
+            .ok_or_else(|| stage_error("run has no relief record"))?;
+        let file = mapfile::read(&record.path)?;
+        let layer = file
+            .layers
+            .into_iter()
+            .find(|l| l.name == "height")
+            .ok_or_else(|| stage_error("relief has no height layer"))?;
+        let LayerData::F32(heights) = layer.data else {
+            return Err(stage_error("relief/height is not an f32 layer"));
+        };
+        Ok(Self {
+            origin_x: run.continent.origin_x,
+            origin_z: run.continent.origin_z,
+            width: run.continent.width_cells as usize,
+            height: run.continent.height_cells as usize,
+            sea_level_m: f64::from(run.continent.sea_level_m),
+            heights,
+        })
+    }
+}
+
+/// The column at block `(x, z)` of a loaded continent, sampling `relief/height`
+/// bilinearly at the block centre in cell-centre coordinates.
+#[must_use]
+// Cell counts are at most 16384 cells wide, exact in f64.
+#[allow(clippy::cast_precision_loss)]
+pub fn column_at(c: &ContinentColumns, x: i64, z: i64, s: &ColumnSettings) -> Column {
+    let cell = BLOCKS_PER_CELL as f64;
+    let u = (((x - c.origin_x) as f64 + 0.5) / cell - 0.5).clamp(0.0, (c.width - 1) as f64);
+    let v = (((z - c.origin_z) as f64 + 0.5) / cell - 0.5).clamp(0.0, (c.height - 1) as f64);
+    let h = bilinear(&c.heights, c.width, c.height, u, v);
+    column_from_height(h - c.sea_level_m, s)
+}
+
+/// The column for height `h_rel_m` metres above (or below) sea level.
+// The value is clamped to the dimension's y range before the cast, so it fits i32.
+#[allow(clippy::cast_possible_truncation)]
+fn column_from_height(h_rel_m: f64, s: &ColumnSettings) -> Column {
+    let base = f64::from(s.sea_level_y - 1);
+    let y = (base + (h_rel_m / s.vertical_m_per_block).floor())
+        .clamp(f64::from(s.min_y + 1), f64::from(s.max_y));
+    let surface_y = y as i32;
+    if h_rel_m >= 0.0 {
+        Column {
+            surface_y,
+            water_y: surface_y,
+            material: Material::Soil,
+        }
+    } else {
+        Column {
+            surface_y,
+            water_y: s.sea_level_y - 1,
+            material: if h_rel_m >= SAND_FLOOR_M {
+                Material::Sand
+            } else {
+                Material::Gravel
+            },
+        }
+    }
+}

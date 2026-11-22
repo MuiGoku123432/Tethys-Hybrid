@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub mod column;
 pub mod continent;
 pub mod determinism;
 pub mod grid;
