@@ -31,9 +31,10 @@
 
 > [!WARNING]
 > **Tethys is pre-alpha.** The Rust engine and its inspection tools exist and
-> work today. **There is no Minecraft mod jar yet:** the NeoForge integration
-> arrives in phase 2 of the [roadmap](#roadmap). Everything below marked
-> *planned* is designed but not built.
+> work today, and a first NeoForge mod builds terrain from the Rust column
+> function up to y 1024. Water bodies beyond the sea, rock strata, climate
+> biomes and caves are later phases of the [roadmap](#roadmap). Everything
+> below marked *planned* is designed but not built.
 
 > [!IMPORTANT]
 > **AI was used to make this mod.** Read [how AI is used](#how-ai-is-used)
@@ -75,7 +76,7 @@ analogues, never a template to copy.
 | **Real rock strata.** Hard bands stand as ridges and headlands, soft rock wears into valleys, and cliffs show their layers in game. | Planned: phases 3, 5 |
 | **Simulated climate.** Wet windward coasts, rain-shadow steppes and green river corridors, mapped onto Minecraft's own climate parameters. | Planned: phase 4 |
 | **Glaciers and sea-level change.** U-valleys, hanging valleys, fjords, skerries, rias and estuaries emerge from processes. | Planned: phase 4 |
-| **Terrain to y 1024.** Huge ranges well above vanilla's 320, built from the same Rust column function the viewer shows. | Planned: phase 2 |
+| **Terrain to y 1024.** Huge ranges well above vanilla's 320, built from the same Rust column function the viewer shows. | Built: mod (first terrain) |
 | **Blocky 3D view.** Fly over exactly what Minecraft will build, before you ever launch the game. | Planned: phase 6 |
 
 **No scene is hand-authored.** Nothing in the code knows what a "fjord" or a
@@ -155,6 +156,59 @@ cargo build --release
 The binaries are `target/release/tethys` (CLI and agent server) and
 `target/release/tethys-viewer` (desktop viewer).
 
+### Build and run the mod
+
+The mod is a NeoForge 1.21.1 project in `tethys-mod/` (Java 21, Gradle wrapper
+included). It calls the Rust engine through a small JNI native, one call per
+chunk. Building the natives needs Docker; running the mod from source on your
+own machine does not.
+
+**Build the six natives (Docker).** One pinned image cross-builds the native
+for {Linux, macOS, Windows} x {x86_64, aarch64} and packs them into one
+LZ4-framed zip:
+
+```sh
+docker build --platform linux/arm64 -f tethys-mod/docker/Dockerfile.natives -t tethys-natives:local tethys-mod/docker
+docker run --rm --platform linux/arm64 -v "$PWD":/io -w /io tethys-natives:local bash tethys-mod/docker/build-natives.sh
+```
+
+The output is `target/natives/tethys_natives.zip.l4z` (with `SHA256SUMS`).
+`--platform linux/amd64` works too; the toolchain pins are in
+[DEC-P2-02](.planning/PROJECT.md).
+
+**Build the mod jar.**
+
+```sh
+./tethys-mod/gradlew -p tethys-mod build
+```
+
+The jar carries `natives/tethys/tethys_natives.zip.l4z`. At startup, on a
+generating side only, the matching native is extracted to
+`<game dir>/.tethys/natives/<hash>/` and loaded.
+
+**Run from source.**
+
+```sh
+./tethys-mod/gradlew -p tethys-mod runClient    # singleplayer client
+./tethys-mod/gradlew -p tethys-mod runServer    # dedicated server
+./tethys-mod/gradlew -p tethys-mod runProbeServer   # headless world check, ends with verdict=PASS
+```
+
+Dev runs build the host `tethys-jni` library with cargo and load it through the
+`tethys.native.path` system property. Add `-Ptethys.nativeFromArchive=true` to
+load the native from the Docker-built archive instead, exactly as the shipped
+jar does. `runProbeServer` writes `tethys-mod/run/probe/tethys-probe.txt`; you
+must accept the Minecraft EULA locally.
+
+**Play a Tethys world.** In Create New World choose World Type **Tethys**. On a
+dedicated server set `level-type=tethys\:tethys` in `server.properties`. The
+world save gets a `tethys/` directory with the continent cache and `world.pin`
+(engine version, seed and parameters; the native refuses a mismatch instead of
+silently re-simulating). Carvers are off in this phase, so there are no caves.
+
+Clients joining a dedicated server need no native library: the engine is bound
+only on the generating side.
+
 ### Generate your first continent
 
 ```sh
@@ -226,6 +280,19 @@ tethys check-determinism --seed 42
 
 Generates the 3×3 grid of continents around (0,0) in several shuffled orders
 plus a fresh-process rerun, and reports any file whose hash differs.
+
+To compare generated trees across machines, hash a directory yourself:
+
+```sh
+tethys manifest --dir out/   # prints "<blake3>  <path>" for every file, sorted
+```
+
+CI runs a fixed generation set (seeds 1-4 at 4096 and 8192 blocks, plus a
+negative-cell continent) on six native runners (Linux, Windows and macOS, each
+x86_64 and aarch64), writes one `tethys manifest` per runner and fails if any
+manifest differs from the others. A second CI job builds the natives archive
+in Docker and runs the native tests from the extracted library on all six
+platforms.
 
 ### List every layer
 
@@ -354,19 +421,30 @@ These reduce the risk. They do not remove it.
 ## Compatibility
 
 Tethys targets **Minecraft Java 1.21.1 on NeoForge (Java 21)** and is
-developed against the *F&F Terra* modpack, where it replaces FreeTerraForged in
-the overworld.
+developed against the *F&F Terra* modpack. It adds a **world preset** (World
+Type "Tethys") next to the default one; it does not replace
+`minecraft:overworld`, so the default world type keeps working and a Tethys
+world is an explicit choice.
 
 - **Structure mods:** carvers, features, structures and lighting stay vanilla,
   so structure mods keep working.
-- **Biome mods:** biomes come from Tethys climate fed into Minecraft's
-  multi-noise biome source. Whether TerraBlender packs such as Regions
-  Unexplored work without per-biome mapping is the phase-2 spike.
+- **Biome mods:** biomes come from a Tethys climate sampler fed into
+  Minecraft's standard multi-noise biome source, with no per-biome table. In
+  the phase-2 spike a pack with TerraBlender, Lithostitched and Regions
+  Unexplored produced Regions Unexplored biomes this way (98 biomes against
+  48 with no biome mods); the spike climate is a stand-in until phase 4 and
+  mods that register their own TerraBlender regions were not tried
+  ([DEC-P2-03](.planning/PROJECT.md)).
 - **Servers:** the native engine is needed only where the world is generated.
-  Clients joining a dedicated server need no native library (*planned*).
-- **Native packaging:** one jar carrying natives for {macOS, Linux, Windows} ×
+  A dedicated server with `level-type=tethys\:tethys` generates the world
+  from the extracted native and passes its headless probe. Clients joining
+  are not meant to need a native library (the engine binds only on the
+  generating side); the in-game join check is recorded in
+  [DEC-P2-04](.planning/PROJECT.md).
+- **Native packaging:** one jar carrying natives for {macOS, Linux, Windows} x
   {x86_64, aarch64}, extracted and loaded at startup, with Rust panics turned
-  into Java exceptions (*planned*).
+  into Java exceptions. Built by a pinned Docker toolchain and self-tested on
+  all six platforms in CI ([DEC-P2-02](.planning/PROJECT.md)).
 
 ## Repository layout
 
@@ -375,6 +453,8 @@ tethys-engine/   Rust library: continent grid, stage pipeline, map files, determ
 tethys-render/   Shared render core: heat maps, legend tables, catalogue, cell reader, view URLs
 tethys-cli/      `tethys` binary: generate, render, report, layers, serve (agent JSON twin), check-determinism
 tethys-viewer/   `tethys-viewer` binary: native egui/eframe viewer
+tethys-jni/      JNI cdylib: the engine handle behind one call per chunk, Rust panics as typed Java exceptions
+tethys-mod/      NeoForge 1.21.1 mod (Gradle), the chunk generator and datapack, Docker natives build
 docs/ROADMAP.md  Public roadmap: phases, done-when criteria, beyond the POC
 docs/vision/     The full Tethys vision (v0.1)
 docs/brainstorm/ Origin and engine/POC decisions
