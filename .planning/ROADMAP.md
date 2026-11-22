@@ -155,7 +155,7 @@ Plans:
   3. A deliberately injected Rust panic or engine error during chunk fill surfaces as a Java exception and does not crash the JVM.
   4. CI builds all six targets and the blake3 hashes of every stage output match across them.
   5. In a pack with TerraBlender and Regions Unexplored, a Tethys-fed `MultiNoiseBiomeSource` is shown either to bring Regions Unexplored biomes along with no per-biome mapping, or to fail; the outcome is recorded in PROJECT.md decisions, with the explicit climate-to-biome mapping adopted if it fails.
-**Plans:** 6/9 plans executed
+**Plans:** 7/9 plans executed
 
 Plans:
 **Wave 1**
@@ -173,7 +173,7 @@ Plans:
 - [x] 02-06-PLAN.md — NeoForge generator (extends `NoiseBasedChunkGenerator`), datapack (dimension type to y 1024, noise settings, world preset, `normal` tag), spawn via `CreateSpawnPosition`, headless probe server (wave 4)
 
 **Wave 5** *(blocked on Wave 4 completion)*
-- [ ] 02-07-PLAN.md — Pinned Docker six-target natives and jar archive, CI `natives` + six-leg `jni`, DEC-P2-02; checkpoint: push to run CI (wave 5)
+- [x] 02-07-PLAN.md — Pinned Docker six-target natives and jar archive, CI `natives` + six-leg `jni`, DEC-P2-02; checkpoint: push to run CI (wave 5)
 
 **Wave 6** *(blocked on Wave 5 completion)*
 - [ ] 02-08-PLAN.md — BIO-01 spike: spike `Climate.Sampler` behind vanilla multi-noise, control / TerraBlender + Regions Unexplored / tag-removed runs, DEC-P2-03 (wave 6)
@@ -239,7 +239,7 @@ Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 3 → 4 → 5 → 6
 | 1. Deterministic Engine and First Look | 9/9 | Complete    | 2026-11-18 |
 | 01.1. Native Viewer Application (INSERTED) | 5/5 | Complete    | 2026-11-18 |
 | 01.2. Tectonic Continent Base (INSERTED) | 18/18 | Complete    | 2026-11-21 |
-| 2. Native Bridge and First Chunks | 6/9 | In Progress | - |
+| 2. Native Bridge and First Chunks | 7/9 | In Progress | - |
 | 3. Rivers Drain the Continent | 0/TBD | Not started | - |
 | 4. Climate and Coasts, Scenes Emerge | 0/TBD | Not started | - |
 | 5. Block-Scale World | 0/TBD | Not started | - |
