@@ -7,10 +7,11 @@
 
 use std::path::Path;
 
-use crate::continent::BLOCKS_PER_CELL;
+use crate::continent::{BLOCKS_PER_CELL, continent_cell_for_block, continent_spec};
 use crate::mapfile::{self, LayerData};
-use crate::params::Overrides;
+use crate::params::{Overrides, ParamError, WorldParams};
 use crate::pipeline::{EngineError, Request, generate};
+use crate::stages::crust;
 
 /// Default D-18 vertical scale: metres of real height per Minecraft block.
 pub const VERTICAL_M_PER_BLOCK_DEFAULT: f64 = 7.0;
@@ -44,6 +45,45 @@ impl Default for ColumnSettings {
         }
     }
 }
+
+impl ColumnSettings {
+    /// Checks the settings against the ranges the column rule relies on.
+    ///
+    /// # Errors
+    ///
+    /// A [`ParamError`] naming the first bad `column.FIELD`.
+    pub fn validate(&self) -> Result<(), ParamError> {
+        let error = |field: &str, message: &str| ParamError {
+            field: format!("column.{field}"),
+            message: message.to_owned(),
+        };
+        if !(1.0..=100.0).contains(&self.vertical_m_per_block) {
+            return Err(error(
+                "vertical_m_per_block",
+                "must be a finite number in 1.0..=100.0",
+            ));
+        }
+        if self.min_y > self.sea_level_y - 3 {
+            return Err(error(
+                "min_y",
+                "must be at most sea_level_y - 3 so a wet column keeps a water block",
+            ));
+        }
+        if self.sea_level_y > self.max_y {
+            return Err(error("sea_level_y", "must not exceed max_y"));
+        }
+        if i64::from(self.max_y) - i64::from(self.min_y) + 1 > DIMENSION_HEIGHT_MAX {
+            return Err(error(
+                "max_y",
+                "dimension height max_y - min_y + 1 must be at most 4064",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Largest dimension height in blocks.
+const DIMENSION_HEIGHT_MAX: i64 = 4064;
 
 /// What caps the stone body of a column (D-10). Java maps the codes to blocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,6 +200,63 @@ impl ContinentColumns {
     }
 }
 
+/// The continent whose square domain contains block `(x, z)`, if any. The domain is
+/// half-open: `origin <= block < origin + size_blocks` on both axes. Pure, with no
+/// simulation (D-06).
+#[must_use]
+pub fn covering_continent(seed: u64, x: i64, z: i64, world: &WorldParams) -> Option<(i32, i32)> {
+    let k = continent_cell_for_block(x, z, world);
+    let spec = continent_spec(seed, k, world);
+    let inside = |block: i64, origin: i64| (origin..origin + spec.size_blocks).contains(&block);
+    (inside(x, spec.origin_x) && inside(z, spec.origin_z)).then_some(k)
+}
+
+/// The column of open ocean outside every continent's domain, at
+/// [`crust::ABYSS_DEPTH_M`] below sea level (D-06).
+#[must_use]
+pub fn ocean_column(s: &ColumnSettings) -> Column {
+    column_from_height(-crust::ABYSS_DEPTH_M, s)
+}
+
+/// A world spawn point: block position with `y` one above the surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Spawn {
+    /// Block x.
+    pub x: i64,
+    /// Block y, the first air block above the soil surface.
+    pub y: i32,
+    /// Block z.
+    pub z: i64,
+}
+
+/// The dry cell-centre block nearest the domain centre, ties to the lower row-major
+/// cell index; `None` when every cell centre is wet (D-14). Deterministic, O(cells),
+/// used once per world.
+#[must_use]
+pub fn find_spawn(c: &ContinentColumns, s: &ColumnSettings) -> Option<Spawn> {
+    let cell = BLOCKS_PER_CELL;
+    let half = |cells: usize| i64::try_from(cells).expect("cell count fits i64") * cell / 2;
+    let (centre_x, centre_z) = (c.origin_x + half(c.width), c.origin_z + half(c.height));
+    let mut best: Option<(i64, Spawn)> = None;
+    for j in 0..c.height {
+        for i in 0..c.width {
+            let x = c.origin_x + i64::try_from(i).expect("cell index fits i64") * cell + cell / 2;
+            let z = c.origin_z + i64::try_from(j).expect("cell index fits i64") * cell + cell / 2;
+            let column = column_at(c, x, z, s);
+            if column.water_y != column.surface_y {
+                continue;
+            }
+            let distance = (x - centre_x).pow(2) + (z - centre_z).pow(2);
+            // Strictly less: scanning in row-major order keeps the lower index on a tie.
+            if best.is_none_or(|(d, _)| distance < d) {
+                let y = column.surface_y + 1;
+                best = Some((distance, Spawn { x, y, z }));
+            }
+        }
+    }
+    best.map(|(_, spawn)| spawn)
+}
+
 /// The column at block `(x, z)` of a loaded continent, sampling `relief/height`
 /// bilinearly at the block centre in cell-centre coordinates.
 #[must_use]
@@ -197,5 +294,40 @@ fn column_from_height(h_rel_m: f64, s: &ColumnSettings) -> Column {
                 Material::Gravel
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 4 x 4 continent at the origin whose cells are `heights` (row-major).
+    fn synthetic(heights: Vec<f32>) -> ContinentColumns {
+        ContinentColumns {
+            origin_x: 0,
+            origin_z: 0,
+            width: 4,
+            height: 4,
+            sea_level_m: 0.0,
+            heights,
+        }
+    }
+
+    #[test]
+    fn find_spawn_breaks_ties_by_lower_row_major_index() {
+        // Cells (1, 1) and (2, 2) are the two dry cells; both lie 4 blocks from the
+        // domain centre (16, 16) on each axis, so they tie and (1, 1) wins.
+        let mut heights = vec![-100.0_f32; 16];
+        heights[5] = 100.0;
+        heights[10] = 100.0;
+        let spawn =
+            find_spawn(&synthetic(heights), &ColumnSettings::default()).expect("a dry cell exists");
+        assert_eq!((spawn.x, spawn.z), (12, 12));
+    }
+
+    #[test]
+    fn find_spawn_on_an_all_sea_map_is_none() {
+        let sea = synthetic(vec![-100.0; 16]);
+        assert_eq!(find_spawn(&sea, &ColumnSettings::default()), None);
     }
 }

@@ -5,11 +5,11 @@ use std::sync::OnceLock;
 
 use tethys_engine::column::{
     Column, ColumnSettings, ContinentColumns, Material, SAND_FLOOR_M, VERTICAL_M_PER_BLOCK_DEFAULT,
-    column_at,
+    column_at, covering_continent, find_spawn, ocean_column,
 };
 use tethys_engine::continent::{BLOCKS_PER_CELL, ContinentSpec};
 use tethys_engine::mapfile::{self, LayerData};
-use tethys_engine::params::Overrides;
+use tethys_engine::params::{Overrides, WorldParams};
 use tethys_engine::pipeline::{Request, generate};
 
 const SEED: u64 = 1;
@@ -147,4 +147,120 @@ fn column_matches_relief_height_at_cell_centres() {
         "the three bands cover soil, gravel and sand"
     );
     assert_eq!(VERTICAL_M_PER_BLOCK_DEFAULT, 7.0);
+}
+
+/// World parameters matching the fixture's 4096-block continents.
+fn world_4096() -> WorldParams {
+    WorldParams {
+        size_min_blocks: 4096,
+        size_max_blocks: 4096,
+        ..WorldParams::default()
+    }
+}
+
+#[test]
+fn outside_domain_is_open_ocean_without_simulation() {
+    assert_eq!(
+        covering_continent(SEED, 0, 0, &WorldParams::default()),
+        None
+    );
+    assert_eq!(
+        ocean_column(&ColumnSettings::default()),
+        Column {
+            surface_y: -63,
+            water_y: 63,
+            material: Material::Gravel,
+        }
+    );
+}
+
+#[test]
+fn domain_edge_is_half_open() {
+    let spec = &fixture().spec;
+    let world = world_4096();
+    let (ox, oz, size) = (spec.origin_x, spec.origin_z, spec.size_blocks);
+    let at = |x, z| covering_continent(SEED, x, z, &world);
+    assert_eq!(at(ox, oz), Some((0, 0)));
+    assert_eq!(at(ox + size - 1, oz + size - 1), Some((0, 0)));
+    assert_eq!(at(ox - 1, oz), None);
+    assert_eq!(at(ox, oz - 1), None);
+    assert_eq!(at(ox + size, oz), None);
+    assert_eq!(at(ox, oz + size), None);
+}
+
+#[test]
+fn floor_clamp_applies_only_below_min_y() {
+    let default = ColumnSettings::default();
+    assert_eq!(ocean_column(&default).surface_y, default.min_y + 1);
+    let deep = ColumnSettings {
+        min_y: -2032,
+        max_y: 2031,
+        ..default
+    };
+    assert_eq!(deep.validate(), Ok(()));
+    // 5500 m at 7 m per block is 786 blocks below the water surface at y 63.
+    assert_eq!(ocean_column(&deep).surface_y, 63 - 786);
+}
+
+#[test]
+fn validate_rejects_bad_settings() {
+    let ok = ColumnSettings::default();
+    assert_eq!(ok.validate(), Ok(()));
+    let bad =
+        |settings: ColumnSettings| settings.validate().expect_err("settings are invalid").field;
+    for scale in [0.0, -7.0, f64::NAN, 100.5, f64::INFINITY] {
+        let settings = ColumnSettings {
+            vertical_m_per_block: scale,
+            ..ok
+        };
+        assert_eq!(
+            bad(settings),
+            "column.vertical_m_per_block",
+            "scale {scale}"
+        );
+    }
+    assert_eq!(bad(ColumnSettings { min_y: 62, ..ok }), "column.min_y");
+    assert_eq!(
+        bad(ColumnSettings { max_y: 63, ..ok }),
+        "column.sea_level_y"
+    );
+    assert_eq!(bad(ColumnSettings { max_y: 4000, ..ok }), "column.max_y");
+}
+
+#[test]
+fn columns_are_continuous_across_chunk_borders() {
+    let fx = fixture();
+    let s = ColumnSettings::default();
+    let width = fx.spec.width_cells as usize;
+    // Largest height step between horizontally adjacent cells, in metres.
+    let max_cell_step = fx
+        .heights
+        .chunks(width)
+        .flat_map(|row| row.windows(2).map(|w| f64::from((w[1] - w[0]).abs())))
+        .fold(0.0_f64, f64::max);
+    let per_block = max_cell_step / BLOCKS_PER_CELL as f64 / s.vertical_m_per_block;
+    let allowed = per_block.ceil() as i32 + 1;
+    let z = fx.spec.origin_z + fx.spec.size_blocks / 2;
+    let surfaces: Vec<i32> = (fx.spec.origin_x..fx.spec.origin_x + fx.spec.size_blocks)
+        .map(|x| column_at(&fx.columns, x, z, &s).surface_y)
+        .collect();
+    assert_eq!(surfaces.len(), 4096);
+    let worst = surfaces
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .max()
+        .expect("a 4096-block row");
+    assert!(worst <= allowed, "step {worst} exceeds allowed {allowed}");
+}
+
+#[test]
+fn find_spawn_is_dry_land_and_repeatable() {
+    let fx = fixture();
+    let s = ColumnSettings::default();
+    let spawn = find_spawn(&fx.columns, &s).expect("a 4096-block continent has dry land");
+    assert_eq!(find_spawn(&fx.columns, &s), Some(spawn));
+    let column = column_at(&fx.columns, spawn.x, spawn.z, &s);
+    assert_eq!(column.material, Material::Soil);
+    assert_eq!(column.water_y, column.surface_y);
+    assert_eq!(spawn.y, column.surface_y + 1);
 }
