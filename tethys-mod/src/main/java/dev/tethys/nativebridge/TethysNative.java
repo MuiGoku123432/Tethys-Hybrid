@@ -35,6 +35,14 @@ public final class TethysNative {
     static native void fillChunk(long handle, int cx, int cz, int[] surfaceY, int[] waterY, byte[] material);
 
     /**
+     * Writes surface y, water y and the material code of block ({@code x}, {@code z}) into
+     * {@code out}, which must have exactly 3 entries. Agrees with {@link #fillChunk} for every block.
+     *
+     * @throws TethysEngineException for a null or wrongly sized array or an unknown handle
+     */
+    static native void columnAt(long handle, int x, int z, int[] out);
+
+    /**
      * Writes the spawn column into {@code out} as x, y, z; {@code out} must have exactly 3 entries.
      *
      * @throws TethysEngineException for a bad array, an unknown handle, or a world without dry land

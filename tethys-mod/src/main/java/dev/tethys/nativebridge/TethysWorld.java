@@ -53,6 +53,13 @@ public final class TethysWorld implements AutoCloseable {
         TethysNative.fillChunk(handle(), cx, cz, surfaceY, waterY, material);
     }
 
+    /** The column at block ({@code x}, {@code z}), from the same data {@link #fillChunk} uses. */
+    public Column columnAt(int x, int z) {
+        int[] out = new int[3];
+        TethysNative.columnAt(handle(), x, z, out);
+        return new Column(out[0], out[1], out[2]);
+    }
+
     /** The world spawn: a dry soil column on continent (0, 0). */
     public Spawn findSpawn() {
         int[] out = new int[3];
@@ -72,6 +79,11 @@ public final class TethysWorld implements AutoCloseable {
         if (open != 0) {
             TethysNative.destroy(open);
         }
+    }
+
+    /** The current native handle, or 0 when none is open; never opens one. */
+    long handleForTest() {
+        return handle;
     }
 
     private long handle() {

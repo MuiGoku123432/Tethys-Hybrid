@@ -136,6 +136,7 @@ Status vocabulary: Decided (locked), Assumed, Deferred, Rejected. IDs match `.pl
 | DEC-P12-02 | The uplift output is `uplift/uplift_rate` in m/Myr plus `uplift/erodibility`; Phase 3 consumes both. This revises Phase 1 D-11 ("uplift in metres is the Phase 3 contract"); the rename makes old readers fail instead of misreading values. | Phase 01.2 D-11; built in plan 01.2-07. Fold ridges live in the rate and the erosion preview, not in `relief/height`, so Phase 3 does not count mountains twice (D-12). | ✓ Good — Phase 01.2 (plan 07) |
 | DEC-P12-03 | The vertical scale is a render/viewer setting, `tethys_render::profile::VERTICAL_M_PER_BLOCK_DEFAULT` = 7 m/block, never a `WorldParams` field or cache-key input (DEC-A08: the engine stays in metres). In 01.2 it drives only the cross-section aspect; hillshade keeps its fixed 2.0 exaggeration (plan 02 option a, "for now"; the user may revisit). | Phase 01.2 D-18, D-25; plan 01.2-02 Task 2 user decision; plan 10 kept hillshade at 2.0. Phase 2 applies the scale to block mapping. | ✓ Good — Phase 01.2 (user approved the cross-section in plan 02) |
 | DEC-P12-04 | `world.metres_per_block` defaults to 50 (400 m cells at 8 blocks per cell); it stays a setting. The seed survey compared 80 m/block on seeds 1-6. | Phase 01.2 D-07; survey section "50 vs 80 m/block" in `01.2-SURVEY.md`. A preference for 80 is a one-line default change in a follow-up. | Assumed at the 01.2 UAT 2026-11-21 ("Lets do 50 for now and re evalutate in phase 2"); re-evaluate in Phase 2 by walking chunks |
+| DEC-P2-01 | Data residency: each continent is simulated in-process on first need through `pipeline::generate` (through relief) into `<world save>/tethys/`; the same call loads saved map files (content-addressed cache); the native keeps only `relief/height` per continent in memory and drops the rest; `<world save>/tethys/world.pin` pins engine version, seed and all resolved parameters and the native refuses a mismatch instead of re-simulating. | Phase 2 D-11; measured 8k cold 1.6 s / warm 0.09 s / 246 MB, 16k cold 4.1 s / warm 0.34 s / 919 MB. | ✓ Phase 2 plan 05 |
 
 </decisions>
 
@@ -153,7 +154,7 @@ Status vocabulary: Decided (locked), Assumed, Deferred, Rejected. IDs match `.pl
 - DEC-A18: Real datasets are calibration targets, never inputs or shipped assets.
 - DEC-A19: The determinism rules listed under Constraints.
 - DEC-A20: Speed strategy at 1M-4M cells: no full-resolution time-stepping to equilibrium; steady-state or analytical stream power, coarse-to-fine, parallel level scheduling.
-- Assumed at roadmap time (correct if wrong): the DEC-01 background simulation trigger is not part of the POC acceptance (DEC-05 lists a "small in-game slice"); the slice simulates or loads the continent on first need, and the data-residency choice is recorded in Phase 2.
+- Assumed at roadmap time (correct if wrong): the DEC-01 background simulation trigger is not part of the POC acceptance (DEC-05 lists a "small in-game slice"); the slice simulates or loads the continent on first need (recorded as DEC-P2-01), and the data-residency choice is recorded in Phase 2.
 - Assumed at roadmap time: `tethys report` is the vehicle for the counted checks, and "looks right" is judged by the user in the viewer and in game across a seed survey, using report statistics and feature inventories (no real-dataset metrics in the POC).
 
 </decisions>
@@ -182,7 +183,7 @@ Status vocabulary: Decided (locked), Assumed, Deferred, Rejected. IDs match `.pl
 - **Determinism across six targets** is a day-one discipline with CI hashing from Phase 2 onward.
 - **Sub-cell features at 8 blocks per cell** need a chunk-time refinement along recorded river and coast vectors (Phase 5).
 - **oxscape gaps** (no lake recording, no coast mask) must be closed in Phase 3 by own code.
-- **Open questions**: where FTF's failures showed (map scale versus up close); how biomes and geography types are chosen per continent; what scale should feel like (continent size range, mountain heights, river widths); whether the column function reads map files or in-memory continent data (decided in Phase 2).
+- **Open questions**: where FTF's failures showed (map scale versus up close); how biomes and geography types are chosen per continent; what scale should feel like (continent size range, mountain heights, river widths); the column function reads in-memory relief/height loaded from the map-file cache (DEC-P2-01).
 
 ## Long-term Direction (post-POC; not committed, not requirements)
 
