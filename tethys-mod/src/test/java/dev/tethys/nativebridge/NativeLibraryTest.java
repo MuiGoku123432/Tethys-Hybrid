@@ -3,12 +3,16 @@ package dev.tethys.nativebridge;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -61,5 +65,34 @@ class NativeLibraryTest {
         try (Stream<Path> all = Files.walk(tmp)) {
             assertFalse(all.anyMatch(p -> p.getFileName().toString().equals("evil.so")));
         }
+    }
+
+    @Test
+    void entryNameFollowsSable() {
+        assertEquals("tethys_aarch64_macos.dylib", NativeLibrary.entryName("Mac OS X", "aarch64"));
+        assertEquals("tethys_x86_64_linux.so", NativeLibrary.entryName("Linux", "amd64"));
+        assertEquals("tethys_aarch64_windows.dll", NativeLibrary.entryName("Windows 11", "aarch64"));
+        assertEquals("tethys_x86_64_linux.so", NativeLibrary.entryName("Linux", "x86_64"));
+    }
+
+    @Test
+    void secondExtractReusesTheFile() throws IOException {
+        Path root = tmp.resolve("natives");
+        byte[] archive = sampleArchive();
+        Path first = NativeLibrary.extract(archive, root, "tethys_aarch64_macos.dylib");
+        FileTime past = FileTime.from(Instant.parse("2020-01-01T00:00:00Z"));
+        Files.setLastModifiedTime(first, past);
+
+        Path second = NativeLibrary.extract(archive, root, "tethys_aarch64_macos.dylib");
+
+        assertEquals(first, second);
+        assertEquals(past, Files.getLastModifiedTime(second));
+    }
+
+    @Test
+    void missingEntryIsAnIOException() throws IOException {
+        IOException e = assertThrows(IOException.class,
+                () -> NativeLibrary.extract(sampleArchive(), tmp.resolve("natives"), "tethys_x86_64_windows.dll"));
+        assertTrue(e.getMessage().contains("tethys_x86_64_windows.dll"));
     }
 }
