@@ -155,7 +155,31 @@ Plans:
   3. A deliberately injected Rust panic or engine error during chunk fill surfaces as a Java exception and does not crash the JVM.
   4. CI builds all six targets and the blake3 hashes of every stage output match across them.
   5. In a pack with TerraBlender and Regions Unexplored, a Tethys-fed `MultiNoiseBiomeSource` is shown either to bring Regions Unexplored biomes along with no per-biome mapping, or to fail; the outcome is recorded in PROJECT.md decisions, with the explicit climate-to-biome mapping adopted if it fails.
-**Plans**: TBD
+**Plans:** 9 plans
+
+Plans:
+**Wave 1**
+- [ ] 02-01-PLAN.md — Engine column function `tethys_engine::column`: bilinear relief/height at block resolution, surface/water/material per D-06..D-10, outside-domain ocean, nearest-land spawn; render reuses the moved bilinear (wave 1)
+- [ ] 02-02-PLAN.md — `tethys-mod/` ModDevGradle project with pinned wrapper and the Sable-style `NativeLibrary` loader (platform entry name, content-addressed LZ4 zip extraction, lazy load); checkpoint: Java test framework (wave 1)
+- [ ] 02-03-PLAN.md — ENG-08 machinery: `tethys manifest`, fixed-set script, local macOS-vs-Linux comparison, CI `hashes` + `compare` on six native runners (wave 1)
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 02-04-PLAN.md — JNI boundary: `tethys-jni` cdylib with typed-exception policy and self-test, loaded through `NativeLibrary` by dev override and by extraction from a host-only archive (wave 2)
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 02-05-PLAN.md — Native world engine: handle registry, per-continent once-init cache, `create`/`fillChunk`/`columnAt`/`findSpawn`/`destroy`, `world.pin`, Java `TethysWorld`; DEC-P2-01 data residency (wave 3)
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [ ] 02-06-PLAN.md — NeoForge generator (extends `NoiseBasedChunkGenerator`), datapack (dimension type to y 1024, noise settings, world preset, `normal` tag), spawn via `CreateSpawnPosition`, headless probe server (wave 4)
+
+**Wave 5** *(blocked on Wave 4 completion)*
+- [ ] 02-07-PLAN.md — Pinned Docker six-target natives and jar archive, CI `natives` + six-leg `jni`, DEC-P2-02; checkpoint: push to run CI (wave 5)
+
+**Wave 6** *(blocked on Wave 5 completion)*
+- [ ] 02-08-PLAN.md — BIO-01 spike: spike `Climate.Sampler` behind vanilla multi-noise, control / TerraBlender + Regions Unexplored / tag-removed runs, DEC-P2-03 (wave 6)
+
+**Wave 7** *(blocked on Wave 6 completion)*
+- [ ] 02-09-PLAN.md — Production-path archive run, README, end-of-phase in-game checks; checkpoint: 50 m/block and ranges judgment; DEC-P2-04 (wave 7)
 
 ### Phase 3: Rivers Drain the Continent
 **Goal**: On a simulated continent every river reaches the sea or a lake, lakes keep their outlets, rock hardness shapes the erosion, and the developer can trace, tune, compare and review all of it.
