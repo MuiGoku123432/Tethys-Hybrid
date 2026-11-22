@@ -15,6 +15,8 @@ neoForge {
 dependencies {
     // Same lz4-java version Minecraft 1.21.1 ships; plain unit tests do not get the game libraries.
     testImplementation 'org.lz4:lz4-java:1.8.0'
+    // Same slf4j-api version Minecraft 1.21.1 ships; NativeLibrary logs through it.
+    testImplementation 'org.slf4j:slf4j-api:2.0.9'
     testImplementation platform('org.junit:junit-bom:5.11.4')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
@@ -27,6 +29,25 @@ processResources {
     }
 }
 
+def cargoBinary = providers.environmentVariable('CARGO')
+        .orElse(System.getProperty('user.home') + '/.cargo/bin/cargo')
+
+// Release build of the JNI cdylib; the cargo workspace is the parent directory.
+tasks.register('cargoBuildJni', Exec) {
+    workingDir = rootProject.projectDir.parentFile
+    commandLine cargoBinary.get(), 'build', '--release', '-p', 'tethys-jni'
+}
+
+def hostNativeName = {
+    def os = System.getProperty('os.name').toLowerCase()
+    if (os.contains('mac') || os.contains('darwin')) return 'libtethys_jni.dylib'
+    if (os.contains('win')) return 'tethys_jni.dll'
+    return 'libtethys_jni.so'
+}
+
 test {
     useJUnitPlatform()
+    dependsOn 'cargoBuildJni'
+    systemProperty 'tethys.native.path',
+            file("../target/release/${hostNativeName()}").absolutePath
 }
