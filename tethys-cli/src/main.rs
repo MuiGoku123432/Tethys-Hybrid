@@ -2,11 +2,12 @@
 
 mod serve;
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use clap::{Args, Parser, Subcommand};
-use tethys_engine::determinism::{GRID, check_determinism};
+use tethys_engine::determinism::{GRID, check_determinism, hash_tree};
 use tethys_engine::hex;
 use tethys_engine::params::Overrides;
 use tethys_engine::pipeline::{Request, continent_dir, generate};
@@ -38,6 +39,10 @@ enum Cmd {
     Render(RenderArgs),
     /// Write OUT/layers.json describing every stage and layer (from the stage specs).
     Layers(LayersArgs),
+    /// Print `<blake3>  <path>` for every file under DIR, sorted by path with '/'
+    /// separators, for comparing generated trees across platforms (ENG-08); fails on an
+    /// empty tree.
+    Manifest(ManifestArgs),
     /// Serve the agent twin on 127.0.0.1 only: JSON for every view and cell, PNG map and
     /// legend images (people use tethys-viewer).
     Serve(ServeArgs),
@@ -51,6 +56,13 @@ struct ServeArgs {
     /// Map-file cache root (same layout as `generate --out`).
     #[arg(long, default_value = "tethys-cache")]
     cache: PathBuf,
+}
+
+#[derive(Args)]
+struct ManifestArgs {
+    /// Directory to hash.
+    #[arg(long)]
+    dir: PathBuf,
 }
 
 #[derive(Args)]
@@ -185,6 +197,13 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Cmd::Manifest(args) => match run_manifest(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("error: {message}");
+                ExitCode::FAILURE
+            }
+        },
         Cmd::Serve(args) => match serve::run(args.port, args.cache) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
@@ -267,6 +286,21 @@ fn run_layers(args: &LayersArgs) -> Result<(), String> {
     std::fs::write(&path, &json).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     println!("{}", path.display());
     Ok(())
+}
+
+fn run_manifest(args: &ManifestArgs) -> Result<(), String> {
+    let hashes =
+        hash_tree(&args.dir).map_err(|e| format!("cannot hash {}: {e}", args.dir.display()))?;
+    if hashes.is_empty() {
+        return Err(format!("no files under {}", args.dir.display()));
+    }
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    for (path, hash) in &hashes {
+        writeln!(out, "{}  {path}", hex(hash))
+            .map_err(|e| format!("cannot write manifest: {e}"))?;
+    }
+    out.flush()
+        .map_err(|e| format!("cannot write manifest: {e}"))
 }
 
 fn run_render(args: &RenderArgs) -> Result<(), String> {
