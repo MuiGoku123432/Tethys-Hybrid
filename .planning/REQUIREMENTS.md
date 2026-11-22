@@ -60,8 +60,8 @@ Scope of milestone v1.0 (the POC, DEC-05). Each maps to exactly one roadmap phas
 - [x] **PKG-01**: Natives are packaged as Sable does: six targets ({mac, linux, windows} x {x86_64, aarch64}) cross-built in Docker on a pinned toolchain, shipped as one compressed archive inside the mod jar, extracted to a natives directory and loaded at startup; only the generating side (dedicated server or singleplayer) needs it, joining clients do not.
 - [x] **PKG-02**: The JNI boundary (`jni` crate, a `long` handle plus primitive arrays) never lets a Rust panic crash the JVM: panics are caught at the boundary and surface as typed Java exceptions.
 - [x] **COL-01**: One Rust column function returns, for any block column, the surface height, water level and materials; chunk fill and the viewer's block zoom call the same function; columns outside every continent are ocean.
-- [ ] **COL-02**: For each chunk the mod obtains the covering continent from the engine by `(seed, k)` (simulated on first need or loaded from saved map files; the data-residency choice is recorded) and fills the chunk from one batched JNI call returning per-column data; Java writes the blocks and base-height queries are answered from the same data.
-- [ ] **COL-03**: A custom dimension type gives a build top of about y 1024 and terrain rises to y 1024; metres map to build height as a chunk-time setting.
+- [x] **COL-02**: For each chunk the mod obtains the covering continent from the engine by `(seed, k)` (simulated on first need or loaded from saved map files; the data-residency choice is recorded) and fills the chunk from one batched JNI call returning per-column data; Java writes the blocks and base-height queries are answered from the same data.
+- [x] **COL-03**: A custom dimension type gives a build top of about y 1024 and terrain rises to y 1024; metres map to build height as a chunk-time setting.
 - [ ] **COL-04**: All water is placed explicitly (the sea, lakes at their own levels, rivers); no vanilla aquifers are used; carvers, features and lighting remain vanilla.
 - [ ] **COL-05**: Chunk-time refinement along recorded river and coast vectors makes rivers, fjords, estuary channels and islets that are only a few cells wide render correctly at 1:1 blocks.
 - [ ] **COL-06**: A water-safety mask keeps vanilla-style caves from forming within N blocks under sea, lake or river beds (N is a parameter).
@@ -126,8 +126,8 @@ Which phases cover which requirements. Each requirement maps to exactly one phas
 | PKG-01 | Phase 2 | Complete |
 | PKG-02 | Phase 2 | Complete |
 | COL-01 | Phase 2 | Complete |
-| COL-02 | Phase 2 | Pending |
-| COL-03 | Phase 2 | Pending |
+| COL-02 | Phase 2 | Complete |
+| COL-03 | Phase 2 | Complete |
 | BIO-01 | Phase 2 | Pending |
 | GEO-01 | Phase 3 | Pending |
 | WAT-01 | Phase 3 | Pending |

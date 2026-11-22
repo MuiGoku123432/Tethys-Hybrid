@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: 02
 current_phase_name: Native Bridge and First Chunks
 status: executing
-stopped_at: Completed 02-05-PLAN.md
-last_updated: "2026-11-22T14:52:07.851Z"
+stopped_at: Completed 02-06-PLAN.md
+last_updated: "2026-11-22T15:00:53.106Z"
 last_activity: 2026-11-22
 last_activity_desc: Phase 02 execution started
-state_head: a093f14d5fe8a2aa5032fc16a46a0147a90edf98
+state_head: bebd5b927b09a6a61a186820b1909307f416843b
 progress:
   total_phases: 8
   completed_phases: 3
   total_plans: 41
-  completed_plans: 37
+  completed_plans: 38
 milestone_name: POC
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-11-21)
 ## Current Position
 
 Phase: 02 (Native Bridge and First Chunks) — EXECUTING
-Plan: 6 of 9
+Plan: 7 of 9
 Status: Ready to execute
 Last activity: 2026-11-22 — Phase 02 execution started
 
@@ -96,6 +96,7 @@ Progress: [████░░░░░░] 38%
 | Phase 02 P03 | 25min | 2 tasks | 4 files |
 | Phase 02 P04 | 15min | 2 tasks | 10 files |
 | Phase 02 P05 | 25 min | 3 tasks | 7 files |
+| Phase 02 P06 | 30min | 2 tasks | 10 files |
 
 ## Accumulated Context
 
@@ -198,6 +199,8 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 02]: 02-03: EXPECTED_FILES=54 (9 generates x continent JSON + 5 stage tmap); macOS arm64 and Linux arm64 manifests byte-identical; CI image digest sha256:93ce27a8... is the multi-arch index digest
 - [Phase 02]: 02-04: slf4j-api 2.0.9 added test-only at Minecraft's version; tethys-jni keeps exactly two direct deps (no log crate), payload-drop panics are leaked via mem::forget
 - [Phase 02]: DEC-P2-01: continents simulated in-process on first need via pipeline::generate (through relief); native keeps only relief/height; <cacheDir>/world.pin (engine, schema, seed, resolved params) refuses a mismatch instead of re-simulating. One cache dir serves one seed.
+- [Phase 02]: 02-06: level-type=tethys:tethys selects the mod world preset on a dedicated server unchanged (DedicatedServerProperties parses a ResourceLocation); no fallback needed
+- [Phase 02]: 02-06: probe and checks accept a non-colliding block (air or snow layer) above the spawn in the finished world, since vanilla freeze_top_layer snows high peaks; strict air stays on getBaseColumn
 
 ### Pending Todos
 
@@ -234,6 +237,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-22T14:52:07.571Z
-Stopped at: Completed 02-05-PLAN.md
+Last session: 2026-11-22T15:00:52.832Z
+Stopped at: Completed 02-06-PLAN.md
 Resume file: None
