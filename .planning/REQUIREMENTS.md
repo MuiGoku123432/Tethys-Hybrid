@@ -16,7 +16,7 @@ Scope of milestone v1.0 (the POC, DEC-05). Each maps to exactly one roadmap phas
 - [x] **ENG-05**: The same `(seed, k)` produces byte-identical map files regardless of the order continents are generated, checked on a 3x3 grid of continents with shuffled visit orders.
 - [x] **ENG-06**: Continents sit on a jittered grid keyed by `hash(seed, cellX, cellZ)`, each with its own size (roughly 4k-16k blocks), shape and climate band, closed so its drainage ends at its own coast, with ocean between neighbours.
 - [x] **ENG-07**: A continent's relief (sea level, shelf and ocean floor, and its ranges) comes from an uplift model over a bounded domain; noise only perturbs detail and never decides where ranges are.
-- [ ] **ENG-08**: CI builds the engine for all six native targets and compares blake3 hashes of every stage output across them; the hashes match.
+- [x] **ENG-08**: CI builds the engine for all six native targets and compares blake3 hashes of every stage output across them; the hashes match.
 
 ### Viewer and AI tooling
 
@@ -122,7 +122,7 @@ Which phases cover which requirements. Each requirement maps to exactly one phas
 | VWR-02 | Phase 1 | Complete |
 | VWR-03 | Phase 1 | Complete |
 | VWR-04 | Phase 1 | Complete |
-| ENG-08 | Phase 2 | Pending |
+| ENG-08 | Phase 2 | Complete |
 | PKG-01 | Phase 2 | Complete |
 | PKG-02 | Phase 2 | Pending |
 | COL-01 | Phase 2 | Complete |
