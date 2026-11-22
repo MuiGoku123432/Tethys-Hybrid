@@ -68,7 +68,11 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
+// BIO-01 spike run C: -Ptethys.spike.noRegionsTag leaves the terrablender region tag out of the mod.
 processResources {
+    if (providers.gradleProperty('tethys.spike.noRegionsTag').isPresent()) {
+        exclude 'data/terrablender/**'
+    }
     from(file(providers.gradleProperty('tethys.nativeArchiveDir').getOrElse('../target/natives'))) {
         include 'tethys_natives.zip.l4z'
         into 'natives/tethys'
@@ -97,12 +101,33 @@ tasks.matching { it.name in ['runClient', 'runServer', 'runProbeServer'] }.confi
 }
 
 // Fresh world and probe output for every probe run; the EULA is assumed accepted for local dev servers.
+// BIO-01 spike: -Ptethys.bioPack=<dir> copies exactly these three jars from a local pack into the throwaway
+// probe run (never committed, never a dependency); without it the run's mods folder is emptied.
+def bioPackJars = [
+        'TerraBlender-neoforge-1.21.1-4.1.0.8.jar',
+        'lithostitched-1.8.0-neoforge-21.1.jar',
+        'regions-unexplored-0.6.2-neoforge-21.1.jar',
+]
+def bioPackDir = providers.gradleProperty('tethys.bioPack')
+
 tasks.register('prepareProbeRun') {
     def probeDir = file('run/probe')
     doLast {
         new File(probeDir, 'world').deleteDir()
         new File(probeDir, 'tethys-probe.txt').delete()
         probeDir.mkdirs()
+        def modsDir = new File(probeDir, 'mods')
+        modsDir.deleteDir()
+        modsDir.mkdirs()
+        if (bioPackDir.isPresent()) {
+            bioPackJars.each { name ->
+                def jar = new File(bioPackDir.get(), name)
+                if (!jar.isFile()) {
+                    throw new GradleException("tethys.bioPack is missing ${name} in ${bioPackDir.get()}")
+                }
+                java.nio.file.Files.copy(jar.toPath(), new File(modsDir, name).toPath())
+            }
+        }
         new File(probeDir, 'eula.txt').text = 'eula=true\n'
         new File(probeDir, 'server.properties').text = [
                 'level-type=tethys\\:tethys',

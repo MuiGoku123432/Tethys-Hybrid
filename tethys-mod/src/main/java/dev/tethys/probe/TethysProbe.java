@@ -122,6 +122,12 @@ public final class TethysProbe {
         Holder<Biome> atSpawn = level.getBiome(new BlockPos(spawn.x(), spawn.y(), spawn.z()));
         record("biome_spawn_land", biomeId(atSpawn), !atSpawn.is(BiomeTags.IS_OCEAN));
 
+        // Which mod wrapped the biome source and whether the dimension type carries the TerraBlender tag.
+        record("biome_source", tethys.getBiomeSource().getClass().getName(), true);
+        record("dimension_type_tags",
+                level.dimensionTypeRegistration().tags().map(tag -> tag.location().toString()).sorted().toList().toString(),
+                true);
+
         Climate.Sampler sampler = tethys.spikeSampler();
         var source = tethys.getBiomeSource();
         int centreX = spawn.x() >> 2;
