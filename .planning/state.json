@@ -16,7 +16,7 @@
     {
       "number": "01.2",
       "name": "Tectonic Continent Base (INSERTED)",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "number": "2",
@@ -46,8 +46,8 @@
   ],
   "next": {
     "command": "/gsd-progress --next",
-    "label": "Advance to the next step (plan phase 01.2)",
-    "reason": "Phase 3 of 8 — needs a plan"
+    "label": "Advance to the next step",
+    "reason": "Phase 3 of 8 · executing"
   },
-  "updated_at": "2026-11-19T03:16:15.894Z"
+  "updated_at": "2026-11-20T16:09:44.218Z"
 }
