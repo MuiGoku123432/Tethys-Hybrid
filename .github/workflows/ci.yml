@@ -35,7 +35,7 @@ jobs:
       run:
         shell: bash
     env:
-      TETHYS_BIN: ${{ runner.os == 'Windows' && 'target/release/tethys.exe' || 'target/release/tethys' }}
+      TETHYS_BIN: ${{ startsWith(matrix.os, 'windows') &&'target/release/tethys.exe' || 'target/release/tethys' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
