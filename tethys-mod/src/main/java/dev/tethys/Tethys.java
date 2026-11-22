@@ -54,7 +54,7 @@ public final class Tethys {
                         seed,
                         server.getWorldPath(LevelResource.ROOT).resolve("tethys"),
                         generator.overridesJson(),
-                        generator.columnSettings()));
+                        generator.columnSettings()), seed);
             }
         }
     }

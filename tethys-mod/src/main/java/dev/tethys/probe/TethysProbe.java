@@ -8,12 +8,19 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.BiomeTags;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.ProtoChunk;
@@ -38,6 +45,11 @@ public final class TethysProbe {
     private static final int GRID_HALF = 64;
     private static final int RANGE_ABOVE_VANILLA = 400;
     private static final int BUILD_TOP = 1024;
+
+    /** BIO-01 biome grid: columns per side and stride in quarts (4 quarts = 16 blocks), widenable by property. */
+    private static final int BIOME_GRID = 256;
+    private static final int BIOME_STRIDE_QUARTS = Integer.getInteger("tethys.probe.biomeStrideQuarts", 4);
+    private static final String REGIONS_UNEXPLORED = "regions_unexplored";
 
     private final List<String> lines = new ArrayList<>();
     private final List<String> failures = new ArrayList<>();
@@ -86,6 +98,7 @@ public final class TethysProbe {
                 land.getBlockState(above).getCollisionShape(level, above).isEmpty());
 
         checkSpawnAndHeights(level, tethys);
+        checkBiomes(level, tethys, spawn);
 
         int max = 0;
         var randomState = level.getChunkSource().randomState();
@@ -97,6 +110,48 @@ public final class TethysProbe {
             }
         }
         record("max_surface_y", Integer.toString(max), max > RANGE_ABOVE_VANILLA && max <= BUILD_TOP);
+    }
+
+    /**
+     * BIO-01: the generated biome at chunk (0, 0) and at spawn, and the biomes the standard multi-noise
+     * source picks from the spike sampler on a grid centred on spawn, counted per namespace.
+     */
+    private void checkBiomes(ServerLevel level, TethysChunkGenerator tethys, TethysWorld.Spawn spawn) {
+        Holder<Biome> outside = level.getBiome(new BlockPos(8, 63, 8));
+        record("biome_ocean_outside", biomeId(outside), outside.is(BiomeTags.IS_OCEAN));
+        Holder<Biome> atSpawn = level.getBiome(new BlockPos(spawn.x(), spawn.y(), spawn.z()));
+        record("biome_spawn_land", biomeId(atSpawn), !atSpawn.is(BiomeTags.IS_OCEAN));
+
+        Climate.Sampler sampler = tethys.spikeSampler();
+        var source = tethys.getBiomeSource();
+        int centreX = spawn.x() >> 2;
+        int centreZ = spawn.z() >> 2;
+        Map<String, Integer> namespaces = new TreeMap<>();
+        TreeSet<String> ids = new TreeSet<>();
+        int regionsUnexplored = 0;
+        for (int gx = -BIOME_GRID / 2; gx < BIOME_GRID / 2; gx++) {
+            for (int gz = -BIOME_GRID / 2; gz < BIOME_GRID / 2; gz++) {
+                int qx = centreX + gx * BIOME_STRIDE_QUARTS;
+                int qz = centreZ + gz * BIOME_STRIDE_QUARTS;
+                int surface = tethys.world().columnAt(qx << 2, qz << 2).surfaceY();
+                String id = biomeId(source.getNoiseBiome(qx, surface >> 2, qz, sampler));
+                ids.add(id);
+                String namespace = id.substring(0, id.indexOf(':'));
+                namespaces.merge(namespace, 1, Integer::sum);
+                if (namespace.equals(REGIONS_UNEXPLORED)) {
+                    regionsUnexplored++;
+                }
+            }
+        }
+        record("biome_grid", BIOME_GRID + "x" + BIOME_GRID + " stride " + BIOME_STRIDE_QUARTS * 4 + " blocks", true);
+        record("biome_count", Integer.toString(ids.size()), !ids.isEmpty());
+        record("biome_namespaces", namespaces.toString().replaceAll("[{} ]", ""), !namespaces.isEmpty());
+        record("regions_unexplored_count", Integer.toString(regionsUnexplored), true);
+        record("biomes", String.join(",", ids), true);
+    }
+
+    private static String biomeId(Holder<Biome> biome) {
+        return biome.unwrapKey().map(key -> key.location().toString()).orElse("unregistered:biome");
     }
 
     /** The shared spawn, the base column and the primed heightmaps all agree with {@code columnAt}. */

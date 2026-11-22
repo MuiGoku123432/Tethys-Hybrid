@@ -4,6 +4,7 @@ import com.mojang.serialization.Codec;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import dev.tethys.nativebridge.TethysWorld;
+import dev.tethys.spike.SpikeClimate;
 import java.util.concurrent.CompletableFuture;
 import net.minecraft.Util;
 import net.minecraft.core.Holder;
@@ -12,12 +13,15 @@ import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.NoiseColumn;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.biome.BiomeManager;
+import net.minecraft.world.level.biome.BiomeResolver;
 import net.minecraft.world.level.biome.BiomeSource;
+import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.levelgen.BelowZeroRetrogen;
 import net.minecraft.world.level.levelgen.GenerationStep;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
@@ -64,6 +68,7 @@ public final class TethysChunkGenerator extends NoiseBasedChunkGenerator {
     private final double verticalMPerBlock;
     private final String overridesJson;
     private volatile TethysWorld world;
+    private volatile long seed;
 
     public TethysChunkGenerator(
             BiomeSource biomeSource,
@@ -94,9 +99,10 @@ public final class TethysChunkGenerator extends NoiseBasedChunkGenerator {
                 verticalMPerBlock, noise.seaLevel(), limits.minY(), limits.minY() + limits.height() - 1);
     }
 
-    /** Attaches the engine for this server; closes one bound earlier. */
-    public void bind(TethysWorld newWorld) {
+    /** Attaches the engine and the world seed for this server; closes one bound earlier. */
+    public void bind(TethysWorld newWorld, long worldSeed) {
         TethysWorld previous = world;
+        seed = worldSeed;
         world = newWorld;
         if (previous != null && previous != newWorld) {
             previous.close();
@@ -124,6 +130,41 @@ public final class TethysChunkGenerator extends NoiseBasedChunkGenerator {
     @Override
     protected MapCodec<? extends ChunkGenerator> codec() {
         return CODEC;
+    }
+
+    /**
+     * BIO-01 spike (D-16): chunk biomes come from the standard multi-noise source fed a climate sampler
+     * over the real column heights, so TerraBlender's hook on that source sees it. Structure and
+     * {@code /locate biome} checks still read the noise router (Phase 4 moves the climate there).
+     */
+    @Override
+    public CompletableFuture<ChunkAccess> createBiomes(
+            RandomState randomState, Blender blender, StructureManager structures, ChunkAccess chunk) {
+        return CompletableFuture.supplyAsync(Util.wrapThreadWithTaskName("tethys_biomes", () -> {
+            int[] surfaceY = new int[TethysWorld.CHUNK_COLUMNS];
+            int minX = chunk.getPos().getMinBlockX();
+            int minZ = chunk.getPos().getMinBlockZ();
+            world().fillChunk(chunk.getPos().x, chunk.getPos().z, surfaceY,
+                    new int[TethysWorld.CHUNK_COLUMNS], new byte[TethysWorld.CHUNK_COLUMNS]);
+            SpikeClimate.ColumnSource source = (x, z) -> {
+                int dx = x - minX;
+                int dz = z - minZ;
+                if (dx >= 0 && dx < 16 && dz >= 0 && dz < 16) {
+                    return surfaceY[dz * 16 + dx];
+                }
+                return world().columnAt(x, z).surfaceY();
+            };
+            BiomeResolver resolver =
+                    BelowZeroRetrogen.getBiomeResolver(blender.getBiomeResolver(getBiomeSource()), chunk);
+            chunk.fillBiomesFromNoise(resolver, SpikeClimate.sampler(source, seed, columnSettings().seaLevelY()));
+            return chunk;
+        }), Util.backgroundExecutor());
+    }
+
+    /** The spike sampler over {@code columnAt}, for the probe's biome grid. */
+    public Climate.Sampler spikeSampler() {
+        TethysWorld current = world();
+        return SpikeClimate.sampler((x, z) -> current.columnAt(x, z).surfaceY(), seed, columnSettings().seaLevelY());
     }
 
     @Override
