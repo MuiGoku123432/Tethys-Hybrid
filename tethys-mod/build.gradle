@@ -45,9 +45,15 @@ def hostNativeName = {
     return 'libtethys_jni.so'
 }
 
+// With -Ptethys.nativeFromArchive the tests load the native by extraction from the archive that
+// processResources puts on the classpath, exactly as the shipped mod does.
+def nativeFromArchive = providers.gradleProperty('tethys.nativeFromArchive').isPresent()
+
 test {
     useJUnitPlatform()
-    dependsOn 'cargoBuildJni'
-    systemProperty 'tethys.native.path',
-            file("../target/release/${hostNativeName()}").absolutePath
+    if (!nativeFromArchive) {
+        dependsOn 'cargoBuildJni'
+        systemProperty 'tethys.native.path',
+                file("../target/release/${hostNativeName()}").absolutePath
+    }
 }
