@@ -1,0 +1,109 @@
+name: ci
+
+# ENG-08 (D-05): the fixed generation set must hash identically on every native target.
+# Every leg runs on a native runner (no QEMU or Rosetta); `compare` fails on any difference.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - "gsd/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hashes:
+    name: hashes (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-24.04
+          - ubuntu-24.04-arm
+          - windows-2025
+          - windows-11-arm
+          - macos-15-intel
+          - macos-15
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      TETHYS_BIN: ${{ runner.os == 'Windows' && 'target/release/tethys.exe' || 'target/release/tethys' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install rustup when the image lacks it (windows-11-arm)
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSfL -o rustup-init.exe \
+              https://static.rust-lang.org/rustup/dist/aarch64-pc-windows-msvc/rustup-init.exe
+            ./rustup-init.exe -y --default-toolchain none --profile minimal
+            echo "$USERPROFILE/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: |
+          export PATH="$(cygpath -u "${USERPROFILE:-$HOME}" 2>/dev/null || echo "$HOME")/.cargo/bin:$PATH"
+          rustup toolchain install
+          rustup show
+
+      - name: Build tethys-cli
+        run: cargo build --release --locked -p tethys-cli
+
+      - name: Run the fixed set and write the manifest
+        run: bash .github/scripts/eng08-fixed-set.sh "$TETHYS_BIN" eng08-out "manifest-${{ matrix.os }}.txt"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: manifest-${{ matrix.os }}
+          path: manifest-${{ matrix.os }}.txt
+          if-no-files-found: error
+
+  compare:
+    name: compare manifests
+    needs: hashes
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: manifest-*
+          path: manifests
+          merge-multiple: true
+
+      - name: Compare every manifest with the ubuntu-24.04 one
+        run: |
+          set -euo pipefail
+          expected=$(grep -E '^EXPECTED_FILES=' .github/scripts/eng08-fixed-set.sh | cut -d= -f2)
+          targets="ubuntu-24.04 ubuntu-24.04-arm windows-2025 windows-11-arm macos-15-intel macos-15"
+          failed=0
+          for target in $targets; do
+            file="manifests/manifest-$target.txt"
+            if [ ! -f "$file" ]; then
+              echo "missing manifest for $target" >&2
+              failed=1
+              continue
+            fi
+            lines=$(wc -l < "$file" | tr -d '[:space:]')
+            if [ "$lines" -ne "$expected" ]; then
+              echo "$target: expected $expected lines, got $lines" >&2
+              failed=1
+            fi
+          done
+          [ "$failed" -eq 0 ] || exit 1
+          for target in $targets; do
+            if ! diff "manifests/manifest-ubuntu-24.04.txt" "manifests/manifest-$target.txt"; then
+              echo "DIFFERS: ubuntu-24.04 vs $target" >&2
+              failed=1
+            fi
+          done
+          [ "$failed" -eq 0 ] || exit 1
+          echo "all six manifests identical ($expected files each)"
