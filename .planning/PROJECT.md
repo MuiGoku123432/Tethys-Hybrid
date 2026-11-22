@@ -66,10 +66,10 @@ Full list with IDs, categories and phase traceability: `.planning/REQUIREMENTS.m
 
 - ✓ A deterministic, staged Rust engine turns `(seed, k)` into a closed continent on a jittered grid, with versioned map files and byte-identical output in any visit order. — Phase 1 (ENG-01..07; 117 tests, check-determinism 0 differences)
 - ✓ A native Rust desktop viewer (`tethys-viewer`, egui/eframe 0.37) is the human-facing UI: stage/layer stepping, pan/zoom, heat-map controls, cell inspector, parameter overrides and copyable agent URL / render command, all through the shared `tethys-render` core; `tethys serve` remains the JSON + PNG agent twin. — Phase 01.1 (UAT 10/10, security 17/17 closed)
+- ✓ The continental base (outline, plates, crust types, mountain belts) is research-grounded and plausible enough to carry into erosion: belts curve, taper and branch; no unexplained interior ocean; a continuous margin. — emerged at Phase 1 UAT, Phase 01.2 — Phase 01.2 (refines ENG-03..07; UAT passed 2026-11-21, to be re-judged in game in Phase 2 and after erosion in Phase 3)
 
 ### Active
 
-- [ ] The continental base (outline, plates, crust types, mountain belts) is research-grounded and plausible enough to carry into erosion: belts curve, taper and branch; no unexplained interior ocean; a continuous margin. — emerged at Phase 1 UAT, Phase 01.2
 - [ ] Rivers, lakes, coasts, deltas and fjords emerge from erosion with recorded lakes, sea-level change, sediment and glacial carving, and pass the counted checks.
 - [ ] Simulated climate maps onto Minecraft's six climate parameters, with riparian corridors, and vanilla biomes are chosen from it.
 - [ ] A local viewer and a CLI show every stage with machine-readable twins, so a human or an agent can inspect, trace, tune and compare. (Phase 1 delivered stage view, heat maps, inspector and JSON twins (VWR-01..04); Phase 01.1 moved the human-facing UI to the native `tethys-viewer`; trace/tune/compare come in Phase 3.)
