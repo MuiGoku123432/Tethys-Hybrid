@@ -8,8 +8,52 @@ version = project.mod_version
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 
+def cargoBinary = providers.environmentVariable('CARGO')
+        .orElse(System.getProperty('user.home') + '/.cargo/bin/cargo')
+
+def hostNativeName = {
+    def os = System.getProperty('os.name').toLowerCase()
+    if (os.contains('mac') || os.contains('darwin')) return 'libtethys_jni.dylib'
+    if (os.contains('win')) return 'tethys_jni.dll'
+    return 'libtethys_jni.so'
+}
+
+// With -Ptethys.nativeFromArchive the tests and runs load the native by extraction from the archive
+// that processResources puts on the classpath, exactly as the shipped mod does.
+def nativeFromArchive = providers.gradleProperty('tethys.nativeFromArchive').isPresent()
+def hostNativePath = file("../target/release/${hostNativeName()}").absolutePath
+
 neoForge {
     version = project.neo_version
+
+    mods {
+        tethys {
+            sourceSet sourceSets.main
+        }
+    }
+
+    runs {
+        client {
+            client()
+        }
+        server {
+            server()
+            programArgument '--nogui'
+        }
+        // Dev-only headless check: generates a world, writes run/probe/tethys-probe.txt, halts.
+        probeServer {
+            server()
+            programArgument '--nogui'
+            gameDirectory = file('run/probe')
+            systemProperty 'tethys.probe.out', file('run/probe/tethys-probe.txt').absolutePath
+            systemProperty 'tethys.probe.exit', 'true'
+        }
+        configureEach {
+            if (!nativeFromArchive) {
+                systemProperty 'tethys.native.path', hostNativePath
+            }
+        }
+    }
 }
 
 dependencies {
@@ -17,6 +61,8 @@ dependencies {
     testImplementation 'org.lz4:lz4-java:1.8.0'
     // Same slf4j-api version Minecraft 1.21.1 ships; NativeLibrary logs through it.
     testImplementation 'org.slf4j:slf4j-api:2.0.9'
+    // Same gson version Minecraft 1.21.1 ships; DatapackConsistencyTest parses the datapack JSON.
+    testImplementation 'com.google.code.gson:gson:2.10.1'
     testImplementation platform('org.junit:junit-bom:5.11.4')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
@@ -29,31 +75,43 @@ processResources {
     }
 }
 
-def cargoBinary = providers.environmentVariable('CARGO')
-        .orElse(System.getProperty('user.home') + '/.cargo/bin/cargo')
-
 // Release build of the JNI cdylib; the cargo workspace is the parent directory.
 tasks.register('cargoBuildJni', Exec) {
     workingDir = rootProject.projectDir.parentFile
     commandLine cargoBinary.get(), 'build', '--release', '-p', 'tethys-jni'
 }
 
-def hostNativeName = {
-    def os = System.getProperty('os.name').toLowerCase()
-    if (os.contains('mac') || os.contains('darwin')) return 'libtethys_jni.dylib'
-    if (os.contains('win')) return 'tethys_jni.dll'
-    return 'libtethys_jni.so'
-}
-
-// With -Ptethys.nativeFromArchive the tests load the native by extraction from the archive that
-// processResources puts on the classpath, exactly as the shipped mod does.
-def nativeFromArchive = providers.gradleProperty('tethys.nativeFromArchive').isPresent()
-
 test {
     useJUnitPlatform()
     if (!nativeFromArchive) {
         dependsOn 'cargoBuildJni'
-        systemProperty 'tethys.native.path',
-                file("../target/release/${hostNativeName()}").absolutePath
+        systemProperty 'tethys.native.path', hostNativePath
     }
 }
+
+// Run configurations need the cdylib unless it comes from the archive.
+tasks.matching { it.name in ['runClient', 'runServer', 'runProbeServer'] }.configureEach {
+    if (!nativeFromArchive) {
+        dependsOn 'cargoBuildJni'
+    }
+}
+
+// Fresh world and probe output for every probe run; the EULA is assumed accepted for local dev servers.
+tasks.register('prepareProbeRun') {
+    def probeDir = file('run/probe')
+    doLast {
+        new File(probeDir, 'world').deleteDir()
+        new File(probeDir, 'tethys-probe.txt').delete()
+        probeDir.mkdirs()
+        new File(probeDir, 'eula.txt').text = 'eula=true\n'
+        new File(probeDir, 'server.properties').text = [
+                'level-type=tethys\\:tethys',
+                'level-seed=1',
+                'online-mode=false',
+                'spawn-protection=0',
+                'view-distance=4',
+                'simulation-distance=4',
+        ].join('\n') + '\n'
+    }
+}
+tasks.matching { it.name == 'runProbeServer' }.configureEach { dependsOn 'prepareProbeRun' }
