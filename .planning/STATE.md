@@ -1,19 +1,20 @@
 ---
 gsd_state_version: "1.0"
 milestone: v1.0
-current_phase: "01.2"
-current_phase_name: Tectonic Continent Base (INSERTED)
-status: executing
-stopped_at: Completed 01.2-16-PLAN.md
-last_updated: "2026-11-20T16:09:45.105Z"
-last_activity: 2026-11-20
-last_activity_desc: Phase 01.2 execution started
-state_head: 40d94f3fdb7c70095a2f02540c3e4ee0a5c89cbc
+current_phase: 2
+current_phase_name: Native Bridge and First Chunks
+status: planning
+stopped_at: Phase 01.2 complete, ready to plan Phase 2
+last_updated: "2026-11-22T02:39:18.837Z"
+last_activity: 2026-11-21
+last_activity_desc: Phase 01.2 complete, transitioned to Phase 2
+state_head: 64a9b72322ff490635b148f02d67e19ca5a403ca
 progress:
   total_phases: 8
-  completed_phases: 2
+  completed_phases: 3
   total_plans: 32
   completed_plans: 32
+  percent: 38
 milestone_name: POC
 ---
 
@@ -21,24 +22,24 @@ milestone_name: POC
 
 ## Project Reference
 
-See: .planning/PROJECT.md (updated 2026-11-18)
+See: .planning/PROJECT.md (updated 2026-11-21)
 
 **Core value:** Geography first, terrain second: a seed becomes a whole continent whose landforms are consequences of simulated processes, and what the viewer inspects is exactly what Minecraft builds.
-**Current focus:** Phase 01.2 — Tectonic Continent Base (INSERTED)
+**Current focus:** Phase 2 — Native Bridge and First Chunks
 
 ## Current Position
 
-Phase: 01.2 (Tectonic Continent Base (INSERTED)) — READY TO EXECUTE
-Plan: 18 of 18 (all executed; gap order 17 -> 14 -> 18 -> 15 -> 16 done)
-Status: All plans executed; ready for phase verification and the 01.2 UAT
-Last activity: 2026-11-20 — Phase 01.2 execution started
+Phase: 2 — Native Bridge and First Chunks
+Plan: Not started
+Status: Ready to plan
+Last activity: 2026-11-21 — Phase 01.2 complete, transitioned to Phase 2
 
-Progress: [███░░░░░░░] 25%
+Progress: [████░░░░░░] 38%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 14
+- Total plans completed: 32
 - Average duration: -
 - Total execution time: 0.0 hours
 
@@ -48,6 +49,7 @@ Progress: [███░░░░░░░] 25%
 |-------|-------|-------|----------|
 | 01 | 9 | - | - |
 | 01.1 | 5 | - | - |
+| 01.2 | 18 | - | - |
 
 **Recent Trend:**
 - Last 5 plans: -
@@ -186,6 +188,7 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01.2]: 01.2-18: Merge fronts measured and dropped (no grouping rule fixes seeds 6/7: pile-up plates are their own weld roots, fronts never touch). Fold-direction override (user, 2026-11-20): seed 6 8920/11330 and seed 7 6077/9393 at tectonics code_version 12 are non-blocking for the 01.2-15 survey; seeds 1-5 and 8 keep their counts (verified); final acceptance pending the 01.2-15 visual check; WINDOWS entry 4 stays open.
 - [Phase 01.2]: 01.2-15: WR-02 event-log saturation now fails belts_traced (History::reused_episodes > 0); outside the 2026-11-19 gap decisions, adds only a failure condition, tectonics output and code_version 12 unchanged, fold override baseline exact
 - [Phase 01.2]: 01.2-16: criterion-5 gap closed in the records only after re-checking the 29 01.2-15 gap reports (no FAIL, seed 1 determinism PASS, seed 2 at 4096 speed move 18 cells); WINDOWS 1 and 2 fixed via gsd-tools; WINDOWS 4 (fold-direction override) stays open for the end-of-phase UAT (SURVEY item 10).
+- [Phase 01.2]: Close-out UAT 2026-11-21 (session 3, engine d88f824, 13/13 passed): 2026-11-20 tectonic compression and rework accepted; COAST_STEP_LIMIT_M confirmed at 400 m; 50 m/block kept as an assumption to re-evaluate in Phase 2; k_erod 2e-5 kept (preview is temporary); WINDOWS entry 4 fixed. Details in 01.2-CONTEXT.md amendment 2026-11-21.
 
 ### Pending Todos
 
@@ -197,10 +200,11 @@ None yet.
 - [Phase 2] Whether the column function reads map files or in-memory continent data at chunk time is undecided; record the choice in Phase 2
 - [Phase 3] oxscape's erosion path records no lakes and has no coast mask; own code needed. Speed estimates are unmeasured (no (M) data)
 - [Phase 5] At 8 blocks per cell, fjords, estuary channels and islets are only a few cells wide; chunk-time refinement needed
-- [Phase 01.2] Crust margin: final height cliffs up to 5.9 km where belts meet the coast; review WR-03 (margin rejection after continent JSON write, skipped on cache hit), IN-05, IN-06 open in 01-REVIEW-DISPOSITION.md
 - [Phase 01.1] `renders/` (tethys render default output) is not in .gitignore
+- [Phase 2] 50 m/block is an assumption (DEC-P12-04); re-evaluate by walking chunks. Re-judge old worn against young high ranges in game
+- [Phase 3] Carried from the 01.2 UAT: interior swells are weak and no plateau was confirmed by eye; fold ridges in `uplift_rate` are a regular dashed stamp; real erosion strength (k_erod) is undecided
+- [Phase 01.2] 27 code-review findings are open in 01.2-REVIEW-DISPOSITION.md (0 critical). WR-06 to WR-11 are untested paths at non-default parameters; WR-12 is the loosened tests accepted at UAT test 13. Lowering COAST_STEP_LIMIT_M below 400 m needs the roughness reserve and the trench bound in tests/continent.rs reworked first
 - New crates (oxscape, rayon, `libm`, blake3 and others) are candidates, not pre-approved; confirm at plan time per iterative-delivery
-- 01.2-14: release test fold_direction_follows_the_suture_strike_at_16k fails on seeds 6 (8920/11330) and 7 (6077/9393) at tectonics code_version 12; override accepted 2026-11-20 (01.2-12-DIAGNOSIS): non-blocking for the survey, pending visual check of seeds 6 and 7 at 16k in 01.2-15; WINDOWS entry 4 stays open
 
 ### Roadmap Evolution
 
@@ -221,6 +225,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-20T16:09:44.952Z
-Stopped at: Completed 01.2-16-PLAN.md
+Last session: 2026-11-21
+Stopped at: Phase 01.2 complete, ready to plan Phase 2
 Resume file: None
