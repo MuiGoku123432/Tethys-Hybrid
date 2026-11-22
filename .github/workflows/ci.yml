@@ -107,3 +107,75 @@ jobs:
           done
           [ "$failed" -eq 0 ] || exit 1
           echo "all six manifests identical ($expected files each)"
+
+  # PKG-01 (D-03): the pinned Docker toolchain builds the six natives and packs the LZ4 zip archive.
+  natives:
+    name: natives (docker, linux/amd64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build the natives image
+        run: docker build --platform linux/amd64 -f tethys-mod/docker/Dockerfile.natives -t tethys-natives tethys-mod/docker
+
+      - name: Cross-build the six natives and pack the archive
+        run: docker run --rm -v "$PWD":/io -w /io tethys-natives bash tethys-mod/docker/build-natives.sh
+
+      - name: Print the checksums
+        run: cat target/natives/SHA256SUMS
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: natives
+          path: |
+            target/natives/tethys_natives.zip.l4z
+            target/natives/SHA256SUMS
+            target/natives/stage/
+          if-no-files-found: error
+
+  # PKG-01, PKG-02 (D-05): every native is loaded and self-tested on its own platform, from the archive.
+  jni:
+    name: jni (${{ matrix.os }})
+    needs: natives
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-24.04
+          - ubuntu-24.04-arm
+          - windows-2025
+          - windows-11-arm
+          - macos-15-intel
+          - macos-15
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: microsoft
+          java-version: "21"
+          cache: gradle
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: natives
+          path: target/natives
+
+      - name: Run the Java boundary and world tests against the archive
+        run: ./tethys-mod/gradlew -p tethys-mod test -Ptethys.nativeFromArchive=true --stacktrace
+
+      - name: Verify the extracted macOS arm64 dylib signature
+        if: matrix.os == 'macos-15'
+        run: codesign --verify --verbose tethys-mod/build/test-gamedir/.tethys/natives/*/tethys_aarch64_macos.dylib
+
+      - name: Upload the test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jni-reports-${{ matrix.os }}
+          path: tethys-mod/build/reports/tests
+          if-no-files-found: ignore
