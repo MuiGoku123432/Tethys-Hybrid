@@ -23,7 +23,13 @@ use crate::stages::uplift::{Uplift, UpliftParams};
 /// L = ceil(max(1.25 x S0 + 2 x `stages::crust::COAST_ROUGHNESS_MAX_M`,
 /// 1.25 x S_cap) / 50) x 50 m, where S0 = 189 m and S_cap = 189 m are the survey
 /// maxima at `crust.coast_roughness_m` 0 and 75 (the default roughness gives
-/// 187 m). The reserve covers the full coast-roughness range. Confirm at UAT.
+/// 187 m). The reserve covers the full coast-roughness range.
+///
+/// Confirmed at 400 m at the 01.2 UAT (user decision, 2026-11-21). After the
+/// 2026-11-20 tectonic compression the worst measured step is 227 m at default
+/// size (seeds 1-24) and 261 m at 4096 blocks (seeds 1, 2, 3, 5, 8). A lower
+/// limit needs the reserve above and the trench bound in `tests/continent.rs`
+/// reworked first.
 pub const COAST_STEP_LIMIT_M: f32 = 400.0;
 
 /// Chebyshev distance from a coastline cell within which the coastal step is measured.
