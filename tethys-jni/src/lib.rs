@@ -130,6 +130,26 @@ pub fn fill_chunk<'local>(
     .resolve::<ThrowTyped>()
 }
 
+/// Writes `[surface_y, water_y, material]` of block `(x, z)` into `out`.
+#[jni_mangle("dev.tethys.nativebridge.TethysNative")]
+pub fn column_at<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    x: jint,
+    z: jint,
+    out: JIntArray<'local>,
+) {
+    env.with_env(|env| -> Result<(), BridgeError> {
+        check_array(env, "out", &out, TRIPLE)?;
+        let column = engine::lookup(handle)?.column(i64::from(x), i64::from(z))?;
+        let material = i32::from(column.material.code());
+        out.set_region(env, 0, &[column.surface_y, column.water_y, material])?;
+        Ok(())
+    })
+    .resolve::<ThrowTyped>()
+}
+
 /// Writes the world spawn `[x, y, z]` into `out`, loading continent (0, 0) if needed.
 #[jni_mangle("dev.tethys.nativebridge.TethysNative")]
 pub fn find_spawn<'local>(

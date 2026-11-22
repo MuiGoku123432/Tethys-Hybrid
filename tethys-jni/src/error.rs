@@ -2,6 +2,7 @@
 
 use std::any::Any;
 use std::fmt;
+use std::path::PathBuf;
 
 use jni::errors::ErrorPolicy;
 use jni::strings::JNIString;
@@ -22,6 +23,13 @@ pub(crate) enum BridgeError {
     UnknownHandle(i64),
     /// A lock was poisoned by an earlier panic, so the guarded state cannot be trusted.
     Poisoned(&'static str),
+    /// The saved world pins different engine settings than this `create` call resolved.
+    WorldPin {
+        /// The pin file the settings were compared against.
+        path: PathBuf,
+        /// What to do about the mismatch.
+        detail: String,
+    },
 }
 
 impl fmt::Display for BridgeError {
@@ -34,6 +42,9 @@ impl fmt::Display for BridgeError {
             BridgeError::Poisoned(what) => {
                 write!(f, "{what} lock poisoned by an earlier panic")
             }
+            BridgeError::WorldPin { path, detail } => {
+                write!(f, "world pin {}: {detail}", path.display())
+            }
         }
     }
 }
@@ -45,7 +56,8 @@ impl std::error::Error for BridgeError {
             BridgeError::Engine(_)
             | BridgeError::Argument(_)
             | BridgeError::UnknownHandle(_)
-            | BridgeError::Poisoned(_) => None,
+            | BridgeError::Poisoned(_)
+            | BridgeError::WorldPin { .. } => None,
         }
     }
 }
