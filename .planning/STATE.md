@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: 02
 current_phase_name: Native Bridge and First Chunks
 status: executing
-stopped_at: Completed 02-03-PLAN.md
-last_updated: "2026-11-22T14:39:01.141Z"
+stopped_at: Completed 02-04-PLAN.md
+last_updated: "2026-11-22T14:44:36.266Z"
 last_activity: 2026-11-22
 last_activity_desc: Phase 02 execution started
-state_head: 742882f8a791331412200e559ad0edb652745b55
+state_head: 58569d9caa92823a83f0004ba78084314a7e4c0e
 progress:
   total_phases: 8
   completed_phases: 3
   total_plans: 41
-  completed_plans: 35
+  completed_plans: 36
 milestone_name: POC
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-11-21)
 ## Current Position
 
 Phase: 02 (Native Bridge and First Chunks) — EXECUTING
-Plan: 4 of 9
+Plan: 5 of 9
 Status: Ready to execute
 Last activity: 2026-11-22 — Phase 02 execution started
 
@@ -94,6 +94,7 @@ Progress: [████░░░░░░] 38%
 | Phase 02 P01 | 25min | 2 tasks | 4 files |
 | Phase 02 P02 | 20min | 3 tasks | 10 files |
 | Phase 02 P03 | 25min | 2 tasks | 4 files |
+| Phase 02 P04 | 15min | 2 tasks | 10 files |
 
 ## Accumulated Context
 
@@ -194,6 +195,7 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 02]: 02-01: cell-centre block sampling is not exact at a cell value (u = i + 0.0625); tests restate the bilinear rule
 - [Phase 02]: Java test framework: JUnit Jupiter 5.11.4 via junit-bom (test-only); lz4-java 1.8.0 test-only at Minecraft's version
 - [Phase 02]: 02-03: EXPECTED_FILES=54 (9 generates x continent JSON + 5 stage tmap); macOS arm64 and Linux arm64 manifests byte-identical; CI image digest sha256:93ce27a8... is the multi-arch index digest
+- [Phase 02]: 02-04: slf4j-api 2.0.9 added test-only at Minecraft's version; tethys-jni keeps exactly two direct deps (no log crate), payload-drop panics are leaked via mem::forget
 
 ### Pending Todos
 
@@ -230,6 +232,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-22T14:39:00.873Z
-Stopped at: Completed 02-03-PLAN.md
+Last session: 2026-11-22T14:44:35.997Z
+Stopped at: Completed 02-04-PLAN.md
 Resume file: None
