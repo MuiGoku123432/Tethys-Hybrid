@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: 02
 current_phase_name: Native Bridge and First Chunks
 status: executing
-stopped_at: Completed 02-01-PLAN.md
-last_updated: "2026-11-22T07:56:49.385Z"
+stopped_at: Completed 02-02-PLAN.md
+last_updated: "2026-11-22T14:33:51.194Z"
 last_activity: 2026-11-22
 last_activity_desc: Phase 02 execution started
-state_head: bdfa5030e6057d4125c13a5abcc09430c6efba36
+state_head: 362dbe976e1e182114173a939a17d080639d6c64
 progress:
   total_phases: 8
   completed_phases: 3
   total_plans: 41
-  completed_plans: 33
+  completed_plans: 34
 milestone_name: POC
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-11-21)
 ## Current Position
 
 Phase: 02 (Native Bridge and First Chunks) — EXECUTING
-Plan: 2 of 9
+Plan: 3 of 9
 Status: Ready to execute
 Last activity: 2026-11-22 — Phase 02 execution started
 
@@ -92,6 +92,7 @@ Progress: [████░░░░░░] 38%
 | Phase 01.2 P15 | 16 min | 3 tasks | 6 files |
 | Phase 01.2 P16 | 2 min | 2 tasks | 4 files |
 | Phase 02 P01 | 25min | 2 tasks | 4 files |
+| Phase 02 P02 | 20min | 3 tasks | 10 files |
 
 ## Accumulated Context
 
@@ -190,6 +191,7 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 01.2]: 01.2-16: criterion-5 gap closed in the records only after re-checking the 29 01.2-15 gap reports (no FAIL, seed 1 determinism PASS, seed 2 at 4096 speed move 18 cells); WINDOWS 1 and 2 fixed via gsd-tools; WINDOWS 4 (fold-direction override) stays open for the end-of-phase UAT (SURVEY item 10).
 - [Phase 01.2]: Close-out UAT 2026-11-21 (session 3, engine d88f824, 13/13 passed): 2026-11-20 tectonic compression and rework accepted; COAST_STEP_LIMIT_M confirmed at 400 m; 50 m/block kept as an assumption to re-evaluate in Phase 2; k_erod 2e-5 kept (preview is temporary); WINDOWS entry 4 fixed. Details in 01.2-CONTEXT.md amendment 2026-11-21.
 - [Phase 02]: 02-01: cell-centre block sampling is not exact at a cell value (u = i + 0.0625); tests restate the bilinear rule
+- [Phase 02]: Java test framework: JUnit Jupiter 5.11.4 via junit-bom (test-only); lz4-java 1.8.0 test-only at Minecraft's version
 
 ### Pending Todos
 
@@ -226,6 +228,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-22T07:56:49.120Z
-Stopped at: Completed 02-01-PLAN.md
+Last session: 2026-11-22T14:33:50.933Z
+Stopped at: Completed 02-02-PLAN.md
 Resume file: None

@@ -57,7 +57,7 @@ Scope of milestone v1.0 (the POC, DEC-05). Each maps to exactly one roadmap phas
 
 ### Native bridge and Minecraft integration
 
-- [ ] **PKG-01**: Natives are packaged as Sable does: six targets ({mac, linux, windows} x {x86_64, aarch64}) cross-built in Docker on a pinned toolchain, shipped as one compressed archive inside the mod jar, extracted to a natives directory and loaded at startup; only the generating side (dedicated server or singleplayer) needs it, joining clients do not.
+- [x] **PKG-01**: Natives are packaged as Sable does: six targets ({mac, linux, windows} x {x86_64, aarch64}) cross-built in Docker on a pinned toolchain, shipped as one compressed archive inside the mod jar, extracted to a natives directory and loaded at startup; only the generating side (dedicated server or singleplayer) needs it, joining clients do not.
 - [ ] **PKG-02**: The JNI boundary (`jni` crate, a `long` handle plus primitive arrays) never lets a Rust panic crash the JVM: panics are caught at the boundary and surface as typed Java exceptions.
 - [x] **COL-01**: One Rust column function returns, for any block column, the surface height, water level and materials; chunk fill and the viewer's block zoom call the same function; columns outside every continent are ocean.
 - [ ] **COL-02**: For each chunk the mod obtains the covering continent from the engine by `(seed, k)` (simulated on first need or loaded from saved map files; the data-residency choice is recorded) and fills the chunk from one batched JNI call returning per-column data; Java writes the blocks and base-height queries are answered from the same data.
@@ -123,7 +123,7 @@ Which phases cover which requirements. Each requirement maps to exactly one phas
 | VWR-03 | Phase 1 | Complete |
 | VWR-04 | Phase 1 | Complete |
 | ENG-08 | Phase 2 | Pending |
-| PKG-01 | Phase 2 | Pending |
+| PKG-01 | Phase 2 | Complete |
 | PKG-02 | Phase 2 | Pending |
 | COL-01 | Phase 2 | Complete |
 | COL-02 | Phase 2 | Pending |
