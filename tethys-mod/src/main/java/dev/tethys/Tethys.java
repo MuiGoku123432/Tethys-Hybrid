@@ -2,7 +2,9 @@ package dev.tethys;
 
 import com.mojang.serialization.MapCodec;
 import dev.tethys.nativebridge.TethysWorld;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.dimension.LevelStem;
 import net.minecraft.world.level.storage.LevelResource;
@@ -11,6 +13,7 @@ import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.server.ServerAboutToStartEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import net.neoforged.neoforge.registries.DeferredRegister;
@@ -34,6 +37,7 @@ public final class Tethys {
         GENERATORS.register(modBus);
         NeoForge.EVENT_BUS.addListener(Tethys::onServerAboutToStart);
         NeoForge.EVENT_BUS.addListener(Tethys::onServerStopped);
+        NeoForge.EVENT_BUS.addListener(Tethys::onCreateSpawnPosition);
         if (System.getProperty("tethys.probe.out") != null) {
             dev.tethys.probe.TethysProbe.register();
         }
@@ -52,6 +56,19 @@ public final class Tethys {
                         generator.overridesJson(),
                         generator.columnSettings()));
             }
+        }
+    }
+
+    /**
+     * Spawn comes from the engine (D-14): a dry soil column on continent (0, 0). Asking for it also
+     * simulates that continent before the first chunks, so the one-off cost lands at world creation.
+     */
+    private static void onCreateSpawnPosition(LevelEvent.CreateSpawnPosition event) {
+        if (event.getLevel() instanceof ServerLevel level
+                && level.getChunkSource().getGenerator() instanceof TethysChunkGenerator generator) {
+            TethysWorld.Spawn spawn = generator.world().findSpawn();
+            event.getSettings().setSpawn(new BlockPos(spawn.x(), spawn.y(), spawn.z()), 0.0F);
+            event.setCanceled(true);
         }
     }
 

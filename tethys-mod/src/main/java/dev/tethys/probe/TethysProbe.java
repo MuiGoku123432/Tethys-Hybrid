@@ -10,9 +10,15 @@ import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.ProtoChunk;
+import net.minecraft.world.level.chunk.UpgradeData;
+import net.minecraft.world.level.levelgen.blending.Blender;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
@@ -79,6 +85,8 @@ public final class TethysProbe {
         record("land_above", idAt(land, above.getX(), above.getY(), above.getZ()),
                 land.getBlockState(above).getCollisionShape(level, above).isEmpty());
 
+        checkSpawnAndHeights(level, tethys);
+
         int max = 0;
         var randomState = level.getChunkSource().randomState();
         for (int gx = -GRID_HALF; gx <= GRID_HALF; gx++) {
@@ -89,6 +97,38 @@ public final class TethysProbe {
             }
         }
         record("max_surface_y", Integer.toString(max), max > RANGE_ABOVE_VANILLA && max <= BUILD_TOP);
+    }
+
+    /** The shared spawn, the base column and the primed heightmaps all agree with {@code columnAt}. */
+    private void checkSpawnAndHeights(ServerLevel level, TethysChunkGenerator tethys) {
+        BlockPos spawn = level.getSharedSpawnPos();
+        int x = spawn.getX();
+        int z = spawn.getZ();
+        TethysWorld.Column column = tethys.world().columnAt(x, z);
+        LevelChunk chunk = level.getChunk(x >> 4, z >> 4);
+        String below = idAt(chunk, x, spawn.getY() - 1, z);
+        boolean free = chunk.getBlockState(spawn).getCollisionShape(level, spawn).isEmpty();
+        record("spawn", x + "," + spawn.getY() + "," + z + " on " + below,
+                below.equals("minecraft:grass_block") && free && spawn.getY() == column.surfaceY() + 1);
+
+        var randomState = level.getChunkSource().randomState();
+        var base = tethys.getBaseColumn(x, z, level, randomState);
+        int oceanFloor = tethys.getBaseHeight(x, z, Heightmap.Types.OCEAN_FLOOR_WG, level, randomState);
+        record("base_column",
+                base.getBlock(column.surfaceY()).getBlock() + " then " + base.getBlock(column.surfaceY() + 1).getBlock()
+                        + ", floor " + oceanFloor,
+                base.getBlock(column.surfaceY()).is(Blocks.GRASS_BLOCK)
+                        && base.getBlock(column.surfaceY() + 1).isAir()
+                        && oceanFloor == column.surfaceY() + 1);
+
+        // A fresh proto chunk shows the heightmaps the fill itself primes, before any priming from blocks.
+        ProtoChunk proto = new ProtoChunk(new ChunkPos(x >> 4, z >> 4), UpgradeData.EMPTY, level,
+                level.registryAccess().registryOrThrow(Registries.BIOME), null);
+        tethys.fillFromNoise(Blender.empty(), randomState, level.structureManager(), proto).join();
+        int surface = proto.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z) + 1;
+        int floor = proto.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, x, z) + 1;
+        record("heightmap", "surface " + surface + ", floor " + floor,
+                surface == column.surfaceY() + 1 && floor == column.surfaceY() + 1);
     }
 
     private static String idAt(LevelChunk chunk, int x, int y, int z) {
