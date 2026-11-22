@@ -155,7 +155,7 @@ Plans:
   3. A deliberately injected Rust panic or engine error during chunk fill surfaces as a Java exception and does not crash the JVM.
   4. CI builds all six targets and the blake3 hashes of every stage output match across them.
   5. In a pack with TerraBlender and Regions Unexplored, a Tethys-fed `MultiNoiseBiomeSource` is shown either to bring Regions Unexplored biomes along with no per-biome mapping, or to fail; the outcome is recorded in PROJECT.md decisions, with the explicit climate-to-biome mapping adopted if it fails.
-**Plans:** 4/9 plans executed
+**Plans:** 5/9 plans executed
 
 Plans:
 **Wave 1**
@@ -167,7 +167,7 @@ Plans:
 - [x] 02-04-PLAN.md — JNI boundary: `tethys-jni` cdylib with typed-exception policy and self-test, loaded through `NativeLibrary` by dev override and by extraction from a host-only archive (wave 2)
 
 **Wave 3** *(blocked on Wave 2 completion)*
-- [ ] 02-05-PLAN.md — Native world engine: handle registry, per-continent once-init cache, `create`/`fillChunk`/`columnAt`/`findSpawn`/`destroy`, `world.pin`, Java `TethysWorld`; DEC-P2-01 data residency (wave 3)
+- [x] 02-05-PLAN.md — Native world engine: handle registry, per-continent once-init cache, `create`/`fillChunk`/`columnAt`/`findSpawn`/`destroy`, `world.pin`, Java `TethysWorld`; DEC-P2-01 data residency (wave 3)
 
 **Wave 4** *(blocked on Wave 3 completion)*
 - [ ] 02-06-PLAN.md — NeoForge generator (extends `NoiseBasedChunkGenerator`), datapack (dimension type to y 1024, noise settings, world preset, `normal` tag), spawn via `CreateSpawnPosition`, headless probe server (wave 4)
@@ -239,7 +239,7 @@ Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 3 → 4 → 5 → 6
 | 1. Deterministic Engine and First Look | 9/9 | Complete    | 2026-11-18 |
 | 01.1. Native Viewer Application (INSERTED) | 5/5 | Complete    | 2026-11-18 |
 | 01.2. Tectonic Continent Base (INSERTED) | 18/18 | Complete    | 2026-11-21 |
-| 2. Native Bridge and First Chunks | 4/9 | In Progress | - |
+| 2. Native Bridge and First Chunks | 5/9 | In Progress | - |
 | 3. Rivers Drain the Continent | 0/TBD | Not started | - |
 | 4. Climate and Coasts, Scenes Emerge | 0/TBD | Not started | - |
 | 5. Block-Scale World | 0/TBD | Not started | - |
