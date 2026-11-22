@@ -6,14 +6,50 @@
 //! to stderr, which lands in the game log. The workspace keeps the unwinding panic
 //! strategy; an abort strategy would turn a panic into a JVM crash.
 
+mod engine;
 mod error;
 
-use jni::objects::JClass;
-use jni::sys::{jint, jlong};
-use jni::{EnvUnowned, jni_mangle};
+use std::path::PathBuf;
+
+use jni::objects::{JByteArray, JClass, JIntArray, JPrimitiveArray, JString, TypeArray};
+use jni::sys::{jdouble, jint, jlong};
+use jni::{Env, EnvUnowned, jni_mangle};
+use tethys_engine::column::ColumnSettings;
 use tethys_engine::pipeline::EngineError;
 
+use crate::engine::{CHUNK_COLUMNS, Engine};
 use crate::error::{BridgeError, ThrowTyped};
+
+/// Entries `columnAt` and `findSpawn` write: three ints.
+const TRIPLE: usize = 3;
+
+/// Rejects a null array or one whose length is not `expected`.
+fn check_array<T: TypeArray>(
+    env: &Env<'_>,
+    name: &str,
+    array: &JPrimitiveArray<'_, T>,
+    expected: usize,
+) -> Result<(), BridgeError> {
+    if array.is_null() {
+        return Err(BridgeError::Argument(format!("{name} is null")));
+    }
+    let len = array.len(env)?;
+    if len == expected {
+        Ok(())
+    } else {
+        Err(BridgeError::Argument(format!(
+            "{name} has length {len}, expected {expected}"
+        )))
+    }
+}
+
+/// Decodes a non-null Java string.
+fn string_argument(env: &Env<'_>, name: &str, value: &JString<'_>) -> Result<String, BridgeError> {
+    if value.is_null() {
+        return Err(BridgeError::Argument(format!("{name} is null")));
+    }
+    Ok(value.try_to_string(env)?)
+}
 
 /// Boundary self-test: mode 0 returns 42, mode 1 panics, mode 2 returns an engine error,
 /// any other mode is an argument error.
@@ -33,4 +69,99 @@ pub fn self_test<'local>(mut env: EnvUnowned<'local>, _class: JClass<'local>, mo
         }
     })
     .resolve::<ThrowTyped>()
+}
+
+/// Opens a world engine and returns its handle. The Java `long` seed is reinterpreted as
+/// `u64` here and nowhere else; cache directories name it in unsigned decimal.
+#[jni_mangle("dev.tethys.nativebridge.TethysNative")]
+pub fn create<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    seed: jlong,
+    dir: JString<'local>,
+    overrides_json: JString<'local>,
+    vertical_m_per_block: jdouble,
+    sea_level_y: jint,
+    min_y: jint,
+    max_y: jint,
+) -> jlong {
+    env.with_env(|env| -> Result<jlong, BridgeError> {
+        let dir = string_argument(env, "dir", &dir)?;
+        let overrides_json = string_argument(env, "overridesJson", &overrides_json)?;
+        let settings = ColumnSettings {
+            vertical_m_per_block,
+            sea_level_y,
+            min_y,
+            max_y,
+        };
+        let seed = seed as u64;
+        engine::register(Engine::new(
+            seed,
+            PathBuf::from(dir),
+            &overrides_json,
+            settings,
+        )?)
+    })
+    .resolve::<ThrowTyped>()
+}
+
+/// Fills the three 256-entry arrays with the columns of chunk `(cx, cz)`.
+#[jni_mangle("dev.tethys.nativebridge.TethysNative")]
+pub fn fill_chunk<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    cx: jint,
+    cz: jint,
+    surface_y: JIntArray<'local>,
+    water_y: JIntArray<'local>,
+    material: JByteArray<'local>,
+) {
+    env.with_env(|env| -> Result<(), BridgeError> {
+        check_array(env, "surfaceY", &surface_y, CHUNK_COLUMNS)?;
+        check_array(env, "waterY", &water_y, CHUNK_COLUMNS)?;
+        check_array(env, "material", &material, CHUNK_COLUMNS)?;
+        let chunk = engine::lookup(handle)?.fill_chunk(cx, cz)?;
+        surface_y.set_region(env, 0, &chunk.surface_y)?;
+        water_y.set_region(env, 0, &chunk.water_y)?;
+        material.set_region(env, 0, &chunk.material)?;
+        Ok(())
+    })
+    .resolve::<ThrowTyped>()
+}
+
+/// Writes the world spawn `[x, y, z]` into `out`, loading continent (0, 0) if needed.
+#[jni_mangle("dev.tethys.nativebridge.TethysNative")]
+pub fn find_spawn<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    out: JIntArray<'local>,
+) {
+    env.with_env(|env| -> Result<(), BridgeError> {
+        check_array(env, "out", &out, TRIPLE)?;
+        let spawn = engine::lookup(handle)?.find_spawn()?;
+        let coordinate = |name: &str, value: i64| {
+            i32::try_from(value)
+                .map_err(|_| BridgeError::Argument(format!("spawn {name} {value} exceeds int")))
+        };
+        out.set_region(
+            env,
+            0,
+            &[
+                coordinate("x", spawn.x)?,
+                spawn.y,
+                coordinate("z", spawn.z)?,
+            ],
+        )?;
+        Ok(())
+    })
+    .resolve::<ThrowTyped>()
+}
+
+/// Forgets `handle`. Calls already running on it finish; later calls throw.
+#[jni_mangle("dev.tethys.nativebridge.TethysNative")]
+pub fn destroy<'local>(mut env: EnvUnowned<'local>, _class: JClass<'local>, handle: jlong) {
+    env.with_env(|_env| -> Result<(), BridgeError> { engine::unregister(handle) })
+        .resolve::<ThrowTyped>()
 }

@@ -6,6 +6,7 @@ use std::fmt;
 use jni::errors::ErrorPolicy;
 use jni::strings::JNIString;
 use jni::{Env, jni_str};
+use tethys_engine::params::ParamError;
 use tethys_engine::pipeline::EngineError;
 
 /// Why a JNI export failed without panicking.
@@ -17,6 +18,10 @@ pub(crate) enum BridgeError {
     Engine(EngineError),
     /// The Java caller passed an argument the export rejects.
     Argument(String),
+    /// The Java caller passed a handle this native never issued, or one already destroyed.
+    UnknownHandle(i64),
+    /// A lock was poisoned by an earlier panic, so the guarded state cannot be trusted.
+    Poisoned(&'static str),
 }
 
 impl fmt::Display for BridgeError {
@@ -25,6 +30,10 @@ impl fmt::Display for BridgeError {
             BridgeError::Jni(e) => write!(f, "jni: {e}"),
             BridgeError::Engine(e) => write!(f, "engine: {e}"),
             BridgeError::Argument(msg) => write!(f, "argument: {msg}"),
+            BridgeError::UnknownHandle(id) => write!(f, "unknown engine handle {id}"),
+            BridgeError::Poisoned(what) => {
+                write!(f, "{what} lock poisoned by an earlier panic")
+            }
         }
     }
 }
@@ -33,7 +42,10 @@ impl std::error::Error for BridgeError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             BridgeError::Jni(e) => Some(e),
-            BridgeError::Engine(_) | BridgeError::Argument(_) => None,
+            BridgeError::Engine(_)
+            | BridgeError::Argument(_)
+            | BridgeError::UnknownHandle(_)
+            | BridgeError::Poisoned(_) => None,
         }
     }
 }
@@ -41,6 +53,12 @@ impl std::error::Error for BridgeError {
 impl From<jni::errors::Error> for BridgeError {
     fn from(e: jni::errors::Error) -> Self {
         BridgeError::Jni(e)
+    }
+}
+
+impl From<ParamError> for BridgeError {
+    fn from(e: ParamError) -> Self {
+        BridgeError::Engine(EngineError::Param(e))
     }
 }
 
