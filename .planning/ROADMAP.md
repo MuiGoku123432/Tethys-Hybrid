@@ -6,6 +6,8 @@ The first milestone is the POC, and it is the first real slice of Tethys, not a 
 
 Post-POC direction lives in `.planning/PROJECT.md` (Long-term Direction). No later milestone is planned yet and none of it is roadmapped.
 
+[Vision-to-roadmap register](VISION-REGISTER.md) preserves committed, deferred, intentionally excluded and undecided vision items without expanding this POC. It also records the existing Phase 2.1 → 3 → 4 fold/erosion/climate handoff.
+
 ## Milestones
 
 - **v1.0 POC** - Phases 1-6 (in progress)
@@ -183,6 +185,8 @@ Plans:
 - [x] 02-09-PLAN.md — Production-path archive run, README, end-of-phase in-game checks; checkpoint: 50 m/block and ranges judgment; DEC-P2-04 (wave 7)
 
 ### Phase 02.1: Terrain quality: relief shape, horizontal scale, and old versus young range distinction in game (INSERTED)
+
+**Existing detailed plan:** [Proportions and range age](../docs/plans/2026-11-22-2231-feat-terrain-quality-proportions-and-range-age-plan.md) (R1–R12, KTD1–KTD7, units U1–U8). The TBD fields below are the unreconciled GSD phase summary, not evidence that no plan exists. See the [vision register handoff](VISION-REGISTER.md#phase-21-folds-and-the-downstream-handoff) for boundaries with Phases 3 and 4; possible Phase 2.2 remains undecided.
 
 **Goal:** [Urgent work - to be planned]
 **Requirements**: TBD
