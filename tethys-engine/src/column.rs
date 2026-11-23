@@ -117,24 +117,68 @@ pub struct Column {
     pub material: Material,
 }
 
-/// Bilinear value at cell-centre point (x, z), neighbour indices clamped to the map.
+/// Smooth value at cell-centre point (x, z): a separable monotone cubic Hermite
+/// interpolant, rows along x first and then the four row values along z, with
+/// neighbour indices clamped to the map.
+///
+/// Each one-dimensional pass stays within its two neighbouring values: knot slopes
+/// are limited (Fritsch-Carlson family, harmonic mean of the adjacent steps, zero at
+/// a local extreme and at the map edge), so a cliff does not overshoot and a
+/// single-cell peak keeps its full height on its cell centre (bicubic overshoots and
+/// B-spline smoothing shaves peaks). At a cell centre the value is the cell's value
+/// exactly, and the slope is continuous across cell boundaries.
 ///
 /// # Panics
 ///
 /// If the map is empty or `values` is shorter than `w * h`.
 #[must_use]
-pub fn bilinear(values: &[f32], w: usize, h: usize, x: f64, z: f64) -> f64 {
-    // x and z are clamped to [0, w-1] and [0, h-1] (or NaN, which casts to 0).
+pub fn monotone_cubic(values: &[f32], w: usize, h: usize, x: f64, z: f64) -> f64 {
+    let (x1, tx) = knot(x, w);
+    let (z1, tz) = knot(z, h);
+    let neighbours = |i: usize, n: usize| {
+        [
+            i.saturating_sub(1),
+            i,
+            (i + 1).min(n - 1),
+            (i + 2).min(n - 1),
+        ]
+    };
+    let (xs, zs) = (neighbours(x1, w), neighbours(z1, h));
+    let rows = zs.map(|cz| hermite(xs.map(|cx| f64::from(values[cz * w + cx])), tx));
+    hermite(rows, tz)
+}
+
+/// The knot at or below `p` (clamped to `0..n`) and the fraction past it.
+fn knot(p: f64, n: usize) -> (usize, f64) {
+    // Negative p and NaN cast to 0; the index is then capped at n - 1.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let (x0, z0) = (x.floor() as usize, z.floor() as usize);
-    let (x0, z0) = (x0.min(w - 1), z0.min(h - 1));
-    let (x1, z1) = ((x0 + 1).min(w - 1), (z0 + 1).min(h - 1));
+    let i = (p.floor() as usize).min(n - 1);
     #[allow(clippy::cast_precision_loss)]
-    let (fx, fz) = (x - x0 as f64, z - z0 as f64);
-    let at = |cx: usize, cz: usize| f64::from(values[cz * w + cx]);
-    let top = at(x0, z0) + (at(x1, z0) - at(x0, z0)) * fx;
-    let bottom = at(x0, z1) + (at(x1, z1) - at(x0, z1)) * fx;
-    top + (bottom - top) * fz
+    let t = (p - i as f64).clamp(0.0, 1.0);
+    (i, t)
+}
+
+/// Monotone cubic Hermite value at fraction `t` between `p[1]` and `p[2]`, with
+/// `p[0]` and `p[3]` setting the knot slopes.
+fn hermite(p: [f64; 4], t: f64) -> f64 {
+    let (m1, m2) = (
+        limited_slope(p[1] - p[0], p[2] - p[1]),
+        limited_slope(p[2] - p[1], p[3] - p[2]),
+    );
+    let s = 1.0 - t;
+    // Written from p[1] so t = 0 returns p[1] exactly and a flat run stays flat.
+    p[1] + (p[2] - p[1]) * t * t * (3.0 - 2.0 * t) + m1 * t * s * s - m2 * t * t * s
+}
+
+/// Knot slope from the steps on either side: their harmonic mean when they share a
+/// sign, else zero. It never exceeds twice the smaller step, which keeps each
+/// segment monotone.
+fn limited_slope(before: f64, after: f64) -> f64 {
+    if before * after > 0.0 {
+        2.0 * before * after / (before + after)
+    } else {
+        0.0
+    }
 }
 
 /// One continent's `relief/height` with its placement: all a column query needs.
@@ -260,7 +304,7 @@ pub fn find_spawn(c: &ContinentColumns, s: &ColumnSettings) -> Option<Spawn> {
 }
 
 /// The column at block `(x, z)` of a loaded continent, sampling `relief/height`
-/// bilinearly at the block centre in cell-centre coordinates.
+/// with [`monotone_cubic`] at the block centre in cell-centre coordinates.
 #[must_use]
 // Cell counts are at most 16384 cells wide, exact in f64.
 #[allow(clippy::cast_precision_loss)]
@@ -268,7 +312,7 @@ pub fn column_at(c: &ContinentColumns, x: i64, z: i64, s: &ColumnSettings) -> Co
     let cell = c.blocks_per_cell as f64;
     let u = (((x - c.origin_x) as f64 + 0.5) / cell - 0.5).clamp(0.0, (c.width - 1) as f64);
     let v = (((z - c.origin_z) as f64 + 0.5) / cell - 0.5).clamp(0.0, (c.height - 1) as f64);
-    let h = bilinear(&c.heights, c.width, c.height, u, v);
+    let h = monotone_cubic(&c.heights, c.width, c.height, u, v);
     column_from_height(h - c.sea_level_m, s)
 }
 

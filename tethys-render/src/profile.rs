@@ -3,7 +3,7 @@
 //! endpoints are cell-centre coordinates: (x, z) is the centre of cell (x, z).
 
 pub use tethys_engine::column::VERTICAL_M_PER_BLOCK_DEFAULT;
-use tethys_engine::column::bilinear;
+use tethys_engine::column::monotone_cubic;
 use tethys_engine::mapfile::LayerData;
 use tethys_engine::pipeline::{EngineError, Run};
 
@@ -47,14 +47,15 @@ fn clamp_point(p: (f32, f32), w: u32, h: u32) -> (f32, f32) {
 }
 
 /// `samples` values of the `w` x `h` field `values` (row-major) evenly spaced from
-/// `a` to `b` inclusive, by bilinear interpolation. Endpoints are clamped to the cell
+/// `a` to `b` inclusive, by the interpolant chunk columns use
+/// ([`monotone_cubic`]). Endpoints are clamped to the cell
 /// centres (0..=w-1, 0..=h-1) and `samples` to 2..=`PROFILE_SAMPLES_MAX`.
 ///
 /// # Panics
 ///
 /// If the map is empty or `values.len() != w * h`.
 #[must_use]
-// Counts are at most 4096 (exact in f64); a bilinear mix of f32 values goes back to f32.
+// Counts are at most 4096 (exact in f64); the interpolant stays within f32 cell values.
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 pub fn sample_line(
     values: &[f32],
@@ -76,7 +77,7 @@ pub fn sample_line(
             let (s, t) = ((n - 1 - i) as f64, i as f64);
             let x = (f64::from(a.0) * s + f64::from(b.0) * t) / last;
             let z = (f64::from(a.1) * s + f64::from(b.1) * t) / last;
-            bilinear(values, wu, hu, x, z) as f32
+            monotone_cubic(values, wu, hu, x, z) as f32
         })
         .collect()
 }
