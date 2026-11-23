@@ -79,6 +79,14 @@ runs are in `evidence/runs.txt`.
    CPU. The run was stopped there.
 4. The first polling attempt in run 3 used a broken SQL expression and produced no numbers for nine
    minutes; only the last three samples are real.
+5. **Run 5, baseline with DH `chunkGeneratorMode = "SURFACE"`** (features off). This run showed the
+   "over 200 bytes" measure counts land tiles only: a placeholder row is 43 bytes and a finished
+   ocean tile is 47. Counting rows over 43 bytes, 8,858 tiles were finished at 8 min 12 s, about
+   18 tiles/s. DH's config comment lists only PRE_EXISTING_ONLY, FEATURES and INTERNAL_SERVER, but
+   it kept the SURFACE value and stored about a sixth of the data, so the mode took effect.
+6. **Run 6, baseline with FEATURES again**, corrected measure: 3,857 tiles finished at 8 min 15 s,
+   about 8 tiles/s. This agrees with run 3's rate; run 3's "5,456 filled" was land tiles, and the
+   ocean tiles still to come are cheaper, so a full-radius time cannot be extrapolated from it.
 
 ## Results
 
@@ -88,9 +96,14 @@ Validated:
 - DH accepts an override on NeoForge 1.21.1 and takes whole 64x64-column data sources from the
   Rust column function with no vanilla chunk generation.
 - Cost is about 1.6 to 2.5 ms per data source including biome lookup, on DH's own worker threads.
-- Rough speed: about 208 tiles/s with the override against about 8.6 tiles/s on the default path,
-  roughly 24x. One run each, same machine, same world; the baseline also generates features, so the
-  two do not produce the same thing.
+- Rough speed, whole run: about 208 tiles/s with the override, about 18 with the default path set
+  to SURFACE, about 8 with FEATURES. Same machine and world; one run for the override, two for
+  FEATURES, one for SURFACE.
+- Land tiles only (the first minutes of each run, before ocean dominates): about 137 tiles/s
+  override, about 15 SURFACE, about 7.6 FEATURES. So features roughly double the cost of the
+  default path, and the default path without them is still about 9x slower than the override:
+  most of the gap is the chunk pipeline itself, not trees.
+- FEATURES in DH 3.3.3 already excludes structures; only INTERNAL_SERVER generates them.
 - Biomes: sampling `getBiomeSource().getNoiseBiome` with `TethysChunkGenerator.spikeSampler()` once
   per 4x4 blocks works from DH's threads; 49 distinct biomes were wrapped.
 

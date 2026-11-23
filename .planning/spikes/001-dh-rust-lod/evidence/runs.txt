@@ -32,3 +32,29 @@ process etime, cpu%, detail-0 tiles with >200 bytes of data | total kB | rows
 12:11 cpu=462 5199|54939|20736
 12:41 cpu=569 5456|56113|20736
 (rows reach 20736 by t+90s as placeholders; 15055 tiles still held <200 bytes at 12:41)
+
+# Corrected progress measure (runs 5 and 6): a placeholder row is 43 bytes and a finished
+# ocean tile is 47, so "over 200 bytes" counts land tiles only; "over 43" counts finished tiles.
+# Columns: process elapsed | detail-0 tiles over 200 bytes | over 43 bytes | total kB
+
+# run 5: baseline, DH chunkGeneratorMode = SURFACE (21:48, joined 21:48:58)
+01:42 908|908|2836
+02:42 2035|2035|4819
+03:42 3142|3262|6498
+04:42 3968|4558|7477
+05:42 4477|5952|7918
+06:42 4684|7124|8055
+07:42 4768|8294|8102
+08:12 4806|8858|8122
+08:26 4818|9104|8131   (stopped)
+
+# run 6: baseline, DH chunkGeneratorMode = FEATURES, repeated with the corrected measure (21:57, joined 21:57:34)
+01:44 410|410|7073
+02:45 945|945|14488
+03:45 1446|1446|22168
+04:45 1908|1908|29250
+05:45 2429|2429|35790
+06:45 2969|2972|41073
+07:45 3557|3565|46029
+08:15 3845|3857|48004
+08:45 4174|4196|49926   (stopped)
