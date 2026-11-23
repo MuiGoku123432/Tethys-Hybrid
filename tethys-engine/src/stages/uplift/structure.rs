@@ -43,7 +43,8 @@ pub(super) struct Fold {
     /// the uplift rate.
     pub relief: f64,
     /// `ridge` centred on its band mean (one half) times the segment's plunge
-    /// and amplitude, in [-0.5, 0.5]: zero-mean across strike, so it shapes
+    /// and amplitude, handed over to the neighbouring band's toward each
+    /// trough (KTD15), in [-0.5, 0.5]: zero-mean across strike, so it shapes
     /// ridges and valleys without adding height on average.
     pub centred: f64,
 }
@@ -212,16 +213,20 @@ fn train_at(train: Train, seed: u64, k: (i32, i32), x_m: f64, z_m: f64, fold_deg
     f0.mix(f1, w)
 }
 
-/// The straight fold train `train` of strike bin `bin`.
+/// The straight fold train `train` of strike bin `bin`. Each band between two
+/// synclines carries its own segments, so its plunge and amplitude differ from
+/// its neighbours'. The zero-mean field hands the band's factor (plunge times
+/// amplitude) over to the neighbouring band's from the band middle to the
+/// trough, where the two meet at their mean, so it is continuous across
+/// troughs instead of stepping there by half the difference of the two factors
+/// (KTD15); and a segment's crest offset fades with its plunge, so the crest
+/// position is continuous where segments meet along strike. The ridge (0 in
+/// the troughs) and `relief` keep the band's own factor.
 fn fold_bin(train: Train, seed: u64, k: (i32, i32), bin: i64, x_m: f64, z_m: f64) -> Fold {
     let angle = (bin as f64 * FOLD_BIN_DEG).to_radians();
     let (c, s) = (libm::cos(angle), libm::sin(angle));
     let along = x_m * c + z_m * s;
     let across = z_m * c - x_m * s;
-    // Bands and segments stay far inside 28 bits for every validated size.
-    let key = |band: i64, segment: i64| {
-        ((bin as u64) << 56) | ((band as u64 & 0xfff_ffff) << 28) | (segment as u64 & 0xfff_ffff)
-    };
     let phase = unit(hash(
         seed,
         SALT_FOLD_PHASE ^ train.salt,
@@ -233,6 +238,48 @@ fn fold_bin(train: Train, seed: u64, k: (i32, i32), bin: i64, x_m: f64, z_m: f64
     let band = u.floor();
     let f = u - band;
     let band = band as i64;
+    let own = band_segment(train, seed, k, bin, band, along);
+    let ridge = crest_profile(f, own.crest);
+    // The neighbour across the nearer trough, and its share of the factor:
+    // none at the band middle, half in the trough.
+    let neighbour = if f < 0.5 { band - 1 } else { band + 1 };
+    let edge = f.min(1.0 - f);
+    let other = band_segment(train, seed, k, bin, neighbour, along);
+    let factor = own.factor + 0.5 * (1.0 - smoothstep(2.0 * edge)) * (other.factor - own.factor);
+    Fold {
+        ridge,
+        relief: ridge * own.factor,
+        // The half-cosine profile averages exactly one half over its band, and
+        // over whole bands the handed-over factors average out.
+        centred: (ridge - 0.5) * factor,
+    }
+}
+
+/// One fold segment of a band at a point along strike.
+struct Segment {
+    /// Crest position as a fraction of the band, drawn up to `CREST_JITTER`
+    /// from the middle and fading to the middle as the segment plunges out.
+    crest: f64,
+    /// Plunge times amplitude, in 0..=1.
+    factor: f64,
+}
+
+/// The segment of band `band` of `train` in strike bin `bin`, `along` metres
+/// along strike: the band's own segment offset breaks it into segments, each
+/// with a hashed crest offset and amplitude, plunging out over `PLUNGE_FRAC`
+/// at both ends.
+fn band_segment(
+    train: Train,
+    seed: u64,
+    k: (i32, i32),
+    bin: i64,
+    band: i64,
+    along: f64,
+) -> Segment {
+    // Bands and segments stay far inside 28 bits for every validated size.
+    let key = |band: i64, segment: i64| {
+        ((bin as u64) << 56) | ((band as u64 & 0xfff_ffff) << 28) | (segment as u64 & 0xfff_ffff)
+    };
     let offset = unit(hash(
         seed,
         SALT_FOLD_BAND ^ train.salt,
@@ -250,15 +297,11 @@ fn fold_bin(train: Train, seed: u64, k: (i32, i32), bin: i64, x_m: f64, z_m: f64
         k.1,
         key(band, segment as i64),
     );
-    let crest = 0.5 + CREST_JITTER * (2.0 * unit(h) - 1.0);
     let amplitude = MIN_SEGMENT_AMPLITUDE + (1.0 - MIN_SEGMENT_AMPLITUDE) * unit(splitmix64(h));
-    let ridge = crest_profile(f, crest);
     let plunge = smoothstep(g.min(1.0 - g) / PLUNGE_FRAC);
-    Fold {
-        ridge,
-        relief: ridge * plunge * amplitude,
-        // The half-cosine profile averages exactly one half over its band.
-        centred: (ridge - 0.5) * plunge * amplitude,
+    Segment {
+        crest: 0.5 + CREST_JITTER * (2.0 * unit(h) - 1.0) * plunge,
+        factor: plunge * amplitude,
     }
 }
 
@@ -691,9 +734,8 @@ mod tests {
     /// from 500 m to 12 km (so the cell crosses the interior train and all four
     /// foothill trains), the blended fold never changes between neighbouring
     /// blocks by more than the largest change of any single train there plus
-    /// 0.01 (a fiftieth of a crest). Steps a single train makes on its own,
-    /// where bands of different amplitude meet in a trough, are U14's (KTD15)
-    /// and are not the blend's.
+    /// 0.01 (a fiftieth of a crest). A single train's own changes are
+    /// `fold_relief_is_continuous_across_troughs`'s, not the blend's.
     #[test]
     fn zone_blend_and_cover_change_add_no_step() {
         let p = UpliftParams::default();
@@ -741,6 +783,64 @@ mod tests {
         }
         println!("largest step the blend adds: {worst}");
         assert!(worst <= 0.01, "blend adds a step of {worst}");
+    }
+
+    /// KTD15: fold relief is continuous across the troughs between bands.
+    /// Walking one block (25 m) at a time across and along strike over 40
+    /// bands of the interior train and of every foothill train alone, at
+    /// bin-centre and blended strikes, the centred field never changes between
+    /// neighbouring blocks by more than 0.04 (a smooth flank changes by at most
+    /// about 0.03 per block at the interior wavelength). Each band has its own
+    /// plunge and amplitude, and taking the band mean off with each band's own
+    /// factor stepped the field by up to half a crest in every trough.
+    #[test]
+    fn fold_relief_is_continuous_across_troughs() {
+        let p = UpliftParams::default();
+        let step = 25.0;
+        let mut worst = 0.0f64;
+        let mut trains: Vec<(f64, Option<f64>)> = vec![(f64::from(p.fold_wavelength_m), None)];
+        trains.extend((0..FOOTHILL_TRAINS).map(|j| {
+            let wl = foothill_wavelength(&p, j);
+            (wl, Some(wl / f64::from(p.foothill_cover_ratio)))
+        }));
+        for (wl, cover) in trains {
+            let sample = |x: f64, z: f64, deg: f64| match cover {
+                None => fold_train(&p, 6, (1, 0), x, z, deg).centred,
+                Some(c) => foothill_train(&p, 6, (1, 0), x, z, deg, c).centred,
+            };
+            for (deg, along, across_line) in [
+                (0.0, 3000.0, true),
+                (37.0, -12_000.0, true),
+                (105.0, 8000.0, true),
+                (0.0, 0.3, false),
+                (52.0, 0.85, false),
+            ] {
+                let (c, s) = (
+                    libm::cos(f64::to_radians(deg)),
+                    libm::sin(f64::to_radians(deg)),
+                );
+                let samples = (40.0 * wl / step) as usize;
+                let mut last: Option<f64> = None;
+                for i in 0..samples {
+                    let a = i as f64 * step;
+                    // Across strike at `along` m along it, or along strike at
+                    // `along` bands across it (near a trough or a crest).
+                    let (x, z) = if across_line {
+                        (along * c - a * s, along * s + a * c)
+                    } else {
+                        let across = along * wl;
+                        (a * c - across * s, a * s + across * c)
+                    };
+                    let v = sample(x, z, deg);
+                    if let Some(prev) = last {
+                        worst = worst.max((v - prev).abs());
+                    }
+                    last = Some(v);
+                }
+            }
+        }
+        println!("largest fold relief change per block: {worst}");
+        assert!(worst <= 0.04, "fold relief steps by {worst} between blocks");
     }
 
     /// The blended folds stay zero-mean across strike and inside -0.5..=0.5:

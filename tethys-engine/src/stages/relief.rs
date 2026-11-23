@@ -5,11 +5,14 @@
 //! - **Range age.** On orogenic cells (collisions, arcs, accreted terranes,
 //!   retro-arc fold-thrust belts) the elevation excess above the regional base
 //!   (the smoothed level of the surrounding land without an orogeny) is spread
-//!   laterally by a kernel whose width grows with orogeny age. The smoothing
-//!   draws only from the belt's own cells (same `event_id`) and writes to the
-//!   belt and to adjacent land without an orogeny, so an old belt sinks, widens
-//!   and tapers past its code edge without borrowing a neighbouring belt's
-//!   height; active cells are untouched.
+//!   laterally by a kernel whose width grows with orogeny age, and spreads onto
+//!   adjacent land without an orogeny, so an old belt sinks, widens and tapers
+//!   past its code edge; active cells are untouched and lend no height. Each
+//!   cell's smoothing width and share (of its belt, one `event_id`) taper
+//!   toward a younger neighbour of any belt instead of switching at the event
+//!   boundary, so belts meet without a step (KTD15).
+//!   Old arc crust that an active wedge reactivates counts by the younger of its
+//!   orogeny and deformation ages (KTD9), here and in the fold and noise terms.
 //! - **Fold ridges.** `uplift/fold_relief`, the zero-mean fold-train layout,
 //!   enters height scaled by a fold amplitude that decays with age to a faint
 //!   residual, so young belts carry parallel ridges and valleys without a
@@ -166,7 +169,7 @@ impl Stage for Relief {
     }
 
     fn code_version(&self) -> u32 {
-        4
+        5
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -176,6 +179,8 @@ impl Stage for Relief {
             ("tectonics", "orogeny_age"),
             ("tectonics", "event_id"),
             ("tectonics", "strain"),
+            ("tectonics", "deform_age"),
+            ("tectonics", "wedge_position"),
             ("uplift", "fold_relief"),
         ]
     }
@@ -203,7 +208,12 @@ impl Stage for Relief {
             })?;
         let elevation = inputs.f32("crust", "elevation");
         let orogeny = inputs.u8("tectonics", "orogeny_type");
-        let age = inputs.f32("tectonics", "orogeny_age");
+        let age = effective_age(
+            orogeny,
+            inputs.f32("tectonics", "orogeny_age"),
+            inputs.f32("tectonics", "deform_age"),
+            inputs.f32("tectonics", "wedge_position"),
+        );
         let strain = inputs.f32("tectonics", "strain");
         let fold_relief = inputs.f32("uplift", "fold_relief");
         let spec = ctx.spec;
@@ -217,7 +227,7 @@ impl Stage for Relief {
         let belts = Belts {
             elevation,
             orogeny,
-            age,
+            age: &age,
             event: inputs.u8("tectonics", "event_id"),
             w,
             h,
@@ -295,6 +305,32 @@ pub(crate) fn orogenic(code: u8) -> bool {
     matches!(code, 1 | 2 | 5 | 6)
 }
 
+/// `tectonics/orogeny_type` code of a volcanic arc.
+const ARC_CODE: u8 = 2;
+
+/// Age (Myr) relief shapes each cell by: its orogeny age, except that old arc
+/// crust inside an active wedge (an arc cell with orogeny age above 0 and a
+/// wedge position, as uplift's KTD13 rule) takes the younger of its orogeny
+/// and deformation ages, so the wedge interior beside the arc keeps young
+/// folds and form.
+fn effective_age(orogeny: &[u8], age: &[f32], deform_age: &[f32], wedge: &[f32]) -> Vec<f32> {
+    (0..age.len())
+        .map(|i| {
+            if orogeny[i] == ARC_CODE && age[i] > 0.0 && wedge[i] > 0.0 {
+                age[i].min(deform_age[i])
+            } else {
+                age[i]
+            }
+        })
+        .collect()
+}
+
+/// Distance over which a cell's smoothing share and width can rise from a
+/// neighbour's to their full values, as a fraction of `smooth_width_old_m`
+/// (KTD15): an old belt's smoothing tapers to a younger neighbour's over half
+/// the widest smoothing width.
+const SHARE_TAPER_FRAC: f64 = 0.5;
+
 /// Fold amplitude share at `age` Myr: exponential decay that stops at the
 /// residual, so old belts keep faint traces.
 fn fold_factor(p: &ReliefParams, age: f64) -> f64 {
@@ -354,26 +390,35 @@ impl Region {
     fn width(&self) -> usize {
         self.x1 - self.x0
     }
-
-    fn cells(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
-        (self.z0..self.z1).flat_map(move |z| (self.x0..self.x1).map(move |x| (x, z)))
-    }
 }
 
-/// Elevation with each old belt's excess smoothed by age. The excess is the
-/// elevation above the regional base (`regional_base`). Per belt (orogenic
-/// land cells of one `event_id`) the kernel width is that of its oldest cell,
-/// and each cell takes a share of the smoothing, its own width over the
-/// belt's. The belt's moving excess (excess times share) is spread by a
-/// convolution normalised over all land in reach, so only the belt's own
-/// cells give height while every other land cell, the belt's active cells and
-/// other belts included, counts as zero excess: the belt sinks and widens,
-/// its height spreads onto adjacent land without an orogeny and tapers past
-/// the code edge; where several belts reach the same land their spreads are
-/// blended by presence, so land beside a belt follows it. Each belt cell
-/// blends its own excess with the spread by its share, so active cells (share
-/// 0) keep their elevation bit for bit; other belts and water are never
-/// written; land without an orogeny gains the spread.
+/// Number of smoothing widths, besides none, between which each cell
+/// interpolates its own width (`age_smoothed`): evenly spaced up to
+/// `smooth_width_old_m`.
+const SMOOTH_LEVELS: usize = 6;
+
+/// Elevation with each old belt's excess smoothed by age (KTD5, KTD15). The
+/// excess is the elevation above the regional base (`regional_base`), never
+/// below zero: a belt standing below the base has nothing to spread, and
+/// filling such a deficit lifted relaxed coastal belts by hundreds of metres.
+///
+/// On orogenic land each cell has a share of the smoothing (its own smoothing
+/// width over that of its belt's oldest cell, its belt being its `event_id`)
+/// and a smoothing width of its own (`smooth_width_m` of its age). Both are
+/// softened across belt boundaries (`cone_min`): neither may rise faster than
+/// its full value over `SHARE_TAPER_FRAC` x `smooth_width_old_m` of distance,
+/// so an old belt's smoothing fades toward a younger neighbour instead of
+/// switching at the event boundary. The moving excess (excess times share) of
+/// every orogenic cell, of any belt, is spread by a convolution normalised
+/// over all land in reach, at `SMOOTH_LEVELS` fixed widths; each cell
+/// interpolates between the two widths around its own. A young neighbour
+/// (share 0) adds nothing, so no belt borrows a young belt's height. Each
+/// orogenic cell moves from its own excess toward the spread by its share, so
+/// active cells (share 0) keep their elevation bit for bit. Land without an
+/// orogeny gains the spread times the mean share of the orogenic cells in
+/// reach, at the width of the nearest orogenic cell, so it meets a belt's
+/// edge level and an old belt tapers past its code edge.
+/// Water is never written.
 fn age_smoothed(b: &Belts, p: &ReliefParams, mpc: f64) -> Vec<f32> {
     let mut surface = b.elevation.to_vec();
     if p.smooth_width_old_m <= 0.0 {
@@ -383,93 +428,250 @@ fn age_smoothed(b: &Belts, p: &ReliefParams, mpc: f64) -> Vec<f32> {
     let land = |i: usize| b.elevation[i] >= b.sea;
     let plain = |i: usize| land(i) && !orogenic(b.orogeny[i]);
     let in_belt = |i: usize| land(i) && orogenic(b.orogeny[i]);
-    // Kernel radius per belt, from its oldest land cell; 0 skips the belt.
+    // Smoothing width of each belt's oldest land cell.
     let mut oldest = [0.0f64; 256];
     for i in (0..n).filter(|&i| in_belt(i)) {
         let slot = &mut oldest[usize::from(b.event[i])];
-        *slot = slot.max(f64::from(b.age[i]));
+        *slot = slot.max(smooth_width_m(p, f64::from(b.age[i])));
     }
-    let radius: Vec<usize> = oldest
-        .iter()
-        .map(|&a| box_radius(smooth_width_m(p, a) / 2.0 / mpc))
-        .collect();
-    if (0..n).all(|i| !in_belt(i) || radius[usize::from(b.event[i])] == 0) {
+    let own_width = |i: usize| smooth_width_m(p, f64::from(b.age[i]));
+    if (0..n).all(|i| !in_belt(i) || own_width(i) <= 0.0) {
         return surface;
     }
     let base = regional_base(b, &plain, p, mpc);
+    let excess = |i: usize| (f64::from(b.elevation[i]) - base[i]).max(0.0);
+    let widest = f64::from(p.smooth_width_old_m);
+    let taper_cells = SHARE_TAPER_FRAC * widest / mpc;
+    let share = cone_min(
+        b,
+        &in_belt,
+        |i| {
+            let full = oldest[usize::from(b.event[i])];
+            if full > 0.0 {
+                (own_width(i) / full).min(1.0)
+            } else {
+                0.0
+            }
+        },
+        1.0 / taper_cells,
+    );
+    let width = cone_min(b, &in_belt, own_width, widest / taper_cells);
 
-    // Spread onto land without an orogeny: each belt's spread weighted by its
-    // presence there (its share-weighted cells in reach), summed, then divided
-    // by the summed presence.
-    let (mut spread, mut presence) = (vec![0.0f64; n], vec![0.0f64; n]);
-    for (id, &r) in radius.iter().enumerate() {
-        if r == 0 {
-            continue;
+    let whole = Region {
+        x0: 0,
+        x1: b.w,
+        z0: 0,
+        z1: b.h,
+    };
+    let mut moving = vec![0.0f64; n];
+    let (mut weight, mut held, mut members) = (vec![0.0f64; n], vec![0.0f64; n], vec![0.0f64; n]);
+    for i in 0..n {
+        if land(i) {
+            weight[i] = 1.0;
         }
-        let member = |i: usize| in_belt(i) && usize::from(b.event[i]) == id;
-        let Some(region) = belt_region(b, &member, 6 * r) else {
-            continue;
-        };
-        let full_width = smooth_width_m(p, oldest[id]);
-        let share = |i: usize| (smooth_width_m(p, f64::from(b.age[i])) / full_width).min(1.0);
-        let rw = region.width();
-        let cells = rw * (region.z1 - region.z0);
-        let (mut moving, mut held, mut members, mut weight) = (
-            vec![0.0f64; cells],
-            vec![0.0f64; cells],
-            vec![0.0f64; cells],
-            vec![0.0f64; cells],
-        );
-        for (x, z) in region.cells() {
-            let (i, k) = (z * b.w + x, (z - region.z0) * rw + (x - region.x0));
-            if member(i) {
-                let t = share(i);
-                moving[k] = t * (f64::from(b.elevation[i]) - base[i]);
-                held[k] = t;
-                members[k] = 1.0;
-            }
-            if land(i) {
-                weight[k] = 1.0;
-            }
-        }
-        let local = Region {
-            x0: 0,
-            x1: rw,
-            z0: 0,
-            z1: region.z1 - region.z0,
-        };
-        let (moving_s, held_s, members_s, weight_s) = (
-            gaussian_box(&moving, local, r, 3),
-            gaussian_box(&held, local, r, 3),
-            gaussian_box(&members, local, r, 3),
-            gaussian_box(&weight, local, r, 3),
-        );
-        for (x, z) in region.cells() {
-            let (i, k) = (z * b.w + x, (z - region.z0) * rw + (x - region.x0));
-            if member(i) {
-                let t = share(i);
-                if t > 0.0 {
-                    let own = f64::from(b.elevation[i]) - base[i];
-                    let smoothed = moving_s[k] / weight_s[k];
-                    surface[i] = (base[i] + (1.0 - t) * own + t * smoothed) as f32;
-                }
-            } else if plain(i) && moving_s[k] != 0.0 {
-                // Like a belt cell, land takes the spread times a share: the
-                // mean share of the belt cells in reach, so it meets the belt's
-                // edge cells level.
-                let here = held_s[k] / weight_s[k];
-                let t = held_s[k] / members_s[k];
-                spread[i] += here * t * moving_s[k] / weight_s[k];
-                presence[i] += here;
-            }
+        if in_belt(i) {
+            moving[i] = share[i] * excess(i);
+            held[i] = share[i];
+            members[i] = 1.0;
         }
     }
-    for i in 0..n {
-        if spread[i] != 0.0 && presence[i] > 0.0 {
-            surface[i] = (f64::from(b.elevation[i]) + spread[i] / presence[i]) as f32;
+    // Land without an orogeny takes the width of the nearest orogenic cell,
+    // so it meets a belt's edge at the edge's own width.
+    let nearest = nearest_value(b, &in_belt, &width);
+    let cell_width: Vec<f64> = (0..n)
+        .map(|i| {
+            if in_belt(i) {
+                width[i]
+            } else if plain(i) {
+                nearest[i]
+            } else {
+                0.0
+            }
+        })
+        .collect();
+
+    // Per level, the normalised spread and (for land without an orogeny) the
+    // mean share in reach; level 0 is no smoothing at all.
+    let mut spread_lo: Vec<f64> = (0..n)
+        .map(|i| if land(i) { moving[i] } else { 0.0 })
+        .collect();
+    let mut mean_lo: Vec<f64> = held.clone();
+    let mut done = vec![false; n];
+    for level in 1..=SMOOTH_LEVELS {
+        let (lo_w, hi_w) = (
+            widest * (level - 1) as f64 / SMOOTH_LEVELS as f64,
+            widest * level as f64 / SMOOTH_LEVELS as f64,
+        );
+        if (0..n).all(|i| done[i] || cell_width[i] <= lo_w) {
+            break;
         }
+        let r = box_radius(hi_w / 2.0 / mpc);
+        let (moving_s, weight_s, held_s, members_s) = (
+            gaussian_box(&moving, whole, r, 3),
+            gaussian_box(&weight, whole, r, 3),
+            gaussian_box(&held, whole, r, 3),
+            gaussian_box(&members, whole, r, 3),
+        );
+        let spread_hi: Vec<f64> = (0..n)
+            .map(|i| {
+                if weight_s[i] > 0.0 {
+                    moving_s[i] / weight_s[i]
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let mean_hi: Vec<f64> = (0..n)
+            .map(|i| {
+                if members_s[i] > 0.0 {
+                    held_s[i] / members_s[i]
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        for i in 0..n {
+            let wi = cell_width[i];
+            if done[i] || wi <= lo_w || !land(i) {
+                continue;
+            }
+            // The last level also takes any width beyond it (none by range).
+            if wi <= hi_w || level == SMOOTH_LEVELS {
+                let f = ((wi - lo_w) / (hi_w - lo_w)).min(1.0);
+                let spread = spread_lo[i] + f * (spread_hi[i] - spread_lo[i]);
+                if in_belt(i) {
+                    let t = share[i];
+                    if t > 0.0 {
+                        surface[i] = (f64::from(b.elevation[i]) + t * (spread - excess(i))) as f32;
+                    }
+                } else if spread != 0.0 {
+                    let t = mean_lo[i] + f * (mean_hi[i] - mean_lo[i]);
+                    surface[i] = (f64::from(b.elevation[i]) + t * spread) as f32;
+                }
+                done[i] = true;
+            }
+        }
+        spread_lo = spread_hi;
+        mean_lo = mean_hi;
     }
     surface
+}
+
+/// On every cell, `value` of the nearest cell `inside` selects (by an
+/// 8-neighbour chamfer distance in two fixed-order passes; ties keep the
+/// first found), or 0 where none is selected.
+fn nearest_value(b: &Belts, inside: &impl Fn(usize) -> bool, value: &[f64]) -> Vec<f64> {
+    let (w, h) = (b.w, b.h);
+    let mut best: Vec<(f64, f64)> = (0..w * h)
+        .map(|i| {
+            if inside(i) {
+                (0.0, value[i])
+            } else {
+                (f64::INFINITY, 0.0)
+            }
+        })
+        .collect();
+    let diagonal = std::f64::consts::SQRT_2;
+    let relax = |best: &mut Vec<(f64, f64)>, i: usize, j: usize, d: f64| {
+        let (dj, vj) = best[j];
+        if dj + d < best[i].0 {
+            best[i] = (dj + d, vj);
+        }
+    };
+    for z in 0..h {
+        for x in 0..w {
+            let i = z * w + x;
+            if x > 0 {
+                relax(&mut best, i, i - 1, 1.0);
+            }
+            if z > 0 {
+                relax(&mut best, i, i - w, 1.0);
+                if x > 0 {
+                    relax(&mut best, i, i - w - 1, diagonal);
+                }
+                if x + 1 < w {
+                    relax(&mut best, i, i - w + 1, diagonal);
+                }
+            }
+        }
+    }
+    for z in (0..h).rev() {
+        for x in (0..w).rev() {
+            let i = z * w + x;
+            if x + 1 < w {
+                relax(&mut best, i, i + 1, 1.0);
+            }
+            if z + 1 < h {
+                relax(&mut best, i, i + w, 1.0);
+                if x + 1 < w {
+                    relax(&mut best, i, i + w + 1, diagonal);
+                }
+                if x > 0 {
+                    relax(&mut best, i, i + w - 1, diagonal);
+                }
+            }
+        }
+    }
+    best.into_iter().map(|(_, v)| v).collect()
+}
+
+/// `value` on the cells `inside` selects, lowered wherever a lower value lies
+/// nearby so that it never rises by more than `rise` per cell of distance
+/// from any of them (a cone from every selected cell, by an 8-neighbour
+/// chamfer distance in two fixed-order passes, crossing unselected cells too);
+/// 0 off the selection.
+fn cone_min(
+    b: &Belts,
+    inside: &impl Fn(usize) -> bool,
+    value: impl Fn(usize) -> f64,
+    rise: f64,
+) -> Vec<f64> {
+    let (w, h) = (b.w, b.h);
+    let mut field: Vec<f64> = (0..w * h)
+        .map(|i| if inside(i) { value(i) } else { f64::INFINITY })
+        .collect();
+    let diagonal = rise * std::f64::consts::SQRT_2;
+    // Forward pass: neighbours above and to the left; backward pass: below and
+    // to the right.
+    for z in 0..h {
+        for x in 0..w {
+            let mut v = field[z * w + x];
+            if x > 0 {
+                v = v.min(field[z * w + x - 1] + rise);
+            }
+            if z > 0 {
+                v = v.min(field[(z - 1) * w + x] + rise);
+                if x > 0 {
+                    v = v.min(field[(z - 1) * w + x - 1] + diagonal);
+                }
+                if x + 1 < w {
+                    v = v.min(field[(z - 1) * w + x + 1] + diagonal);
+                }
+            }
+            field[z * w + x] = v;
+        }
+    }
+    for z in (0..h).rev() {
+        for x in (0..w).rev() {
+            let mut v = field[z * w + x];
+            if x + 1 < w {
+                v = v.min(field[z * w + x + 1] + rise);
+            }
+            if z + 1 < h {
+                v = v.min(field[(z + 1) * w + x] + rise);
+                if x + 1 < w {
+                    v = v.min(field[(z + 1) * w + x + 1] + diagonal);
+                }
+                if x > 0 {
+                    v = v.min(field[(z + 1) * w + x - 1] + diagonal);
+                }
+            }
+            field[z * w + x] = v;
+        }
+    }
+    (0..w * h)
+        .map(|i| if inside(i) { field[i] } else { 0.0 })
+        .collect()
 }
 
 /// The regional base level: the elevation of land without an orogeny
@@ -521,31 +723,6 @@ fn regional_base(
         }
     }
     base
-}
-
-/// Bounding box of the cells `member` selects, grown by `margin` cells and
-/// clipped to the grid; `None` when it selects none.
-fn belt_region(b: &Belts, member: &impl Fn(usize) -> bool, margin: usize) -> Option<Region> {
-    let mut bounds: Option<Region> = None;
-    for i in (0..b.w * b.h).filter(|&i| member(i)) {
-        let (x, z) = (i % b.w, i / b.w);
-        let r = bounds.get_or_insert(Region {
-            x0: x,
-            x1: x + 1,
-            z0: z,
-            z1: z + 1,
-        });
-        r.x0 = r.x0.min(x);
-        r.x1 = r.x1.max(x + 1);
-        r.z0 = r.z0.min(z);
-        r.z1 = r.z1.max(z + 1);
-    }
-    bounds.map(|r| Region {
-        x0: r.x0.saturating_sub(margin),
-        x1: (r.x1 + margin).min(b.w),
-        z0: r.z0.saturating_sub(margin),
-        z1: (r.z1 + margin).min(b.h),
-    })
 }
 
 /// `passes` passes of a separable box mean of radius `r` over a
@@ -662,6 +839,106 @@ mod tests {
         }
         let weak = fold_metres(&p, 0.0, layout(0.05, 0.5), 0.05);
         assert!((weak - 0.25 * amp).abs() < 1e-3, "strain 0.05: {weak} m");
+    }
+
+    /// A synthetic strip of `w` x `h` cells: orogeny code, age and event per
+    /// column from `column`, elevation from `elevation(x)`, smoothed with the
+    /// default parameters at 400 m cells and sea level 0.
+    fn smoothed_strip(
+        (w, h): (usize, usize),
+        elevation: impl Fn(usize) -> f32,
+        column: impl Fn(usize) -> (u8, f32, u8),
+    ) -> (Vec<f32>, Vec<f32>) {
+        let n = w * h;
+        let (mut elev, mut orogeny, mut age, mut event) =
+            (vec![0.0; n], vec![0u8; n], vec![0.0f32; n], vec![0u8; n]);
+        for i in 0..n {
+            let x = i % w;
+            elev[i] = elevation(x);
+            (orogeny[i], age[i], event[i]) = column(x);
+        }
+        let belts = Belts {
+            elevation: &elev,
+            orogeny: &orogeny,
+            age: &age,
+            event: &event,
+            w,
+            h,
+            sea: 0.0,
+        };
+        let surface = age_smoothed(&belts, &ReliefParams::default(), 400.0);
+        (elev, surface)
+    }
+
+    /// KTD15: two adjacent belts of different ages meet without a step. A
+    /// ridge runs along z over an old belt (event 1, 400 Myr) and, past the
+    /// boundary at column 60, a belt of another event (young, 0 Myr, or
+    /// middle-aged, 150 Myr), with land without an orogeny on both sides. After
+    /// smoothing, the height change across the boundary exceeds the larger of
+    /// the changes either side of it by no more than 10 m. Treating the other
+    /// belt as zero excess sank the old belt's edge and stepped it against the
+    /// other belt's unsmoothed edge.
+    #[test]
+    fn adjacent_belts_of_different_ages_meet_without_a_step() {
+        let (w, h) = (160, 90);
+        let ridge = |x: usize| {
+            let u = (x as f32 - 60.0) / 30.0;
+            300.0 + 1700.0 * libm::expf(-u * u)
+        };
+        for other_age in [0.0, 150.0] {
+            let (elev, surface) = smoothed_strip((w, h), ridge, |x| match x {
+                20..=59 => (2, 400.0, 1),
+                60..=119 => (6, other_age, 2),
+                _ => (0, 0.0, 0),
+            });
+            let mid = (h / 2) * w;
+            let step = |x: usize| (surface[mid + x + 1] - surface[mid + x]).abs();
+            let seam = step(59) - step(58).max(step(60));
+            println!(
+                "other belt {other_age} Myr: across the boundary {} m, either side {} / {} m",
+                step(59),
+                step(58),
+                step(60)
+            );
+            assert!(
+                seam <= 10.0,
+                "{other_age} Myr: boundary step {} m over its neighbours {} / {} m",
+                step(59),
+                step(58),
+                step(60)
+            );
+            // The old belt is smoothed at all: its crest sinks.
+            assert!(surface[mid + 50] < elev[mid + 50] - 50.0);
+        }
+    }
+
+    /// An old belt that stands below the regional base is not filled toward
+    /// it: an old arc (345 Myr) descending from a high plain (800 m) to the
+    /// coast keeps its coastal cells at their crust elevation within 20 m. Only
+    /// excess above the base spreads; spreading a deficit, with neighbouring
+    /// land counted as zero, lifted such coasts by hundreds of metres (the
+    /// survey's coast-step failures).
+    #[test]
+    fn a_low_old_belt_at_a_coast_is_not_lifted() {
+        let (w, h) = (110, 80);
+        let elevation = |x: usize| match x {
+            0..=39 => 800.0,
+            40..=69 => 800.0 - 790.0 * (x - 40) as f32 / 29.0,
+            _ => -50.0,
+        };
+        let (elev, surface) = smoothed_strip((w, h), elevation, |x| match x {
+            40..=69 => (2, 345.0, 3),
+            _ => (0, 0.0, 0),
+        });
+        let mut worst = 0.0f32;
+        for z in 0..h {
+            for x in 64..=69 {
+                let i = z * w + x;
+                worst = worst.max(surface[i] - elev[i]);
+            }
+        }
+        println!("largest coastal lift {worst} m");
+        assert!(worst <= 20.0, "coastal belt cells lifted by {worst} m");
     }
 
     /// The blur keeps constants (away from the border) and mass, leaves windows

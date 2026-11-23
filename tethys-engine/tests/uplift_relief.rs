@@ -403,12 +403,14 @@ fn median_of(mut v: Vec<f64>) -> f64 {
 /// 4400 m, interior 4800 m on this seed).
 // U13: measured foothill 6800 m (271 spacings) vs interior 4800 m (998): the
 // plan's bar (foothill exceeds interior) and both ranges hold, but not 1.5x.
-// Each train still steps where bands of different amplitude meet in a trough
-// (KTD15, U14's), and those steps add short spurious maxima that the 1.2 km
-// maximum window cannot reject at an 8 km wavelength.
+// U14 removed the trough steps inside each train that U13 blamed; the medians
+// did not move (foothill 6800 m over 279 spacings, interior 4800 m over 995),
+// so the shortfall is not trough maxima. Wedge cover is thin (1.2-2 km), so
+// the foothill folds are in practice the 8 km train; maxima where it blends
+// with the interior train in the zone hand-over likely pull the median down.
 #[test]
-#[ignore = "U13: foothill median 6800 m vs interior 4800 m on seed 1 (1.42x, bar 1.5x); \
-            trough steps inside each train (U14) add short spurious maxima"]
+#[ignore = "U14: foothill median 6800 m vs interior 4800 m on seed 1 (1.42x, bar 1.5x), \
+            unchanged after trough steps were removed"]
 fn foothill_folds_are_spaced_wider_than_interior_folds() {
     let out = fresh_dir("foothill-spacing");
     let run = generate_at(WEDGE_SEED, (0, 0), &at_32768(""), &out);
@@ -1513,8 +1515,8 @@ fn smoothing_runs(out: &PathBuf) -> Vec<(Run, Vec<f32>, Vec<f32>)> {
 }
 
 /// Age smoothing leaves young belts alone, steps nowhere at an old belt's
-/// edge and borrows no height from a neighbouring belt (seeds 1-4, noise and
-/// fold relief off):
+/// edge or where it meets another belt, and borrows no height from a young
+/// neighbouring belt (seeds 1-4, noise and fold relief off):
 /// - every active orogenic cell (orogeny_age 0) keeps its crust elevation
 ///   bit for bit;
 /// - on transects normal to the fold strike leaving an old belt (orogeny_age
@@ -1522,7 +1524,13 @@ fn smoothing_runs(out: &PathBuf) -> Vec<(Run, Vec<f32>, Vec<f32>)> {
 ///   the belt's last cell to the land beyond is no larger than the mean change
 ///   between the belt's last six cells;
 /// - old orogenic cells within one smoothing width of an active belt of
-///   another event do not rise on average.
+///   another event do not rise on average;
+/// - where an old belt meets orogenic land of another event (4-adjacent
+///   cells), smoothing adds no step: the mean height step across the
+///   boundary is no larger than the mean crust-elevation step there (KTD15).
+// U14 restatement: the fourth clause is new. Before U14 a belt's smoothing
+// counted every other belt as zero excess and stopped at its event boundary,
+// so an old belt sank against a neighbour that kept its height.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn age_smoothing_spares_young_belts_and_has_no_edge_step() {
@@ -1530,6 +1538,8 @@ fn age_smoothing_spares_young_belts_and_has_no_edge_step() {
     let reach_m = f64::from(ReliefParams::default().smooth_width_old_m);
     let (mut edge, mut inside, mut transects) = (0.0f64, 0.0f64, 0usize);
     let (mut near_before, mut near_after, mut near) = (0.0f64, 0.0f64, 0usize);
+    let (mut across, mut crossings, mut within, mut pairs) = (0.0f64, 0usize, 0.0f64, 0usize);
+    let mut across_crust = 0.0f64;
     for (run, height, elevation) in smoothing_runs(&out) {
         let seed = run.continent.seed;
         let w = run.continent.width_cells as usize;
@@ -1583,6 +1593,25 @@ fn age_smoothing_spares_young_belts_and_has_no_edge_step() {
                 / 5.0;
             transects += 1;
         }
+        for i in 0..height.len() {
+            if !old(i) {
+                continue;
+            }
+            let (x, z) = (i % w, i / w);
+            let right = (x + 1 < w).then_some(i + 1);
+            let below = (z + 1 < w).then_some(i + w);
+            for j in [right, below].into_iter().flatten() {
+                let step = f64::from((height[j] - height[i]).abs());
+                if old(j) && event[j] == event[i] {
+                    within += step;
+                    pairs += 1;
+                } else if orogenic(orogeny[j]) && event[j] != event[i] && elevation[j] > sea {
+                    across += step;
+                    across_crust += f64::from((elevation[j] - elevation[i]).abs());
+                    crossings += 1;
+                }
+            }
+        }
         let r = (reach_m / mpc) as usize;
         let young_other = |j: usize, e: u8| orogenic(orogeny[j]) && age[j] == 0.0 && event[j] != e;
         for z in r..w - r {
@@ -1604,9 +1633,16 @@ fn age_smoothing_spares_young_belts_and_has_no_edge_step() {
             }
         }
     }
+    let (across, across_crust, within) = (
+        across / crossings.max(1) as f64,
+        across_crust / crossings.max(1) as f64,
+        within / pairs.max(1) as f64,
+    );
     println!(
         "{transects} transects leave an old belt: mean edge step {} m, inside {} m; \
-         {near} old cells near a young belt: mean {} -> {} m",
+         {near} old cells near a young belt: mean {} -> {} m; \
+         {crossings} old-belt boundary pairs: mean step {across} m (crust {across_crust} m), \
+         {pairs} pairs inside: {within} m",
         edge / transects.max(1) as f64,
         inside / transects.max(1) as f64,
         near_before / near.max(1) as f64,
@@ -1624,5 +1660,137 @@ fn age_smoothing_spares_young_belts_and_has_no_edge_step() {
     assert!(
         near_after <= near_before,
         "old cells near young belts rose: {near_before} -> {near_after} (summed)"
+    );
+    assert!(crossings > 100, "only {crossings} old-belt boundary pairs");
+    assert!(
+        across <= across_crust,
+        "old-belt boundary step {across} m over the crust step there {across_crust} m"
+    );
+}
+
+/// The review seed: the continent walked in game (default size, 27232
+/// blocks).
+const REVIEW_SEED: u64 = 2_444_543_505_858_278_042;
+
+/// A seam step between 4-adjacent cells p and p + v (v one cell along x or z):
+/// larger than `step_m` and more than twice the larger of the steps on either
+/// side along v, all four cells `inside`. A smooth flank changes its step
+/// gradually, so a step that dwarfs its neighbours is a discontinuity.
+fn seam_step(
+    height: &[f32],
+    w: usize,
+    inside: &impl Fn(usize) -> bool,
+    p: usize,
+    v: usize,
+    step_m: f32,
+) -> bool {
+    let cells = [p.wrapping_sub(v), p, p + v, p + 2 * v];
+    if p < v || cells[3] >= height.len() || !cells.iter().all(|&c| inside(c)) {
+        return false;
+    }
+    // Along x the four cells must share a row.
+    if v == 1 && cells[0] / w != cells[3] / w {
+        return false;
+    }
+    let d = |a: usize, b: usize| (height[b] - height[a]).abs();
+    let step = d(cells[1], cells[2]);
+    step > step_m && step > 2.0 * d(cells[0], cells[1]).max(d(cells[2], cells[3]))
+}
+
+/// Longest straight axis-aligned run of seam steps (`seam_step`) on cells
+/// with x in `xs`: steps across x counted along z, and steps across z counted
+/// along x. Returns (run length in cells, cell where it ends, axis stepped).
+fn longest_seam_run(
+    height: &[f32],
+    w: usize,
+    inside: &impl Fn(usize) -> bool,
+    xs: std::ops::Range<usize>,
+    step_m: f32,
+) -> (usize, usize, char) {
+    let mut best = (0, 0, '-');
+    // Steps across x (v = 1), runs along z.
+    for x in xs.clone() {
+        let mut run = 0;
+        for z in 0..w {
+            let p = z * w + x;
+            run = if seam_step(height, w, inside, p, 1, step_m) {
+                run + 1
+            } else {
+                0
+            };
+            if run > best.0 {
+                best = (run, p, 'x');
+            }
+        }
+    }
+    // Steps across z (v = w), runs along x.
+    for z in 0..w {
+        let mut run = 0;
+        for x in xs.clone() {
+            let p = z * w + x;
+            run = if seam_step(height, w, inside, p, w, step_m) {
+                run + 1
+            } else {
+                0
+            };
+            if run > best.0 {
+                best = (run, p, 'z');
+            }
+        }
+    }
+    best
+}
+
+/// R19 / KTD15: belts show no straight steps. On the review seed at its
+/// default size, inside orogenic land above sea level, no axis-aligned
+/// straight run of seam steps (`seam_step`: over 50 m and over twice the
+/// neighbouring steps) is 15 cells (6 km) or longer, and within 20 cells of
+/// the former event-35 seam (block x 22353) none is longer than 4 cells. The
+/// crust elevation, which tectonics and crust alone set, has no run of seam
+/// steps over 20 m of 15 cells or longer either.
+// U14: the event-35 age step is gone since U9-U12 (orogeny age changes by at
+// most 37 Myr between neighbouring cells on this seed); the longest run there
+// before U14 was a fold-band trough step at cell x 813 (block 22457), 35 cells
+// along z in collision event 46. Diagonal lines are not checked: at 400 m
+// cells a short fold flank striking near 45 degrees aliases to a one-cell
+// step along the diagonal (checked at 25 m sampling: the flank is smooth).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn belts_show_no_straight_step_runs() {
+    let out = fresh_dir("seams");
+    let run = generate_at(REVIEW_SEED, (0, 0), &Overrides::default(), &out);
+    let w = run.continent.width_cells as usize;
+    let (sea, bpc) = (run.continent.sea_level_m, run.continent.blocks_per_cell);
+    let height = f32_layer(&run, "relief", "height");
+    let elevation = f32_layer(&run, "crust", "elevation");
+    let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
+    let inside = |i: usize| orogenic(orogeny[i]) && height[i] > sea;
+    let seam_x = usize::try_from((22_353 - run.continent.origin_x) / bpc).expect("seam on the map");
+    let (longest, at, axis) = longest_seam_run(&height, w, &inside, 0..w, 50.0);
+    let (local, local_at, local_axis) =
+        longest_seam_run(&height, w, &inside, seam_x - 20..seam_x + 21, 50.0);
+    let (crust, crust_at, crust_axis) = longest_seam_run(&elevation, w, &inside, 0..w, 20.0);
+    println!(
+        "longest run of height seam steps {longest} cells (across {axis}, ending at cell ({}, {})); \
+         near the former seam (cell x {seam_x}) {local} (across {local_axis}, ({}, {})); \
+         crust elevation {crust} (across {crust_axis}, ({}, {}))",
+        at % w,
+        at / w,
+        local_at % w,
+        local_at / w,
+        crust_at % w,
+        crust_at / w
+    );
+    assert!(
+        longest < 15,
+        "a straight run of {longest} seam steps in height"
+    );
+    assert!(
+        local <= 4,
+        "a run of {local} seam steps near the former seam"
+    );
+    assert!(
+        crust < 15,
+        "a straight run of {crust} seam steps in crust elevation"
     );
 }
