@@ -13,6 +13,9 @@ use super::UpliftParams;
 const SALT_FOLD_PHASE: u64 = 0x4650_4853; // "FPHS"
 const SALT_FOLD_BAND: u64 = 0x4642_4e44; // "FBND"
 const SALT_FOLD_SEGMENT: u64 = 0x4653_4547; // "FSEG"
+/// Mixed with a foothill train's index into the salts of its own train, so
+/// every foothill train lays out its own phases, segments and crests.
+const SALT_FOOTHILL: u64 = 0x4654_4f45; // "FTOE"
 
 /// Width of one fold-strike bin in degrees. Each bin draws a straight fold train
 /// whose axes are exact in domain coordinates; the pattern blends the two bins
@@ -45,6 +48,34 @@ pub(super) struct Fold {
     pub centred: f64,
 }
 
+impl Fold {
+    /// `self` blended toward `other` by `w` in 0..=1, field by field. A convex
+    /// blend of two trains stays inside each field's range.
+    fn mix(self, other: Fold, w: f64) -> Fold {
+        Fold {
+            ridge: self.ridge + w * (other.ridge - self.ridge),
+            relief: self.relief + w * (other.relief - self.relief),
+            centred: self.centred + w * (other.centred - self.centred),
+        }
+    }
+}
+
+/// One fold train: its crest spacing across strike, its segment length along
+/// strike and the salt that keys its phases, segments and crests (0 for the
+/// interior train, whose layout predates the foothill trains and keeps the
+/// original salts).
+#[derive(Debug, Clone, Copy)]
+struct Train {
+    wavelength_m: f64,
+    segment_m: f64,
+    salt: u64,
+}
+
+/// Interior crest spacing the foothill trains' segment lengths are scaled
+/// from: the default `fold_wavelength_m`, fixed so that changing the interior
+/// wavelength never moves a foothill fold.
+const SEGMENT_REFERENCE_WAVELENGTH_M: f64 = 5000.0;
+
 /// Fold-thrust train at (`x_m`, `z_m`) metres for a fold strike of `fold_deg`
 /// (axial degrees from +x toward +z), D-04: anticline crests
 /// `fold_wavelength_m` apart across strike, broken along strike into
@@ -52,7 +83,8 @@ pub(super) struct Fold {
 /// amplitudes. Each band between two synclines has its own segment offset, so
 /// neighbouring ridges plunge out at different places (en echelon) and coalesce
 /// instead of all ending on one line. `fold_dir` is axial, so a strike and its
-/// opposite give the same bins and the same segments.
+/// opposite give the same bins and the same segments. This is the interior
+/// train of every orogen; `wedge_fold` adds the foothill trains.
 pub(super) fn fold_train(
     p: &UpliftParams,
     seed: u64,
@@ -61,22 +93,127 @@ pub(super) fn fold_train(
     z_m: f64,
     fold_deg: f64,
 ) -> Fold {
+    let interior = Train {
+        wavelength_m: f64::from(p.fold_wavelength_m),
+        segment_m: f64::from(p.fold_segment_m),
+        salt: 0,
+    };
+    train_at(interior, seed, k, x_m, z_m, fold_deg)
+}
+
+/// Number of fixed-wavelength foothill trains (KTD13), spaced geometrically
+/// from `foothill_wavelength_min_m` to `foothill_wavelength_max_m`.
+pub(super) const FOOTHILL_TRAINS: usize = 4;
+
+/// Wedge position at which the foothill trains start to replace the interior
+/// train, and the position where they have replaced it fully (KTD13: the outer
+/// part of each wedge carries the foothill folds). The outer half is foothill
+/// belt: across the U13 probe's wedges (median 57-61 km wide along fold
+/// normals at 32768 blocks) that leaves about 30 km of foothills, room for
+/// three or four 8 km folds, where the outer 30 percent left about 16 km.
+const FOOTHILL_ZONE: (f64, f64) = (0.2, 0.5);
+
+/// Share of the foothill trains in a cell's folds at `wedge_position` (0 at
+/// the arc-side edge, toward 1 at the front, 0 outside a wedge): a smoothstep
+/// rising across `FOOTHILL_ZONE`, so the interior train hands over to the
+/// foothill trains without a step.
+pub(super) fn foothill_weight(wedge_position: f64) -> f64 {
+    smoothstep((wedge_position - FOOTHILL_ZONE.0) / (FOOTHILL_ZONE.1 - FOOTHILL_ZONE.0))
+}
+
+/// Wavelength of foothill train `j` of `FOOTHILL_TRAINS`, in metres.
+pub(super) fn foothill_wavelength(p: &UpliftParams, j: usize) -> f64 {
+    let (lo, hi) = (
+        f64::from(p.foothill_wavelength_min_m),
+        f64::from(p.foothill_wavelength_max_m),
+    );
+    lo * libm::pow(hi / lo, j as f64 / (FOOTHILL_TRAINS - 1) as f64)
+}
+
+/// Foothill folds over `cover_m` metres of sediment cover (KTD13, R17): the
+/// spacing a cover sets is `foothill_cover_ratio` times its thickness, held to
+/// the trains' range, and the cell blends the two trains whose wavelengths
+/// bracket it (in log wavelength) with a smoothstep weight. Each train keeps
+/// one wavelength everywhere, so a gradual change in cover shifts weight
+/// between whole trains instead of stretching one train and tearing its bands.
+pub(super) fn foothill_train(
+    p: &UpliftParams,
+    seed: u64,
+    k: (i32, i32),
+    x_m: f64,
+    z_m: f64,
+    fold_deg: f64,
+    cover_m: f64,
+) -> Fold {
+    let (lo, hi) = (
+        f64::from(p.foothill_wavelength_min_m),
+        f64::from(p.foothill_wavelength_max_m),
+    );
+    let target = (f64::from(p.foothill_cover_ratio) * cover_m.max(0.0)).clamp(lo, hi);
+    let last = FOOTHILL_TRAINS - 1;
+    let u = libm::log(target / lo) / libm::log(hi / lo) * last as f64;
+    let j = (u.floor().max(0.0) as usize).min(last - 1);
+    let w = smoothstep(u - j as f64);
+    let at = |j: usize| {
+        let wavelength_m = foothill_wavelength(p, j);
+        // Segments keep the default interior length-to-spacing ratio, so a
+        // wider foothill fold is also a longer one (sub-Andean anticlines run
+        // 50-150 km).
+        let train = Train {
+            wavelength_m,
+            segment_m: f64::from(p.fold_segment_m) * wavelength_m / SEGMENT_REFERENCE_WAVELENGTH_M,
+            salt: splitmix64(SALT_FOOTHILL.wrapping_add(j as u64)),
+        };
+        train_at(train, seed, k, x_m, z_m, fold_deg)
+    };
+    if w <= 0.0 {
+        at(j)
+    } else if w >= 1.0 {
+        at(j + 1)
+    } else {
+        at(j).mix(at(j + 1), w)
+    }
+}
+
+/// Folds of an orogen cell (KTD13): the interior train blended into the
+/// foothill trains over `cover_m` by `foothill_weight(wedge_position)`. Off a
+/// wedge (`wedge_position` 0) this is exactly `fold_train`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn wedge_fold(
+    p: &UpliftParams,
+    seed: u64,
+    k: (i32, i32),
+    x_m: f64,
+    z_m: f64,
+    fold_deg: f64,
+    cover_m: f64,
+    wedge_position: f64,
+) -> Fold {
+    let w = foothill_weight(wedge_position);
+    if w <= 0.0 {
+        return fold_train(p, seed, k, x_m, z_m, fold_deg);
+    }
+    let foothill = foothill_train(p, seed, k, x_m, z_m, fold_deg, cover_m);
+    if w >= 1.0 {
+        return foothill;
+    }
+    fold_train(p, seed, k, x_m, z_m, fold_deg).mix(foothill, w)
+}
+
+/// `train` at (`x_m`, `z_m`), blending the two strike bins around `fold_deg`.
+fn train_at(train: Train, seed: u64, k: (i32, i32), x_m: f64, z_m: f64, fold_deg: f64) -> Fold {
     let pos = fold_deg.rem_euclid(180.0) / FOLD_BIN_DEG;
     let lower = pos.floor();
     let w = smoothstep(pos - lower);
     let b0 = (lower as i64).rem_euclid(FOLD_BINS);
     let b1 = (b0 + 1) % FOLD_BINS;
-    let f0 = fold_bin(p, seed, k, b0, x_m, z_m);
-    let f1 = fold_bin(p, seed, k, b1, x_m, z_m);
-    Fold {
-        ridge: f0.ridge + w * (f1.ridge - f0.ridge),
-        relief: f0.relief + w * (f1.relief - f0.relief),
-        centred: f0.centred + w * (f1.centred - f0.centred),
-    }
+    let f0 = fold_bin(train, seed, k, b0, x_m, z_m);
+    let f1 = fold_bin(train, seed, k, b1, x_m, z_m);
+    f0.mix(f1, w)
 }
 
-/// The straight fold train of strike bin `bin`.
-fn fold_bin(p: &UpliftParams, seed: u64, k: (i32, i32), bin: i64, x_m: f64, z_m: f64) -> Fold {
+/// The straight fold train `train` of strike bin `bin`.
+fn fold_bin(train: Train, seed: u64, k: (i32, i32), bin: i64, x_m: f64, z_m: f64) -> Fold {
     let angle = (bin as f64 * FOLD_BIN_DEG).to_radians();
     let (c, s) = (libm::cos(angle), libm::sin(angle));
     let along = x_m * c + z_m * s;
@@ -85,16 +222,34 @@ fn fold_bin(p: &UpliftParams, seed: u64, k: (i32, i32), bin: i64, x_m: f64, z_m:
     let key = |band: i64, segment: i64| {
         ((bin as u64) << 56) | ((band as u64 & 0xfff_ffff) << 28) | (segment as u64 & 0xfff_ffff)
     };
-    let phase = unit(hash(seed, SALT_FOLD_PHASE, k.0, k.1, bin as u64));
-    let u = across / f64::from(p.fold_wavelength_m) + phase;
+    let phase = unit(hash(
+        seed,
+        SALT_FOLD_PHASE ^ train.salt,
+        k.0,
+        k.1,
+        bin as u64,
+    ));
+    let u = across / train.wavelength_m + phase;
     let band = u.floor();
     let f = u - band;
     let band = band as i64;
-    let offset = unit(hash(seed, SALT_FOLD_BAND, k.0, k.1, key(band, 0)));
-    let t = along / f64::from(p.fold_segment_m) + offset;
+    let offset = unit(hash(
+        seed,
+        SALT_FOLD_BAND ^ train.salt,
+        k.0,
+        k.1,
+        key(band, 0),
+    ));
+    let t = along / train.segment_m + offset;
     let segment = t.floor();
     let g = t - segment;
-    let h = hash(seed, SALT_FOLD_SEGMENT, k.0, k.1, key(band, segment as i64));
+    let h = hash(
+        seed,
+        SALT_FOLD_SEGMENT ^ train.salt,
+        k.0,
+        k.1,
+        key(band, segment as i64),
+    );
     let crest = 0.5 + CREST_JITTER * (2.0 * unit(h) - 1.0);
     let amplitude = MIN_SEGMENT_AMPLITUDE + (1.0 - MIN_SEGMENT_AMPLITUDE) * unit(splitmix64(h));
     let ridge = crest_profile(f, crest);
@@ -475,5 +630,151 @@ mod tests {
             assert!(worst <= 0.05, "across {across}: step {worst}");
         }
         assert!(checked > 70_000);
+    }
+
+    /// Every foothill train lays its crests at its own wavelength: with the
+    /// cover that targets train `j` exactly, the ridge across a bin-centre
+    /// strike has one maximum per band, `foothill_wavelength(j)` apart (within
+    /// 5 percent), and the trains run from the shortest to the longest
+    /// foothill wavelength.
+    #[test]
+    fn foothill_trains_space_crests_at_their_wavelengths() {
+        let p = UpliftParams::default();
+        assert_eq!(
+            foothill_wavelength(&p, 0),
+            f64::from(p.foothill_wavelength_min_m)
+        );
+        let last = foothill_wavelength(&p, FOOTHILL_TRAINS - 1);
+        assert!((last - f64::from(p.foothill_wavelength_max_m)).abs() < 1e-6);
+        for j in 0..FOOTHILL_TRAINS {
+            let wl = foothill_wavelength(&p, j);
+            let cover = wl / f64::from(p.foothill_cover_ratio);
+            let step = 50.0;
+            let n = (40.0 * wl / step) as usize;
+            let ridge: Vec<f64> = (0..n)
+                .map(|i| foothill_train(&p, 3, (1, -2), 0.0, i as f64 * step, 0.0, cover).ridge)
+                .collect();
+            let peaks: Vec<usize> = (1..n - 1)
+                .filter(|&i| ridge[i] > ridge[i - 1] && ridge[i] >= ridge[i + 1])
+                .collect();
+            let span = (peaks[peaks.len() - 1] - peaks[0]) as f64 * step;
+            let spacing = span / (peaks.len() - 1) as f64;
+            assert!(
+                (0.95 * wl..=1.05 * wl).contains(&spacing),
+                "train {j}: spacing {spacing} m for {wl} m"
+            );
+        }
+    }
+
+    /// Off a wedge and in the inner wedge the folds are exactly the interior
+    /// train; in the outer wedge exactly the foothill trains.
+    #[test]
+    fn wedge_fold_hands_over_from_interior_to_foothill_trains() {
+        let p = UpliftParams::default();
+        for (x, z, deg) in [(1000.0, 2000.0, 20.0), (-35_000.0, 7000.0, 133.0)] {
+            let interior = fold_train(&p, 9, (0, 1), x, z, deg);
+            let foothill = foothill_train(&p, 9, (0, 1), x, z, deg, 4500.0);
+            for pos in [0.0, 0.1, FOOTHILL_ZONE.0] {
+                assert_eq!(wedge_fold(&p, 9, (0, 1), x, z, deg, 4500.0, pos), interior);
+            }
+            for pos in [FOOTHILL_ZONE.1, 0.8, 1.0] {
+                assert_eq!(wedge_fold(&p, 9, (0, 1), x, z, deg, 4500.0, pos), foothill);
+            }
+            let middle = foothill_weight(0.5 * (FOOTHILL_ZONE.0 + FOOTHILL_ZONE.1));
+            assert!((middle - 0.5).abs() < 1e-12, "{middle}");
+        }
+    }
+
+    /// KTD13: the zone blend and a gradual change in cover add no step. Walking
+    /// one block (25 m) at a time across and along strike through a synthetic
+    /// 80 km wedge, with the wedge position rising from 0 to 1 and the cover
+    /// from 500 m to 12 km (so the cell crosses the interior train and all four
+    /// foothill trains), the blended fold never changes between neighbouring
+    /// blocks by more than the largest change of any single train there plus
+    /// 0.01 (a fiftieth of a crest). Steps a single train makes on its own,
+    /// where bands of different amplitude meet in a trough, are U14's (KTD15)
+    /// and are not the blend's.
+    #[test]
+    fn zone_blend_and_cover_change_add_no_step() {
+        let p = UpliftParams::default();
+        let length = 80_000.0;
+        let step = 25.0;
+        let samples = (length / step) as usize;
+        let mut worst = 0.0f64;
+        for (deg, across) in [(37.0, true), (37.0, false), (98.0, true), (160.0, false)] {
+            let (c, s) = (
+                libm::cos(f64::to_radians(deg)),
+                libm::sin(f64::to_radians(deg)),
+            );
+            let mut last: Option<(f64, Vec<f64>)> = None;
+            for i in 0..samples {
+                let a = i as f64 * step;
+                let t = a / length;
+                // Across strike runs along the strike normal; along strike
+                // along the strike itself, 1 km off the origin.
+                let (x, z) = if across {
+                    (-a * s + 3000.0, a * c - 1000.0)
+                } else {
+                    (a * c - 1000.0 * s, a * s + 1000.0 * c)
+                };
+                let cover = 500.0 + 11_500.0 * t;
+                let blended = wedge_fold(&p, 4, (2, -1), x, z, deg, cover, t).centred;
+                let mut own = vec![fold_train(&p, 4, (2, -1), x, z, deg).centred];
+                // Each foothill train alone: the cover that targets it exactly.
+                own.extend((0..FOOTHILL_TRAINS).map(|j| {
+                    let alone = foothill_wavelength(&p, j) / f64::from(p.foothill_cover_ratio);
+                    foothill_train(&p, 4, (2, -1), x, z, deg, alone).centred
+                }));
+                let trains = own.iter().copied().fold(0.0f64, |m, v| m.max(v.abs()));
+                assert!(trains <= 0.5 && blended.abs() <= 0.5, "{deg}: {blended}");
+                if let Some((prev, prev_own)) = last {
+                    let train_step = own
+                        .iter()
+                        .zip(&prev_own)
+                        .map(|(v, w)| (v - w).abs())
+                        .fold(0.0f64, f64::max);
+                    let extra = (blended - prev).abs() - train_step;
+                    worst = worst.max(extra);
+                }
+                last = Some((blended, own));
+            }
+        }
+        println!("largest step the blend adds: {worst}");
+        assert!(worst <= 0.01, "blend adds a step of {worst}");
+    }
+
+    /// The blended folds stay zero-mean across strike and inside -0.5..=0.5:
+    /// over 40 bands of the longest foothill wavelength on lines across
+    /// bin-centre strikes, at a mixed zone weight and at covers that pick one
+    /// foothill train or blend two, the centred field averages within 0.01 of
+    /// zero and reaches both signs.
+    #[test]
+    fn wedge_folds_average_zero_across_strike() {
+        let p = UpliftParams::default();
+        let wl = f64::from(p.foothill_wavelength_max_m);
+        for (along, deg, cover, pos) in [
+            (1000.0, 0.0, 3000.0, 0.35),
+            (12_345.0, 30.0, 5000.0, 0.8),
+            (-7000.0, 75.0, 7000.0, 0.3),
+        ] {
+            let (c, s) = (
+                libm::cos(f64::to_radians(deg)),
+                libm::sin(f64::to_radians(deg)),
+            );
+            let values: Vec<f64> = (0..4000)
+                .map(|i| {
+                    let across = i as f64 * wl / 100.0;
+                    let (x, z) = (along * c - across * s, along * s + across * c);
+                    wedge_fold(&p, 5, (0, 1), x, z, deg, cover, pos).centred
+                })
+                .collect();
+            let mean = values.iter().sum::<f64>() / values.len() as f64;
+            assert!(mean.abs() < 0.01, "{deg} deg: mean {mean}");
+            assert!(values.iter().all(|v| (-0.5..=0.5).contains(v)));
+            let (lo, hi) = values
+                .iter()
+                .fold((0.0f64, 0.0f64), |(l, h), &v| (l.min(v), h.max(v)));
+            assert!(lo < -0.1 && hi > 0.1, "{deg} deg: {lo}..{hi}");
+        }
     }
 }

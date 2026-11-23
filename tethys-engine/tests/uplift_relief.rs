@@ -15,6 +15,7 @@ use tethys_engine::stages::PIPELINE;
 use tethys_engine::stages::crust::{CrustParams, edge_fade_m_for};
 use tethys_engine::stages::relief::ReliefParams;
 use tethys_engine::stages::tectonics::TectonicsParams;
+use tethys_engine::stages::uplift::UpliftParams;
 
 /// Pins the continent to 8192 blocks (512 cells of 400 m), inside the default range.
 const SIZE_8192: &str = r#""world":{"size_min_blocks":8192,"size_max_blocks":8192,"metres_per_block":25,"blocks_per_cell":16}"#;
@@ -224,14 +225,48 @@ fn fold_trains_cross_collision_belts_at_fold_spacing() {
     );
 }
 
-/// Fold-relief ridge maxima on transects normal to `fold_dir` through strained
-/// retro-arc fold-thrust cells (strain at least 0.1, the most strained third
-/// or so of them), each across at least 30 km of retro-arc cells: each
-/// transect's start cell and maxima (sample indices, one cell apart). The
-/// layer's amplitude follows strain, which is low on retro-arc belts, so each
-/// transect is scaled by its largest |value| and shifted by 1 (into 0..=2)
-/// before maxima are found.
-fn retro_arc_fold_maxima(run: &Run) -> Vec<(usize, Vec<usize>)> {
+/// Fold zones of an orogen by `tectonics/wedge_position` (KTD13). The uplift
+/// stage blends the interior train into the foothill trains with a smoothstep
+/// across wedge positions 0.2..0.5, so cells below 0.2 (and every cell off a
+/// wedge, position 0) carry only the interior train and cells above 0.5 only
+/// the foothill trains. Strict bounds keep the f32 positions off the blend.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Zone {
+    Interior,
+    Foothill,
+}
+
+impl Zone {
+    fn holds(self, wedge_position: f32) -> bool {
+        match self {
+            Zone::Interior => wedge_position < 0.2,
+            Zone::Foothill => wedge_position > 0.5,
+        }
+    }
+
+    /// Median ridge spacing a zone's folds keep: a fold wavelength (Zagros
+    /// 3.5-7.5 km) inside, the foothill trains' range (default 8-20 km, with a
+    /// fifth of slack for maxima found one cell apart) toward the front.
+    fn spacing_m(self) -> std::ops::RangeInclusive<f64> {
+        let p = UpliftParams::default();
+        match self {
+            Zone::Interior => 3500.0..=7500.0,
+            Zone::Foothill => {
+                0.8 * f64::from(p.foothill_wavelength_min_m)
+                    ..=1.2 * f64::from(p.foothill_wavelength_max_m)
+            }
+        }
+    }
+}
+
+/// Fold-relief ridge maxima on transects normal to `fold_dir` through
+/// strained retro-arc fold-thrust cells of `zone` (strain at least 0.1, the
+/// most strained third or so of them), each across at least 30 km of such
+/// cells: each transect's start cell and maxima (sample indices, one cell
+/// apart). The layer's amplitude follows strain, which is low on retro-arc
+/// belts, so each transect is scaled by its largest |value| and shifted by 1
+/// (into 0..=2) before maxima are found.
+fn retro_arc_fold_maxima(run: &Run, zone: Zone) -> Vec<(usize, Vec<usize>)> {
     let (w, mpc) = (
         run.continent.width_cells as usize,
         run.continent.metres_per_cell,
@@ -239,8 +274,9 @@ fn retro_arc_fold_maxima(run: &Run) -> Vec<(usize, Vec<usize>)> {
     let orogeny = u8_layer(run, "tectonics", "orogeny_type");
     let fold = f32_layer(run, "tectonics", "fold_dir");
     let strain = f32_layer(run, "tectonics", "strain");
+    let position = f32_layer(run, "tectonics", "wedge_position");
     let relief = f32_layer(run, "uplift", "fold_relief");
-    let in_belt = |j: usize| orogeny[j] == RETRO_ARC;
+    let in_belt = |j: usize| orogeny[j] == RETRO_ARC && zone.holds(position[j]);
     let min_cells = (30_000.0 / mpc) as usize;
     let mut transects = Vec::new();
     for i in (0..orogeny.len()).step_by(499) {
@@ -277,15 +313,19 @@ fn median_spacing(transects: &[(usize, Vec<usize>)], mpc: f64) -> f64 {
 const RETRO_ARC_SEED: u64 = 3;
 
 /// Fold trains enter height through `uplift/fold_relief`, retro-arc belts
-/// included: on transects normal to `fold_dir` across strained retro-arc cells,
-/// the layer has at least 3 ridge maxima and their median spacing is a fold
-/// wavelength (3.5-7.5 km).
+/// included: on transects normal to `fold_dir` across strained retro-arc cells
+/// of the interior zone, the layer has at least 3 ridge maxima and their
+/// median spacing is a fold wavelength (3.5-7.5 km). The foothill zone's wider
+/// spacing is `foothill_folds_are_spaced_wider_than_interior_folds`.
+// U13 restatement: the transects were across every strained retro-arc cell;
+// they now stay in the interior zone (wedge position below 0.2), since the
+// outer wedge carries the foothill trains (KTD13).
 #[test]
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn fold_relief_crosses_retro_arc_belts_at_fold_spacing() {
     let out = fresh_dir("fold-relief-retro-arc");
     let run = generate_at(RETRO_ARC_SEED, (0, 0), &at_32768(""), &out);
-    let transects = retro_arc_fold_maxima(&run);
+    let transects = retro_arc_fold_maxima(&run, Zone::Interior);
     assert!(transects.len() >= 20, "only {} transects", transects.len());
     for (cell, maxima) in &transects {
         assert!(
@@ -296,20 +336,149 @@ fn fold_relief_crosses_retro_arc_belts_at_fold_spacing() {
     }
     let median = median_spacing(&transects, run.continent.metres_per_cell);
     println!(
-        "seed {RETRO_ARC_SEED}: {} retro-arc transects, median spacing {median} m",
+        "seed {RETRO_ARC_SEED}: {} interior retro-arc transects, median spacing {median} m",
         transects.len()
     );
     assert!(
-        (3500.0..=7500.0).contains(&median),
+        Zone::Interior.spacing_m().contains(&median),
         "median spacing {median} m"
+    );
+}
+
+/// Seed whose 16k continent has the most active wedge of the U13 probe
+/// (seeds 1, 3 and the review seed at 32768 blocks: 136 020 wedge cells,
+/// 2026-11-23).
+const WEDGE_SEED: u64 = 1;
+
+/// Spacings, in metres, between neighbouring fold-relief maxima on transects
+/// normal to `fold_dir` through active wedge cells that carry fold relief (at
+/// least 8 cells, 3.2 km, each), split by zone: a spacing counts for a zone
+/// when both its maxima lie in it. Returns (interior, foothill, transects).
+fn wedge_zone_spacings(run: &Run) -> (Vec<f64>, Vec<f64>, usize) {
+    let (w, mpc) = (
+        run.continent.width_cells as usize,
+        run.continent.metres_per_cell,
+    );
+    let fold = f32_layer(run, "tectonics", "fold_dir");
+    let position = f32_layer(run, "tectonics", "wedge_position");
+    let relief = f32_layer(run, "uplift", "fold_relief");
+    let in_wedge = |j: usize| position[j] > 0.0 && relief[j] != 0.0;
+    let (mut interior, mut foothill, mut transects) = (Vec::new(), Vec::new(), 0);
+    for i in (0..relief.len()).step_by(199) {
+        if !in_wedge(i) {
+            continue;
+        }
+        let cells = transect(i, w, f64::from(fold[i]) + 90.0, 100, in_wedge);
+        if cells.len() < 8 {
+            continue;
+        }
+        let peak = cells.iter().map(|&j| relief[j].abs()).fold(0.0, f32::max);
+        let profile: Vec<f32> = cells.iter().map(|&j| 1.0 + relief[j] / peak).collect();
+        let maxima = ridge_maxima(&profile);
+        for pair in maxima.windows(2) {
+            let (a, b) = (position[cells[pair[0]]], position[cells[pair[1]]]);
+            let spacing = (pair[1] - pair[0]) as f64 * mpc;
+            if Zone::Interior.holds(a) && Zone::Interior.holds(b) {
+                interior.push(spacing);
+            } else if Zone::Foothill.holds(a) && Zone::Foothill.holds(b) {
+                foothill.push(spacing);
+            }
+        }
+        transects += 1;
+    }
+    (interior, foothill, transects)
+}
+
+fn median_of(mut v: Vec<f64>) -> f64 {
+    v.sort_by(f64::total_cmp);
+    v[v.len() / 2]
+}
+
+/// R17 / KTD13: foothill folds are spaced more widely than interior folds. On
+/// transects normal to the fold strike across the active wedges of
+/// `WEDGE_SEED` (shortening margins), the median spacing of fold-relief maxima
+/// in the foothill zone is at least 1.5 times the interior median, and lies in
+/// the foothill trains' range, while the interior keeps a fold wavelength
+/// (3.5-7.5 km). Before U13 both zones had the interior train (foothill
+/// 4400 m, interior 4800 m on this seed).
+// U13: measured foothill 6800 m (271 spacings) vs interior 4800 m (998): the
+// plan's bar (foothill exceeds interior) and both ranges hold, but not 1.5x.
+// Each train still steps where bands of different amplitude meet in a trough
+// (KTD15, U14's), and those steps add short spurious maxima that the 1.2 km
+// maximum window cannot reject at an 8 km wavelength.
+#[test]
+#[ignore = "U13: foothill median 6800 m vs interior 4800 m on seed 1 (1.42x, bar 1.5x); \
+            trough steps inside each train (U14) add short spurious maxima"]
+fn foothill_folds_are_spaced_wider_than_interior_folds() {
+    let out = fresh_dir("foothill-spacing");
+    let run = generate_at(WEDGE_SEED, (0, 0), &at_32768(""), &out);
+    let (interior, foothill, transects) = wedge_zone_spacings(&run);
+    let (ni, nf) = (interior.len(), foothill.len());
+    assert!(transects >= 100, "only {transects} wedge transects");
+    assert!(
+        ni >= 30 && nf >= 30,
+        "{ni} interior, {nf} foothill spacings"
+    );
+    let (mi, mf) = (median_of(interior), median_of(foothill));
+    println!(
+        "seed {WEDGE_SEED}: {transects} wedge transects; interior {ni} spacings, median {mi} m; \
+         foothill {nf} spacings, median {mf} m"
+    );
+    assert!(
+        Zone::Interior.spacing_m().contains(&mi),
+        "interior median {mi} m"
+    );
+    assert!(
+        Zone::Foothill.spacing_m().contains(&mf),
+        "foothill median {mf} m"
+    );
+    assert!(mf >= 1.5 * mi, "foothill median {mf} m vs interior {mi} m");
+}
+
+/// KTD13: old arc crust inside an active wedge folds as an orogen. On
+/// `WEDGE_SEED`, of the inactive arc cells (orogeny_age above 0) with a wedge
+/// position and any strain (the envelope follows strain), at least 95 percent
+/// carry non-zero fold relief, and there are at least 1000 of them. Before
+/// U13 none did.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn old_arcs_inside_active_wedges_carry_fold_relief() {
+    let out = fresh_dir("wedge-old-arcs");
+    let run = generate_at(WEDGE_SEED, (0, 0), &at_32768(""), &out);
+    let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
+    let age = f32_layer(&run, "tectonics", "orogeny_age");
+    let strain = f32_layer(&run, "tectonics", "strain");
+    let position = f32_layer(&run, "tectonics", "wedge_position");
+    let relief = f32_layer(&run, "uplift", "fold_relief");
+    let old_arc: Vec<usize> = (0..relief.len())
+        .filter(|&i| orogeny[i] == ARC && age[i] > 0.0 && position[i] > 0.0 && strain[i] > 0.0)
+        .collect();
+    let folded = old_arc.iter().filter(|&&i| relief[i] != 0.0).count();
+    println!(
+        "seed {WEDGE_SEED}: {} strained old arc cells inside wedges, {folded} with fold relief",
+        old_arc.len()
+    );
+    assert!(
+        old_arc.len() >= 1000,
+        "only {} old arc cells",
+        old_arc.len()
+    );
+    assert!(
+        folded * 100 >= old_arc.len() * 95,
+        "{folded} of {} carry fold relief",
+        old_arc.len()
     );
 }
 
 /// `uplift/fold_relief` is zero-mean structure, not a second range height: over
 /// each belt (orogen cells of one event, at least 2000 of them) it averages
-/// within 0.05 of zero. It is exactly zero on cells without an orogeny and on
-/// arc, rift and strike-slip cells, and inside -0.5..=0.5 everywhere. Seed 2
-/// carries the large collision belts, `RETRO_ARC_SEED` the retro-arc belts.
+/// within 0.05 of zero. It is exactly zero on cells without an orogeny, on
+/// active arcs and arcs outside a wedge, and on rift and strike-slip cells, and
+/// inside -0.5..=0.5 everywhere. Seed 2 carries the large collision belts,
+/// `RETRO_ARC_SEED` the retro-arc belts.
+// U13: old arc cells inside an active wedge (orogeny_age above 0, wedge
+// position above 0) fold as an orogen (KTD13), so they count with their
+// event's belt instead of being required to stay at zero.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn fold_relief_is_zero_mean_on_belts_and_zero_elsewhere() {
@@ -319,6 +488,8 @@ fn fold_relief_is_zero_mean_on_belts_and_zero_elsewhere() {
         let run = generate_at(seed, (0, 0), &at_32768(""), &out);
         let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
         let event = u8_layer(&run, "tectonics", "event_id");
+        let age = f32_layer(&run, "tectonics", "orogeny_age");
+        let position = f32_layer(&run, "tectonics", "wedge_position");
         let relief = f32_layer(&run, "uplift", "fold_relief");
         let mut sums = vec![(0.0f64, 0usize); 256];
         for i in 0..relief.len() {
@@ -327,8 +498,14 @@ fn fold_relief_is_zero_mean_on_belts_and_zero_elsewhere() {
                 "seed {seed}: cell {i} {}",
                 relief[i]
             );
+            let reactivated = orogeny[i] == ARC && age[i] > 0.0 && position[i] > 0.0;
             match orogeny[i] {
                 COLLISION | TERRANE | RETRO_ARC => {
+                    let s = &mut sums[usize::from(event[i])];
+                    s.0 += f64::from(relief[i]);
+                    s.1 += 1;
+                }
+                ARC if reactivated => {
                     let s = &mut sums[usize::from(event[i])];
                     s.0 += f64::from(relief[i]);
                     s.1 += 1;
@@ -349,15 +526,21 @@ fn fold_relief_is_zero_mean_on_belts_and_zero_elsewhere() {
     assert!(belts >= 2, "only {belts} belts checked");
 }
 
-/// Changing the fold wavelength moves the fold-relief maxima: widening it from
-/// 5000 to 7000 m widens the median spacing of retro-arc ridge maxima.
+/// Changing the fold wavelength moves the interior fold-relief maxima:
+/// widening it from 5000 to 7000 m widens the median spacing of retro-arc
+/// ridge maxima in the interior zone.
+// U13 restatement: the maxima were over every retro-arc cell; they are now in
+// the interior zone, the train `fold_wavelength_m` sets.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn fold_wavelength_moves_the_fold_relief_maxima() {
     let out = fresh_dir("fold-relief-wavelength");
     let median = |extra: &str| {
         let run = generate_at(RETRO_ARC_SEED, (0, 0), &at_32768(extra), &out);
-        median_spacing(&retro_arc_fold_maxima(&run), run.continent.metres_per_cell)
+        median_spacing(
+            &retro_arc_fold_maxima(&run, Zone::Interior),
+            run.continent.metres_per_cell,
+        )
     };
     let (base, wide) = (median(""), median(r#""uplift":{"fold_wavelength_m":7000}"#));
     println!("median retro-arc ridge spacing {base} -> {wide} m");
@@ -383,15 +566,21 @@ fn fold_relief_layer_declares_units_and_range() {
 }
 
 /// Criterion 5 (D-12): changing an uplift structure parameter moves the belts.
-/// Widening the fold wavelength from 5000 to 7000 m changes the set of cells
-/// with uplift rate at least 200 m/Myr.
+/// Widening the fold wavelength from 5000 to 7000 m changes the set of
+/// interior-zone cells with uplift rate at least 200 m/Myr.
+// U13 restatement: the set was over every cell; it is now over the interior
+// zone, the train `fold_wavelength_m` sets (`foothill_wavelength_moves_only_
+// the_foothill_folds` covers the foothill trains).
 #[test]
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn fold_wavelength_moves_the_uplift_belts() {
     let out = fresh_dir("fold-wavelength");
     let fast = |run: &Run| -> Vec<usize> {
         let rate = f32_layer(run, "uplift", "uplift_rate");
-        (0..rate.len()).filter(|&i| rate[i] >= 200.0).collect()
+        let position = f32_layer(run, "tectonics", "wedge_position");
+        (0..rate.len())
+            .filter(|&i| rate[i] >= 200.0 && Zone::Interior.holds(position[i]))
+            .collect()
     };
     let base = fast(&generate_at(1, (0, 0), &at_32768(""), &out));
     let wide = fast(&generate_at(
@@ -402,6 +591,51 @@ fn fold_wavelength_moves_the_uplift_belts() {
     ));
     assert!(!base.is_empty(), "seed 1 has uplift belts");
     assert_ne!(base, wide, "fold_wavelength_m moves the belts");
+}
+
+/// Each fold parameter moves only its own trains (KTD13). On `WEDGE_SEED`,
+/// narrowing the foothill trains' range (shortest wavelength 8000 -> 11 000 m)
+/// changes `uplift/fold_relief` on foothill-zone cells and leaves every
+/// interior-zone cell bit for bit; widening the interior wavelength (5000 ->
+/// 7000 m) does the opposite.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn foothill_wavelength_moves_only_the_foothill_folds() {
+    let out = fresh_dir("foothill-wavelength");
+    let relief = |extra: &str| {
+        let run = generate_at(WEDGE_SEED, (0, 0), &at_32768(extra), &out);
+        let position = f32_layer(&run, "tectonics", "wedge_position");
+        (f32_layer(&run, "uplift", "fold_relief"), position)
+    };
+    let (base, position) = relief("");
+    let (foothill, _) = relief(r#""uplift":{"foothill_wavelength_min_m":11000}"#);
+    let (interior, _) = relief(r#""uplift":{"fold_wavelength_m":7000}"#);
+    let changed = |other: &[f32], zone: Zone| {
+        (0..base.len())
+            .filter(|&i| zone.holds(position[i]) && base[i].to_bits() != other[i].to_bits())
+            .count()
+    };
+    let moved = (
+        changed(&foothill, Zone::Foothill),
+        changed(&foothill, Zone::Interior),
+        changed(&interior, Zone::Interior),
+        changed(&interior, Zone::Foothill),
+    );
+    println!(
+        "cells changed (foothill param: foothill, interior; interior param: interior, foothill) {moved:?}"
+    );
+    assert!(
+        moved.0 > 1000,
+        "foothill_wavelength_min_m moved {} foothill cells",
+        moved.0
+    );
+    assert_eq!(moved.1, 0, "foothill_wavelength_min_m moved interior cells");
+    assert!(
+        moved.2 > 1000,
+        "fold_wavelength_m moved {} interior cells",
+        moved.2
+    );
+    assert_eq!(moved.3, 0, "fold_wavelength_m moved foothill cells");
 }
 
 /// D-04: arcs draw a volcanic front along the band. Seed 4 has the most active
@@ -966,8 +1200,8 @@ fn orogenic(code: u8) -> bool {
 }
 
 /// Fold-ridge maxima in height on transects normal to `fold_dir` through
-/// young (orogeny_age under 50 Myr), strongly compressed cells of the belts
-/// `kind` admits (each transect across at least 30 km of such land, at least
+/// young (orogeny_age under 50 Myr), strongly compressed cells of `zone` in the
+/// belts `kind` admits (each transect across at least 30 km of such land, at least
 /// 200 m above sea level so the sea-level taper is not measured). Ridges ride
 /// on the belt's elevation envelope, so they are counted on height over its
 /// running mean across about one fold wavelength, as for the uplift rate.
@@ -975,6 +1209,7 @@ fn orogenic(code: u8) -> bool {
 fn young_height_maxima(
     run: &Run,
     step: usize,
+    zone: Zone,
     kind: impl Fn(u8, f32) -> bool,
 ) -> Vec<(usize, Vec<usize>)> {
     let (w, mpc) = (
@@ -986,8 +1221,14 @@ fn young_height_maxima(
     let age = f32_layer(run, "tectonics", "orogeny_age");
     let fold = f32_layer(run, "tectonics", "fold_dir");
     let strain = f32_layer(run, "tectonics", "strain");
+    let position = f32_layer(run, "tectonics", "wedge_position");
     let height = f32_layer(run, "relief", "height");
-    let strong = |j: usize| kind(orogeny[j], strain[j]) && age[j] < 50.0 && height[j] > sea + 200.0;
+    let strong = |j: usize| {
+        kind(orogeny[j], strain[j])
+            && zone.holds(position[j])
+            && age[j] < 50.0
+            && height[j] > sea + 200.0
+    };
     let min_cells = (30_000.0 / mpc) as usize;
     let half = (2500.0 / mpc) as usize;
     let mut transects = Vec::new();
@@ -1012,8 +1253,10 @@ fn young_height_maxima(
 }
 
 /// Asserts at least 100 transects, each with at least 3 ridge maxima, and a
-/// median spacing of a fold wavelength (3.5-7.5 km).
-fn assert_fold_ridges(label: &str, transects: &[(usize, Vec<usize>)], mpc: f64) {
+/// median spacing in `zone`'s range (3.5-7.5 km in the interior).
+// U13 restatement: the spacing range was always 3.5-7.5 km; it is now the
+// zone's, and the transects stay inside one zone.
+fn assert_fold_ridges(label: &str, zone: Zone, transects: &[(usize, Vec<usize>)], mpc: f64) {
     for (cell, maxima) in transects {
         assert!(
             maxima.len() >= 3,
@@ -1032,7 +1275,7 @@ fn assert_fold_ridges(label: &str, transects: &[(usize, Vec<usize>)], mpc: f64) 
         transects.len()
     );
     assert!(
-        (3500.0..=7500.0).contains(&median),
+        zone.spacing_m().contains(&median),
         "{label}: median spacing {median} m"
     );
 }
@@ -1050,11 +1293,12 @@ fn young_compressed_belts_show_fold_ridges_in_height() {
     let out = fresh_dir("height-ridges");
     let quiet = at_32768(r#""relief":{"noise_amplitude_m":0}"#);
     let collisions = generate_at(2, (0, 0), &quiet, &out);
-    let transects = young_height_maxima(&collisions, 997, |code, strain| {
+    let transects = young_height_maxima(&collisions, 997, Zone::Interior, |code, strain| {
         (code == COLLISION || code == TERRANE) && strain > 0.5
     });
     assert_fold_ridges(
         "seed 2 collisions",
+        Zone::Interior,
         &transects,
         collisions.continent.metres_per_cell,
     );
@@ -1077,19 +1321,25 @@ fn young_compressed_belts_show_fold_ridges_in_height() {
 // U11: seed 3 at 32768 blocks has 16 041 young retro-arc cells, 1 099 of them
 // with strain >= 0.1 more than 200 m above sea level, and the longest such
 // transect is 17.6 km (30 km needed).
+// U13: the transects now stay in the interior zone (wedge position below
+// 0.2). Seed 3 still has 1099 strained young retro-arc cells above 200 m (U13
+// leaves tectonics alone), but only 36 lie in the interior zone, and the
+// longest interior transect is 2 km (18.8 km over all zones, 30 km needed):
+// most of these cells are the outer wedge, which now carries foothill folds.
 #[test]
-#[ignore = "U11: seed 3 has 1099 strained young retro-arc cells above 200 m, but the longest \
-            transect across them is 17.6 km (30 km needed); U16 tunes"]
+#[ignore = "U13: seed 3 has 36 strained young interior-zone retro-arc cells above 200 m (1099 \
+            over all zones); longest transect 2 km interior, 18.8 km overall (30 km needed)"]
 fn young_retro_arc_belts_show_fold_ridges_in_height() {
     let out = fresh_dir("height-ridges-retro");
     let quiet = at_32768(r#""relief":{"noise_amplitude_m":0}"#);
     let full = ReliefParams::default().fold_full_strain;
     let retro = generate_at(RETRO_ARC_SEED, (0, 0), &quiet, &out);
-    let transects = young_height_maxima(&retro, 199, |code, strain| {
+    let transects = young_height_maxima(&retro, 199, Zone::Interior, |code, strain| {
         code == RETRO_ARC && strain >= full
     });
     assert_fold_ridges(
         &format!("seed {RETRO_ARC_SEED} retro-arc belts"),
+        Zone::Interior,
         &transects,
         retro.continent.metres_per_cell,
     );

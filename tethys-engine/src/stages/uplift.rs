@@ -10,9 +10,13 @@
 //! soft rift fill, foreland basins and passive-margin sediment, hard and soft
 //! bands along an orogen's grain), `fabric`, the strength of the grain, and
 //! `fold_relief`, the fold-train layout of every orogen as a zero-mean ridge
-//! field. Phase 3 erosion consumes `uplift_rate` with `erodibility`; the rate
-//! is never added to relief, but the fold structure is: the relief stage adds
-//! `fold_relief` to height, so Phase 3 must apply only the rate.
+//! field. Inside an active fold-thrust wedge the outer folds are foothill
+//! trains spaced by the sediment cover (`tectonics/cover_thickness`), blended
+//! in toward the wedge front (`tectonics/wedge_position`), and old arc crust
+//! the wedge reactivates folds as an orogen (KTD13). Phase 3 erosion consumes
+//! `uplift_rate` with `erodibility`; the rate is never added to relief, but the
+//! fold structure is: the relief stage adds `fold_relief` to height, so Phase 3
+//! must apply only the rate.
 
 mod structure;
 
@@ -50,6 +54,8 @@ const FOLD_RELIEF_RANGE: (f32, f32) = (-0.5, 0.5);
 /// Valid range of `erodibility`; results are clamped into it.
 const K_RANGE: (f32, f32) = (0.1, 10.0);
 
+/// `tectonics/orogeny_type` code of a volcanic arc.
+const ARC_CODE: u8 = 2;
 /// `tectonics/crust_type` code for continental crust.
 const CONTINENTAL: u8 = 2;
 /// `crust/low_cause` code of a foreland basin.
@@ -89,7 +95,7 @@ const OUTPUTS: &[LayerSpec] = &[
     LayerSpec {
         name: "fold_relief",
         units: "ratio",
-        meaning: "fold-thrust ridge layout of collision, terrane and retro-arc belts: the fold-train ridge field centred on zero (crests positive, synclines negative) times the belt envelope shape (strain and edge taper, 0..1), without age decay; 0 off those belts. Height carries this fold structure (scaled by an age-dependent amplitude in relief) while uplift_rate stays out of height",
+        meaning: "fold-thrust ridge layout of collision, terrane and retro-arc belts and of old arc crust inside an active wedge: the fold-train ridge field centred on zero (crests positive, synclines negative; interior folds at fold_wavelength_m, wider foothill folds spaced by sediment cover toward a wedge front) times the belt envelope shape (strain and edge taper, 0..1), without age decay; 0 off those belts. Height carries this fold structure (scaled by an age-dependent amplitude in relief) while uplift_rate stays out of height",
         valid: FOLD_RELIEF_RANGE,
         dtype: DType::F32,
         signed: true,
@@ -110,6 +116,17 @@ pub struct UpliftParams {
     pub fold_wavelength_m: f32,
     /// Length of one fold segment along strike (20-50 km).
     pub fold_segment_m: f32,
+    /// Shortest foothill fold wavelength (KTD13): the first of
+    /// `structure::FOOTHILL_TRAINS` fixed-wavelength trains that space the
+    /// outer folds of a wedge by its sediment cover. Wider than
+    /// `fold_wavelength_m` (R17).
+    pub foothill_wavelength_min_m: f32,
+    /// Longest foothill fold wavelength (sub-Andean anticlines are 10-14 km
+    /// apart; the trains span about 8-20 km).
+    pub foothill_wavelength_max_m: f32,
+    /// Foothill fold spacing over sediment cover thickness: a cell takes the
+    /// trains nearest this ratio times its `tectonics/cover_thickness`.
+    pub foothill_cover_ratio: f32,
     /// Share of the orogen envelope modulated by the fold ridges (0 flat, 1 full).
     pub fold_relief: f32,
     /// Relative amplitude of roughness noise inside the structure.
@@ -146,6 +163,9 @@ impl Default for UpliftParams {
             orogen_decay_myr: 40.0,
             fold_wavelength_m: 5000.0,
             fold_segment_m: 35_000.0,
+            foothill_wavelength_min_m: 8000.0,
+            foothill_wavelength_max_m: 20_000.0,
+            foothill_cover_ratio: 2.0,
             fold_relief: 0.6,
             roughness: 0.15,
             arc_rate_m_per_myr: 800.0,
@@ -165,7 +185,7 @@ impl UpliftParams {
     /// Range checks naming `uplift.{field}`. NaN fails every range check, and
     /// the lower bounds keep every divisor non-zero (T-01.2-17).
     fn validate(&self) -> Result<(), ParamError> {
-        let ranges: [(&str, f32, f32, f32); 15] = [
+        let ranges: [(&str, f32, f32, f32); 18] = [
             (
                 "orogen_rate_m_per_myr",
                 self.orogen_rate_m_per_myr,
@@ -175,6 +195,19 @@ impl UpliftParams {
             ("orogen_decay_myr", self.orogen_decay_myr, 5.0, 500.0),
             ("fold_wavelength_m", self.fold_wavelength_m, 3500.0, 7500.0),
             ("fold_segment_m", self.fold_segment_m, 20_000.0, 50_000.0),
+            (
+                "foothill_wavelength_min_m",
+                self.foothill_wavelength_min_m,
+                5000.0,
+                15_000.0,
+            ),
+            (
+                "foothill_wavelength_max_m",
+                self.foothill_wavelength_max_m,
+                8000.0,
+                30_000.0,
+            ),
+            ("foothill_cover_ratio", self.foothill_cover_ratio, 0.5, 8.0),
             ("fold_relief", self.fold_relief, 0.0, 1.0),
             ("roughness", self.roughness, 0.0, 0.5),
             ("arc_rate_m_per_myr", self.arc_rate_m_per_myr, 0.0, 5000.0),
@@ -196,6 +229,20 @@ impl UpliftParams {
             if !(lo..=hi).contains(&value) {
                 return Err(uplift_error(field, &format!("must be in {lo}..={hi}")));
             }
+        }
+        // Foothill folds are wider than interior folds (R17), and the trains
+        // span a range (the log-wavelength blend divides by its width).
+        if self.foothill_wavelength_min_m <= self.fold_wavelength_m {
+            return Err(uplift_error(
+                "foothill_wavelength_min_m",
+                "must exceed fold_wavelength_m",
+            ));
+        }
+        if self.foothill_wavelength_max_m <= self.foothill_wavelength_min_m {
+            return Err(uplift_error(
+                "foothill_wavelength_max_m",
+                "must exceed foothill_wavelength_min_m",
+            ));
         }
         Ok(())
     }
@@ -422,7 +469,7 @@ impl Stage for Uplift {
     }
 
     fn code_version(&self) -> u32 {
-        9
+        10
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -436,6 +483,9 @@ impl Stage for Uplift {
             ("tectonics", "orogeny_age"),
             ("tectonics", "fold_dir"),
             ("tectonics", "strain"),
+            ("tectonics", "wedge_position"),
+            ("tectonics", "cover_thickness"),
+            ("tectonics", "deform_age"),
             ("crust", "elevation"),
             ("crust", "low_cause"),
         ]
@@ -472,10 +522,23 @@ impl Stage for Uplift {
         let age = inputs.f32("tectonics", "orogeny_age");
         let fold = inputs.f32("tectonics", "fold_dir");
         let strain = inputs.f32("tectonics", "strain");
-        let settings: Vec<Setting> = inputs
-            .u8("tectonics", "orogeny_type")
-            .iter()
-            .map(|&c| Setting::of(c))
+        let wedge_position = inputs.f32("tectonics", "wedge_position");
+        let cover = inputs.f32("tectonics", "cover_thickness");
+        let deform_age = inputs.f32("tectonics", "deform_age");
+        let orogeny = inputs.u8("tectonics", "orogeny_type");
+        // KTD13: old arc crust inside an active wedge (an inactive arc cell
+        // with a wedge position) folds as an orogen, and its rate decays from
+        // the younger of its orogeny age and its deformation age.
+        let reactivated =
+            |i: usize| orogeny[i] == ARC_CODE && age[i] > 0.0 && wedge_position[i] > 0.0;
+        let settings: Vec<Setting> = (0..orogeny.len())
+            .map(|i| {
+                if reactivated(i) {
+                    Setting::Orogen
+                } else {
+                    Setting::of(orogeny[i])
+                }
+            })
             .collect();
         let spec = ctx.spec;
         let w = spec.width_cells as usize;
@@ -515,11 +578,25 @@ impl Stage for Uplift {
                     // height by age.
                     let shape = (f64::from(strain[i]) / FULL_STRAIN).clamp(0.0, 1.0)
                         * smoothstep(depth[i] * mpc / EDGE_TAPER_M);
+                    let rate_age = if reactivated(i) {
+                        age[i].min(deform_age[i])
+                    } else {
+                        age[i]
+                    };
                     let envelope = p
-                        .decayed(p.orogen_rate_m_per_myr, age[i])
+                        .decayed(p.orogen_rate_m_per_myr, rate_age)
                         .max(f64::from(p.old_orogen_rate_m_per_myr))
                         * shape;
-                    let folds = structure::fold_train(&p, spec.seed, spec.k, x_m, z_m, fold_deg);
+                    let folds = structure::wedge_fold(
+                        &p,
+                        spec.seed,
+                        spec.k,
+                        x_m,
+                        z_m,
+                        fold_deg,
+                        f64::from(cover[i]),
+                        f64::from(wedge_position[i]),
+                    );
                     let relief = f64::from(p.fold_relief);
                     let rate = envelope * ((1.0 - relief) + relief * folds.relief);
                     let rough = roughen(x_m, z_m);
@@ -645,6 +722,46 @@ mod tests {
                     ..d()
                 },
                 "uplift.old_orogen_rate_m_per_myr",
+            ),
+            (
+                UpliftParams {
+                    foothill_wavelength_min_m: 15_001.0,
+                    foothill_wavelength_max_m: 30_000.0,
+                    ..d()
+                },
+                "uplift.foothill_wavelength_min_m",
+            ),
+            (
+                UpliftParams {
+                    foothill_wavelength_max_m: 30_001.0,
+                    ..d()
+                },
+                "uplift.foothill_wavelength_max_m",
+            ),
+            (
+                UpliftParams {
+                    foothill_cover_ratio: 0.4,
+                    ..d()
+                },
+                "uplift.foothill_cover_ratio",
+            ),
+            // Foothill folds are wider than interior folds (R17).
+            (
+                UpliftParams {
+                    fold_wavelength_m: 7000.0,
+                    foothill_wavelength_min_m: 7000.0,
+                    ..d()
+                },
+                "uplift.foothill_wavelength_min_m",
+            ),
+            // The trains span a range.
+            (
+                UpliftParams {
+                    foothill_wavelength_min_m: 12_000.0,
+                    foothill_wavelength_max_m: 12_000.0,
+                    ..d()
+                },
+                "uplift.foothill_wavelength_max_m",
             ),
         ];
         for (p, field) in cases {
