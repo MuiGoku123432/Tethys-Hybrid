@@ -50,15 +50,21 @@ pub(super) struct Local {
     pub(super) orogeny: Vec<u8>,
     pub(super) orogeny_t: Vec<f64>,
     /// History time in Myr of the last step in which a rule that records
-    /// deformation without restamping (shortening on arc crust, an arc on
-    /// active collision or terrane crust) added thickness, so `relax` leaves
-    /// that gain for the step; 0 for none.
+    /// deformation without restamping (a retro-arc wedge on arc, collision or
+    /// terrane crust, an arc on active collision or terrane crust) added
+    /// thickness, so `relax` leaves that gain for the step; 0 for none.
     pub(super) deform_t: Vec<f64>,
     /// Accumulated horizontal strain (shortening positive, extension negative).
     pub(super) strain: Vec<f64>,
     /// Axial strike of the last orogeny in degrees [0, 180), in the body frame,
     /// so it turns with the plate.
     pub(super) fold: Vec<f64>,
+    /// Upper-plate shortening accumulated behind subduction margins (km,
+    /// KTD9): it sets the width of the advancing fold-thrust wedge.
+    pub(super) shortening_km: Vec<f64>,
+    /// Sediment cover above a nominal detachment (m, KTD13): it grows on
+    /// stable platform and in basins and thins in eroding orogens.
+    pub(super) cover: Vec<f64>,
 }
 
 impl Local {
@@ -79,6 +85,8 @@ impl Local {
             deform_t: vec![0.0; len],
             strain: vec![0.0; len],
             fold: vec![0.0; len],
+            shortening_km: vec![0.0; len],
+            cover: vec![0.0; len],
         }
     }
 
@@ -94,6 +102,8 @@ impl Local {
         self.deform_t[l] = src.deform_t[s];
         self.strain[l] = src.strain[s];
         self.fold[l] = src.fold[s];
+        self.shortening_km[l] = src.shortening_km[s];
+        self.cover[l] = src.cover[s];
     }
 }
 
@@ -456,6 +466,8 @@ pub(super) struct Composite {
     pub(super) strain: Vec<f64>,
     /// The owning plate's fold angle in the global frame (degrees, [0, 180)).
     pub(super) fold: Vec<f64>,
+    pub(super) shortening_km: Vec<f64>,
+    pub(super) cover: Vec<f64>,
 }
 
 impl Composite {
@@ -478,6 +490,8 @@ impl Composite {
             self.deform_t[c] = local.deform_t[l];
             self.strain[c] = local.strain[l];
             self.fold[c] = plate.axial_to_global(local.fold[l]);
+            self.shortening_km[c] = local.shortening_km[l];
+            self.cover[c] = local.cover[l];
         }
     }
 }
@@ -517,6 +531,8 @@ pub(super) fn composite(plates: &mut [Plate], n: usize, rule: &GapRule) -> Compo
         deform_t: vec![0.0; n * n],
         strain: vec![0.0; n * n],
         fold: vec![0.0; n * n],
+        shortening_km: vec![0.0; n * n],
+        cover: vec![0.0; n * n],
     };
     let side = n as f64;
     let mut candidates: Vec<(usize, usize)> = Vec::with_capacity(plates.len());
@@ -563,6 +579,8 @@ pub(super) fn composite(plates: &mut [Plate], n: usize, rule: &GapRule) -> Compo
             out.deform_t[c] = local.deform_t[l];
             out.strain[c] = local.strain[l];
             out.fold[c] = plates[p].axial_to_global(local.fold[l]);
+            out.shortening_km[c] = local.shortening_km[l];
+            out.cover[c] = local.cover[l];
         }
     }
     heal_sutures(plates, &mut out, n, rule);
@@ -670,24 +688,32 @@ fn heal_sutures(plates: &mut [Plate], comp: &mut Composite, n: usize, rule: &Gap
             )
         })
         .collect();
-    let memory: Vec<(u8, u8, f64, f64, f64, f64)> = fills
+    let memory: Vec<Memory> = fills
         .iter()
         .map(|&(_, _, donor)| {
-            donor.map_or((0, 0, 0.0, 0.0, 0.0, 0.0), |d| {
-                (
-                    comp.event[d],
-                    comp.orogeny[d],
-                    comp.orogeny_t[d],
-                    comp.deform_t[d],
-                    comp.strain[d],
-                    comp.fold[d],
-                )
+            donor.map_or(Memory::default(), |d| Memory {
+                event: comp.event[d],
+                orogeny: comp.orogeny[d],
+                orogeny_t: comp.orogeny_t[d],
+                deform_t: comp.deform_t[d],
+                strain: comp.strain[d],
+                fold: comp.fold[d],
+                shortening_km: comp.shortening_km[d],
+                cover: comp.cover[d],
             })
         })
         .collect();
-    for (&(c, thickness, _), &(event, orogeny, orogeny_t, deform_t, strain, fold)) in
-        fills.iter().zip(&memory)
-    {
+    for (&(c, thickness, _), m) in fills.iter().zip(&memory) {
+        let Memory {
+            event,
+            orogeny,
+            orogeny_t,
+            deform_t,
+            strain,
+            fold,
+            shortening_km,
+            cover,
+        } = *m;
         // Plates are stored in rank order, so a plate id indexes `plates`.
         let plate = &mut plates[usize::from(comp.plate_id[c])];
         let l = comp.local[c];
@@ -703,6 +729,8 @@ fn heal_sutures(plates: &mut [Plate], comp: &mut Composite, n: usize, rule: &Gap
         local.deform_t[l] = deform_t;
         local.strain[l] = strain;
         local.fold[l] = body_fold;
+        local.shortening_km[l] = shortening_km;
+        local.cover[l] = cover;
         comp.crust_type[c] = CONTINENTAL;
         comp.thickness[c] = thickness;
         comp.birth[c] = rule.suture_birth;
@@ -712,7 +740,23 @@ fn heal_sutures(plates: &mut [Plate], comp: &mut Composite, n: usize, rule: &Gap
         comp.deform_t[c] = deform_t;
         comp.strain[c] = strain;
         comp.fold[c] = fold;
+        comp.shortening_km[c] = shortening_km;
+        comp.cover[c] = cover;
     }
+}
+
+/// The plate memory a healed suture cell takes from its donor (global fold
+/// angle); all zero without a donor.
+#[derive(Clone, Copy, Default)]
+struct Memory {
+    event: u8,
+    orogeny: u8,
+    orogeny_t: f64,
+    deform_t: f64,
+    strain: f64,
+    fold: f64,
+    shortening_km: f64,
+    cover: f64,
 }
 
 /// Writes new oceanic crust at global (x, z) into the plate with the nearest owned
@@ -758,6 +802,8 @@ fn fill_gap(plates: &mut [Plate], x: f64, z: f64, thickness: f64, birth: f64) ->
     plate.local.deform_t[l] = 0.0;
     plate.local.strain[l] = 0.0;
     plate.local.fold[l] = 0.0;
+    plate.local.shortening_km[l] = 0.0;
+    plate.local.cover[l] = 0.0;
     (p, l)
 }
 

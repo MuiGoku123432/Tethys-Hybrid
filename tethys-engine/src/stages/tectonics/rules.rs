@@ -94,7 +94,7 @@ const MIN_FRONT_CELLS: usize = 3;
 /// Radius, in cells, of the front neighbourhood whose principal axis is the local
 /// strike (20 km at the default 4 km cells).
 const FRONT_STRIKE_CELLS: i64 = 5;
-/// Reach of the smoothing of the retro-arc band strike (`retro_arc`): the
+/// Reach of the smoothing of the retro-arc wedge strike (`retro_wedge`): the
 /// strike is the doubled-angle mean over the square of this half-side, so
 /// fold ridges bend round the crease where two trench stretches meet instead
 /// of changing direction from one cell to the next. At 16 km the folds still
@@ -102,6 +102,22 @@ const FRONT_STRIKE_CELLS: i64 = 5;
 /// ridges.
 const RETRO_STRIKE_SMOOTH_M: f64 = 32_000.0;
 /// Accumulated strain is clamped to the `strain` layer's valid range.
+/// Tectonic compression of the wedge width law (`TectonicsParams` struct
+/// note): zone widths are about a quarter of real ones, so W from KTD9's law
+/// in real kilometres is scaled by this.
+const WEDGE_WIDTH_COMPRESSION: f64 = 0.25;
+/// Most upper-plate shortening a cell records (km); the wedge width reaches
+/// its cap long before.
+pub(super) const SHORTENING_MAX_KM: f64 = 10_000.0;
+/// Basins (rifts, back-arc basins and wedge forelands) approach this multiple
+/// of the platform cover (KTD13).
+const BASIN_COVER_FACTOR: f64 = 2.0;
+/// Continental crust this far below the reference thickness is a basin for
+/// the cover.
+const BASIN_DEPTH_M: f64 = 1000.0;
+/// Crust this far above the reference thickness erodes its cover at the full
+/// rate and gains none (about 1.4 km of elevation).
+const HINTERLAND_EXCESS_M: f64 = 10_000.0;
 const STRAIN_MIN: f64 = -1.0;
 const STRAIN_MAX: f64 = 4.0;
 
@@ -1103,16 +1119,20 @@ pub(super) struct ArcParams {
 }
 
 /// Upper-plate shortening parameters (`TectonicsParams` fields in f64, metres;
-/// the band from `retro_arc_band_m_for`).
+/// the arc-side edge and the width cap from `wedge_band_m_for`).
 pub(super) struct RetroArcParams {
     pub(super) coupling: CouplingParams,
     /// Distance from the trench to the inland side of the arc band plus the
-    /// offset: where the retro-arc band starts.
+    /// offset: the wedge's arc-side edge.
     pub(super) inner_m: f64,
-    pub(super) width_m: f64,
+    /// Widest the wedge grows behind its arc-side edge; cells of the
+    /// overriding plate within this reach accumulate shortening.
+    pub(super) cap_m: f64,
+    /// Tangent of the wedge's critical taper (`wedge_taper_deg`).
+    pub(super) tan_taper: f64,
     /// Share of the regime's shortening rate taken up by the upper plate.
     pub(super) gain: f64,
-    /// Crust thickness the band's ceiling reaches at its middle.
+    /// Crust thickness the wedge's ceiling reaches at its arc-side edge.
     pub(super) max_m: f64,
 }
 
@@ -1136,10 +1156,13 @@ pub(super) struct RetroArcParams {
 ///
 /// Deformation is separate from volcanism, and its sense comes from plate
 /// motion (KTD11): every front cell takes R (`front_rs`) in the frame `frame`.
-/// Behind the arc, `retro_arc` shortens the overriding plate's continental crust
-/// where R is above the neutral band and `back_arc` thins it where R is below;
-/// a neutral segment keeps only its arc. `collided` is this step's collision
-/// zone (`collision`), which back-arc extension leaves alone.
+/// Behind the arc, `retro_wedge` shortens the overriding plate's continental
+/// crust where R is above the neutral band and `back_arc` thins it where R is
+/// below; a neutral segment keeps only its arc. `collided` is this step's
+/// collision zone (`collision`), which back-arc extension leaves alone.
+///
+/// Returns the step's foreland: every composite cell that accumulated
+/// shortening without lying in a wedge (`retro_wedge`).
 #[expect(
     clippy::too_many_arguments,
     reason = "plates, composite, boundaries, step, parameters, frame, collision zone and book are independent"
@@ -1153,11 +1176,11 @@ pub(super) fn subduction(
     frame: &Frame,
     collided: &[bool],
     book: &mut Episodes,
-) {
+) -> Vec<bool> {
     let n = ctx.n;
     let fr = trench_fronts(n, comp, bounds, book);
     if fr.list.is_empty() {
-        return;
+        return vec![false; n * n];
     }
     let ids = fr.contacts(EventKind::Subduction, ctx, book);
     let (dist, site) = feature_transform(&fr.mask, n);
@@ -1210,17 +1233,7 @@ pub(super) fn subduction(
         (n, ctx.cell_m),
         p.regime.offset_mm_yr,
     );
-    // Shortening and extension rates (mm/yr) beyond the neutral band at every
-    // front cell, scaled by the coupling texture of its overriding plate.
-    let delta = p.regime.neutral_mm_yr;
-    let (mut short, mut ext) = (vec![0.0; n * n], vec![0.0; n * n]);
-    for c in (0..n * n).filter(|&c| fr.mask[c]) {
-        let over = fr.list[fr.front_at[c]].plates.1;
-        let (x, z) = ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5);
-        let texture = front_coupling(&p.retro.coupling, &plates[usize::from(over)], x, z);
-        short[c] = (r[c] - delta).max(0.0) * texture;
-        ext[c] = (-(r[c] + delta)).max(0.0) * texture;
-    }
+    let (short, ext) = regime_rates(plates, &fr, &r, n, p);
     let fronts = TrenchFronts {
         fr: &fr,
         ids: &ids,
@@ -1228,7 +1241,7 @@ pub(super) fn subduction(
         site: &site,
         strike: BandStrike::new(&site, n, ctx.cell_m),
     };
-    retro_arc(plates, comp, &fronts, ctx, p, &short);
+    let foreland = retro_wedge(plates, comp, &fronts, ctx, p, &short);
     back_arc(
         plates,
         comp,
@@ -1238,6 +1251,29 @@ pub(super) fn subduction(
         (&ext, collided),
         book,
     );
+    foreland
+}
+
+/// Shortening and extension rates (mm/yr) beyond the neutral band at every
+/// front cell of `fr` (0.0 elsewhere) from its R (`r`), scaled by the
+/// coupling texture of its overriding plate (KTD11).
+fn regime_rates(
+    plates: &[Plate],
+    fr: &Fronts,
+    r: &[f64],
+    n: usize,
+    p: &ArcParams,
+) -> (Vec<f64>, Vec<f64>) {
+    let delta = p.regime.neutral_mm_yr;
+    let (mut short, mut ext) = (vec![0.0; n * n], vec![0.0; n * n]);
+    for c in (0..n * n).filter(|&c| fr.mask[c]) {
+        let over = fr.list[fr.front_at[c]].plates.1;
+        let (x, z) = ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5);
+        let texture = front_coupling(&p.retro.coupling, &plates[usize::from(over)], x, z);
+        short[c] = (r[c] - delta).max(0.0) * texture;
+        ext[c] = (-(r[c] + delta)).max(0.0) * texture;
+    }
+    (short, ext)
 }
 
 /// The upper-plate regime layer (KTD11) on the final composite: every front
@@ -1262,7 +1298,7 @@ pub(super) fn upper_plate_regime(
     }
     let (dist, site) = feature_transform(&fr.mask, n);
     let r = front_rs(plates, comp, &fr, frame, (n, cell_m), p.regime.offset_mm_yr);
-    let reach = (p.retro.inner_m + p.retro.width_m)
+    let reach = (p.retro.inner_m + p.retro.cap_m)
         .max(p.regime.backarc_inner_m + p.regime.backarc_width_m)
         / cell_m;
     for c in 0..n * n {
@@ -1343,89 +1379,283 @@ impl BandStrike {
     }
 }
 
-/// Upper-plate shortening behind the arc (findings section 2: Andean-type
-/// margins shorten their upper plate into retro-arc fold-thrust belts, such as
-/// the Subandean ranges, while other margins keep only the arc). `short` holds
-/// every front cell's shortening rate (mm/yr): R minus the neutral band times
-/// the coupling texture (`subduction`), zero on neutral and extending
-/// segments. Every cell takes the rate of its nearest front cell. Continental
-/// cells of the overriding plate whose distance to the trench lies in the
-/// retro-arc band shorten by that rate x step x `gain` (km), tapered by w =
-/// smoothstep(1 - off / half), off the distance from the band's middle and half
-/// its half-width, and thicken by that shortening x `COLLISION_M_PER_KM` x w,
-/// never above the tapered ceiling `base_m` + (`max_m` - `base_m`) x w^2 (shaped
-/// as a collision zone's, but topped at the retro-arc maximum rather than
-/// `MAX_THICKNESS_M`). Strain rises by the thickening over the thickness (pure
-/// shear, as in `rift`): shortening over the compressed band width would
-/// saturate the strain layer within a few steps and stop recording how far a
-/// belt has shortened.
+/// Width (m) of a critical-taper wedge grown by `shortening_km` of shortening
+/// over a detachment `cover_m` deep, W = sqrt(2 S h / tan(taper)) (KTD9), times
+/// `WEDGE_WIDTH_COMPRESSION` and never above `cap_m`. With no shortening or no
+/// cover there is no wedge.
+pub(super) fn wedge_width_m(shortening_km: f64, cover_m: f64, tan_taper: f64, cap_m: f64) -> f64 {
+    let area_km2 = 2.0 * shortening_km.max(0.0) * cover_m.max(0.0) / 1000.0;
+    (WEDGE_WIDTH_COMPRESSION * libm::sqrt(area_km2 / tan_taper) * 1000.0).min(cap_m)
+}
+
+/// The advancing wedges of one composite (KTD9).
+struct Wedge {
+    /// Overriding-plate continental cells behind a shortening front, within
+    /// the width cap of the wedge's arc-side edge: they accumulate shortening.
+    reach: Vec<bool>,
+    /// Wedge cells: 1 - d / W at a cell d behind the arc-side edge, W the
+    /// width of its strip's wedge; 0 outside a wedge.
+    ramp: Vec<f64>,
+}
+
+/// The wedges behind the shortening fronts of `tf` (KTD9). `short` holds
+/// every front cell's shortening rate (mm/yr, `regime_rates`); every cell
+/// takes the rate of its nearest front cell. A cell of the overriding plate's
+/// continental crust lies in reach when that rate is positive and its distance
+/// d behind the arc-side edge (`RetroArcParams::inner_m` from the trench) is
+/// in 0..`cap_m`. Each cell in reach evaluates W (`wedge_width_m`) from its own
+/// accumulated shortening and cover, and the law places it in the wedge when
+/// d < W. A wedge is contiguous from its arc-side edge: within the strip of
+/// cells sharing a nearest front cell, every cell in reach no farther than the
+/// farthest cell the law places is a wedge cell, so crust whose cover an
+/// eroding hinterland has thinned (a smaller W of its own) leaves no hole
+/// behind the front. The ramp uses the strip's largest W, so it falls
+/// steadily from the arc-side edge to the front along the strip.
+fn wedge_geometry(
+    comp: &Composite,
+    tf: &TrenchFronts,
+    short: &[f64],
+    r: &RetroArcParams,
+    (n, cell_m): (usize, f64),
+) -> Wedge {
+    let inner = r.inner_m / cell_m;
+    let cap = r.cap_m / cell_m;
+    let mut reach = vec![false; n * n];
+    let mut behind = vec![0.0; n * n];
+    // Per front cell: the farthest d the law places, and the largest W there.
+    let mut front = vec![-1.0f64; n * n];
+    let mut width = vec![0.0f64; n * n];
+    for c in 0..n * n {
+        let s = tf.site[c];
+        if s == usize::MAX || comp.local[c] == NO_CELL || comp.crust_type[c] != CONTINENTAL {
+            continue;
+        }
+        let d = tf.dist[c] - inner;
+        let over = tf.fr.list[tf.fr.front_at[s]].plates.1;
+        if !(0.0..cap).contains(&d) || comp.plate_id[c] != over || short[s] <= 0.0 {
+            continue;
+        }
+        reach[c] = true;
+        behind[c] = d;
+        let w = wedge_width_m(comp.shortening_km[c], comp.cover[c], r.tan_taper, r.cap_m) / cell_m;
+        if d < w {
+            front[s] = front[s].max(d);
+            width[s] = width[s].max(w);
+        }
+    }
+    let ramp = (0..n * n)
+        .map(|c| {
+            let s = tf.site[c];
+            if reach[c] && behind[c] <= front[s] {
+                1.0 - behind[c] / width[s]
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    Wedge { reach, ramp }
+}
+
+/// Upper-plate shortening behind the arc as an advancing fold-thrust wedge
+/// (KTD9; findings section 2: Andean-type margins shorten their upper plate
+/// into retro-arc fold-thrust belts, such as the Subandean ranges, that widen
+/// as shortening accumulates, while other margins keep only the arc). The
+/// wedge geometry comes from `wedge_geometry`, at the shortening and cover the
+/// cells hold at the start of the step.
 ///
-/// Only cells whose plate memory holds no orogeny, a retro-arc one or an arc
-/// one take part: a collision, terrane, rift or strike-slip record, older or
-/// from this step, keeps its type, age and thickness, so shortening never makes
-/// an old belt young. Arc crust thickens like the rest of the band but keeps
-/// its arc code, event and age (never reclassified), and a positive gain sets
-/// its deformation time so `relax` does not wear it down while the band still
-/// shortens it. A cell takes the event id, orogeny code `RETRO_ARC_CODE`, the
-/// step end time and the band strike (`BandStrike`) as its fold angle once it
-/// stands `RETRO_ARC_STAMP_EXCESS_M` above `base_m` (or already carries the
-/// code); until then its older `orogeny_t` lets `relax` wear down what it
-/// gained.
-// note (U10): the advancing wedge replaces this fixed band and takes `short`
-// as its rate.
-fn retro_arc(
+/// Every wedge cell shortens by its front's rate x step x `gain` (km) and
+/// thickens by that shortening x `COLLISION_M_PER_KM` x the ramp (1 at the
+/// arc-side edge, falling to 0 at the front), never above the ceiling
+/// `base_m` + (`max_m` - `base_m`) x ramp, so the wedge has a high interior
+/// beside the arc that steps down to the front. Strain rises by the
+/// thickening over the thickness (pure shear, as in `rift`).
+///
+/// A cell holding no orogeny or a retro-arc one takes the event id, orogeny
+/// code `RETRO_ARC_CODE`, the step end time and the band strike (`BandStrike`)
+/// as its fold angle once it stands `RETRO_ARC_STAMP_EXCESS_M` above `base_m`
+/// (or already carries the code); until then its older `orogeny_t` lets
+/// `relax` wear down what it gained. Collision, arc and terrane crust inside
+/// the wedge thickens the same way without being restamped (KTD8), so the
+/// wedge has no holes where it crosses old terranes and sutures, and a
+/// positive gain sets its deformation time. Rift and strike-slip records keep
+/// their type, age and thickness; outside the wedge every record does, so
+/// shortening never makes an old belt young.
+///
+/// Flux follows the collision accounting: per front, the nominal thickening
+/// and the share the ceiling clipped are summed in row-major order, and after
+/// the cell loop every cell in reach adds its shortening this step to its
+/// accumulated shortening, raised by its front's clipped share: a wedge at its
+/// ceiling grows outward (critical taper). Front order cannot change the
+/// result. Returns the foreland: cells in reach outside the wedge.
+fn retro_wedge(
     plates: &mut [Plate],
     comp: &Composite,
     tf: &TrenchFronts,
     ctx: &StepCtx,
     p: &ArcParams,
     short: &[f64],
-) {
+) -> Vec<bool> {
     let n = ctx.n;
     let r = &p.retro;
     if r.gain <= 0.0 {
-        return;
+        return vec![false; n * n];
     }
-    let half = 0.5 * r.width_m / ctx.cell_m;
-    let middle = r.inner_m / ctx.cell_m + half;
+    let geo = wedge_geometry(comp, tf, short, r, (n, ctx.cell_m));
+    let fronts = tf.fr.list.len();
+    let (mut raw, mut clipped) = (vec![0.0; fronts], vec![0.0; fronts]);
     let mut touches = Vec::new();
-    for c in 0..n * n {
-        let off = (tf.dist[c] - middle).abs();
-        let l = comp.local[c];
-        if off >= half || l == NO_CELL || comp.crust_type[c] != CONTINENTAL {
-            continue;
-        }
+    // (plate, local cell, front, shortening this step in km), row-major.
+    let mut reached: Vec<(usize, usize, usize, f64)> = Vec::new();
+    for c in (0..n * n).filter(|&c| geo.reach[c]) {
         let s = tf.site[c];
         let f = tf.fr.front_at[s];
-        let over = tf.fr.list[f].plates.1;
-        let rate = short[s];
-        if comp.plate_id[c] != over || rate <= 0.0 {
-            continue;
-        }
-        let plate = usize::from(over);
-        let local = &plates[plate].local;
-        let retro = local.orogeny[l] == RETRO_ARC_CODE;
-        let arc = local.orogeny[l] == EventKind::Subduction.code();
-        if local.orogeny[l] != 0 && !retro && !arc {
-            continue;
-        }
-        let w = smoothstep(1.0 - off / half);
+        let (plate, l) = (usize::from(comp.plate_id[c]), comp.local[c]);
         // Upper-plate shortening this step in km (mm/yr x Myr).
-        let short_km = rate * ctx.dt * r.gain;
+        let short_km = short[s] * ctx.dt * r.gain;
+        reached.push((plate, l, f, short_km));
+        let ramp = geo.ramp[c];
+        if ramp <= 0.0 {
+            continue;
+        }
+        let local = &plates[plate].local;
+        let code = local.orogeny[l];
+        let held = matches!(code, 1 | 2 | 5);
+        if code != 0 && code != RETRO_ARC_CODE && !held {
+            continue;
+        }
         let now = local.thickness[l];
-        let ceiling = p.base_m + (r.max_m - p.base_m) * w * w;
-        let add = (short_km * COLLISION_M_PER_KM * w).min((ceiling - now).max(0.0));
-        let stamped = !arc && (retro || now + add >= p.base_m + RETRO_ARC_STAMP_EXCESS_M);
+        let ceiling = p.base_m + (r.max_m - p.base_m) * ramp;
+        let nominal = short_km * COLLISION_M_PER_KM * ramp;
+        let add = nominal.min((ceiling - now).max(0.0));
+        raw[f] += nominal;
+        clipped[f] += nominal - add;
+        let stamped =
+            !held && (code == RETRO_ARC_CODE || now + add >= p.base_m + RETRO_ARC_STAMP_EXCESS_M);
         touches.push(Touch {
             plate,
             l,
             add,
             strain: add / now,
             stamp: stamped.then_some((tf.ids[f], tf.strike.at(c))),
-            hold: arc,
+            hold: held,
         });
     }
     stamp(plates, touches, RETRO_ARC_CODE, ctx.t_end());
+    // Once per local cell, the first in row-major order (as `stamp`).
+    reached.sort_by_key(|cell| (cell.0, cell.1));
+    reached.dedup_by_key(|cell| (cell.0, cell.1));
+    for (plate, l, f, short_km) in reached {
+        let share = if raw[f] > 0.0 {
+            clipped[f] / raw[f]
+        } else {
+            0.0
+        };
+        let local = &mut plates[plate].local;
+        local.shortening_km[l] =
+            (local.shortening_km[l] + short_km * (1.0 + share)).min(SHORTENING_MAX_KM);
+    }
+    geo.reach
+        .iter()
+        .zip(&geo.ramp)
+        .map(|(&reach, &ramp)| reach && ramp <= 0.0)
+        .collect()
+}
+
+/// Wedge position on the final composite (KTD9): on every wedge cell of a
+/// front active at the end of the history, its distance behind the arc-side
+/// edge over its strip's wedge width (0 at the arc-side edge, toward 1 at the
+/// front); 0 elsewhere. `book` is the episode book after the last step, so the
+/// trench polarity matches the arcs.
+pub(super) fn wedge_position(
+    plates: &[Plate],
+    comp: &Composite,
+    bounds: &Boundaries,
+    (n, cell_m): (usize, f64),
+    p: &ArcParams,
+    frame: &Frame,
+    book: &Episodes,
+) -> Vec<f64> {
+    let fr = trench_fronts(n, comp, bounds, book);
+    if fr.list.is_empty() || p.retro.gain <= 0.0 {
+        return vec![0.0; n * n];
+    }
+    let (dist, site) = feature_transform(&fr.mask, n);
+    let r = front_rs(plates, comp, &fr, frame, (n, cell_m), p.regime.offset_mm_yr);
+    let (short, _) = regime_rates(plates, &fr, &r, n, p);
+    let tf = TrenchFronts {
+        fr: &fr,
+        ids: &[],
+        dist: &dist,
+        site: &site,
+        strike: BandStrike::new(&site, n, cell_m),
+    };
+    wedge_geometry(comp, &tf, &short, &p.retro, (n, cell_m))
+        .ramp
+        .into_iter()
+        .map(|ramp| if ramp > 0.0 { 1.0 - ramp } else { 0.0 })
+        .collect()
+}
+
+/// Sediment-cover parameters (`TectonicsParams` fields in f64; metres, Myr).
+pub(super) struct CoverParams {
+    /// Cover a stable platform approaches (basins approach
+    /// `BASIN_COVER_FACTOR` times this).
+    pub(super) max_m: f64,
+    /// E-folding time of cover growth toward its target.
+    pub(super) growth_myr: f64,
+    /// E-folding time of cover loss on crust `HINTERLAND_EXCESS_M` or more
+    /// above `base_m`.
+    pub(super) erosion_myr: f64,
+    pub(super) base_m: f64,
+}
+
+/// Sediment cover, once per step on every owned cell (KTD13). Oceanic crust
+/// carries none (new seafloor starts bare and the history does not track
+/// pelagic cover). On continental crust the cover approaches `max_m` on stable
+/// platform and `BASIN_COVER_FACTOR` x `max_m` in basins, crust more than
+/// `BASIN_DEPTH_M` below `base_m` (rifts and back-arc basins) or a wedge's
+/// foreland (`foreland`, the composite cells `retro_wedge` returned), with
+/// e-folding time `growth_myr`. Thickened crust erodes: with h its excess over
+/// `base_m`, a share e = min(h / `HINTERLAND_EXCESS_M`, 1) of the growth is
+/// withheld and the cover thins by exp(-e x step / `erosion_myr`), so orogen
+/// hinterlands lose cover and their low fronts keep it.
+pub(super) fn cover(
+    plates: &mut [Plate],
+    comp: &Composite,
+    foreland: &[bool],
+    ctx: &StepCtx,
+    p: &CoverParams,
+) {
+    let mut basin_of: Vec<Vec<bool>> = plates
+        .iter()
+        .map(|pl| vec![false; pl.local.owned.len()])
+        .collect();
+    for (c, _) in foreland.iter().enumerate().filter(|&(_, &f)| f) {
+        if comp.local[c] != NO_CELL {
+            basin_of[usize::from(comp.plate_id[c])][comp.local[c]] = true;
+        }
+    }
+    let grow = 1.0 - libm::exp(-ctx.dt / p.growth_myr);
+    for (plate, foreland) in plates.iter_mut().zip(&basin_of) {
+        let local = &mut plate.local;
+        for l in (0..local.owned.len()).filter(|&l| local.owned[l]) {
+            if local.crust_type[l] != CONTINENTAL {
+                local.cover[l] = 0.0;
+                continue;
+            }
+            let thickness = local.thickness[l];
+            let basin = foreland[l] || thickness < p.base_m - BASIN_DEPTH_M;
+            let target = if basin {
+                BASIN_COVER_FACTOR * p.max_m
+            } else {
+                p.max_m
+            };
+            let eroding = ((thickness - p.base_m) / HINTERLAND_EXCESS_M).clamp(0.0, 1.0);
+            let h = local.cover[l];
+            let grown = h + (target - h).max(0.0) * grow * (1.0 - eroding);
+            local.cover[l] = grown * libm::exp(-eroding * ctx.dt / p.erosion_myr);
+        }
+    }
 }
 
 /// Back-arc extension behind an extending margin (KTD12; findings section 2:
@@ -2056,12 +2286,14 @@ mod tests {
     // A straight subduction margin: oceanic plate 0 west of column
     // `TRENCH_COL + 1` goes down under continental plate 1 at 50 mm/yr, on
     // 5 km cells. The arc band (50 +/- 10 km) covers columns 17-21; the
-    // shortening band (from 40 km, 60 km wide) covers columns 18-28; the
-    // back-arc band (from 60 km, 40 km wide) covers columns 21-29. The rules
-    // run in the global frame (`Frame::default()`), so the plates' own
-    // velocities set R: by default the continent moves west (trenchward) at
-    // 30 mm/yr and the ocean east at 40 mm/yr, R = 30 + 20 = 50 mm/yr, a
-    // shortening margin.
+    // wedge's arc-side edge is 40 km from the trench (column 17) and its
+    // width cap 60 km (to column 29); the back-arc band (from 60 km, 40 km
+    // wide) covers columns 21-29. The rules run in the global frame
+    // (`Frame::default()`), so the plates' own velocities set R: by default
+    // the continent moves west (trenchward) at 30 mm/yr and the ocean east at
+    // 40 mm/yr, R = 30 + 20 = 50 mm/yr, a shortening margin. The continent
+    // carries `COVER_M` of cover and, by default, the shortening of a mature
+    // margin (`MATURE_KM`), whose wedge fills the cap.
     const N: usize = 40;
     const TRENCH_COL: usize = 9;
     const BASE_M: f64 = 35_000.0;
@@ -2073,14 +2305,28 @@ mod tests {
     };
     const T_END: f64 = 105.0;
     const RELAX: f64 = 0.9;
+    const COVER_M: f64 = 4000.0;
+    /// Accumulated shortening whose wedge (`wedge_width_m` at `COVER_M` and a
+    /// 6 degree taper: 89 km) fills the 60 km cap.
+    const MATURE_KM: f64 = 1000.0;
 
     fn margin() -> (Vec<Plate>, Composite, Boundaries) {
         margin_moving(-30.0, 40.0)
     }
 
-    /// The straight margin with the continent moving at `land_vx` and the ocean
-    /// at `ocean_vx` (mm/yr, +x is east, away from the ocean).
+    /// The straight mature margin with the continent moving at `land_vx` and
+    /// the ocean at `ocean_vx` (mm/yr, +x is east, away from the ocean).
     fn margin_moving(land_vx: f64, ocean_vx: f64) -> (Vec<Plate>, Composite, Boundaries) {
+        margin_with(land_vx, ocean_vx, MATURE_KM)
+    }
+
+    /// The straight margin moving as in `margin_moving`, its continent
+    /// carrying `shortening_km` of accumulated shortening.
+    fn margin_with(
+        land_vx: f64,
+        ocean_vx: f64,
+        shortening_km: f64,
+    ) -> (Vec<Plate>, Composite, Boundaries) {
         let (mut ocean, mut land) = (Vec::new(), Vec::new());
         for j in 0..N {
             for i in 0..N {
@@ -2109,6 +2355,11 @@ mod tests {
         ];
         plates[0].vx = ocean_vx;
         plates[1].vx = land_vx;
+        let land = &mut plates[1].local;
+        for l in (0..land.owned.len()).filter(|&l| land.owned[l]) {
+            land.cover[l] = COVER_M;
+            land.shortening_km[l] = shortening_km;
+        }
         let rule = GapRule {
             edge_band: 0.0,
             thickness: 7000.0,
@@ -2148,7 +2399,8 @@ mod tests {
                     key: (1, (0, 0)),
                 },
                 inner_m: 40_000.0,
-                width_m: 60_000.0,
+                cap_m: 60_000.0,
+                tan_taper: libm::tan(6.0f64.to_radians()),
                 gain: 0.7,
                 max_m: 62_000.0,
             },
@@ -2416,8 +2668,20 @@ mod tests {
         bounds: &Boundaries,
         steps: usize,
     ) -> Episodes {
+        run_steps_from(plates, comp, bounds, 0, steps)
+    }
+
+    /// `run_steps` from step `first` (history time 100 Myr plus `first`
+    /// steps).
+    fn run_steps_from(
+        plates: &mut [Plate],
+        comp: &mut Composite,
+        bounds: &Boundaries,
+        first: usize,
+        steps: usize,
+    ) -> Episodes {
         let mut book = Episodes::default();
-        for k in 0..steps {
+        for k in first..first + steps {
             let ctx = StepCtx {
                 t: STEP.t + k as f64 * STEP.dt,
                 ..STEP
@@ -2470,11 +2734,19 @@ mod tests {
     }
 
     /// A neutral margin (R = 5 mm/yr, inside the 10 mm/yr band) keeps only its
-    /// arc: nothing behind the arc thickens, thins or takes a code.
+    /// arc: nothing behind the arc thickens, thins or takes a code, and it
+    /// accumulates no shortening, so it forms no wedge (KTD9).
+    // U10: the margin starts with no accumulated shortening (it was the
+    // mature margin, whose wedge would not form either without a rate), and
+    // the shortening record is checked to stay zero.
     #[test]
     fn a_neutral_margin_keeps_only_its_arc() {
-        let (mut plates, mut comp, bounds) = margin_moving(0.0, 10.0);
+        let (mut plates, mut comp, bounds) = margin_with(0.0, 10.0, 0.0);
         let book = run_steps(&mut plates, &mut comp, &bounds, 3);
+        assert!(
+            comp.shortening_km.iter().all(|&s| s == 0.0),
+            "a neutral margin accumulated shortening"
+        );
         for col in 22..=30 {
             let c = 20 * N + col;
             assert_eq!(comp.orogeny[c], 0, "column {col}");
@@ -2496,5 +2768,90 @@ mod tests {
         let (slow, fast) = (gain_at(-15.0), gain_at(-40.0));
         assert!(slow > 0.0 && fast > 2.0 * slow, "slow {slow}, fast {fast}");
         assert_eq!(gain_at(-5.0), 0.0, "neutral margin shortened");
+    }
+
+    /// KTD9's width law: W = sqrt(2 S h / tan(taper)), compressed, grows with
+    /// shortening and cover, is wider at a lower taper, stops at the cap and
+    /// is zero without shortening or cover.
+    #[test]
+    fn wedge_width_follows_shortening_cover_and_taper() {
+        let tan6 = libm::tan(6.0f64.to_radians());
+        let w = |s: f64, h: f64| wedge_width_m(s, h, tan6, 1.0e9);
+        assert_eq!(w(0.0, 4000.0), 0.0);
+        assert_eq!(w(500.0, 0.0), 0.0);
+        // 2 x 100 km x 4 km / tan 6 deg is 7611 km2: 87.2 km, a quarter 21.8 km.
+        assert!(
+            (w(100.0, 4000.0) - 21_809.0).abs() < 5.0,
+            "{}",
+            w(100.0, 4000.0)
+        );
+        assert!((w(400.0, 4000.0) / w(100.0, 4000.0) - 2.0).abs() < 1e-9);
+        assert!((w(100.0, 16_000.0) / w(100.0, 4000.0) - 2.0).abs() < 1e-9);
+        let tan4 = libm::tan(4.0f64.to_radians());
+        assert!(wedge_width_m(100.0, 4000.0, tan4, 1.0e9) > w(100.0, 4000.0));
+        assert_eq!(wedge_width_m(1.0e4, 4000.0, tan6, 60_000.0), 60_000.0);
+    }
+
+    /// The farthest column of row 20 beyond the arc band (column 21) whose
+    /// crust stands at least 1000 m above `BASE_M`, as km beyond the arc band
+    /// (0 when none does): the realised width of the belt behind the arc.
+    fn realised_width_km(comp: &Composite) -> f64 {
+        (22..N)
+            .filter(|&col| comp.thickness[20 * N + col] >= BASE_M + 1000.0)
+            .map(|col| (col - 21) as f64 * STEP.cell_m / 1000.0)
+            .fold(0.0, f64::max)
+    }
+
+    /// R15, KTD9: a margin stepped at constant shortening (R = 20 mm/yr, 10
+    /// beyond the neutral band) from no accumulated shortening grows a belt
+    /// whose realised width keeps growing over 60, 100 and 150 Myr: the wedge
+    /// advances as shortening accumulates, where a fixed band fills to its own
+    /// width and stops.
+    #[test]
+    fn a_constant_shortening_margin_widens_its_belt() {
+        let (mut plates, mut comp, bounds) = margin_with(-20.0, 0.0, 0.0);
+        let mut widths = Vec::new();
+        let mut done = 0;
+        for steps in [12, 20, 30] {
+            run_steps_from(&mut plates, &mut comp, &bounds, done, steps - done);
+            done = steps;
+            widths.push(realised_width_km(&comp));
+        }
+        println!("realised widths after 12, 20 and 30 steps: {widths:?} km");
+        assert!(
+            widths[0] < widths[1] && widths[1] < widths[2],
+            "widths {widths:?}"
+        );
+        assert!(widths[2] >= 2.0 * widths[0].max(5.0), "widths {widths:?}");
+    }
+
+    /// R14, KTD9: across a mature wedge the crust thins steadily from the arc
+    /// side to the front along the trench normal, also on a row that crosses an
+    /// embedded old terrane; the terrane thickens without restamping (its code,
+    /// event id and age stay).
+    #[test]
+    fn wedge_thickness_falls_from_the_arc_to_the_front_across_an_old_terrane() {
+        let (mut plates, mut comp, bounds) = margin();
+        set_memory(&mut plates, &comp, 25, 15..25, (BASE_M, 9, 5, 60.0));
+        comp.refresh(&plates);
+        run_steps(&mut plates, &mut comp, &bounds, 12);
+        for row in [10, 20] {
+            let t: Vec<f64> = (0..N).map(|col| comp.thickness[row * N + col]).collect();
+            println!("row {row}: {:?}", &t[17..N]);
+            for col in 20..N - 1 {
+                assert!(
+                    t[col + 1] <= t[col] + 1e-6,
+                    "row {row}: column {} at {} m stands above column {col} at {} m",
+                    col + 1,
+                    t[col + 1],
+                    t[col]
+                );
+            }
+            assert!(t[20] > BASE_M + 10_000.0, "row {row}: interior {}", t[20]);
+        }
+        let (thickness, event, orogeny, orogeny_t, deform_t) = memory(&plates, &comp, 20 * N + 25);
+        assert_eq!((event, orogeny, orogeny_t), (9, 5, 60.0));
+        assert!(thickness > BASE_M + 1000.0, "terrane gained {thickness}");
+        assert!(deform_t > 0.0);
     }
 }

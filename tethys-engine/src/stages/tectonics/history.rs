@@ -17,12 +17,12 @@
 
 use super::plates::{Cell, Composite, GapRule, Plate, composite};
 use super::rules::{
-    self, AccretionParams, ArcParams, Boundaries, CollisionParams, CouplingParams, Episodes,
-    RegimeParams, RetroArcParams, RiftZone, StepCtx, TrenchParams,
+    self, AccretionParams, ArcParams, Boundaries, CollisionParams, CouplingParams, CoverParams,
+    Episodes, RegimeParams, RetroArcParams, RiftZone, StepCtx, TrenchParams,
 };
 use super::{
     SPEED_LIMIT_MM_YR, TectonicsParams, arc_band_m_for, backarc_band_m_for, coarse_cells,
-    edge_band_m_for, retro_arc_band_m_for,
+    edge_band_m_for, wedge_band_m_for,
 };
 use crate::continent::ContinentSpec;
 use crate::hash::{hash, unit_f32};
@@ -212,6 +212,17 @@ pub struct History {
     /// overriding plate, within the reach of the bands behind the arc, the
     /// regime of the nearest trench cell; `REGIME_NONE` elsewhere.
     pub upper_plate_regime: Vec<u8>,
+    /// Upper-plate shortening accumulated behind subduction margins (km,
+    /// KTD9), in the plate's own frame.
+    pub shortening_km: Vec<f64>,
+    /// Position in an active advancing wedge at the end of the history (KTD9):
+    /// 0 at its arc-side edge rising toward 1 at its front; 0 outside.
+    pub wedge_position: Vec<f64>,
+    /// Myr since a rule last thickened the cell without restamping it
+    /// (`deform_t`); the history length where none did.
+    pub deform_age: Vec<f64>,
+    /// Sediment cover above a nominal detachment (m, KTD13).
+    pub cover_thickness: Vec<f64>,
     /// Mean per-step kinematic compression: applied displacement over nominal
     /// displacement (1 means real speeds). The factor is fixed by the top speed
     /// `SPEED_LIMIT_MM_YR`, so it does not cancel `speed_max_mm_yr`: applied
@@ -526,7 +537,7 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         key: (spec.seed, spec.k),
     };
     let (arc_distance_m, arc_width_m) = arc_band_m_for(side_m, p);
-    let (retro_inner_m, retro_width_m) = retro_arc_band_m_for(side_m, p);
+    let (retro_inner_m, wedge_cap_m) = wedge_band_m_for(side_m, p);
     let (arc_edge_m, backarc_width_m) = backarc_band_m_for(side_m, p);
     // The basin opens one margin-collapse reach behind the arc band
     // (`taper_margins` ramps excess up from thinned crust over the upsampling
@@ -546,7 +557,8 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
                 key: (spec.seed, spec.k),
             },
             inner_m: retro_inner_m,
-            width_m: retro_width_m,
+            cap_m: wedge_cap_m,
+            tan_taper: libm::tan(f64::from(p.wedge_taper_deg).to_radians()),
             gain: f64::from(p.shortening_gain),
             max_m: f64::from(p.retro_arc_max_thickness_m),
         },
@@ -559,6 +571,22 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
             floor_m: f64::from(p.backarc_min_thickness_m),
         },
     };
+    let cover = CoverParams {
+        max_m: f64::from(p.cover_max_m),
+        growth_myr: f64::from(p.cover_growth_myr),
+        erosion_myr: f64::from(p.cover_erosion_myr),
+        base_m: f64::from(p.continental_thickness_m),
+    };
+    // The initial continents are old crust (`CONTINENTAL_AGE_MYR`): their
+    // platforms start with full cover.
+    for plate in &mut plates {
+        let local = &mut plate.local;
+        for l in 0..local.owned.len() {
+            if local.owned[l] && local.crust_type[l] == CONTINENTAL {
+                local.cover[l] = cover.max_m;
+            }
+        }
+    }
     let accrete = AccretionParams {
         thickness_m: f64::from(p.accrete_thickness_m),
         zone_m: f64::from(p.collision_zone_m),
@@ -701,7 +729,7 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         // terrane transfers, so rift halves and split plates count from the
         // step they move.
         let frame = nnr_frame(&plates, km_per_cell);
-        rules::subduction(
+        let foreland = rules::subduction(
             &mut plates,
             &comp,
             &bounds,
@@ -720,6 +748,7 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
                 r.drift_dir = plates[r.parent].dir_to_global(nx, nz);
             }
         }
+        rules::cover(&mut plates, &comp, &foreland, &ctx, &cover);
         rules::relax(&mut plates, relax_factor, collision.base_m, t + dt);
         book.end_step(t + dt);
         comp.refresh(&plates);
@@ -742,13 +771,23 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
     // boundaries and the regime read plate motion and crust type, never
     // thickness, so they hold before and after the margin taper.
     let bounds = bounds_of(&plates, &comp);
+    let final_frame = nnr_frame(&plates, km_per_cell);
     let upper_plate_regime = rules::upper_plate_regime(
         &plates,
         &comp,
         &bounds,
         (n, cell_m),
         &arc,
-        &nnr_frame(&plates, km_per_cell),
+        &final_frame,
+        &book,
+    );
+    let wedge_position = rules::wedge_position(
+        &plates,
+        &comp,
+        &bounds,
+        (n, cell_m),
+        &arc,
+        &final_frame,
         &book,
     );
     taper_margins(
@@ -796,6 +835,14 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         .zip(&comp.fold)
         .map(|(&code, &fold)| if code == 0 { 0.0 } else { fold })
         .collect();
+    // A cell never deformed without restamping counts as deformed before the
+    // history began, so the younger of its orogeny and deformation ages is its
+    // orogeny age.
+    let deform_age = comp
+        .deform_t
+        .iter()
+        .map(|&t| if t > 0.0 { t_end - t } else { t_end })
+        .collect();
     let reused_episodes = book.reused();
     History {
         n,
@@ -817,6 +864,10 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         strain: comp.strain,
         fold_dir,
         upper_plate_regime,
+        shortening_km: comp.shortening_km,
+        wedge_position,
+        deform_age,
+        cover_thickness: comp.cover,
         compression: if steps == 0 {
             1.0
         } else {
@@ -1653,7 +1704,8 @@ mod tests {
                     key: (1, (0, 0)),
                 },
                 inner_m: 40_000.0,
-                width_m: 60_000.0,
+                cap_m: 60_000.0,
+                tan_taper: libm::tan(6.0f64.to_radians()),
                 gain: 0.7,
                 max_m: 62_000.0,
             },

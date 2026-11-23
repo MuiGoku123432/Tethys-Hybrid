@@ -142,6 +142,38 @@ const OUTPUTS: &[LayerSpec] = &[
         dtype: DType::U8,
         signed: false,
     },
+    LayerSpec {
+        name: "shortening_km",
+        units: "km",
+        meaning: "upper-plate shortening accumulated behind subduction margins; it sets the width of the advancing fold-thrust wedge",
+        valid: (0.0, 10_000.0),
+        dtype: DType::F32,
+        signed: false,
+    },
+    LayerSpec {
+        name: "wedge_position",
+        units: "ratio",
+        meaning: "position in an active fold-thrust wedge: 0 at its arc-side edge rising toward 1 at its front, 0 outside a wedge",
+        valid: (0.0, 1.0),
+        dtype: DType::F32,
+        signed: false,
+    },
+    LayerSpec {
+        name: "deform_age",
+        units: "Myr",
+        meaning: "Myr since a rule last thickened the cell without restamping its orogeny (the history length where none did)",
+        valid: (0.0, 4000.0),
+        dtype: DType::F32,
+        signed: false,
+    },
+    LayerSpec {
+        name: "cover_thickness",
+        units: "m",
+        meaning: "sediment cover above a nominal detachment: thick on old platform and in basins, thin in eroding orogens, none on oceanic crust",
+        valid: (0.0, 40_000.0),
+        dtype: DType::F32,
+        signed: false,
+    },
 ];
 
 /// Fastest valid `speed_max_mm_yr`. The history scales each step's motion so this
@@ -198,22 +230,26 @@ pub fn arc_band_m_for(side_m: f64, p: &TectonicsParams) -> (f64, f64) {
     (distance, width)
 }
 
-/// Inner distance from the trench and width, in metres, of the retro-arc band on
-/// a `side_m` domain: it starts `retro_arc_offset_m` inland of the arc band's
-/// inland edge (seaward of it when negative) and is `retro_arc_width_m` wide. On a small domain, where the arc
-/// moves closer to the trench (`arc_band_m_for`), the offset and width shrink by
-/// the same factor, so the belt keeps its place behind the arc.
-pub fn retro_arc_band_m_for(side_m: f64, p: &TectonicsParams) -> (f64, f64) {
+/// Arc-side edge (distance from the trench) and width cap, in metres, of the
+/// retro-arc wedge on a `side_m` domain (KTD9). The edge is
+/// `retro_arc_offset_m` inland of the arc band's inland edge (seaward of it
+/// when negative); on a small domain, where the arc moves closer to the trench
+/// (`arc_band_m_for`), the offset shrinks by the same factor, so the wedge
+/// keeps its place behind the arc. The cap is `wedge_max_width_m`, or
+/// `wedge_cap_frac` of the side if that is less: a looser bound than the arc
+/// band's, so a small continent still grows a wedge with foothills.
+pub fn wedge_band_m_for(side_m: f64, p: &TectonicsParams) -> (f64, f64) {
     let (distance, half) = arc_band_m_for(side_m, p);
     let scale = distance / f64::from(p.arc_distance_m);
     let inner = distance + half + f64::from(p.retro_arc_offset_m) * scale;
-    (inner, f64::from(p.retro_arc_width_m) * scale)
+    let cap = f64::from(p.wedge_max_width_m).min(f64::from(p.wedge_cap_frac) * side_m);
+    (inner, cap)
 }
 
 /// The arc band's inland edge (distance from the trench) and the back-arc band
 /// width, in metres, on a `side_m` domain: the width is `backarc_width_m`,
 /// shrunk on a small domain by the arc distance's factor as
-/// `retro_arc_band_m_for` shrinks the retro-arc band. The history opens the
+/// `wedge_band_m_for` shrinks the wedge's offset. The history opens the
 /// band one margin-collapse reach inland of that edge.
 pub fn backarc_band_m_for(side_m: f64, p: &TectonicsParams) -> (f64, f64) {
     let (distance, half) = arc_band_m_for(side_m, p);
@@ -338,26 +374,47 @@ pub struct TectonicsParams {
     /// compressed, see the struct note). A small domain uses less, by the arc
     /// distance's factor (`backarc_band_m_for`).
     pub backarc_width_m: f32,
-    /// Gap between the inland edge of the arc band and the retro-arc fold-thrust
-    /// band; negative overlaps the band with the arc's inland half (down to
-    /// `-arc_width_m`, the arc front). Arc cells keep their arc record either
-    /// way, so an overlap only moves the band's ramp under the arc and lets the
-    /// belt rise right behind it. A small domain uses less
-    /// (`retro_arc_band_m_for`).
+    /// Gap between the inland edge of the arc band and the arc-side edge of
+    /// the retro-arc fold-thrust wedge; negative overlaps the wedge with the
+    /// arc's inland half (down to `-arc_width_m`, the arc front). Arc cells
+    /// keep their arc record either way, so an overlap only moves the wedge's
+    /// high interior under the arc and lets the belt rise right behind it. A
+    /// small domain uses less (`wedge_band_m_for`).
     pub retro_arc_offset_m: f32,
-    /// Width of the retro-arc fold-thrust band (real retro-arc belts such as
-    /// the Subandean ranges are 100-200 km wide; compressed, see the struct
-    /// note).
-    pub retro_arc_width_m: f32,
+    /// Widest a retro-arc wedge grows behind its arc-side edge (real retro-arc
+    /// belts such as the Subandean ranges are 100-300 km wide; compressed, see
+    /// the struct note). A small domain uses `wedge_cap_frac` of its side if
+    /// that is less (`wedge_band_m_for`).
+    pub wedge_max_width_m: f32,
+    /// Widest a retro-arc wedge grows as a fraction of the domain side: looser
+    /// than the arc band's `ARC_DISTANCE_SIDE_FRAC`, so a small continent
+    /// still forms foothills.
+    pub wedge_cap_frac: f32,
+    /// Critical taper of the retro-arc wedge in degrees (surface slope plus
+    /// detachment dip; frictional fold-thrust belts are about 4-9 degrees). A
+    /// wedge grown by S km of shortening over cover h is W = sqrt(2 S h /
+    /// tan(taper)) wide (KTD9), compressed like the other zone widths, so a
+    /// lower taper gives wider wedges.
+    pub wedge_taper_deg: f32,
     /// Share of a fully coupled margin's convergence taken up as upper-plate
-    /// shortening; it thickens the retro-arc band like a collision zone.
+    /// shortening; it widens the retro-arc wedge and thickens it like a
+    /// collision zone.
     pub shortening_gain: f32,
-    /// Thickest crust upper-plate shortening builds in the middle of the
-    /// retro-arc band (the ceiling tapers to `continental_thickness_m` at the
-    /// band edges). Andean retro-arc crust is 60-70 km (findings section 2);
-    /// a long, strongly coupled margin fills to this ceiling and spreads into a
+    /// Thickest crust upper-plate shortening builds, at the wedge's arc-side
+    /// edge (the ceiling ramps down to `continental_thickness_m` at its
+    /// front). Andean retro-arc crust is 60-70 km (findings section 2); a
+    /// long, strongly coupled margin fills to this ceiling and widens into a
     /// broad high belt instead of rising to the collision ceiling.
     pub retro_arc_max_thickness_m: f32,
+    /// Sediment cover (above a nominal detachment) that stable continental
+    /// platform approaches (KTD13); rift and back-arc basins and wedge
+    /// forelands approach twice this. Thicker cover grows wider wedges.
+    pub cover_max_m: f32,
+    /// E-folding time of cover growth toward that thickness.
+    pub cover_growth_myr: f32,
+    /// E-folding time of cover loss in orogen hinterlands (crust 10 km or
+    /// more above `continental_thickness_m`).
+    pub cover_erosion_myr: f32,
     /// Width of the trench on the downgoing plate, from the subduction front.
     pub trench_width_m: f32,
     /// Extra seafloor depth at the trench axis at full closing rate (D-05).
@@ -447,9 +504,27 @@ impl Default for TectonicsParams {
             // Without the ceiling a long-coupled segment reached the 75 km
             // collision cap and stood 6.5 km high (surface y 994).
             retro_arc_offset_m: -10_000.0,
-            retro_arc_width_m: 60_000.0,
+            // U10 (KTD9): the fixed 60 km band becomes a wedge whose width
+            // follows accumulated shortening. 150 km is a compressed broad
+            // retro-arc system; on most continents the side fraction binds
+            // first (0.15: 31 km on an 8192-block continent, beyond the 20 km
+            // band it replaces there, and 61 km at 16384 blocks).
+            wedge_max_width_m: 150_000.0,
+            wedge_cap_frac: 0.15,
+            // Within the frictional fold-thrust range (4-9 degrees). At 6
+            // degrees (2026-11-23) one seed-15 collision-belt cell at the
+            // edge of a wedge stood at 1519 m on 39 988 m crust, 12 m short of
+            // criterion 5's thickened-crust bar; 7 and 8 pass, 5 does not.
+            // Belt heights are retuned in U16.
+            wedge_taper_deg: 7.0,
             shortening_gain: 0.7,
             retro_arc_max_thickness_m: 62_000.0,
+            // Cratonic platform cover is a few kilometres; foreland basins
+            // reach about twice that. Cover reaches 63 % of its target in
+            // 100 Myr and an orogen hinterland loses it over about 30 Myr.
+            cover_max_m: 4000.0,
+            cover_growth_myr: 100.0,
+            cover_erosion_myr: 30.0,
             trench_width_m: 24_000.0,
             trench_depth_m: 2500.0,
             rift_chance: 0.6,
@@ -472,7 +547,7 @@ impl Default for TectonicsParams {
 impl TectonicsParams {
     /// Range checks naming `tectonics.{field}`. NaN fails every range check.
     fn validate(&self) -> Result<(), ParamError> {
-        let ranges: [(&str, f32, f32, f32); 37] = [
+        let ranges: [(&str, f32, f32, f32); 42] = [
             ("coarse_cell_m", self.coarse_cell_m, 2000.0, 5000.0),
             ("step_myr", self.step_myr, 0.5, 5.0),
             ("cycle_myr", self.cycle_myr, 100.0, 400.0),
@@ -543,12 +618,17 @@ impl TectonicsParams {
                 100_000.0,
             ),
             (
-                "retro_arc_width_m",
-                self.retro_arc_width_m,
+                "wedge_max_width_m",
+                self.wedge_max_width_m,
                 10_000.0,
-                300_000.0,
+                600_000.0,
             ),
+            ("wedge_cap_frac", self.wedge_cap_frac, 0.02, 0.3),
+            ("wedge_taper_deg", self.wedge_taper_deg, 1.0, 20.0),
             ("shortening_gain", self.shortening_gain, 0.0, 2.0),
+            ("cover_max_m", self.cover_max_m, 500.0, 15_000.0),
+            ("cover_growth_myr", self.cover_growth_myr, 10.0, 2000.0),
+            ("cover_erosion_myr", self.cover_erosion_myr, 5.0, 1000.0),
             (
                 "retro_arc_max_thickness_m",
                 self.retro_arc_max_thickness_m,
@@ -677,7 +757,7 @@ impl Stage for Tectonics {
     }
 
     fn code_version(&self) -> u32 {
-        23
+        24
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -764,6 +844,10 @@ impl Stage for Tectonics {
             ),
             ("strain", continuous(&h.strain)),
             ("upper_plate_regime", code(&h.upper_plate_regime)),
+            ("shortening_km", continuous(&h.shortening_km)),
+            ("wedge_position", continuous(&h.wedge_position)),
+            ("deform_age", continuous(&h.deform_age)),
+            ("cover_thickness", continuous(&h.cover_thickness)),
         ];
         Ok(layers
             .into_iter()

@@ -18,7 +18,7 @@ use tethys_engine::stages::tectonics::history::{
 };
 use tethys_engine::stages::tectonics::{
     Tectonics, TectonicsParams, arc_band_m_for, edge_band_m_for, history, history_for,
-    retro_arc_band_m_for,
+    wedge_band_m_for,
 };
 
 /// A 4096-block continent (512 cells) at 50 m per block.
@@ -118,7 +118,11 @@ fn every_layer_has_one_value_per_cell() {
             "trench_depth",
             "fold_dir",
             "strain",
-            "upper_plate_regime"
+            "upper_plate_regime",
+            "shortening_km",
+            "wedge_position",
+            "deform_age",
+            "cover_thickness"
         ]
     );
     for l in &file.layers {
@@ -565,10 +569,16 @@ fn any_neighbour(n: usize, c: usize, pred: impl Fn(usize) -> bool) -> bool {
 /// in the arc band of an active trench (1.5 coarse cells of tolerance): the arc
 /// thickens active collision crust without relabelling it (KTD8), so there the
 /// arc sets the thickness.
+/// Cells in an active retro-arc wedge (`wedge_position` above 0) are left out
+/// too: the wedge thickens collision crust inside it without relabelling it
+/// (KTD9), so there the wedge sets the thickness.
 // U12 restatement: the arc-band exclusion is new. With the regime's back-arc
 // extension, seed 7 ends with an arc running through a collision belt (event
 // 34) 12.5-14 coarse cells from its trench, 1-2 cells from the suture, where
 // the arc's 63-68 km crust made the second distance bin the thickest.
+// U10 restatement: the wedge exclusion is new. Seed 7's event 69 lies in a
+// wedge, whose crust made the farthest bin (45 646 m) thicker than the middle
+// one (45 388 m).
 #[test]
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn collision_belts_taper_away_from_the_suture_at_16k() {
@@ -603,9 +613,12 @@ fn collision_belts_taper_away_from_the_suture_at_16k() {
             let bins = 3;
             let mut sum = vec![0.0; bins];
             let mut count = vec![0usize; bins];
-            for c in
-                (0..n * n).filter(|&c| h.event_id[c] == e.id && margin[c] >= reach && !in_arc(c))
-            {
+            for c in (0..n * n).filter(|&c| {
+                h.event_id[c] == e.id
+                    && margin[c] >= reach
+                    && !in_arc(c)
+                    && h.wedge_position[c] == 0.0
+            }) {
                 let d2 = suture
                     .iter()
                     .map(|&s| cell_dist2(n, c, s))
@@ -1342,18 +1355,17 @@ fn nearest_site(n: usize, sites: &[usize]) -> Vec<(f64, usize)> {
         .collect()
 }
 
-/// Arc front distance, arc half-width and the outer edge of the retro-arc band,
-/// in coarse cells from the trench, at default parameters on `h`'s domain.
+/// Arc front distance, arc half-width and the farthest reach of the retro-arc
+/// wedge (its arc-side edge plus its width cap), in coarse cells from the
+/// trench, at default parameters on `h`'s domain.
+// U10: the outer edge was the fixed retro-arc band's; the wedge reaches at
+// most its width cap behind its arc-side edge.
 fn arc_bands_cells(h: &History) -> (f64, f64, f64) {
     let p = TectonicsParams::default();
     let side_m = h.n as f64 * h.cell_m;
     let (centre, half) = arc_band_m_for(side_m, &p);
-    let (inner, width) = retro_arc_band_m_for(side_m, &p);
-    (
-        centre / h.cell_m,
-        half / h.cell_m,
-        (inner + width) / h.cell_m,
-    )
+    let (inner, cap) = wedge_band_m_for(side_m, &p);
+    (centre / h.cell_m, half / h.cell_m, (inner + cap) / h.cell_m)
 }
 
 fn retro_arc_cells(h: &History) -> Vec<usize> {
@@ -1975,8 +1987,15 @@ fn review_crossing() -> Vec<(f32, u8)> {
 /// near it (its ceiling rises with the square of the band weight from the arc
 /// front), so neither rule has room to add crust there. A belt whose ceiling
 /// is highest on its arc side is what closes it.
+// U10: the advancing wedge has that ceiling, but it does not reach this
+// crossing. Since U12 the crossing's margin ends the history extending (regime
+// 3 along the whole crossing) with a back-arc rift behind it, so no wedge is
+// active there; the belt on the crossing is a retro-arc belt last shortened
+// about 124 Myr before the end. The saddle measures 657 m (the belt crest is
+// the lowest point between the crests; 403 m before U10).
 #[test]
-#[ignore = "needs a shortening ceiling highest on the arc side; arc-crust shortening alone leaves about 844 m"]
+#[ignore = "U10: the crossing's margin ends the history extending (U12 regime), so no active \
+            wedge reaches it; saddle 657 m, the crest of a 124 Myr old retro-arc belt (bar 1500 m)"]
 fn review_seed_arc_and_belt_meet_without_a_saddle() {
     let crossing = review_crossing();
     let crest = |code: u8| {
@@ -2155,4 +2174,139 @@ fn extending_margins_open_back_arc_rifts_without_belts_at_16k() {
         basins > 0,
         "no back-arc rift behind an extending margin on the survey seeds"
     );
+}
+
+// U10: the advancing wedge (KTD9) and sediment cover (KTD13).
+
+/// The arc-side edge and width cap of the retro-arc wedge, in coarse cells
+/// from the trench, at default parameters on `h`'s domain.
+fn wedge_cells(h: &History) -> (f64, f64) {
+    let side_m = h.n as f64 * h.cell_m;
+    let (inner, cap) = wedge_band_m_for(side_m, &TectonicsParams::default());
+    (inner / h.cell_m, cap / h.cell_m)
+}
+
+/// Per active shortening trench cell backed by continental crust within the
+/// wedge reach: (mean accumulated shortening in km over its overriding-plate
+/// cells in reach, realised wedge width in km). The realised width is the
+/// farthest wedge cell (`wedge_position` above 0) of the trench cell's strip
+/// (the cells it is nearest to) whose crust stands at least 1000 m above
+/// normal, measured behind the arc-side edge.
+fn wedge_segments(h: &History) -> Vec<(f64, f64)> {
+    let n = h.n;
+    let base = f64::from(TectonicsParams::default().continental_thickness_m);
+    let (inner, cap) = wedge_cells(h);
+    let trench = trench_cells(h);
+    let near = nearest_site(n, &trench);
+    let (mut sum, mut count, mut width) = (vec![0.0; n * n], vec![0usize; n * n], vec![0.0; n * n]);
+    for c in 0..n * n {
+        let (d, t) = near[c];
+        if t == usize::MAX
+            || h.upper_plate_regime[t] != REGIME_SHORTENING
+            || h.crust_type[c] != CONTINENTAL
+            || h.plate_id[c] == h.plate_id[t]
+            || d < inner
+            || d >= inner + cap
+        {
+            continue;
+        }
+        sum[t] += h.shortening_km[c];
+        count[t] += 1;
+        if h.wedge_position[c] > 0.0 && h.thickness[c] >= base + 1000.0 {
+            width[t] = f64::max(width[t], (d - inner) * h.cell_m / 1000.0);
+        }
+    }
+    trench
+        .iter()
+        .filter(|&&t| count[t] > 0)
+        .map(|&t| (sum[t] / count[t] as f64, width[t]))
+        .collect()
+}
+
+/// R15: across the active shortening margin segments of one seed, the
+/// realised wedge width rises with accumulated shortening: trench cells in the
+/// upper half by shortening carry wider wedges on average than those in the
+/// lower half.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn wedge_width_rises_with_accumulated_shortening_at_16k() {
+    let h = history_at(REVIEW_SEED, WORLD_DEFAULT, "");
+    let mut segments = wedge_segments(&h);
+    segments.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let half = segments.len() / 2;
+    let mean = |s: &[(f64, f64)]| s.iter().map(|v| v.1).sum::<f64>() / s.len().max(1) as f64;
+    let (low, high) = (mean(&segments[..half]), mean(&segments[half..]));
+    println!(
+        "review seed: {} shortening trench cells; mean wedge width {low:.1} km below the median \
+         shortening ({:.0} km), {high:.1} km above",
+        segments.len(),
+        segments.get(half).map_or(0.0, |v| v.0)
+    );
+    assert!(segments.len() >= 10, "{} segments", segments.len());
+    assert!(high > low, "width {low:.1} km -> {high:.1} km");
+}
+
+/// An 8192-block continent at 25 m per block, 16 blocks per cell.
+const WORLD_8192: &str = r#""world":{"size_min_blocks":8192,"size_max_blocks":8192,"metres_per_block":25,"blocks_per_cell":16}"#;
+
+/// KTD9: on a small (8192-block) continent a strongly shortening margin still
+/// forms a wedge wider than the 20 km retro-arc band it replaced there (60 km
+/// shrunk by the arc distance's factor): the cap is a side fraction looser
+/// than the arc band's. Across seeds 1..=6 the widest realised wedge
+/// (`wedge_segments`) exceeds 20 km.
+#[test]
+fn an_8192_block_continent_grows_a_wedge_wider_than_the_old_band() {
+    let mut widest: f64 = 0.0;
+    for seed in 1..=6 {
+        let h = history_at(seed, WORLD_8192, "");
+        let w = wedge_segments(&h).iter().map(|v| v.1).fold(0.0, f64::max);
+        println!("seed {seed}: widest realised wedge {w:.1} km");
+        widest = widest.max(w);
+    }
+    assert!(widest > 20.0, "widest wedge {widest:.1} km");
+}
+
+/// KTD13: sediment cover is zero on oceanic crust (new seafloor starts bare)
+/// and positive on every cell of stable continental platform (no orogeny,
+/// crust within 500 m of normal), which is older than the cover time scale;
+/// most platform carries at least half the platform cover.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn cover_is_bare_on_oceanic_crust_and_thick_on_old_platform_at_16k() {
+    let p = TectonicsParams::default();
+    let base = f64::from(p.continental_thickness_m);
+    for seed in 1..=3 {
+        let h = history_at(seed, WORLD_16K, "");
+        let n = h.n;
+        for c in (0..n * n).filter(|&c| h.crust_type[c] == OCEANIC) {
+            assert_eq!(h.cover_thickness[c], 0.0, "seed {seed}: oceanic cell {c}");
+        }
+        let platform: Vec<usize> = (0..n * n)
+            .filter(|&c| {
+                h.crust_type[c] == CONTINENTAL
+                    && h.orogeny_type[c] == 0
+                    && (h.thickness[c] - base).abs() <= 500.0
+            })
+            .collect();
+        assert!(!platform.is_empty(), "seed {seed}: no platform");
+        let thick = platform
+            .iter()
+            .filter(|&&c| h.cover_thickness[c] >= 0.5 * f64::from(p.cover_max_m))
+            .count();
+        println!(
+            "seed {seed}: {thick} of {} platform cells carry half the platform cover",
+            platform.len()
+        );
+        for &c in &platform {
+            assert!(
+                h.age[c] > f64::from(p.cover_growth_myr),
+                "seed {seed}: young platform"
+            );
+            assert!(
+                h.cover_thickness[c] > 0.0,
+                "seed {seed}: bare platform cell {c}"
+            );
+        }
+        assert!(thick * 2 > platform.len(), "seed {seed}");
+    }
 }

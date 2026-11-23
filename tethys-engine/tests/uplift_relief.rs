@@ -703,9 +703,12 @@ fn zero_detail_height_is_crust_elevation_bit_for_bit() {
 // collision belt stands at 1518 m (1150 m crust elevation plus fold relief) on
 // 39 902 m crust, 98 m short of the bar, after the regime changed the seed's
 // history. Ignored rather than lowered; U16 retunes the belts.
+// U10: unchanged in kind. The first failing seed-1 cell (1495429) stands at
+// 1524 m on 39 907 m crust; the advancing wedge does not reach that collision
+// belt.
 #[test]
-#[ignore = "U12: seed 1 has one collision-belt cell at 1518 m on 39902 m crust (bar 40000 m); \
-            seeds 2 and 3 pass"]
+#[ignore = "U10: seed 1 has a collision-belt cell at 1524 m on 39907 m crust (bar 40000 m), \
+            out of reach of the wedge; U16 retunes the belts"]
 fn high_ground_stands_on_thickened_crust() {
     let out = fresh_dir("thickened");
     let thick = f64::from(TectonicsParams::default().continental_thickness_m) + 5000.0;
@@ -1063,9 +1066,13 @@ fn young_compressed_belts_show_fold_ridges_in_height() {
 // (171 with back-arc extension off, 735 at offset 10, 1430 at offset 0), in
 // belts too narrow for any 30 km transect; the advancing wedge (U10) and the
 // U16 survey tuning are where belt width returns.
+// U10: seed 3 now ends with 598 wedge coarse cells and realised wedges up to
+// 70 km wide, but only 28 of its 163 young retro-arc coarse cells reach strain
+// 0.1 (median 0.045): the wedge front thickens slowly, and old crust inside
+// the wedge keeps its own code. Still no transect of 30 km.
 #[test]
-#[ignore = "U12: seed 3 has no young strong retro-arc belt 30 km across at the default regime \
-            offset (20 mm/yr); belt width returns with the wedge (U10) and U16 tuning"]
+#[ignore = "U10: seed 3 has wedges up to 70 km wide, but only 28 of 163 young retro-arc coarse \
+            cells reach strain 0.1, too few for a 30 km transect; U16 tunes"]
 fn young_retro_arc_belts_show_fold_ridges_in_height() {
     let out = fresh_dir("height-ridges-retro");
     let quiet = at_32768(r#""relief":{"noise_amplitude_m":0}"#);
