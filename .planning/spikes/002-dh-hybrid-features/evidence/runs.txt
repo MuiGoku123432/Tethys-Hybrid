@@ -1,0 +1,29 @@
+# run 7: hybrid, tiles marked SURFACE only (22:15)
+mode=hybrid DH=3.3.3 API=7.2.0
+second request #1 chunkMin=(696, 260) -> DH generator, mode=FEATURES
+stats running: calls=20735 columns=84930560 failures=0 fillMs=36995 msPerCall=1.78 wallS=287 biomes=49 featureCalls=8 featureMsPerCall=840
+(no further feature calls in the following 2.5 minutes; client at 45% CPU)
+
+# run 8: hybrid, SURFACE mark + regenerateLeaf flag, feature pass not held back (22:28)
+second request #1 chunkMin=(472, 312) -> DH generator, mode=FEATURES
+stats running: calls=39 columns=135168 failures=0 fillMs=1052 msPerCall=26.97 wallS=5 biomes=12 featureCalls=0 featureMsPerCall=0 repeatFeatureCalls=0
+stats running: calls=2641 columns=10817536 failures=0 fillMs=6751 msPerCall=2.56 wallS=67 biomes=48 featureCalls=170 featureMsPerCall=1089 repeatFeatureCalls=0
+stats running: calls=4036 columns=16506880 failures=0 fillMs=9446 msPerCall=2.34 wallS=129 biomes=49 featureCalls=505 featureMsPerCall=949 repeatFeatureCalls=0
+stats running: calls=5117 columns=20959232 failures=0 fillMs=11573 msPerCall=2.26 wallS=190 biomes=49 featureCalls=848 featureMsPerCall=903 repeatFeatureCalls=0
+stats running: calls=7255 columns=29691904 failures=0 fillMs=15040 msPerCall=2.07 wallS=251 biomes=49 featureCalls=1198 featureMsPerCall=849 repeatFeatureCalls=0
+stats running: calls=9927 columns=40660992 failures=0 fillMs=19205 msPerCall=1.93 wallS=314 biomes=49 featureCalls=1515 featureMsPerCall=863 repeatFeatureCalls=0
+stats running: calls=12687 columns=51965952 failures=0 fillMs=23287 msPerCall=1.84 wallS=376 biomes=49 featureCalls=1855 featureMsPerCall=861 repeatFeatureCalls=0
+stats running: calls=13976 columns=57221120 failures=0 fillMs=25126 msPerCall=1.8 wallS=437 biomes=49 featureCalls=2218 featureMsPerCall=856 repeatFeatureCalls=0
+stats running: calls=14132 columns=57884672 failures=0 fillMs=25373 msPerCall=1.8 wallS=447 biomes=49 featureCalls=2294 featureMsPerCall=848 repeatFeatureCalls=0
+
+# run 9: as run 8, repeat requests answered from Rust until no new tile for 3 s (22:40)
+second request #1 chunkMin=(480, 320) -> DH generator, mode=FEATURES
+stats running: calls=7 columns=4096 failures=0 fillMs=175 msPerCall=25.04 wallS=8 biomes=6 featureCalls=0 featureMsPerCall=0 repeatFeatureCalls=0 deferred=0
+stats running: calls=5606 columns=22937600 failures=0 fillMs=13370 msPerCall=2.38 wallS=69 biomes=49 featureCalls=0 featureMsPerCall=0 repeatFeatureCalls=0 deferred=504
+stats running: calls=13620 columns=55762944 failures=0 fillMs=26141 msPerCall=1.92 wallS=130 biomes=49 featureCalls=0 featureMsPerCall=0 repeatFeatureCalls=0 deferred=1818
+stats running: calls=18616 columns=76226560 failures=0 fillMs=33494 msPerCall=1.8 wallS=193 biomes=49 featureCalls=28 featureMsPerCall=1740 repeatFeatureCalls=0 deferred=2869
+stats running: calls=23176 columns=94904320 failures=0 fillMs=39828 msPerCall=1.72 wallS=255 biomes=49 featureCalls=50 featureMsPerCall=1459 repeatFeatureCalls=0 deferred=3822
+stats running: calls=24918 columns=102064128 failures=0 fillMs=42701 msPerCall=1.71 wallS=316 biomes=49 featureCalls=124 featureMsPerCall=1315 repeatFeatureCalls=0 deferred=4349
+stats running: calls=25052 columns=102612992 failures=0 fillMs=42898 msPerCall=1.71 wallS=378 biomes=49 featureCalls=424 featureMsPerCall=1301 repeatFeatureCalls=0 deferred=4404
+stats running: calls=25052 columns=102612992 failures=0 fillMs=42898 msPerCall=1.71 wallS=383 biomes=49 featureCalls=452 featureMsPerCall=1299 repeatFeatureCalls=0 deferred=4404
+errors in log: run7=0 run8=0 run9=0
