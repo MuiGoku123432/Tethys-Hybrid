@@ -1,0 +1,34 @@
+# run 1: override, absolute Y (2026-11-22 20:54)
+[22Nov2026 20:54:38.050] [modloading-worker-0/INFO] [dev.tethys.dhspike.DhSpike/]: [dhspike] mode=override DH=3.3.3 API=7.2.0
+[22Nov2026 20:54:55.236] [Server thread/INFO] [dev.tethys.dhspike.DhSpike/]: [dhspike] override registered: success=true message=
+[22Nov2026 20:54:58.434] [DH-World Gen Queue Thread[0]/INFO] [dev.tethys.dhspike.DhSpike/]: [dhspike] generateLod #1 chunkMin=(476, 304) lodPos=(119, 76) detail=0 width=64 mode=FEATURES
+[22Nov2026 20:54:58.436] [DH-World Gen Queue Thread[0]/INFO] [dev.tethys.dhspike.DhSpike/]: [dhspike] generateLod #2 chunkMin=(480, 304) lodPos=(120, 76) detail=0 width=64 mode=FEATURES
+[22Nov2026 20:54:58.436] [DH-World Gen Queue Thread[0]/INFO] [dev.tethys.dhspike.DhSpike/]: [dhspike] generateLod #3 chunkMin=(480, 308) lodPos=(120, 77) detail=0 width=64 mode=FEATURES
+[22Nov2026 20:55:46.043] [DH-World Gen Thread[1]/INFO] [dev.tethys.dhspike.DhSpike/]: [dhspike] stats running: calls=20556 columns=84172800 failures=0 fillMs=32124 msPerCall=1.56 wallS=51 biomes=49
+[22Nov2026 20:55:01.057] [DH-Render Loader Thread[5]/ERROR] [DistantHorizons-DistantHorizons-com.seibel.distanthorizons.core.render.QuadTree.LodRenderSection/]: Unexpected error while loading LodRenderSection [6*120,78] adjacent data, Error: [Negative y size for the renderDataPoint! Data: [Y+:465 Y-:4033 argb:255,126,126,126 BL:
+java.lang.IllegalArgumentException: Negative y size for the renderDataPoint! Data: [Y+:465 Y-:4033 argb:255,126,126,126 BL:0 SL:0 MAT:2[STONE]].
+negative-y errors: 5416
+
+# run 2: override, Y relative to level min (21:03)
+[21:03:48] [modloading-worker-0/INFO] [de.te.dh.DhSpike/]: [dhspike] mode=override DH=3.3.3 API=7.2.0
+[21:03:54] [Server thread/INFO] [de.te.dh.DhSpike/]: [dhspike] override registered: success=true message=
+[21:03:58] [DH-World Gen Queue Thread[0]/INFO] [de.te.dh.DhSpike/]: [dhspike] generateLod #1 chunkMin=(480, 304) lodPos=(120, 76) detail=0 width=64 mode=FEATURES
+[21:03:58] [DH-World Gen Queue Thread[0]/INFO] [de.te.dh.DhSpike/]: [dhspike] generateLod #2 chunkMin=(480, 308) lodPos=(120, 77) detail=0 width=64 mode=FEATURES
+[21:03:58] [DH-World Gen Queue Thread[0]/INFO] [de.te.dh.DhSpike/]: [dhspike] generateLod #3 chunkMin=(484, 308) lodPos=(121, 77) detail=0 width=64 mode=FEATURES
+[21:04:02] [DH-World Gen Thread[1]/INFO] [de.te.dh.DhSpike/]: [dhspike] stats running: calls=7 columns=4096 failures=0 fillMs=116 msPerCall=16.5 wallS=7 biomes=8
+[21:04:17] [DH-World Gen Thread[0]/INFO] [de.te.dh.DhSpike/]: [dhspike] stats running: calls=1227 columns=5001216 failures=0 fillMs=3317 msPerCall=2.7 wallS=22 biomes=43
+[21:04:32] [DH-World Gen Thread[1]/INFO] [de.te.dh.DhSpike/]: [dhspike] stats running: calls=2990 columns=12226560 failures=0 fillMs=7515 msPerCall=2.51 wallS=37 biomes=48
+[21:04:47] [DH-World Gen Thread[5]/INFO] [de.te.dh.DhSpike/]: [dhspike] stats running: calls=5893 columns=24113152 failures=0 fillMs=13167 msPerCall=2.23 wallS=53 biomes=49
+[21:05:02] [DH-World Gen Thread[1]/INFO] [de.te.dh.DhSpike/]: [dhspike] stats running: calls=9317 columns=38137856 failures=0 fillMs=18631 msPerCall=2.0 wallS=68 biomes=49
+[21:05:17] [DH-World Gen Thread[5]/INFO] [de.te.dh.DhSpike/]: [dhspike] stats running: calls=14615 columns=59838464 failures=0 fillMs=25960 msPerCall=1.78 wallS=83 biomes=49
+[21:05:27] [DH-World Gen Thread[0]/INFO] [de.te.dh.DhSpike/]: [dhspike] stats running: calls=19311 columns=79077376 failures=0 fillMs=31730 msPerCall=1.64 wallS=93 biomes=49
+negative-y errors: 0
+DH FullData rows by detail level after drain: 0|20736 1|3215 2|811 3|218 4|56 5|17 6|6 7|3 8|1
+
+# run 3: baseline, DH default vanilla-chunk path (21:06, joined 21:06:32)
+[21:06:28] [modloading-worker-0/INFO] [de.te.dh.DhSpike/]: [dhspike] mode=vanilla DH=3.3.3 API=7.2.0
+process etime, cpu%, detail-0 tiles with >200 bytes of data | total kB | rows
+11:41 cpu=562 4928|53766|20736
+12:11 cpu=462 5199|54939|20736
+12:41 cpu=569 5456|56113|20736
+(rows reach 20736 by t+90s as placeholders; 15055 tiles still held <200 bytes at 12:41)

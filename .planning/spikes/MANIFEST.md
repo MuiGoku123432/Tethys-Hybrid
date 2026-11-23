@@ -1,0 +1,21 @@
+# Spike Manifest
+
+## Ideas
+
+### dh-rust-lod
+Feed Distant Horizons far-terrain LODs directly from the Rust engine's column data
+(`TethysWorld.fillChunk` / `columnAt` over JNI) through DH's world-generator override API, so far
+LODs do not go through Minecraft's chunk generation. Pulls DEC-D01 forward as a spike only; LOD
+support stays deferred until a phase takes it on.
+
+**Requirements:**
+
+- Distant Horizons only; Voxy has no supported ingest API on NeoForge 1.21.1.
+- Use the `API_DATA_SOURCES` / `generateLod` path (DH API 4.0.0 or newer; the pack's DH 3.3.2 has it).
+- Data-point Y must be relative to the level's min build height.
+
+## Spikes
+
+| # | Idea | Name | Type | Validates | Verdict | Tags |
+|---|------|------|------|-----------|---------|------|
+| 001 | dh-rust-lod | dh-rust-lod | standard | Given DH 3.3.3 and Tethys on NeoForge 1.21.1, when an override fills DH data sources from the Rust column function, then DH stores them without vanilla chunk generation, faster than its default path | PARTIAL | distant-horizons, lod, jni, neoforge, DEC-D01 |

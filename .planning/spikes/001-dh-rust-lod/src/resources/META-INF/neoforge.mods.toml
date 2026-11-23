@@ -1,0 +1,22 @@
+modLoader = "javafml"
+loaderVersion = "[4,)"
+license = "All Rights Reserved"
+
+[[mods]]
+modId = "tethys_dh_spike"
+version = "0.0.0"
+displayName = "Tethys DH spike (throwaway)"
+
+[[dependencies.tethys_dh_spike]]
+modId = "tethys"
+type = "required"
+versionRange = "*"
+ordering = "AFTER"
+side = "BOTH"
+
+[[dependencies.tethys_dh_spike]]
+modId = "distanthorizons"
+type = "required"
+versionRange = "*"
+ordering = "AFTER"
+side = "BOTH"
