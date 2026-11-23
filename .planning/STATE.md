@@ -3,17 +3,17 @@ gsd_state_version: "1.0"
 milestone: v1.0
 current_phase: 02
 current_phase_name: Native Bridge and First Chunks
-status: executing
-stopped_at: Completed 02-08-PLAN.md
-last_updated: "2026-11-22T23:26:20.112Z"
+status: verifying
+stopped_at: Completed 02-09-PLAN.md; in-game review FAILED, check 3 open; awaiting phase verification and terrain-quality phase insertion
+last_updated: "2026-11-23T03:31:00.414Z"
 last_activity: 2026-11-22
 last_activity_desc: Phase 02 execution started
-state_head: 7b467a9b7ff1909799dfd8c61c496c6bca607cb9
+state_head: b6893e59d90903ae47ab9ca381e1596a920ccd6a
 progress:
   total_phases: 8
   completed_phases: 3
   total_plans: 41
-  completed_plans: 40
+  completed_plans: 41
 milestone_name: POC
 ---
 
@@ -28,10 +28,10 @@ See: .planning/PROJECT.md (updated 2026-11-21)
 
 ## Current Position
 
-Phase: 02 (Native Bridge and First Chunks) — EXECUTING
+Phase: 02 (Native Bridge and First Chunks) — all 9 plans executed; in-game review FAILED
 Plan: 9 of 9
-Status: Ready to execute
-Last activity: 2026-11-22 — Phase 02 execution started
+Status: Awaiting phase verification and insertion of terrain-quality phase(s) before Phase 3; human check 3 (client join) open
+Last activity: 2026-11-22 — Plan 02-09 complete; in-game terrain review failed (DEC-P2-04)
 
 Progress: [████░░░░░░] 38%
 
@@ -99,6 +99,7 @@ Progress: [████░░░░░░] 38%
 | Phase 02 P06 | 30min | 2 tasks | 10 files |
 | Phase 02 P07 | ~40min | 3 tasks | 4 files |
 | Phase 02 P08 | 40min | 2 tasks | 7 files |
+| Phase 02 P09 | n/a | 3 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -205,6 +206,7 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 02]: 02-06: probe and checks accept a non-colliding block (air or snow layer) above the spawn in the finished world, since vanilla freeze_top_layer snows high peaks; strict air stays on getBaseColumn
 - [Phase 02]: DEC-P2-02: natives cross-built by pinned Docker image (zig 0.16.0, cargo-zigbuild 0.24.1, cargo-xwin 0.23.1); D-04 fallback unused; CI natives + jni x6 green on first run
 - [Phase 02]: DEC-P2-03: BIO-01 passes; BIO-02 uses the standard MultiNoise route with a Tethys Climate.Sampler (climate moves into the tethys:tethys noise router in Phase 4); Regions Unexplored 0.6.2 arrives via Lithostitched's biome injector, TerraBlender initialises the Tethys stem only with the overworld_regions tag
+- [Phase 02]: DEC-P2-04: Phase 2 in-game review FAILED on terrain quality (shape, scale, old-vs-young ranges); biomes deferred to climate phase; DEC-P12-04 (50 m/block) deferred, still Assumed; terrain-quality phase(s) to be inserted before Phase 3
 
 ### Pending Todos
 
@@ -221,6 +223,7 @@ None yet.
 - [Phase 3] Carried from the 01.2 UAT: interior swells are weak and no plateau was confirmed by eye; fold ridges in `uplift_rate` are a regular dashed stamp; real erosion strength (k_erod) is undecided
 - [Phase 01.2] 27 code-review findings are open in 01.2-REVIEW-DISPOSITION.md (0 critical). WR-06 to WR-11 are untested paths at non-default parameters; WR-12 is the loosened tests accepted at UAT test 13. Lowering COAST_STEP_LIMIT_M below 400 m needs the roughness reserve and the trench bound in tests/continent.rs reworked first
 - New crates (oxscape, rayon, `libm`, blake3 and others) are candidates, not pre-approved; confirm at plan time per iterative-delivery
+- Phase 2 in-game review failed (terrain looks wrong, scale wrong, old/young ranges blend); client-join check 3 (PKG-01 client half) not run - open until after terrain-quality phases
 
 ### Roadmap Evolution
 
@@ -241,6 +244,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-22T23:26:19.847Z
-Stopped at: Completed 02-08-PLAN.md
+Last session: 2026-11-23T03:30:55.640Z
+Stopped at: Completed 02-09-PLAN.md; in-game review FAILED, check 3 open; awaiting phase verification and terrain-quality phase insertion
 Resume file: None
