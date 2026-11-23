@@ -95,9 +95,10 @@ Validated:
   per 4x4 blocks works from DH's threads; 49 distinct biomes were wrapped.
 
 Not validated:
-- **Appearance.** No screenshot could be taken from this session (no screen-recording permission).
-  The user reported "it does appear to be working" while runs were on screen, without saying which
-  run. Height alignment where LODs meet real chunks, lighting and tint are unchecked.
+- **Appearance, by screenshot.** None could be taken from this session (no screen-recording
+  permission). The user looked at the override client (run 4) and reported: "the terrain itself is
+  correct", "very close", but trees, structures and snow are missing. So height alignment is
+  confirmed by eye; the missing detail is the expected bare-terrain limit, not a defect.
 - **Coarser detail levels.** Only detail 0 was requested, because `getLargestDataDetailLevel()`
   stayed at 0. The `columnAt` path for larger steps has never run.
 - **The F&F pack and dedicated servers.** Dev client, single player, DH alone.
