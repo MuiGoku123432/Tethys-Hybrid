@@ -862,7 +862,10 @@ fn erodibility_is_hard_in_cratons_and_soft_in_fills() {
 /// 01.2-14 final Wilson closure (240067 cells; the young final collision
 /// overprints the old belts of seeds 1-10, at most 10020 cells). Along transects normal
 /// to `fold_dir` across at least 20 km of old collision cells, erodibility
-/// minus its transect mean changes sign at least 3 times.
+/// minus its transect mean changes sign at least 3 times. A banded orogen over
+/// a foreland basin bands the soft fill (base `soft_k`, uplift D-10), so the
+/// bands are counted on erodibility over that base (U15: a stiff plate's moat
+/// can drown part of an old belt).
 #[test]
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn old_orogens_band_erodibility_along_the_grain() {
@@ -875,7 +878,13 @@ fn old_orogens_band_erodibility_along_the_grain() {
     let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
     let age = f32_layer(&run, "tectonics", "orogeny_age");
     let fold = f32_layer(&run, "tectonics", "fold_dir");
-    let k = f32_layer(&run, "uplift", "erodibility");
+    let low_cause = u8_layer(&run, "crust", "low_cause");
+    let soft_k = f64::from(UpliftParams::default().soft_k);
+    let k: Vec<f64> = f32_layer(&run, "uplift", "erodibility")
+        .iter()
+        .zip(&low_cause)
+        .map(|(&k, &cause)| f64::from(k) / if cause == 2 { soft_k } else { 1.0 })
+        .collect();
     let old = |j: usize| orogeny[j] == COLLISION && age[j] > 100.0;
     let min_cells = (20_000.0 / mpc) as usize;
     let mut transects = 0;
@@ -887,8 +896,8 @@ fn old_orogens_band_erodibility_along_the_grain() {
         if cells.len() < min_cells {
             continue;
         }
-        let mean = cells.iter().map(|&j| f64::from(k[j])).sum::<f64>() / cells.len() as f64;
-        let above: Vec<bool> = cells.iter().map(|&j| f64::from(k[j]) > mean).collect();
+        let mean = cells.iter().map(|&j| k[j]).sum::<f64>() / cells.len() as f64;
+        let above: Vec<bool> = cells.iter().map(|&j| k[j] > mean).collect();
         let changes = above.windows(2).filter(|p| p[0] != p[1]).count();
         assert!(changes >= 3, "transect at cell {i}: {changes} sign changes");
         transects += 1;

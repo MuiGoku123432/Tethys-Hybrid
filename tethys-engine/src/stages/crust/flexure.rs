@@ -34,6 +34,81 @@ pub(super) fn flexural_parameter_m(te_m: f64) -> f64 {
     (4.0 * rigidity(te_m) / (RHO_M * G)).sqrt().sqrt()
 }
 
+/// Elastic thickness in metres whose flexural parameter is `alpha_m`: the
+/// inverse of `flexural_parameter_m`.
+pub(super) fn te_for_flexural_parameter_m(alpha_m: f64) -> f64 {
+    let rigidity = alpha_m * alpha_m * alpha_m * alpha_m * RHO_M * G / 4.0;
+    libm::cbrt(rigidity * 12.0 * (1.0 - POISSON * POISSON) / YOUNG_PA)
+}
+
+/// The constant elastic thicknesses a blended solve runs at for a field
+/// spanning `lo..=hi` metres: `solutions` values spaced evenly in log Te, with
+/// both ends exact; only `lo` when the field is uniform.
+pub(super) fn te_levels(lo: f64, hi: f64, solutions: usize) -> Vec<f64> {
+    if hi <= lo || solutions < 2 {
+        return vec![lo];
+    }
+    let span = libm::log(hi / lo);
+    let last = solutions - 1;
+    (0..solutions)
+        .map(|k| match k {
+            0 => lo,
+            k if k == last => hi,
+            k => lo * libm::exp(span * k as f64 / last as f64),
+        })
+        .collect()
+}
+
+/// Elevation in metres of an n x n thickness anomaly on a plate whose elastic
+/// thickness varies by cell (`te_m`, metres, row-major), KTD14: the
+/// constant-stiffness `flexural_elevation` runs once at each of `te_levels`
+/// across the field's range, and each cell interpolates linearly in log Te
+/// between the two solutions that bracket its own thickness (a cell at a
+/// solution's thickness takes that solution exactly), then takes the lesser of
+/// that and the weakest solution. Stiffness so widens and deepens moats but
+/// never lifts a column: a constant-stiffness solution stands every load
+/// narrower than its flexural wavelength near its uncompensated height
+/// (`1 / (1 + R(k))` up to `1 / AIRY` times Airy), and a cell that takes a
+/// stiff solution beside a weak, loaded neighbour would carry that height
+/// onto unthickened crust. A uniform field runs one solve and returns it
+/// unchanged, bit for bit. Cost is at most `solutions` constant-stiffness
+/// solves.
+pub(super) fn blended_flexural_elevation(
+    delta_h: &[f64],
+    te_m: &[f64],
+    n: usize,
+    cell_m: f64,
+    flow_m: f64,
+    solutions: usize,
+) -> Vec<f64> {
+    debug_assert_eq!(te_m.len(), n * n);
+    let lo = te_m.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = te_m.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let levels = te_levels(lo, hi, solutions);
+    let solved: Vec<Vec<f64>> = levels
+        .iter()
+        .map(|&te| flexural_elevation(delta_h, n, cell_m, te, flow_m))
+        .collect();
+    if levels.len() == 1 {
+        return solved.into_iter().next().expect("one level");
+    }
+    let last = levels.len() - 1;
+    (0..n * n)
+        .map(|i| {
+            let te = te_m[i].clamp(lo, hi);
+            let j = levels[..last].iter().rposition(|&l| l <= te).unwrap_or(0);
+            let (a, b) = (solved[j][i], solved[j + 1][i]);
+            let blend = if te == levels[j + 1] {
+                b
+            } else {
+                let t = libm::log(te / levels[j]) / libm::log(levels[j + 1] / levels[j]);
+                a + t * (b - a)
+            };
+            blend.min(solved[0][i])
+        })
+        .collect()
+}
+
 /// Side of the padded transform for an n x n field: the next power of two that
 /// leaves at least 2 alpha of margin on each side between the field and its
 /// periodic image.
@@ -215,6 +290,92 @@ mod tests {
                 field[i]
             );
             assert!(im[i].abs() <= 1e-9 * max, "cell {i}: imaginary {}", im[i]);
+        }
+    }
+
+    #[test]
+    fn te_for_flexural_parameter_inverts_it() {
+        for te in [5000.0, 6000.0, 17_700.0, 40_000.0, 80_000.0] {
+            let back = te_for_flexural_parameter_m(flexural_parameter_m(te));
+            assert!((back - te).abs() <= 1e-9 * te, "{te} -> {back}");
+        }
+    }
+
+    #[test]
+    fn te_levels_span_the_field_evenly_in_log_te() {
+        assert_eq!(te_levels(6000.0, 6000.0, 4), vec![6000.0]);
+        let l = te_levels(6000.0, 48_000.0, 4);
+        assert_eq!((l.len(), l[0], l[3]), (4, 6000.0, 48_000.0));
+        assert!(
+            (l[1] - 12_000.0).abs() < 1e-6 && (l[2] - 24_000.0).abs() < 1e-6,
+            "{l:?}"
+        );
+    }
+
+    #[test]
+    fn blend_takes_each_cells_own_solution_and_interpolates_between() {
+        // A cell at the weakest solution's thickness takes it bit for bit; a
+        // stiffer cell takes the lesser of its solution and the weakest; a cell
+        // between two solutions is bracketed by them (or below the weakest);
+        // a uniform field is the single solve bit for bit.
+        let (n, cell_m, flow_m) = (64, 4000.0, 40_000.0);
+        let dh: Vec<f64> = (0..n * n)
+            .map(|i| {
+                if (28..36).contains(&(i % n)) {
+                    8000.0
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let uniform = blended_flexural_elevation(&dh, &vec![9000.0; n * n], n, cell_m, flow_m, 4);
+        let single = flexural_elevation(&dh, n, cell_m, 9000.0, flow_m);
+        assert!(
+            uniform
+                .iter()
+                .zip(&single)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+        let te: Vec<f64> = (0..n * n)
+            .map(|i| match i % n {
+                x if x < 20 => 6000.0,
+                x if x < 40 => 12_000.0,
+                _ => 24_000.0,
+            })
+            .collect();
+        let blended = blended_flexural_elevation(&dh, &te, n, cell_m, flow_m, 3);
+        let at = |te: f64| flexural_elevation(&dh, n, cell_m, te, flow_m);
+        let (soft, stiff) = (at(6000.0), at(24_000.0));
+        for i in 0..n * n {
+            match i % n {
+                x if x < 20 => assert_eq!(blended[i].to_bits(), soft[i].to_bits()),
+                x if x >= 40 => assert_eq!(blended[i].to_bits(), stiff[i].min(soft[i]).to_bits()),
+                _ => {}
+            }
+        }
+        let mid = at(12_000.0);
+        let te_mid = vec![8485.0; n * n]
+            .into_iter()
+            .enumerate()
+            .map(|(i, t)| {
+                if i == 0 {
+                    6000.0
+                } else if i == 1 {
+                    12_000.0
+                } else {
+                    t
+                }
+            })
+            .collect::<Vec<_>>();
+        let between = blended_flexural_elevation(&dh, &te_mid, n, cell_m, flow_m, 2);
+        let (lo, hi) = (at(6000.0), mid);
+        for i in 2..n * n {
+            let (a, b) = (lo[i].min(hi[i]), lo[i].max(hi[i]).min(lo[i]));
+            assert!(
+                (a - 1e-9..=b + 1e-9).contains(&between[i]),
+                "cell {i}: {} outside {a}..{b}",
+                between[i]
+            );
         }
     }
 
