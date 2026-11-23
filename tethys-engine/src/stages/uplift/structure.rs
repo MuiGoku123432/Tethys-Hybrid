@@ -156,8 +156,10 @@ const RIFT_SHOULDER: f64 = 0.3;
 /// from the rift axis, -1..1, positive on the fold-normal side (`fold_deg` + 90).
 /// The floor deepens toward the border fault, the footwall shoulder rises
 /// beyond it, and both taper to zero at segment ends (accommodation zones).
-/// A rift's strike is constant, so segments are laid out on the strike rounded
-/// to a whole degree.
+/// Segments are laid out on whole-degree strike bins, and the profile blends
+/// the two bins around `fold_deg` (as `fold_train` blends its bins), so a rift
+/// whose strike curves, such as a back-arc rift behind a curved trench
+/// (KTD12), shows no seam where the strike crosses a whole degree.
 pub(super) fn half_graben(
     p: &UpliftParams,
     seed: u64,
@@ -167,10 +169,28 @@ pub(super) fn half_graben(
     fold_deg: f64,
     across: f64,
 ) -> f64 {
-    let bin = fold_deg.round().rem_euclid(180.0);
-    let angle = bin.to_radians();
+    let pos = fold_deg.rem_euclid(180.0);
+    let lower = pos.floor();
+    let w = smoothstep(pos - lower);
+    let b0 = (lower as u64) % 180;
+    let b1 = (b0 + 1) % 180;
+    let g0 = half_graben_bin(p, seed, k, b0, x_m, z_m, across);
+    let g1 = half_graben_bin(p, seed, k, b1, x_m, z_m, across);
+    g0 + w * (g1 - g0)
+}
+
+/// The half-graben profile on the segments of whole-degree strike bin `bin`.
+fn half_graben_bin(
+    p: &UpliftParams,
+    seed: u64,
+    k: (i32, i32),
+    bin: u64,
+    x_m: f64,
+    z_m: f64,
+    across: f64,
+) -> f64 {
+    let angle = (bin as f64).to_radians();
     let along = x_m * libm::cos(angle) + z_m * libm::sin(angle);
-    let bin = bin as u64;
     let offset = unit(hash(seed, SALT_RIFT_OFFSET, k.0, k.1, bin));
     let t = along / f64::from(p.rift_segment_m) + offset;
     let segment = t.floor();
@@ -420,5 +440,40 @@ mod tests {
         assert!(arc(0.4, 1.0) > 0.4 && arc(0.4, 1.0) <= ARC_RANGE_SHARE);
         assert_eq!(arc(0.4, -1.0), 0.0);
         assert!((0..100).all(|i| arc(f64::from(i) / 100.0, 1.0) <= 1.0));
+    }
+
+    /// KTD12: a back-arc rift following a curved trench shows no half-graben
+    /// segment step. Walking one block (25 m) at a time along a circular rift of
+    /// 300 km radius, 50 km from the centre line of its zone, with the strike
+    /// following the circle, the profile never changes by more than 0.05 (a
+    /// twentieth of the graben depth) between neighbouring blocks. Rounding the
+    /// strike to whole degrees jumped by up to the full graben depth wherever
+    /// the strike crossed a degree, since each degree lays out its own
+    /// segments and polarities.
+    #[test]
+    fn a_curved_rift_shows_no_half_graben_seam() {
+        let p = UpliftParams::default();
+        let radius = 300_000.0;
+        let step = 25.0;
+        let mut checked = 0;
+        for across in [-0.6, -0.2, 0.3, 0.7] {
+            let mut last: Option<f64> = None;
+            let mut worst = 0.0f64;
+            // A quarter circle: the strike turns through 90 degrees.
+            let samples = (0.5 * std::f64::consts::PI * radius / step) as usize;
+            for i in 0..samples {
+                let a = i as f64 * step / radius;
+                let (x, z) = (radius * libm::cos(a), radius * libm::sin(a));
+                let strike = (a.to_degrees() + 90.0).rem_euclid(180.0);
+                let v = half_graben(&p, 11, (2, 3), x, z, strike, across);
+                if let Some(prev) = last {
+                    worst = worst.max((v - prev).abs());
+                }
+                last = Some(v);
+                checked += 1;
+            }
+            assert!(worst <= 0.05, "across {across}: step {worst}");
+        }
+        assert!(checked > 70_000);
     }
 }

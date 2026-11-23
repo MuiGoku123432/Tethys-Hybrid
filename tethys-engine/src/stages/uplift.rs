@@ -422,7 +422,7 @@ impl Stage for Uplift {
     }
 
     fn code_version(&self) -> u32 {
-        8
+        9
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {

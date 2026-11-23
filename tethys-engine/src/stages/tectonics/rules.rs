@@ -10,9 +10,10 @@
 //! row-major global order, ties go to plate rank then cell index (D-19).
 
 use super::history::{
-    CONTINENTAL, CONVERGENT, Event, EventKind, OCEANIC, RETRO_ARC_CODE, TRANSFORM,
+    CONTINENTAL, CONVERGENT, Event, EventKind, Frame, OCEANIC, REGIME_EXTENDING, REGIME_NEUTRAL,
+    REGIME_NONE, REGIME_SHORTENING, RETRO_ARC_CODE, TRANSFORM,
 };
-use super::plates::{Composite, MAX_THICKNESS_M, NO_CELL, Plate, transfer, wrap_axial};
+use super::plates::{Composite, Local, MAX_THICKNESS_M, NO_CELL, Plate, transfer, wrap_axial};
 use crate::hash::{hash, splitmix64, unit_f32};
 use crate::noise::{fbm, smoothstep};
 
@@ -596,6 +597,10 @@ pub(super) struct CollisionParams {
 /// widened band does not erase older records; an unstamped band cell keeps its
 /// older `orogeny_t`, so `relax` decays the excess it gains. The overlap rule in
 /// `plates::resolve` still consumes the loser's cells.
+///
+/// Returns the collision zone of the step: every composite cell the rule
+/// thickened or restored (true), so back-arc extension leaves crust that a
+/// collision is shortening alone.
 pub(super) fn collision(
     plates: &mut [Plate],
     comp: &Composite,
@@ -603,8 +608,9 @@ pub(super) fn collision(
     ctx: &StepCtx,
     p: &CollisionParams,
     book: &mut Episodes,
-) {
+) -> Vec<bool> {
     let n = ctx.n;
+    let mut touched = vec![false; n * n];
     let mut fr = Fronts::new(n);
     for c in 0..n * n {
         if bounds.kind[c] != CONVERGENT || comp.crust_type[c] != CONTINENTAL {
@@ -627,7 +633,7 @@ pub(super) fn collision(
     }
     let fr = fr.prune();
     if fr.list.is_empty() {
-        return;
+        return touched;
     }
     let ids = fr.contacts(EventKind::Collision, ctx, book);
     let (dist, site) = feature_transform(&fr.mask, n);
@@ -734,6 +740,7 @@ pub(super) fn collision(
         } else {
             now + add >= p.base_m + WIDENED_STAMP_EXCESS_M
         };
+        touched[c] = true;
         touches.push(Touch {
             plate,
             l,
@@ -761,6 +768,7 @@ pub(super) fn collision(
         }
     }
     stamp(plates, touches, EventKind::Collision.code(), ctx.t_end());
+    touched
 }
 
 /// Accretion parameters (`TectonicsParams` fields in f64, metres).
@@ -933,8 +941,8 @@ const SALT_COUPLING: u64 = 0x4350_4c47; // "CPLG"
 /// wavelength, the second breaks up its regularity.
 const COUPLING_OCTAVES: u32 = 2;
 
-/// Subduction coupling (`TectonicsParams` fields in f64; the wavelength in
-/// coarse cells), keyed by (seed, continent cell).
+/// Subduction coupling texture (`TectonicsParams` fields in f64; the wavelength
+/// in coarse cells), keyed by (seed, continent cell).
 pub(super) struct CouplingParams {
     pub(super) mean: f64,
     pub(super) contrast: f64,
@@ -942,23 +950,146 @@ pub(super) struct CouplingParams {
     pub(super) key: (u64, (i32, i32)),
 }
 
-/// Coupling (0..1) of the margin of overriding plate `plate` at body point
-/// (bx, bz): `mean` plus `contrast` times low-frequency noise keyed by seed,
-/// continent cell and plate, clamped. The noise lives in the plate's body frame,
-/// so a margin segment keeps its coupling while the plate moves, though the
-/// trench fronts are rebuilt every step.
+/// Coupling texture of the margin of overriding plate `plate` at body point
+/// (bx, bz): `mean` plus `contrast` times low-frequency noise in -1..1 keyed by
+/// seed, continent cell and plate, never below zero. It scales the regime's
+/// shortening and extension rates along strike (KTD11); `TectonicsParams`
+/// keeps `contrast` below `mean`, so it never switches a margin off. The noise
+/// lives in the plate's body frame, so a margin segment keeps its texture while
+/// the plate moves, though the trench fronts are rebuilt every step.
 fn coupling(p: &CouplingParams, plate: u8, bx: f64, bz: f64) -> f64 {
     let (seed, k) = p.key;
     let salt = SALT_COUPLING | (u64::from(plate) << 32);
     let (u, v) = (bx / p.wavelength_cells, bz / p.wavelength_cells);
     let noise = fbm(seed, salt, k, COUPLING_OCTAVES, 2.0, 0.5, u, v);
-    (p.mean + p.contrast * noise).clamp(0.0, 1.0)
+    (p.mean + p.contrast * noise).max(0.0)
 }
 
-/// Coupling of overriding plate `plate` at global point (x, z).
+/// Coupling texture of overriding plate `plate` at global point (x, z).
 fn front_coupling(p: &CouplingParams, plate: &Plate, x: f64, z: f64) -> f64 {
     let (bx, bz) = plate.to_local(x, z);
     coupling(p, plate.rank, bx, bz)
+}
+
+/// Upper-plate regime parameters (`TectonicsParams` fields in f64; rates in
+/// mm/yr, lengths in metres).
+pub(super) struct RegimeParams {
+    /// The offset `c` in R = Vup + 0.5 Vsub - c.
+    pub(super) offset_mm_yr: f64,
+    /// Half-width `delta` of the neutral band around R = 0.
+    pub(super) neutral_mm_yr: f64,
+    /// Back-arc stretching rate (1/Myr) per mm/yr of extension beyond the
+    /// neutral band, at full coupling texture.
+    pub(super) extension_per_mm_yr: f64,
+    /// Distance from the trench to the inland side of the arc band: where the
+    /// back-arc band starts.
+    // note (U11): becomes the arc massif's inland edge once the massif exists,
+    // and massif addition then skips cells `back_arc` thinned in the same step.
+    pub(super) backarc_inner_m: f64,
+    pub(super) backarc_width_m: f64,
+    /// Thinnest crust back-arc extension leaves (`backarc_min_thickness_m`).
+    pub(super) floor_m: f64,
+}
+
+/// KTD11's kinematic criterion: R = Vup + 0.5 Vsub - `offset`, with Vup the
+/// overriding plate's velocity on the trench normal (seaward positive) and Vsub
+/// the downgoing plate's (trenchward positive), both already relative to the
+/// no-net-rotation frame, and `landward` the unit trench normal pointing from
+/// the downgoing plate into the overriding plate. Velocities in mm/yr.
+pub(super) fn regime_r(
+    v_over: (f64, f64),
+    v_down: (f64, f64),
+    landward: (f64, f64),
+    offset: f64,
+) -> f64 {
+    let v_up = -(v_over.0 * landward.0 + v_over.1 * landward.1);
+    let v_sub = v_down.0 * landward.0 + v_down.1 * landward.1;
+    v_up + 0.5 * v_sub - offset
+}
+
+/// The regime code of R with neutral half-band `neutral` (KTD11).
+pub(super) fn regime_of(r: f64, neutral: f64) -> u8 {
+    if r > neutral {
+        REGIME_SHORTENING
+    } else if r < -neutral {
+        REGIME_EXTENDING
+    } else {
+        REGIME_NEUTRAL
+    }
+}
+
+/// R at global point (x, z) of a trench between overriding plate `over` and
+/// downgoing plate `down`, with both plates' velocities taken relative to
+/// `frame`.
+pub(super) fn front_r(
+    plates: &[Plate],
+    frame: &Frame,
+    (over, down): (u8, u8),
+    (x, z): (f64, f64),
+    landward: (f64, f64),
+    km_per_cell: f64,
+    offset: f64,
+) -> f64 {
+    let (fx, fz) = frame.velocity_at(x, z, km_per_cell);
+    let rel = |plate: u8| {
+        let (vx, vz) = plates[usize::from(plate)].velocity_at(x, z, km_per_cell);
+        (vx - fx, vz - fz)
+    };
+    regime_r(rel(over), rel(down), landward, offset)
+}
+
+/// R at every front cell of `fr` (0.0 elsewhere). The trench normal at a front
+/// cell points into its overriding plate: the mean unit vector toward that
+/// plate's cells within `FRONT_STRIKE_CELLS`, so it follows the trench's
+/// curvature but not the raster's stair steps. A front cell with no such cell
+/// in reach (never on a pruned front, whose cells touch the overriding plate)
+/// faces +x.
+fn front_rs(
+    plates: &[Plate],
+    comp: &Composite,
+    fr: &Fronts,
+    frame: &Frame,
+    (n, cell_m): (usize, f64),
+    offset: f64,
+) -> Vec<f64> {
+    let r = FRONT_STRIKE_CELLS;
+    let mut out = vec![0.0; n * n];
+    for c in (0..n * n).filter(|&c| fr.mask[c]) {
+        let (down, over) = fr.list[fr.front_at[c]].plates;
+        let (ci, cj) = ((c % n) as i64, (c / n) as i64);
+        let (mut sx, mut sz) = (0.0, 0.0);
+        for j in (cj - r).max(0)..=(cj + r).min(n as i64 - 1) {
+            for i in (ci - r).max(0)..=(ci + r).min(n as i64 - 1) {
+                let (di, dj) = ((i - ci) as f64, (j - cj) as f64);
+                let d2 = di * di + dj * dj;
+                if d2 == 0.0 || d2 > (r * r) as f64 {
+                    continue;
+                }
+                if comp.plate_id[j as usize * n + i as usize] == over {
+                    let d = d2.sqrt();
+                    sx += di / d;
+                    sz += dj / d;
+                }
+            }
+        }
+        let len = (sx * sx + sz * sz).sqrt();
+        let landward = if len > 0.0 {
+            (sx / len, sz / len)
+        } else {
+            (1.0, 0.0)
+        };
+        let at = ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5);
+        out[c] = front_r(
+            plates,
+            frame,
+            (over, down),
+            at,
+            landward,
+            cell_m / 1000.0,
+            offset,
+        );
+    }
+    out
 }
 
 /// Arc parameters (`TectonicsParams` fields in f64, metres).
@@ -968,6 +1099,7 @@ pub(super) struct ArcParams {
     /// Normal continental crust thickness, where a margin arc's goal starts.
     pub(super) base_m: f64,
     pub(super) retro: RetroArcParams,
+    pub(super) regime: RegimeParams,
 }
 
 /// Upper-plate shortening parameters (`TectonicsParams` fields in f64, metres;
@@ -978,7 +1110,7 @@ pub(super) struct RetroArcParams {
     /// offset: where the retro-arc band starts.
     pub(super) inner_m: f64,
     pub(super) width_m: f64,
-    /// Share of a fully coupled margin's convergence taken up by the upper plate.
+    /// Share of the regime's shortening rate taken up by the upper plate.
     pub(super) gain: f64,
     /// Crust thickness the band's ceiling reaches at its middle.
     pub(super) max_m: f64,
@@ -1002,14 +1134,24 @@ pub(super) struct RetroArcParams {
 /// Every other cell in the band, inactive belts included, becomes arc crust,
 /// so an arc on an old docked terrane keeps its volcanic front.
 ///
-/// Deformation is separate from volcanism: after the arc, `retro_arc` shortens
-/// the overriding plate's continental crust behind it, by the margin's coupling.
+/// Deformation is separate from volcanism, and its sense comes from plate
+/// motion (KTD11): every front cell takes R (`front_rs`) in the frame `frame`.
+/// Behind the arc, `retro_arc` shortens the overriding plate's continental crust
+/// where R is above the neutral band and `back_arc` thins it where R is below;
+/// a neutral segment keeps only its arc. `collided` is this step's collision
+/// zone (`collision`), which back-arc extension leaves alone.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "plates, composite, boundaries, step, parameters, frame, collision zone and book are independent"
+)]
 pub(super) fn subduction(
     plates: &mut [Plate],
     comp: &Composite,
     bounds: &Boundaries,
     ctx: &StepCtx,
     p: &ArcParams,
+    frame: &Frame,
+    collided: &[bool],
     book: &mut Episodes,
 ) {
     let n = ctx.n;
@@ -1060,40 +1202,163 @@ pub(super) fn subduction(
         });
     }
     stamp(plates, touches, EventKind::Subduction.code(), ctx.t_end());
+    let r = front_rs(
+        plates,
+        comp,
+        &fr,
+        frame,
+        (n, ctx.cell_m),
+        p.regime.offset_mm_yr,
+    );
+    // Shortening and extension rates (mm/yr) beyond the neutral band at every
+    // front cell, scaled by the coupling texture of its overriding plate.
+    let delta = p.regime.neutral_mm_yr;
+    let (mut short, mut ext) = (vec![0.0; n * n], vec![0.0; n * n]);
+    for c in (0..n * n).filter(|&c| fr.mask[c]) {
+        let over = fr.list[fr.front_at[c]].plates.1;
+        let (x, z) = ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5);
+        let texture = front_coupling(&p.retro.coupling, &plates[usize::from(over)], x, z);
+        short[c] = (r[c] - delta).max(0.0) * texture;
+        ext[c] = (-(r[c] + delta)).max(0.0) * texture;
+    }
     let fronts = TrenchFronts {
         fr: &fr,
         ids: &ids,
         dist: &dist,
         site: &site,
+        strike: BandStrike::new(&site, n, ctx.cell_m),
     };
-    retro_arc(plates, comp, &fronts, ctx, p);
+    retro_arc(plates, comp, &fronts, ctx, p, &short);
+    back_arc(
+        plates,
+        comp,
+        &fronts,
+        ctx,
+        &p.regime,
+        (&ext, collided),
+        book,
+    );
+}
+
+/// The upper-plate regime layer (KTD11) on the final composite: every front
+/// cell takes the regime of its own R in the frame `frame`, and every cell of a
+/// front's overriding plate within the reach of the retro-arc and back-arc
+/// bands takes the regime of its nearest front cell; all other cells are
+/// `REGIME_NONE`. `book` is the episode book after the last step, so the
+/// trench polarity matches the arcs.
+pub(super) fn upper_plate_regime(
+    plates: &[Plate],
+    comp: &Composite,
+    bounds: &Boundaries,
+    (n, cell_m): (usize, f64),
+    p: &ArcParams,
+    frame: &Frame,
+    book: &Episodes,
+) -> Vec<u8> {
+    let mut out = vec![REGIME_NONE; n * n];
+    let fr = trench_fronts(n, comp, bounds, book);
+    if fr.list.is_empty() {
+        return out;
+    }
+    let (dist, site) = feature_transform(&fr.mask, n);
+    let r = front_rs(plates, comp, &fr, frame, (n, cell_m), p.regime.offset_mm_yr);
+    let reach = (p.retro.inner_m + p.retro.width_m)
+        .max(p.regime.backarc_inner_m + p.regime.backarc_width_m)
+        / cell_m;
+    for c in 0..n * n {
+        let s = site[c];
+        if fr.mask[c] {
+            out[c] = regime_of(r[c], p.regime.neutral_mm_yr);
+        } else if dist[c] <= reach && comp.plate_id[c] == fr.list[fr.front_at[s]].plates.1 {
+            out[c] = regime_of(r[s], p.regime.neutral_mm_yr);
+        }
+    }
+    out
 }
 
 /// One step's trench fronts with their event ids, the distance (cells) from
-/// every cell to the nearest front cell, and that cell.
+/// every cell to the nearest front cell, that cell, and the strike of the bands
+/// behind the arc.
 struct TrenchFronts<'a> {
     fr: &'a Fronts,
     ids: &'a [u8],
     dist: &'a [f64],
     site: &'a [usize],
+    strike: BandStrike,
+}
+
+/// Strike of the bands behind an arc (retro-arc and back-arc), in global axial
+/// degrees. The band strike is normal to the direction from the nearest front
+/// cell, so it follows the band (a line of equal distance to the trench) rather
+/// than the principal axis of the few front cells near one site: a trench
+/// classifies convergent only on part of its stair steps, and that axis swings
+/// by tens of degrees between neighbouring sites, which turned retro-arc fold
+/// trains oblique to their own belt. Where the nearest site jumps from one
+/// trench stretch to another the band has a crease, so the strike is averaged
+/// (as doubled angles) over `RETRO_STRIKE_SMOOTH_M`.
+struct BandStrike {
+    n: usize,
+    reach: usize,
+    /// Per cell, the doubled-angle unit vector of the local band strike (zero
+    /// where no front cell exists or the cell is a front cell).
+    band: Vec<(f64, f64)>,
+}
+
+impl BandStrike {
+    fn new(site: &[usize], n: usize, cell_m: f64) -> BandStrike {
+        let band = (0..n * n)
+            .map(|c| {
+                let s = site[c];
+                if s == usize::MAX || s == c {
+                    return (0.0, 0.0);
+                }
+                let (dx, dz) = (
+                    (c % n) as f64 - (s % n) as f64,
+                    (c / n) as f64 - (s / n) as f64,
+                );
+                let a = 2.0 * (libm::atan2(dz, dx) + 0.5 * std::f64::consts::PI);
+                (libm::cos(a), libm::sin(a))
+            })
+            .collect();
+        BandStrike {
+            n,
+            reach: (RETRO_STRIKE_SMOOTH_M / cell_m).round().max(1.0) as usize,
+            band,
+        }
+    }
+
+    /// The smoothed band strike at cell `c`.
+    fn at(&self, c: usize) -> f64 {
+        let (n, reach) = (self.n, self.reach);
+        let (i, j) = (c % n, c / n);
+        let (mut sx, mut sz) = (0.0, 0.0);
+        for jj in j.saturating_sub(reach)..=(j + reach).min(n - 1) {
+            for ii in i.saturating_sub(reach)..=(i + reach).min(n - 1) {
+                let (x, z) = self.band[jj * n + ii];
+                sx += x;
+                sz += z;
+            }
+        }
+        wrap_axial(0.5 * libm::atan2(sz, sx).to_degrees())
+    }
 }
 
 /// Upper-plate shortening behind the arc (findings section 2: Andean-type
 /// margins shorten their upper plate into retro-arc fold-thrust belts, such as
-/// the Subandean ranges, while weakly coupled margins keep only the arc).
-/// Every trench front cell takes the coupling of its overriding plate at its
-/// position (`front_coupling`), and every cell takes the coupling of its nearest
-/// front cell. Continental cells of the overriding plate whose distance to the
-/// trench lies in the retro-arc band shorten by the front's mean closing rate x
-/// step x `gain` x coupling (km), tapered by w = smoothstep(1 - off / half), off
-/// the distance from the band's middle and half its half-width, and thicken by
-/// that shortening x `COLLISION_M_PER_KM` x w, never above the tapered ceiling
-/// `base_m` + (`max_m` - `base_m`) x w^2 (shaped as a collision zone's, but
-/// topped at the retro-arc maximum rather than `MAX_THICKNESS_M`).
-/// Strain rises by the thickening over the thickness (pure shear, as in
-/// `rift`): shortening over the compressed band width would saturate the
-/// strain layer within a few steps and stop recording how far a belt has
-/// shortened.
+/// the Subandean ranges, while other margins keep only the arc). `short` holds
+/// every front cell's shortening rate (mm/yr): R minus the neutral band times
+/// the coupling texture (`subduction`), zero on neutral and extending
+/// segments. Every cell takes the rate of its nearest front cell. Continental
+/// cells of the overriding plate whose distance to the trench lies in the
+/// retro-arc band shorten by that rate x step x `gain` (km), tapered by w =
+/// smoothstep(1 - off / half), off the distance from the band's middle and half
+/// its half-width, and thicken by that shortening x `COLLISION_M_PER_KM` x w,
+/// never above the tapered ceiling `base_m` + (`max_m` - `base_m`) x w^2 (shaped
+/// as a collision zone's, but topped at the retro-arc maximum rather than
+/// `MAX_THICKNESS_M`). Strain rises by the thickening over the thickness (pure
+/// shear, as in `rift`): shortening over the compressed band width would
+/// saturate the strain layer within a few steps and stop recording how far a
+/// belt has shortened.
 ///
 /// Only cells whose plate memory holds no orogeny, a retro-arc one or an arc
 /// one take part: a collision, terrane, rift or strike-slip record, older or
@@ -1102,67 +1367,25 @@ struct TrenchFronts<'a> {
 /// its arc code, event and age (never reclassified), and a positive gain sets
 /// its deformation time so `relax` does not wear it down while the band still
 /// shortens it. A cell takes the event id, orogeny code `RETRO_ARC_CODE`, the
-/// step end time and the band strike as its fold angle once it stands
-/// `RETRO_ARC_STAMP_EXCESS_M` above `base_m` (or already carries the code);
-/// until then its older `orogeny_t` lets `relax` wear down what it gained. The band strike is normal to the direction from the nearest
-/// front cell, so it follows the band (a line of equal distance to the trench)
-/// rather than the principal axis of the few front cells near one site: a
-/// trench classifies convergent only on part of its stair steps, and that axis
-/// swings by tens of degrees between neighbouring sites, which turned retro-arc
-/// fold trains oblique to their own belt. Where the nearest site jumps from one
-/// trench stretch to another the band has a crease, so the strike is averaged
-/// (as doubled angles) over `RETRO_STRIKE_SMOOTH_M`.
+/// step end time and the band strike (`BandStrike`) as its fold angle once it
+/// stands `RETRO_ARC_STAMP_EXCESS_M` above `base_m` (or already carries the
+/// code); until then its older `orogeny_t` lets `relax` wear down what it
+/// gained.
+// note (U10): the advancing wedge replaces this fixed band and takes `short`
+// as its rate.
 fn retro_arc(
     plates: &mut [Plate],
     comp: &Composite,
     tf: &TrenchFronts,
     ctx: &StepCtx,
     p: &ArcParams,
+    short: &[f64],
 ) {
     let n = ctx.n;
     let r = &p.retro;
     if r.gain <= 0.0 {
         return;
     }
-    let coupling_at: Vec<f64> = (0..n * n)
-        .map(|c| {
-            if !tf.fr.mask[c] {
-                return 0.0;
-            }
-            let over = tf.fr.list[tf.fr.front_at[c]].plates.1;
-            let (x, z) = ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5);
-            front_coupling(&r.coupling, &plates[usize::from(over)], x, z)
-        })
-        .collect();
-    // Band strike per cell as a doubled-angle unit vector (zero where no front
-    // cell is nearer than infinity or the cell is a front cell).
-    let band: Vec<(f64, f64)> = (0..n * n)
-        .map(|c| {
-            let s = tf.site[c];
-            if s == usize::MAX || s == c {
-                return (0.0, 0.0);
-            }
-            let (dx, dz) = (
-                (c % n) as f64 - (s % n) as f64,
-                (c / n) as f64 - (s / n) as f64,
-            );
-            let a = 2.0 * (libm::atan2(dz, dx) + 0.5 * std::f64::consts::PI);
-            (libm::cos(a), libm::sin(a))
-        })
-        .collect();
-    let reach = (RETRO_STRIKE_SMOOTH_M / ctx.cell_m).round().max(1.0) as usize;
-    let strike_at = |c: usize| {
-        let (i, j) = (c % n, c / n);
-        let (mut sx, mut sz) = (0.0, 0.0);
-        for jj in j.saturating_sub(reach)..=(j + reach).min(n - 1) {
-            for ii in i.saturating_sub(reach)..=(i + reach).min(n - 1) {
-                let (x, z) = band[jj * n + ii];
-                sx += x;
-                sz += z;
-            }
-        }
-        wrap_axial(0.5 * libm::atan2(sz, sx).to_degrees())
-    };
     let half = 0.5 * r.width_m / ctx.cell_m;
     let middle = r.inner_m / ctx.cell_m + half;
     let mut touches = Vec::new();
@@ -1175,8 +1398,8 @@ fn retro_arc(
         let s = tf.site[c];
         let f = tf.fr.front_at[s];
         let over = tf.fr.list[f].plates.1;
-        let k = coupling_at[s];
-        if comp.plate_id[c] != over || k <= 0.0 {
+        let rate = short[s];
+        if comp.plate_id[c] != over || rate <= 0.0 {
             continue;
         }
         let plate = usize::from(over);
@@ -1188,22 +1411,115 @@ fn retro_arc(
         }
         let w = smoothstep(1.0 - off / half);
         // Upper-plate shortening this step in km (mm/yr x Myr).
-        let short_km = tf.fr.list[f].rate() * ctx.dt * r.gain * k;
+        let short_km = rate * ctx.dt * r.gain;
         let now = local.thickness[l];
         let ceiling = p.base_m + (r.max_m - p.base_m) * w * w;
         let add = (short_km * COLLISION_M_PER_KM * w).min((ceiling - now).max(0.0));
         let stamped = !arc && (retro || now + add >= p.base_m + RETRO_ARC_STAMP_EXCESS_M);
-        let strike = strike_at(c);
         touches.push(Touch {
             plate,
             l,
             add,
             strain: add / now,
-            stamp: stamped.then_some((tf.ids[f], strike)),
+            stamp: stamped.then_some((tf.ids[f], tf.strike.at(c))),
             hold: arc,
         });
     }
     stamp(plates, touches, RETRO_ARC_CODE, ctx.t_end());
+}
+
+/// Back-arc extension behind an extending margin (KTD12; findings section 2:
+/// where the upper plate moves away from the trench, the crust behind the arc
+/// stretches into a rift or basin, such as the Sea of Japan or the Aegean).
+/// `ext` holds every front cell's extension rate (mm/yr): minus R minus the
+/// neutral band times the coupling texture (`subduction`), zero on shortening
+/// and neutral segments; every cell takes the rate of its nearest front cell.
+/// Continental cells of the overriding plate whose distance to the trench lies
+/// in the back-arc band (from `backarc_inner_m`, the arc band's inland edge,
+/// `backarc_width_m` wide) thin through `thin`, the per-cell thinning `rift`
+/// uses, with stretch `extension_per_mm_yr` x rate x step x w, w =
+/// smoothstep(1 - off / half) across the band, never below `floor_m`; they
+/// take orogeny code 3, the step end time and the band strike (`BandStrike`)
+/// as their fold angle. Cells in this step's collision zone (`collided`), or
+/// holding collision or terrane memory stamped within `EPISODE_GAP_MYR` (an
+/// episode still open, though its front may have vanished for a step), keep
+/// their crust and memory: a collision shortening the upper plate wins over the
+/// margin's extension. Each (downgoing, overriding) pair with at least one thinned
+/// cell is one Rift contact for the step, so the event log grows by episodes,
+/// not by cells; its rate is the mean extension rate over its cells.
+fn back_arc(
+    plates: &mut [Plate],
+    comp: &Composite,
+    tf: &TrenchFronts,
+    ctx: &StepCtx,
+    p: &RegimeParams,
+    (ext, collided): (&[f64], &[bool]),
+    book: &mut Episodes,
+) {
+    let n = ctx.n;
+    if p.extension_per_mm_yr <= 0.0 || p.backarc_width_m <= 0.0 {
+        return;
+    }
+    let half = 0.5 * p.backarc_width_m / ctx.cell_m;
+    let middle = p.backarc_inner_m / ctx.cell_m + half;
+    let active = [EventKind::Collision.code(), EventKind::Accretion.code()];
+    // (front, plate, local cell, stretch, global strike), row-major.
+    let mut cuts: Vec<(usize, usize, usize, f64, f64)> = Vec::new();
+    let mut rates = vec![(0.0, 0usize); tf.fr.list.len()];
+    for c in 0..n * n {
+        let off = (tf.dist[c] - middle).abs();
+        let l = comp.local[c];
+        if off >= half || l == NO_CELL || comp.crust_type[c] != CONTINENTAL {
+            continue;
+        }
+        let s = tf.site[c];
+        let f = tf.fr.front_at[s];
+        let over = tf.fr.list[f].plates.1;
+        let rate = ext[s];
+        if comp.plate_id[c] != over || rate <= 0.0 || collided[c] {
+            continue;
+        }
+        let plate = usize::from(over);
+        let local = &plates[plate].local;
+        // A collision front can vanish for a step or two while the plates stay
+        // in contact (`EPISODE_GAP_MYR`); its crust stays protected meanwhile.
+        if active.contains(&local.orogeny[l]) && local.orogeny_t[l] >= ctx.t_end() - EPISODE_GAP_MYR
+        {
+            continue;
+        }
+        let w = smoothstep(1.0 - off / half);
+        let stretch = p.extension_per_mm_yr * rate * ctx.dt * w;
+        cuts.push((f, plate, l, stretch, tf.strike.at(c)));
+        rates[f].0 += rate;
+        rates[f].1 += 1;
+    }
+    let ids: Vec<Option<u8>> = tf
+        .fr
+        .list
+        .iter()
+        .zip(&rates)
+        .map(|(front, &(sum, count))| {
+            (count > 0).then(|| {
+                let rate = sum / count as f64;
+                book.contact(EventKind::Rift, front.plates, (ctx.t, ctx.t_end()), rate)
+            })
+        })
+        .collect();
+    // Once per local cell, the first in row-major order (as `stamp`).
+    cuts.sort_by_key(|cut| (cut.1, cut.2));
+    cuts.dedup_by_key(|cut| (cut.1, cut.2));
+    for (f, plate, l, stretch, strike) in cuts {
+        let Some(id) = ids[f] else { continue };
+        let fold = plates[plate].axial_to_body(strike);
+        thin(
+            &mut plates[plate].local,
+            l,
+            stretch,
+            p.floor_m,
+            (id, fold),
+            ctx.t_end(),
+        );
+    }
 }
 
 /// Trench parameters (`TectonicsParams` fields in f64, metres).
@@ -1316,28 +1632,45 @@ pub(super) fn rift(plates: &mut [Plate], z: &RiftZone, ctx: &StepCtx, id: u8) ->
             if d >= z.zone {
                 continue;
             }
-            let local = &mut plates[p].local;
             let w = smoothstep(1.0 - d / z.zone);
-            if local.thickness[l] > z.floor_m {
-                let before = local.thickness[l];
-                let thinned = (before * libm::exp(-z.strain * ctx.dt * w)).max(z.floor_m);
-                local.thickness[l] = thinned;
-                // Pure shear: crust thins by the factor the zone stretches by.
-                local.strain[l] = accumulate(local.strain[l], thinned / before - 1.0);
-            }
-            // A rift through shortened crust collapses that shortening, also once
-            // the axis has reached the breakup floor.
-            local.strain[l] = local.strain[l].min(0.0);
-            local.event[l] = id;
-            local.orogeny[l] = EventKind::Rift.code();
-            local.orogeny_t[l] = ctx.t_end();
-            local.fold[l] = fold;
+            let thinned = thin(
+                &mut plates[p].local,
+                l,
+                z.strain * ctx.dt * w,
+                z.floor_m,
+                (id, fold),
+                ctx.t_end(),
+            );
             if d < 1.0 {
-                axis = axis.min(local.thickness[l]);
+                axis = axis.min(thinned);
             }
         }
     }
     axis
+}
+
+/// Extensional thinning of one local cell, shared by `rift` and `back_arc`
+/// (KTD12): crust thicker than `floor_m` thins by exp(-`stretch`), never below
+/// `floor_m`, and adds the matching extension (thinned / before - 1, negative)
+/// to its strain after releasing any earlier shortening (`accumulate`); the cell
+/// then takes the event id, orogeny code 3, time `t` and the fold angle (body
+/// frame) of `stamp`. Returns the thickness after thinning.
+fn thin(local: &mut Local, l: usize, stretch: f64, floor_m: f64, stamp: (u8, f64), t: f64) -> f64 {
+    if local.thickness[l] > floor_m {
+        let before = local.thickness[l];
+        let thinned = (before * libm::exp(-stretch)).max(floor_m);
+        local.thickness[l] = thinned;
+        // Pure shear: crust thins by the factor the zone stretches by.
+        local.strain[l] = accumulate(local.strain[l], thinned / before - 1.0);
+    }
+    // Extension through shortened crust collapses that shortening, also once
+    // the crust has reached the floor.
+    local.strain[l] = local.strain[l].min(0.0);
+    local.event[l] = stamp.0;
+    local.orogeny[l] = EventKind::Rift.code();
+    local.orogeny_t[l] = t;
+    local.fold[l] = stamp.1;
+    local.thickness[l]
 }
 
 /// Strike-slip boundaries (findings section 2, transform). Transform boundary
@@ -1585,15 +1918,20 @@ mod tests {
         }
     }
 
-    /// Subduction coupling belongs to the overriding plate's body frame: a body
-    /// point keeps its coupling after the plate rotates and moves (the trench
-    /// masks are rebuilt every step, the plate frame is not), and coupling
-    /// varies along the margin and between plates.
+    /// The coupling texture belongs to the overriding plate's body frame: a body
+    /// point keeps its texture after the plate rotates and moves (the trench
+    /// masks are rebuilt every step, the plate frame is not), and it varies
+    /// along the margin and between plates. It scales the regime's rates and
+    /// never switches a margin off: with the default mean and contrast it stays
+    /// within mean +/- contrast, above zero.
+    // U12 restatement: was coupling in 0..=1 at mean 0.4, contrast 1.5, where
+    // a clamped zero switched segments off; the frame, variation and per-plate
+    // checks are unchanged.
     #[test]
     fn coupling_follows_the_overriding_plate() {
         let p = CouplingParams {
-            mean: 0.4,
-            contrast: 1.5,
+            mean: 1.0,
+            contrast: 0.6,
             wavelength_cells: 30.0,
             key: (7, (1, -2)),
         };
@@ -1614,7 +1952,7 @@ mod tests {
         let after = at(&plate);
         for (k, (a, b)) in before.iter().zip(&after).enumerate() {
             assert!((a - b).abs() < 1e-9, "point {k}: {a} then {b}");
-            assert!((0.0..=1.0).contains(a), "point {k}: {a}");
+            assert!((0.4..=1.6).contains(a) && *a > 0.0, "point {k}: {a}");
         }
         let (lo, hi) = before.iter().fold((f64::INFINITY, 0.0f64), |(lo, hi), &v| {
             (lo.min(v), hi.max(v))
@@ -1718,7 +2056,12 @@ mod tests {
     // A straight subduction margin: oceanic plate 0 west of column
     // `TRENCH_COL + 1` goes down under continental plate 1 at 50 mm/yr, on
     // 5 km cells. The arc band (50 +/- 10 km) covers columns 17-21; the
-    // shortening band (from 40 km, 60 km wide) covers columns 18-28.
+    // shortening band (from 40 km, 60 km wide) covers columns 18-28; the
+    // back-arc band (from 60 km, 40 km wide) covers columns 21-29. The rules
+    // run in the global frame (`Frame::default()`), so the plates' own
+    // velocities set R: by default the continent moves west (trenchward) at
+    // 30 mm/yr and the ocean east at 40 mm/yr, R = 30 + 20 = 50 mm/yr, a
+    // shortening margin.
     const N: usize = 40;
     const TRENCH_COL: usize = 9;
     const BASE_M: f64 = 35_000.0;
@@ -1732,6 +2075,12 @@ mod tests {
     const RELAX: f64 = 0.9;
 
     fn margin() -> (Vec<Plate>, Composite, Boundaries) {
+        margin_moving(-30.0, 40.0)
+    }
+
+    /// The straight margin with the continent moving at `land_vx` and the ocean
+    /// at `ocean_vx` (mm/yr, +x is east, away from the ocean).
+    fn margin_moving(land_vx: f64, ocean_vx: f64) -> (Vec<Plate>, Composite, Boundaries) {
         let (mut ocean, mut land) = (Vec::new(), Vec::new());
         for j in 0..N {
             for i in 0..N {
@@ -1758,6 +2107,8 @@ mod tests {
             Plate::new(0, (5.0, 20.0), N, &ocean),
             Plate::new(1, (25.0, 20.0), N, &land),
         ];
+        plates[0].vx = ocean_vx;
+        plates[1].vx = land_vx;
         let rule = GapRule {
             edge_band: 0.0,
             thickness: 7000.0,
@@ -1801,6 +2152,14 @@ mod tests {
                 gain: 0.7,
                 max_m: 62_000.0,
             },
+            regime: RegimeParams {
+                offset_mm_yr: 0.0,
+                neutral_mm_yr: 10.0,
+                extension_per_mm_yr: 0.0005,
+                backarc_inner_m: 60_000.0,
+                backarc_width_m: 40_000.0,
+                floor_m: 15_000.0,
+            },
         }
     }
 
@@ -1836,7 +2195,18 @@ mod tests {
 
     fn run_margin(plates: &mut [Plate], comp: &Composite, bounds: &Boundaries) {
         let mut book = Episodes::default();
-        subduction(plates, comp, bounds, &STEP, &arc_params(), &mut book);
+        let frame = Frame::default();
+        let collided = vec![false; N * N];
+        subduction(
+            plates,
+            comp,
+            bounds,
+            &STEP,
+            &arc_params(),
+            &frame,
+            &collided,
+            &mut book,
+        );
     }
 
     /// Shortening reaches older arc crust inside its band: the cell thickens and
@@ -1935,5 +2305,196 @@ mod tests {
             assert!(![3, 4, 5].contains(&event), "row {row}: kept event {event}");
             assert!(thickness > 40_000.0, "row {row}");
         }
+    }
+
+    const DELTA: f64 = 10.0;
+
+    /// A plate at rest in the global frame over columns `cols` of the 40-cell
+    /// grid, moving at `vx` mm/yr.
+    fn strip(rank: u8, cols: std::ops::Range<usize>, vx: f64) -> Plate {
+        let cells: Vec<Cell> = (0..N)
+            .flat_map(|j| cols.clone().map(move |i| (i, j)))
+            .map(|(i, j)| Cell {
+                i,
+                j,
+                crust_type: CONTINENTAL,
+                thickness: BASE_M,
+                birth: -500.0,
+            })
+            .collect();
+        let mid = 0.5 * (cols.start + cols.end) as f64;
+        let mut plate = Plate::new(rank, (mid, 20.0), N, &cells);
+        plate.vx = vx;
+        plate
+    }
+
+    /// KTD11 on hand-built motions, in the global frame: an overriding plate
+    /// moving trenchward shortens, one moving away extends, and a pair whose
+    /// Vup + 0.5 Vsub equals the offset (or a pair at rest with no offset) is
+    /// neutral. The downgoing plate's trenchward motion counts at half weight.
+    #[test]
+    fn regime_follows_hand_built_plate_motion() {
+        // Overriding plate 1 east of the trench, downgoing plate 0 west of it:
+        // the landward normal is +x.
+        let r_of = |over_vx: f64, down_vx: f64, offset: f64| {
+            let plates = [strip(0, 0..10, down_vx), strip(1, 10..40, over_vx)];
+            front_r(
+                &plates,
+                &Frame::default(),
+                (1, 0),
+                (10.0, 20.5),
+                (1.0, 0.0),
+                5.0,
+                offset,
+            )
+        };
+        assert_eq!(regime_of(r_of(-30.0, 0.0, 0.0), DELTA), REGIME_SHORTENING);
+        assert_eq!(regime_of(r_of(30.0, 0.0, 0.0), DELTA), REGIME_EXTENDING);
+        assert_eq!(regime_of(r_of(0.0, 0.0, 0.0), DELTA), REGIME_NEUTRAL);
+        // Vup 10 plus half of Vsub 30 is 25: neutral at an offset of 25,
+        // shortening without it.
+        assert!(r_of(-10.0, 30.0, 25.0).abs() < 1e-9);
+        assert_eq!(regime_of(r_of(-10.0, 30.0, 25.0), DELTA), REGIME_NEUTRAL);
+        assert_eq!(regime_of(r_of(-10.0, 30.0, 0.0), DELTA), REGIME_SHORTENING);
+        assert!((r_of(0.0, 40.0, 0.0) - 20.0).abs() < 1e-9, "half weight");
+        // Only the trench-normal component counts.
+        let plates = [strip(0, 0..10, 0.0), strip(1, 10..40, 0.0)];
+        let mut moved = plates;
+        moved[1].vz = 50.0;
+        let r = front_r(
+            &moved,
+            &Frame::default(),
+            (1, 0),
+            (10.0, 20.5),
+            (1.0, 0.0),
+            5.0,
+            0.0,
+        );
+        assert!(r.abs() < 1e-9, "trench-parallel motion gave R {r}");
+    }
+
+    /// The reference continent is at rest in the global frame (`draw_motions`
+    /// pins it), so in that frame its margins would be neutral. In the
+    /// no-net-rotation frame it moves against the mean of all plates: with
+    /// the other plates drifting east, its western trench shortens and its
+    /// eastern trench extends.
+    #[test]
+    fn the_reference_continent_takes_any_regime_in_the_nnr_frame() {
+        // Ocean west (0..10), reference continent (10..20), ocean east
+        // (20..30) at rest; a plate twice as large (30..40 is 10 columns,
+        // moving at 160) drifts east. The frame moves east at 40 mm/yr.
+        let plates = [
+            strip(0, 0..10, 0.0),
+            strip(1, 10..20, 0.0),
+            strip(2, 20..30, 0.0),
+            strip(3, 30..40, 160.0),
+        ];
+        let frame = crate::stages::tectonics::history::nnr_frame(&plates, 5.0);
+        let at = |down: u8, x: f64, landward: (f64, f64), frame: &Frame| {
+            front_r(&plates, frame, (1, down), (x, 20.5), landward, 5.0, 0.0)
+        };
+        let global = Frame::default();
+        assert_eq!(
+            regime_of(at(0, 10.0, (1.0, 0.0), &global), DELTA),
+            REGIME_NEUTRAL
+        );
+        assert_eq!(
+            regime_of(at(2, 20.0, (-1.0, 0.0), &global), DELTA),
+            REGIME_NEUTRAL
+        );
+        let west = at(0, 10.0, (1.0, 0.0), &frame);
+        let east = at(2, 20.0, (-1.0, 0.0), &frame);
+        assert_eq!(regime_of(west, DELTA), REGIME_SHORTENING, "west R {west}");
+        assert_eq!(regime_of(east, DELTA), REGIME_EXTENDING, "east R {east}");
+    }
+
+    /// Runs `steps` subduction steps from history time 100 Myr on `plates`,
+    /// refreshing the composite after each, and returns the episode book.
+    fn run_steps(
+        plates: &mut [Plate],
+        comp: &mut Composite,
+        bounds: &Boundaries,
+        steps: usize,
+    ) -> Episodes {
+        let mut book = Episodes::default();
+        for k in 0..steps {
+            let ctx = StepCtx {
+                t: STEP.t + k as f64 * STEP.dt,
+                ..STEP
+            };
+            let collided = vec![false; N * N];
+            subduction(
+                plates,
+                comp,
+                bounds,
+                &ctx,
+                &arc_params(),
+                &Frame::default(),
+                &collided,
+                &mut book,
+            );
+            book.end_step(ctx.t_end());
+            comp.refresh(plates);
+        }
+        book
+    }
+
+    /// AE8, KTD12: an extending margin (the continent moving away from the
+    /// trench at 30 mm/yr, R = -30) thins a back-arc band behind its arc into
+    /// code-3 crust with negative strain and forms no fold-thrust belt; the arc
+    /// keeps its code. Three steps log one Rift episode for the (downgoing,
+    /// overriding) pair, beside the Subduction one.
+    #[test]
+    fn an_extending_margin_thins_a_back_arc_band_and_forms_no_belt() {
+        let (mut plates, mut comp, bounds) = margin_moving(30.0, 0.0);
+        let book = run_steps(&mut plates, &mut comp, &bounds, 3);
+        assert!(!comp.orogeny.contains(&RETRO_ARC_CODE), "fold-thrust cells");
+        for col in 22..=28 {
+            let (thickness, _, orogeny, orogeny_t, _) = memory(&plates, &comp, 20 * N + col);
+            assert_eq!(
+                (orogeny, orogeny_t),
+                (3, T_END + 2.0 * STEP.dt),
+                "column {col}"
+            );
+            assert!(thickness < BASE_M, "column {col}: {thickness}");
+            assert!(comp.strain[20 * N + col] < 0.0, "column {col}");
+        }
+        assert_eq!(comp.orogeny[20 * N + 19], 2, "arc front relabelled");
+        assert_eq!(comp.orogeny[20 * N + 32], 0, "thinned past the band");
+        let events = book.into_events();
+        let kinds: Vec<(EventKind, (u8, u8))> = events.iter().map(|e| (e.kind, e.plates)).collect();
+        assert_eq!(
+            kinds,
+            [(EventKind::Subduction, (0, 1)), (EventKind::Rift, (0, 1))]
+        );
+    }
+
+    /// A neutral margin (R = 5 mm/yr, inside the 10 mm/yr band) keeps only its
+    /// arc: nothing behind the arc thickens, thins or takes a code.
+    #[test]
+    fn a_neutral_margin_keeps_only_its_arc() {
+        let (mut plates, mut comp, bounds) = margin_moving(0.0, 10.0);
+        let book = run_steps(&mut plates, &mut comp, &bounds, 3);
+        for col in 22..=30 {
+            let c = 20 * N + col;
+            assert_eq!(comp.orogeny[c], 0, "column {col}");
+            assert_eq!(comp.thickness[c], BASE_M, "column {col}");
+        }
+        assert_eq!(comp.orogeny[20 * N + 19], 2);
+        assert_eq!(book.into_events().len(), 1, "only the Subduction episode");
+    }
+
+    /// Shortening follows R minus the neutral band: a continent moving
+    /// trenchward faster thickens the band behind its arc more.
+    #[test]
+    fn shortening_grows_with_r() {
+        let gain_at = |land_vx: f64| {
+            let (mut plates, comp, bounds) = margin_moving(land_vx, 0.0);
+            run_margin(&mut plates, &comp, &bounds);
+            memory(&plates, &comp, 20 * N + 24).0 - BASE_M
+        };
+        let (slow, fast) = (gain_at(-15.0), gain_at(-40.0));
+        assert!(slow > 0.0 && fast > 2.0 * slow, "slow {slow}, fast {fast}");
+        assert_eq!(gain_at(-5.0), 0.0, "neutral margin shortened");
     }
 }

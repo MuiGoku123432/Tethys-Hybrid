@@ -11,16 +11,18 @@
 //! `speed_max_mm_yr`, so applied displacement follows `speed_max_mm_yr` (at most
 //! speed_max / SPEED_LIMIT_MM_YR cells per step). The Myr clock (ages) still
 //! advances by `step_myr`, so kinematic rates are compressed while ages stay real;
-//! the mean factor is reported as `History::compression`.
+//! the mean factor is reported as `History::compression`. The upper-plate regime
+//! at subduction margins (KTD11) reads plate velocities in a separate
+//! no-net-rotation frame (`nnr_frame`), recomputed every step.
 
 use super::plates::{Cell, Composite, GapRule, Plate, composite};
 use super::rules::{
     self, AccretionParams, ArcParams, Boundaries, CollisionParams, CouplingParams, Episodes,
-    RetroArcParams, RiftZone, StepCtx, TrenchParams,
+    RegimeParams, RetroArcParams, RiftZone, StepCtx, TrenchParams,
 };
 use super::{
-    SPEED_LIMIT_MM_YR, TectonicsParams, arc_band_m_for, coarse_cells, edge_band_m_for,
-    retro_arc_band_m_for,
+    SPEED_LIMIT_MM_YR, TectonicsParams, arc_band_m_for, backarc_band_m_for, coarse_cells,
+    edge_band_m_for, retro_arc_band_m_for,
 };
 use crate::continent::ContinentSpec;
 use crate::hash::{hash, unit_f32};
@@ -110,6 +112,16 @@ const MICROPLATE_REACH: f64 = 1.5;
 /// code.
 pub const RETRO_ARC_CODE: u8 = 6;
 
+/// `upper_plate_regime` codes (KTD11): the upper-plate regime of the nearest
+/// subduction front, set from plate motion. 0 is no front within reach.
+pub const REGIME_NONE: u8 = 0;
+/// R above the neutral band: the upper plate shortens behind its arc.
+pub const REGIME_SHORTENING: u8 = 1;
+/// R within the neutral band: little net upper-plate deformation.
+pub const REGIME_NEUTRAL: u8 = 2;
+/// R below the neutral band: the upper plate extends behind its arc.
+pub const REGIME_EXTENDING: u8 = 3;
+
 /// The setting of a logged episode (D-02).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventKind {
@@ -195,6 +207,11 @@ pub struct History {
     /// Axial strike of the last orogeny in degrees [0, 180) from +x toward +z (0
     /// where `orogeny_type` is 0).
     pub fold_dir: Vec<f64>,
+    /// Upper-plate regime from plate motion at the end of the history (KTD11,
+    /// `REGIME_*` codes): on each active trench cell its own regime, and on its
+    /// overriding plate, within the reach of the bands behind the arc, the
+    /// regime of the nearest trench cell; `REGIME_NONE` elsewhere.
+    pub upper_plate_regime: Vec<u8>,
     /// Mean per-step kinematic compression: applied displacement over nominal
     /// displacement (1 means real speeds). The factor is fixed by the top speed
     /// `SPEED_LIMIT_MM_YR`, so it does not cancel `speed_max_mm_yr`: applied
@@ -365,6 +382,75 @@ fn apply_rift_motions(plates: &mut [Plate], rifts: &[Rift], km_per_cell: f64) {
     }
 }
 
+/// The no-net-rotation frame of one step (KTD11): the mean rigid motion of all
+/// plates, weighted by owned cell count. `draw_motions` pins the reference
+/// continent at zero velocity, so velocities measured against the global frame
+/// would make the reference's margins neutral by construction; measured
+/// against this frame, every plate moves.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct Frame {
+    /// Velocity (mm/yr) at `centre` and angular velocity (rad/Myr).
+    pub(super) vx: f64,
+    pub(super) vz: f64,
+    pub(super) omega: f64,
+    /// Owned-cell centroid of all plates (global coarse cells).
+    pub(super) centre: (f64, f64),
+}
+
+impl Frame {
+    /// Frame velocity (mm/yr) at global point (x, z), the rigid motion
+    /// v + omega x r with r in km from `centre`.
+    pub(super) fn velocity_at(&self, x: f64, z: f64, km_per_cell: f64) -> (f64, f64) {
+        let (rx, rz) = (
+            (x - self.centre.0) * km_per_cell,
+            (z - self.centre.1) * km_per_cell,
+        );
+        (self.vx - self.omega * rz, self.vz + self.omega * rx)
+    }
+}
+
+/// The no-net-rotation frame of `plates` (KTD11): the angular velocity is the
+/// mean of the plates' angular velocities and the velocity at the owned-cell
+/// centroid is the mean of every owned cell's velocity, each plate weighted by
+/// its owned cell count and summed in plate-index order. A plate's cell
+/// velocities are linear in position, so its sum is its cell count times its
+/// velocity at its own centroid. Removed and empty plates weigh nothing; rift
+/// halves and newly split plates count from the step they own cells and move.
+/// With no owned cell the frame is at rest.
+pub(super) fn nnr_frame(plates: &[Plate], km_per_cell: f64) -> Frame {
+    let (mut cells, mut sx, mut sz) = (0.0, 0.0, 0.0);
+    let (mut svx, mut svz, mut somega) = (0.0, 0.0, 0.0);
+    for plate in plates.iter().filter(|pl| !pl.removed) {
+        let (mut count, mut cx, mut cz) = (0.0, 0.0, 0.0);
+        for l in (0..plate.local.owned.len()).filter(|&l| plate.local.owned[l]) {
+            let (bx, bz) = plate.cell_centre(l);
+            let (x, z) = plate.to_global(bx, bz);
+            count += 1.0;
+            cx += x;
+            cz += z;
+        }
+        if count == 0.0 {
+            continue;
+        }
+        let (vx, vz) = plate.velocity_at(cx / count, cz / count, km_per_cell);
+        cells += count;
+        sx += cx;
+        sz += cz;
+        svx += count * vx;
+        svz += count * vz;
+        somega += count * plate.omega;
+    }
+    if cells == 0.0 {
+        return Frame::default();
+    }
+    Frame {
+        vx: svx / cells,
+        vz: svz / cells,
+        omega: somega / cells,
+        centre: (sx / cells, sz / cells),
+    }
+}
+
 /// One plate seed (coarse cells) and the age of its initial ocean floor (Myr).
 struct Seed {
     x: f64,
@@ -441,6 +527,13 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
     };
     let (arc_distance_m, arc_width_m) = arc_band_m_for(side_m, p);
     let (retro_inner_m, retro_width_m) = retro_arc_band_m_for(side_m, p);
+    let (arc_edge_m, backarc_width_m) = backarc_band_m_for(side_m, p);
+    // The basin opens one margin-collapse reach behind the arc band
+    // (`taper_margins` ramps excess up from thinned crust over the upsampling
+    // reach plus `margin_taper_m`), so collapse toward the basin leaves the
+    // volcanic front its height (KTD12 risk check).
+    // note (U11): the band moves to the arc massif's inland edge.
+    let backarc_inner_m = arc_edge_m + f64::from(p.margin_taper_m) + UPSAMPLE_REACH_CELLS * cell_m;
     let arc = ArcParams {
         distance_m: arc_distance_m,
         width_m: arc_width_m,
@@ -456,6 +549,14 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
             width_m: retro_width_m,
             gain: f64::from(p.shortening_gain),
             max_m: f64::from(p.retro_arc_max_thickness_m),
+        },
+        regime: RegimeParams {
+            offset_mm_yr: f64::from(p.regime_offset_mm_yr),
+            neutral_mm_yr: f64::from(p.regime_neutral_mm_yr),
+            extension_per_mm_yr: f64::from(p.backarc_extension_per_mm_yr),
+            backarc_inner_m,
+            backarc_width_m,
+            floor_m: f64::from(p.backarc_min_thickness_m),
         },
     };
     let accrete = AccretionParams {
@@ -595,8 +696,21 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
             transform_zone_m,
             &mut book,
         );
-        rules::collision(&mut plates, &comp, &bounds, &ctx, &collision, &mut book);
-        rules::subduction(&mut plates, &comp, &bounds, &ctx, &arc, &mut book);
+        let collided = rules::collision(&mut plates, &comp, &bounds, &ctx, &collision, &mut book);
+        // The no-net-rotation frame (KTD11), after `apply_rift_motions` and the
+        // terrane transfers, so rift halves and split plates count from the
+        // step they move.
+        let frame = nnr_frame(&plates, km_per_cell);
+        rules::subduction(
+            &mut plates,
+            &comp,
+            &bounds,
+            &ctx,
+            &arc,
+            &frame,
+            &collided,
+            &mut book,
+        );
         for r in rifts.iter_mut().filter(|r| r.state == RiftState::Rifting) {
             let pair = (plates[r.parent].rank, plates[r.child].rank);
             let id = book.contact(EventKind::Rift, pair, (t, t + dt), r.rate);
@@ -624,6 +738,19 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         composite(&mut plates, n, &rule)
     });
 
+    // Plates are stored in rank order, so a plate id indexes `plates`. The
+    // boundaries and the regime read plate motion and crust type, never
+    // thickness, so they hold before and after the margin taper.
+    let bounds = bounds_of(&plates, &comp);
+    let upper_plate_regime = rules::upper_plate_regime(
+        &plates,
+        &comp,
+        &bounds,
+        (n, cell_m),
+        &arc,
+        &nnr_frame(&plates, km_per_cell),
+        &book,
+    );
     taper_margins(
         &mut comp,
         n,
@@ -647,8 +774,6 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
             });
         }
     }
-    // Plates are stored in rank order, so a plate id indexes `plates`.
-    let bounds = bounds_of(&plates, &comp);
     let boundary: Vec<bool> = bounds.kind.iter().map(|&k| k != INTERIOR).collect();
     let plate_edge_dist = rules::distance_transform(&boundary, n)
         .into_iter()
@@ -691,6 +816,7 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         trench_depth,
         strain: comp.strain,
         fold_dir,
+        upper_plate_regime,
         compression: if steps == 0 {
             1.0
         } else {
@@ -710,6 +836,7 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
 /// ocean or a rifted basin: the upsampled field near a coast sees only normal
 /// crust, and the excess gradient stays below 1.5 x excess / `taper`. Collision
 /// memory is kept, so a margin cell may record an orogen it no longer carries.
+///
 fn taper_margins(comp: &mut Composite, n: usize, base_m: f64, taper: f64) {
     let margin: Vec<bool> = comp
         .crust_type
@@ -1346,6 +1473,256 @@ mod tests {
         }
         let area = land.iter().filter(|&&l| l).count() as f64;
         coast as f64 / area.sqrt()
+    }
+
+    /// A plate of continental cells over columns `cols` and rows `rows` of a 40-cell
+    /// grid, pivoting on `pivot`, moving at (vx, vz) mm/yr and omega rad/Myr.
+    fn block_plate(
+        rank: u8,
+        cols: std::ops::Range<usize>,
+        rows: std::ops::Range<usize>,
+        pivot: (f64, f64),
+        (vx, vz, omega): (f64, f64, f64),
+    ) -> Plate {
+        let cells: Vec<Cell> = rows
+            .flat_map(|j| cols.clone().map(move |i| (i, j)))
+            .map(|(i, j)| Cell {
+                i,
+                j,
+                crust_type: CONTINENTAL,
+                thickness: 35_000.0,
+                birth: -1000.0,
+            })
+            .collect();
+        let mut plate = Plate::new(rank, pivot, 40, &cells);
+        (plate.vx, plate.vz, plate.omega) = (vx, vz, omega);
+        plate
+    }
+
+    const KM: f64 = 4.0;
+
+    fn close(a: (f64, f64), b: (f64, f64)) -> bool {
+        (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9
+    }
+
+    /// Plates that all share one rigid motion define that motion as the frame:
+    /// every plate is at rest relative to it everywhere.
+    #[test]
+    fn nnr_frame_of_one_rigid_motion_is_that_motion() {
+        let motion = (12.0, -7.0, 0.004);
+        let pivot = (17.0, 23.0);
+        let plates = [
+            block_plate(0, 0..10, 0..40, pivot, motion),
+            block_plate(1, 10..35, 5..20, pivot, motion),
+            block_plate(2, 30..40, 25..40, pivot, motion),
+        ];
+        let frame = nnr_frame(&plates, KM);
+        assert!((frame.omega - motion.2).abs() < 1e-12, "{frame:?}");
+        for (x, z) in [(0.5, 0.5), (20.0, 31.0), (39.5, 2.5), (-10.0, 55.0)] {
+            let v = plates[0].velocity_at(x, z, KM);
+            assert!(close(frame.velocity_at(x, z, KM), v), "at ({x}, {z})");
+        }
+    }
+
+    /// The frame is the owned-cell-weighted mean: equal plates moving
+    /// oppositely cancel, and a plate three times larger pulls the mean three
+    /// times harder.
+    #[test]
+    fn nnr_frame_weights_plates_by_owned_cells() {
+        let equal = [
+            block_plate(0, 0..20, 0..40, (10.0, 20.0), (20.0, 0.0, 0.0)),
+            block_plate(1, 20..40, 0..40, (30.0, 20.0), (-20.0, 0.0, 0.0)),
+        ];
+        let frame = nnr_frame(&equal, KM);
+        assert!(
+            close(frame.velocity_at(3.0, 9.0, KM), (0.0, 0.0)),
+            "{frame:?}"
+        );
+        let weighted = [
+            block_plate(0, 0..30, 0..10, (15.0, 5.0), (0.0, 30.0, 0.0)),
+            block_plate(1, 30..40, 0..10, (35.0, 5.0), (0.0, -30.0, 0.0)),
+        ];
+        let frame = nnr_frame(&weighted, KM);
+        assert!(
+            close(frame.velocity_at(3.0, 9.0, KM), (0.0, 15.0)),
+            "{frame:?}"
+        );
+        // A spinning plate beside a resting one of equal size: half the spin.
+        let spin = [
+            block_plate(0, 0..20, 0..40, (10.0, 20.0), (0.0, 0.0, 0.01)),
+            block_plate(1, 20..40, 0..40, (30.0, 20.0), (0.0, 0.0, 0.0)),
+        ];
+        assert!((nnr_frame(&spin, KM).omega - 0.005).abs() < 1e-12);
+    }
+
+    /// A rift half counts from the step it moves: split from its parent it
+    /// shares the parent's motion and leaves the frame unchanged; once it
+    /// drifts, the frame moves by its share of the drift. A removed plate
+    /// weighs nothing.
+    #[test]
+    fn nnr_frame_counts_a_split_plate_from_the_step_it_moves() {
+        let mut plates = vec![
+            block_plate(0, 0..20, 0..40, (10.0, 20.0), (10.0, 0.0, 0.0)),
+            block_plate(1, 20..40, 0..40, (30.0, 20.0), (-10.0, 0.0, 0.0)),
+        ];
+        let before = nnr_frame(&plates, KM);
+        let child = plates[0]
+            .split(2, |bx, _| 10.0 - bx, 1)
+            .expect("split leaves both sides continental");
+        plates.push(child);
+        let welded = nnr_frame(&plates, KM);
+        assert!(close(
+            welded.velocity_at(5.0, 5.0, KM),
+            before.velocity_at(5.0, 5.0, KM)
+        ));
+        // The child (columns 0..10, a quarter of all cells) drifts at -40 mm/yr.
+        plates[2].vx = 10.0 - 40.0;
+        let drifting = nnr_frame(&plates, KM);
+        let (vx, _) = drifting.velocity_at(5.0, 5.0, KM);
+        assert!((vx - (before.vx - 10.0)).abs() < 1e-9, "{drifting:?}");
+        plates[1].removed = true;
+        let (vx, _) = nnr_frame(&plates, KM).velocity_at(5.0, 5.0, KM);
+        // Parent (columns 10..20) at +10 and child at -30, equal sizes.
+        assert!(
+            (vx - -10.0).abs() < 1e-9,
+            "removed plate still counts: {vx}"
+        );
+    }
+
+    /// The final composite of a straight margin (ocean west of column 10 going
+    /// down at 50 mm/yr under a continent, 5 km cells, the rules' test margin)
+    /// after `steps` subduction steps with the continent moving at `land_vx`
+    /// mm/yr (+x away from the trench), the back-arc band placed as `run`
+    /// places it.
+    fn margin_after(land_vx: f64, steps: usize) -> Composite {
+        const N: usize = 40;
+        let (mut ocean, mut land) = (Vec::new(), Vec::new());
+        for j in 0..N {
+            for i in 0..N {
+                let (crust_type, thickness, birth) = if i <= 9 {
+                    (OCEANIC, 7000.0, 50.0)
+                } else {
+                    (CONTINENTAL, 35_000.0, -500.0)
+                };
+                let cell = Cell {
+                    i,
+                    j,
+                    crust_type,
+                    thickness,
+                    birth,
+                };
+                if i <= 9 { &mut ocean } else { &mut land }.push(cell);
+            }
+        }
+        let mut plates = vec![
+            Plate::new(0, (5.0, 20.0), N, &ocean),
+            Plate::new(1, (25.0, 20.0), N, &land),
+        ];
+        plates[1].vx = land_vx;
+        let rule = GapRule {
+            edge_band: 0.0,
+            thickness: 7000.0,
+            birth_new: 0.0,
+            birth_edge: 0.0,
+            suture_thickness: 35_000.0,
+            suture_birth: -500.0,
+        };
+        let mut comp = composite(&mut plates, N, &rule);
+        let mut bounds = Boundaries {
+            kind: vec![INTERIOR; N * N],
+            closing: vec![0.0; N * N],
+            shear: vec![0.0; N * N],
+            other: vec![0; N * N],
+        };
+        for j in 0..N {
+            for (i, other) in [(9, 1), (10, 0)] {
+                bounds.kind[j * N + i] = CONVERGENT;
+                bounds.closing[j * N + i] = 50.0;
+                bounds.other[j * N + i] = other;
+            }
+        }
+        let arc = ArcParams {
+            distance_m: 50_000.0,
+            width_m: 10_000.0,
+            base_m: 35_000.0,
+            retro: RetroArcParams {
+                coupling: CouplingParams {
+                    mean: 1.0,
+                    contrast: 0.0,
+                    wavelength_cells: 100.0,
+                    key: (1, (0, 0)),
+                },
+                inner_m: 40_000.0,
+                width_m: 60_000.0,
+                gain: 0.7,
+                max_m: 62_000.0,
+            },
+            regime: RegimeParams {
+                offset_mm_yr: 0.0,
+                neutral_mm_yr: 10.0,
+                extension_per_mm_yr: 0.0005,
+                // As `run` places it: the arc band's inland edge (60 km) plus
+                // `margin_taper_m` (24 km) and the upsampling reach (2.5 cells).
+                backarc_inner_m: 60_000.0 + 24_000.0 + 2.5 * 5000.0,
+                backarc_width_m: 40_000.0,
+                floor_m: 15_000.0,
+            },
+        };
+        let mut book = Episodes::default();
+        for k in 0..steps {
+            let ctx = StepCtx {
+                n: N,
+                cell_m: 5000.0,
+                t: 100.0 + 2.0 * k as f64,
+                dt: 2.0,
+            };
+            let frame = Frame::default();
+            let collided = vec![false; N * N];
+            rules::subduction(
+                &mut plates,
+                &comp,
+                &bounds,
+                &ctx,
+                &arc,
+                &frame,
+                &collided,
+                &mut book,
+            );
+            book.end_step(ctx.t + ctx.dt);
+            comp.refresh(&plates);
+        }
+        comp
+    }
+
+    /// KTD12 risk check: beside an extending margin's back-arc basin the arc
+    /// keeps its volcanic-front height. After margin collapse
+    /// (`taper_margins`, 24 km on 5 km cells) the excess thickness at the arc
+    /// front (column 19) on an extending margin (R = -30 mm/yr) is within 5
+    /// percent of the same arc's on a neutral margin (R = 0). The basin opens one
+    /// collapse reach behind the arc band; opened right at the band's inland
+    /// edge, it pulled the front's excess down from 26 km to under 1 km.
+    #[test]
+    fn the_arc_front_beside_a_back_arc_basin_keeps_its_height() {
+        let taper = 24_000.0 / 5000.0;
+        let front = 20 * 40 + 19;
+        let mut neutral = margin_after(0.0, 30);
+        let mut extending = margin_after(30.0, 30);
+        let basin = (20..40)
+            .map(|col| extending.thickness[20 * 40 + col])
+            .fold(f64::INFINITY, f64::min);
+        assert!(basin < 33_000.0, "no basin behind the arc: {basin}");
+        taper_margins(&mut neutral, 40, 35_000.0, taper);
+        taper_margins(&mut extending, 40, 35_000.0, taper);
+        let excess = |comp: &Composite| comp.thickness[front] - 35_000.0;
+        let (base, kept) = (excess(&neutral), excess(&extending));
+        println!(
+            "arc front excess: neutral {base:.0} m, extending {kept:.0} m; basin {basin:.0} m"
+        );
+        assert!(base > 10_000.0, "arc did not grow: {base}");
+        assert!(
+            (kept - base).abs() <= 0.05 * base,
+            "neutral {base}, extending {kept}"
+        );
     }
 
     /// Rule of three: fragment outlines are domain-warped with `noise::fbm`, so the

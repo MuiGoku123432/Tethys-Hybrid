@@ -134,6 +134,14 @@ const OUTPUTS: &[LayerSpec] = &[
         dtype: DType::F32,
         signed: true,
     },
+    LayerSpec {
+        name: "upper_plate_regime",
+        units: "code: 0 none, 1 shortening, 2 neutral, 3 extending",
+        meaning: "upper-plate regime of the nearest subduction front from plate motion, on its trench and on its overriding plate behind the arc",
+        valid: (0.0, 3.0),
+        dtype: DType::U8,
+        signed: false,
+    },
 ];
 
 /// Fastest valid `speed_max_mm_yr`. The history scales each step's motion so this
@@ -200,6 +208,17 @@ pub fn retro_arc_band_m_for(side_m: f64, p: &TectonicsParams) -> (f64, f64) {
     let scale = distance / f64::from(p.arc_distance_m);
     let inner = distance + half + f64::from(p.retro_arc_offset_m) * scale;
     (inner, f64::from(p.retro_arc_width_m) * scale)
+}
+
+/// The arc band's inland edge (distance from the trench) and the back-arc band
+/// width, in metres, on a `side_m` domain: the width is `backarc_width_m`,
+/// shrunk on a small domain by the arc distance's factor as
+/// `retro_arc_band_m_for` shrinks the retro-arc band. The history opens the
+/// band one margin-collapse reach inland of that edge.
+pub fn backarc_band_m_for(side_m: f64, p: &TectonicsParams) -> (f64, f64) {
+    let (distance, half) = arc_band_m_for(side_m, p);
+    let scale = distance / f64::from(p.arc_distance_m);
+    (distance + half, f64::from(p.backarc_width_m) * scale)
 }
 
 /// Width in metres of the band along the border of a `side_m` domain kept free of
@@ -280,16 +299,45 @@ pub struct TectonicsParams {
     pub arc_distance_m: f32,
     /// Half-width of the arc band around `arc_distance_m`.
     pub arc_width_m: f32,
-    /// Mean coupling of a subduction margin (0..1): how much of the plate
-    /// convergence the overriding plate takes up as shortening. Coupling varies
-    /// along each margin as low-frequency noise in the overriding plate's frame.
+    /// Mean coupling texture of a subduction margin: it scales the
+    /// plate-motion regime's shortening and extension rates (KTD11). The
+    /// texture varies along each margin as low-frequency noise in the
+    /// overriding plate's frame; 0 (with `coupling_contrast` 0) turns
+    /// upper-plate deformation off.
     pub coupling_mean: f32,
-    /// Spread of coupling along a margin: coupling is `coupling_mean` plus this
-    /// times noise in about -1..1, clamped to 0..1, so a high contrast leaves
-    /// uncoupled segments that keep only their volcanic arc.
+    /// Spread of the texture along a margin: it is `coupling_mean` plus this
+    /// times noise in -1..1. It must stay below `coupling_mean`, so the texture
+    /// varies the rates along strike but never switches a margin off; the
+    /// regime alone decides whether a margin deforms.
     pub coupling_contrast: f32,
     /// Along-strike wavelength of the coupling noise.
     pub coupling_wavelength_m: f32,
+    /// The offset `c` in the upper-plate regime criterion R = Vup + 0.5 Vsub -
+    /// c (KTD11): Vup is the overriding plate's trench-normal velocity
+    /// (seaward positive) and Vsub the downgoing plate's (trenchward
+    /// positive), both in the no-net-rotation frame of all plates.
+    pub regime_offset_mm_yr: f32,
+    /// Half-width of the neutral band around R = 0: within it a margin keeps
+    /// only its arc; above it the upper plate shortens at a rate proportional
+    /// to R minus this, below it the upper plate extends at a rate
+    /// proportional to minus R minus this.
+    pub regime_neutral_mm_yr: f32,
+    /// Back-arc stretching rate (1/Myr) per mm/yr of extension beyond the
+    /// neutral band, at mean coupling texture: back-arc crust thins by
+    /// exp(-rate x Myr), down to `backarc_min_thickness_m`.
+    pub backarc_extension_per_mm_yr: f32,
+    /// Thinnest crust back-arc extension leaves. Continental back-arc basins
+    /// such as the Pannonian basin and the Aegean thin crust to about 25 km;
+    /// back-arc seafloor spreading is out of scope. Above
+    /// `breakup_thickness_m`, so back-arc thinning alone never brings a rift
+    /// through the same crust to breakup.
+    pub backarc_min_thickness_m: f32,
+    /// Width of the back-arc band an extending margin thins, starting one
+    /// margin-collapse reach (`margin_taper_m` plus the upsampling reach)
+    /// inland of the arc band (real back-arc basins are 100-400 km wide;
+    /// compressed, see the struct note). A small domain uses less, by the arc
+    /// distance's factor (`backarc_band_m_for`).
+    pub backarc_width_m: f32,
     /// Gap between the inland edge of the arc band and the retro-arc fold-thrust
     /// band; negative overlaps the band with the arc's inland half (down to
     /// `-arc_width_m`, the arc front). Arc cells keep their arc record either
@@ -366,14 +414,29 @@ impl Default for TectonicsParams {
             plateau_chance: 0.25,
             arc_distance_m: 50_000.0,
             arc_width_m: 10_000.0,
-            // Coupling is zero where the noise falls below -0.1. Measured on
-            // seeds 1-4 at 16k (2026-11-23): retro-arc belts on every seed,
-            // while about 70 % of the continental arc margin active at the end
-            // carries none, in segments up to 160 km, so one continent mixes
-            // Andean-style and narrow volcanic margins.
-            coupling_mean: 0.2,
-            coupling_contrast: 2.0,
+            // U12 (KTD11): the plate-motion regime decides where margins
+            // deform; the texture only varies the rate along strike, between
+            // 0.4 and 1.6 of the regime's rate.
+            coupling_mean: 1.0,
+            coupling_contrast: 0.6,
             coupling_wavelength_m: 400_000.0,
+            // Provisional (U12; tuned in U16). Across the five survey seeds at
+            // 16k (2026-11-23), active trench length was 71 % shortening and
+            // 18 % neutral at c = 0; at c = 20, 42 % shortening, 32 % neutral
+            // and 26 % extending; neutral peaks near a third between c = 20
+            // and 30, and from c = 30 extension dominates (about 40 %) and
+            // retro-arc belts become rare. The neutral band is the published
+            // 10 mm/yr.
+            regime_offset_mm_yr: 20.0,
+            regime_neutral_mm_yr: 10.0,
+            // At 20 mm/yr of extension, 0.01/Myr: 35 km crust thins to about
+            // 21 km over 50 Myr, a basin below sea level.
+            backarc_extension_per_mm_yr: 0.0005,
+            backarc_width_m: 40_000.0,
+            // Survey seed 8 (2026-11-23): thinning back-arc crust down to the
+            // breakup floor broke the final rift up 42 Myr early, so its half
+            // drifted too far to collide again in the final close half.
+            backarc_min_thickness_m: 25_000.0,
             // Survey 2026-11-23 (02.1-SURVEY.md): the band starts at the arc
             // front, so the belt rises right behind the arc instead of past a
             // strip of plain land; 60 km gives room for several fold ridges.
@@ -409,7 +472,7 @@ impl Default for TectonicsParams {
 impl TectonicsParams {
     /// Range checks naming `tectonics.{field}`. NaN fails every range check.
     fn validate(&self) -> Result<(), ParamError> {
-        let ranges: [(&str, f32, f32, f32); 32] = [
+        let ranges: [(&str, f32, f32, f32); 37] = [
             ("coarse_cell_m", self.coarse_cell_m, 2000.0, 5000.0),
             ("step_myr", self.step_myr, 0.5, 5.0),
             ("cycle_myr", self.cycle_myr, 100.0, 400.0),
@@ -445,8 +508,28 @@ impl TectonicsParams {
             ("plateau_chance", self.plateau_chance, 0.0, 1.0),
             ("arc_distance_m", self.arc_distance_m, 20_000.0, 300_000.0),
             ("arc_width_m", self.arc_width_m, 10_000.0, 150_000.0),
-            ("coupling_mean", self.coupling_mean, 0.0, 1.0),
-            ("coupling_contrast", self.coupling_contrast, 0.0, 4.0),
+            ("coupling_mean", self.coupling_mean, 0.0, 2.0),
+            ("coupling_contrast", self.coupling_contrast, 0.0, 2.0),
+            (
+                "regime_offset_mm_yr",
+                self.regime_offset_mm_yr,
+                -100.0,
+                100.0,
+            ),
+            ("regime_neutral_mm_yr", self.regime_neutral_mm_yr, 0.0, 50.0),
+            (
+                "backarc_extension_per_mm_yr",
+                self.backarc_extension_per_mm_yr,
+                0.0,
+                0.01,
+            ),
+            ("backarc_width_m", self.backarc_width_m, 0.0, 300_000.0),
+            (
+                "backarc_min_thickness_m",
+                self.backarc_min_thickness_m,
+                8000.0,
+                45_000.0,
+            ),
             (
                 "coupling_wavelength_m",
                 self.coupling_wavelength_m,
@@ -530,6 +613,20 @@ impl TectonicsParams {
                  of the arc front)",
             ));
         }
+        if self.backarc_min_thickness_m < self.breakup_thickness_m {
+            return Err(tectonics_error(
+                "backarc_min_thickness_m",
+                "must not be below tectonics.breakup_thickness_m",
+            ));
+        }
+        let switched_off = self.coupling_mean == 0.0 && self.coupling_contrast == 0.0;
+        if self.coupling_contrast >= self.coupling_mean && !switched_off {
+            return Err(tectonics_error(
+                "coupling_contrast",
+                "must be below tectonics.coupling_mean (the texture never switches a margin \
+                 off), or 0 with coupling_mean 0",
+            ));
+        }
         if self.plates_min > self.plates_max {
             return Err(tectonics_error(
                 "plates_min",
@@ -580,7 +677,7 @@ impl Stage for Tectonics {
     }
 
     fn code_version(&self) -> u32 {
-        22
+        23
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -666,6 +763,7 @@ impl Stage for Tectonics {
                 LayerData::F32(upsample_axial(&h.fold_dir, h.n, w)),
             ),
             ("strain", continuous(&h.strain)),
+            ("upper_plate_regime", code(&h.upper_plate_regime)),
         ];
         Ok(layers
             .into_iter()
