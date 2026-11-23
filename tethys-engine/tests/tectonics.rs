@@ -1535,86 +1535,61 @@ fn retro_arc_strain_and_thickness_grow_with_the_gain_at_16k() {
     }
 }
 
-/// Strike (axial degrees from +x toward +z) of `cells` within 5 coarse cells
-/// of cell `s` (the history's front strike reach): the principal axis of their
-/// positions, and how many there are.
-fn strike_near(n: usize, cells: &[usize], s: usize) -> (f64, usize) {
-    let near: Vec<usize> = cells
-        .iter()
-        .copied()
-        .filter(|&t| cell_dist2(n, s, t) <= 25.0)
-        .collect();
-    (suture_strike(n, &near, s), near.len())
-}
+/// Reach over which the history averages the retro-arc band strike (mirrors
+/// `RETRO_STRIKE_SMOOTH_M` in the tectonics rules).
+const RETRO_STRIKE_SMOOTH_M: f64 = 32_000.0;
 
-/// The plate across the boundary from cell `c`, as the history assigns it: the
-/// lowest plate id among 4-neighbours on another plate (None inside a plate).
-fn across(h: &History, c: usize) -> Option<u8> {
-    let n = h.n;
-    let (i, j) = (c % n, c / n);
-    [
-        (i + 1 < n).then(|| c + 1),
-        (j + 1 < n).then(|| c + n),
-        (i > 0).then(|| c - 1),
-        (j > 0).then(|| c - n),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|o| h.plate_id[o])
-    .filter(|&p| p != h.plate_id[c])
-    .min()
-}
-
-/// Fewest front cells within the strike reach for a trench strike to be
-/// defined: the principal axis of one or two cells is arbitrary.
-const MIN_STRIKE_CELLS: usize = 5;
-
-/// Retro-arc folds run along the margin: `fold_dir` on active retro-arc cells
-/// is within 10 degrees of the strike of the nearest trench front on at least
-/// 90 percent of cells. The front
-/// is the trench cells across from the retro-arc cell's plate (`across`) on
-/// the downgoing plate of the nearest of them; cells whose front has fewer than
-/// `MIN_STRIKE_CELLS` cells within the reach have no strike to compare with.
+/// Retro-arc folds run along their belt: `fold_dir` on active retro-arc cells
+/// is within 10 degrees of the belt's trend on at least 90 percent of cells.
+/// The belt is a band at a set distance from the trench, so its local trend is
+/// normal to the direction from the nearest trench cell; the belt's trend at a
+/// cell is the doubled-angle mean of that local trend over the square of
+/// half-side `RETRO_STRIKE_SMOOTH_M` around it, so ridges bend round the crease
+/// where two trench stretches meet (an orocline) rather than meeting in a
+/// chevron. Ridges oblique to their own belt (the fault this replaced: the fold
+/// angle was the principal axis of the few trench cells near one site) fail.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
-fn retro_arc_folds_follow_the_trench_strike_at_16k() {
+fn retro_arc_folds_follow_their_belt_at_16k() {
     let mut checked = 0;
     for seed in 1..=4 {
         let h = history_at(seed, WORLD_16K, "");
         let n = h.n;
-        let trench = trench_cells(&h);
+        let near = nearest_site(n, &trench_cells(&h));
+        let local: Vec<(f64, f64)> = (0..n * n)
+            .map(|c| {
+                let s = near[c].1;
+                if s == usize::MAX || s == c {
+                    return (0.0, 0.0);
+                }
+                let (dx, dz) = (
+                    (c % n) as f64 - (s % n) as f64,
+                    (c / n) as f64 - (s / n) as f64,
+                );
+                let a = 2.0 * (libm::atan2(dz, dx) + 0.5 * std::f64::consts::PI);
+                (libm::cos(a), libm::sin(a))
+            })
+            .collect();
+        let reach = (RETRO_STRIKE_SMOOTH_M / h.cell_m).round().max(1.0) as usize;
         let (mut aligned, mut total) = (0usize, 0usize);
         for c in retro_arc_cells(&h) {
             if h.orogeny_age[c] != 0.0 {
                 continue;
             }
-            let over = h.plate_id[c];
-            let facing: Vec<usize> = trench
-                .iter()
-                .copied()
-                .filter(|&t| across(&h, t) == Some(over))
-                .collect();
-            let Some(&s) = facing
-                .iter()
-                .min_by(|&&a, &&b| cell_dist2(n, c, a).total_cmp(&cell_dist2(n, c, b)))
-            else {
-                continue;
-            };
-            let front: Vec<usize> = facing
-                .iter()
-                .copied()
-                .filter(|&t| h.plate_id[t] == h.plate_id[s])
-                .collect();
-            let (strike, cells) = strike_near(n, &front, s);
-            if cells < MIN_STRIKE_CELLS {
-                continue;
+            let (i, j) = (c % n, c / n);
+            let (mut sx, mut sz) = (0.0, 0.0);
+            for jj in j.saturating_sub(reach)..=(j + reach).min(n - 1) {
+                for ii in i.saturating_sub(reach)..=(i + reach).min(n - 1) {
+                    let (x, z) = local[jj * n + ii];
+                    sx += x;
+                    sz += z;
+                }
             }
+            let trend = (0.5 * libm::atan2(sz, sx).to_degrees()).rem_euclid(180.0);
             total += 1;
-            aligned += usize::from(axial_diff(h.fold_dir[c], strike) <= 10.0);
+            aligned += usize::from(axial_diff(h.fold_dir[c], trend) <= 10.0);
         }
-        println!(
-            "seed {seed}: {aligned} of {total} active retro-arc cells follow the trench strike"
-        );
+        println!("seed {seed}: {aligned} of {total} active retro-arc cells follow their belt");
         assert!(
             aligned * 10 >= total * 9,
             "seed {seed}: {aligned} of {total} aligned"
@@ -1626,8 +1601,11 @@ fn retro_arc_folds_follow_the_trench_strike_at_16k() {
 
 /// Shortening never makes an old belt young: a cell that holds a collision,
 /// terrane or arc orogeny with nonzero age in the run without coupling is never
-/// a retro-arc cell in the default run (compared where both runs put the same
-/// plate and crust on the cell).
+/// a retro-arc cell younger than that belt in the default run (compared where
+/// both runs put the same plate and crust on the cell). A retro-arc record
+/// older than the belt is allowed: shortening stamped the cell first, and a
+/// later belt need not reach it in the default run (the belt-memory fill beside
+/// a collision, `extend_belt_memory`, fills only cells without an event).
 #[test]
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn shortening_never_restamps_an_older_belt_at_16k() {
@@ -1646,13 +1624,13 @@ fn shortening_never_restamps_an_older_belt_at_16k() {
                 continue;
             }
             compared += 1;
-            if h.orogeny_type[c] == RETRO_ARC {
+            if h.orogeny_type[c] == RETRO_ARC && h.orogeny_age[c] < z.orogeny_age[c] {
                 restamped.push(c);
             }
         }
         assert!(
             restamped.is_empty(),
-            "seed {seed}: {} older belt cells became retro-arc, first {:?}",
+            "seed {seed}: {} older belt cells became younger retro-arc, first {:?}",
             restamped.len(),
             restamped.first()
         );

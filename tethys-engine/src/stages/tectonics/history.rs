@@ -455,6 +455,7 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
             inner_m: retro_inner_m,
             width_m: retro_width_m,
             gain: f64::from(p.shortening_gain),
+            max_m: f64::from(p.retro_arc_max_thickness_m),
         },
     };
     let accrete = AccretionParams {

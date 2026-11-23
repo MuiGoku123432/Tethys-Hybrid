@@ -192,7 +192,7 @@ pub fn arc_band_m_for(side_m: f64, p: &TectonicsParams) -> (f64, f64) {
 
 /// Inner distance from the trench and width, in metres, of the retro-arc band on
 /// a `side_m` domain: it starts `retro_arc_offset_m` inland of the arc band's
-/// inland edge and is `retro_arc_width_m` wide. On a small domain, where the arc
+/// inland edge (seaward of it when negative) and is `retro_arc_width_m` wide. On a small domain, where the arc
 /// moves closer to the trench (`arc_band_m_for`), the offset and width shrink by
 /// the same factor, so the belt keeps its place behind the arc.
 pub fn retro_arc_band_m_for(side_m: f64, p: &TectonicsParams) -> (f64, f64) {
@@ -291,7 +291,11 @@ pub struct TectonicsParams {
     /// Along-strike wavelength of the coupling noise.
     pub coupling_wavelength_m: f32,
     /// Gap between the inland edge of the arc band and the retro-arc fold-thrust
-    /// band. A small domain uses less (`retro_arc_band_m_for`).
+    /// band; negative overlaps the band with the arc's inland half (down to
+    /// `-arc_width_m`, the arc front). Arc cells keep their arc record either
+    /// way, so an overlap only moves the band's ramp under the arc and lets the
+    /// belt rise right behind it. A small domain uses less
+    /// (`retro_arc_band_m_for`).
     pub retro_arc_offset_m: f32,
     /// Width of the retro-arc fold-thrust band (real retro-arc belts such as
     /// the Subandean ranges are 100-200 km wide; compressed, see the struct
@@ -300,6 +304,12 @@ pub struct TectonicsParams {
     /// Share of a fully coupled margin's convergence taken up as upper-plate
     /// shortening; it thickens the retro-arc band like a collision zone.
     pub shortening_gain: f32,
+    /// Thickest crust upper-plate shortening builds in the middle of the
+    /// retro-arc band (the ceiling tapers to `continental_thickness_m` at the
+    /// band edges). Andean retro-arc crust is 60-70 km (findings section 2);
+    /// a long, strongly coupled margin fills to this ceiling and spreads into a
+    /// broad high belt instead of rising to the collision ceiling.
+    pub retro_arc_max_thickness_m: f32,
     /// Width of the trench on the downgoing plate, from the subduction front.
     pub trench_width_m: f32,
     /// Extra seafloor depth at the trench axis at full closing rate (D-05).
@@ -364,9 +374,19 @@ impl Default for TectonicsParams {
             coupling_mean: 0.2,
             coupling_contrast: 2.0,
             coupling_wavelength_m: 400_000.0,
-            retro_arc_offset_m: 5000.0,
-            retro_arc_width_m: 40_000.0,
-            shortening_gain: 0.15,
+            // Survey 2026-11-23 (02.1-SURVEY.md): the band starts at the arc
+            // front, so the belt rises right behind the arc instead of past a
+            // strip of plain land; 60 km gives room for several fold ridges.
+            // At gain 0.15 belts stood a few hundred metres high and read as
+            // corrugated plains; at 0.7 strongly coupled segments fill the
+            // 62 km ceiling (about 4.5 km of relief, the arc's height) while
+            // weakly coupled ones stay low or below the stamping threshold.
+            // Without the ceiling a long-coupled segment reached the 75 km
+            // collision cap and stood 6.5 km high (surface y 994).
+            retro_arc_offset_m: -10_000.0,
+            retro_arc_width_m: 60_000.0,
+            shortening_gain: 0.7,
+            retro_arc_max_thickness_m: 62_000.0,
             trench_width_m: 24_000.0,
             trench_depth_m: 2500.0,
             rift_chance: 0.6,
@@ -389,7 +409,7 @@ impl Default for TectonicsParams {
 impl TectonicsParams {
     /// Range checks naming `tectonics.{field}`. NaN fails every range check.
     fn validate(&self) -> Result<(), ParamError> {
-        let ranges: [(&str, f32, f32, f32); 31] = [
+        let ranges: [(&str, f32, f32, f32); 32] = [
             ("coarse_cell_m", self.coarse_cell_m, 2000.0, 5000.0),
             ("step_myr", self.step_myr, 0.5, 5.0),
             ("cycle_myr", self.cycle_myr, 100.0, 400.0),
@@ -436,7 +456,7 @@ impl TectonicsParams {
             (
                 "retro_arc_offset_m",
                 self.retro_arc_offset_m,
-                0.0,
+                -150_000.0,
                 100_000.0,
             ),
             (
@@ -446,6 +466,12 @@ impl TectonicsParams {
                 300_000.0,
             ),
             ("shortening_gain", self.shortening_gain, 0.0, 2.0),
+            (
+                "retro_arc_max_thickness_m",
+                self.retro_arc_max_thickness_m,
+                40_000.0,
+                75_000.0,
+            ),
             ("trench_width_m", self.trench_width_m, 10_000.0, 200_000.0),
             ("trench_depth_m", self.trench_depth_m, 0.0, 5000.0),
             ("rift_chance", self.rift_chance, 0.0, 1.0),
@@ -490,6 +516,19 @@ impl TectonicsParams {
             if !(lo..=hi).contains(&value) {
                 return Err(tectonics_error(field, &format!("must be in {lo}..={hi}")));
             }
+        }
+        if self.retro_arc_max_thickness_m <= self.continental_thickness_m {
+            return Err(tectonics_error(
+                "retro_arc_max_thickness_m",
+                "must exceed tectonics.continental_thickness_m",
+            ));
+        }
+        if self.retro_arc_offset_m < -self.arc_width_m {
+            return Err(tectonics_error(
+                "retro_arc_offset_m",
+                "must not be below -tectonics.arc_width_m (the band would start seaward \
+                 of the arc front)",
+            ));
         }
         if self.plates_min > self.plates_max {
             return Err(tectonics_error(
@@ -541,7 +580,7 @@ impl Stage for Tectonics {
     }
 
     fn code_version(&self) -> u32 {
-        20
+        21
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {

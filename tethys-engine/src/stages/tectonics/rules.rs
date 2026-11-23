@@ -93,6 +93,13 @@ const MIN_FRONT_CELLS: usize = 3;
 /// Radius, in cells, of the front neighbourhood whose principal axis is the local
 /// strike (20 km at the default 4 km cells).
 const FRONT_STRIKE_CELLS: i64 = 5;
+/// Reach of the smoothing of the retro-arc band strike (`retro_arc`): the
+/// strike is the doubled-angle mean over the square of this half-side, so
+/// fold ridges bend round the crease where two trench stretches meet instead
+/// of changing direction from one cell to the next. At 16 km the folds still
+/// met in chevrons there, and transects across them crossed fewer than three
+/// ridges.
+const RETRO_STRIKE_SMOOTH_M: f64 = 32_000.0;
 /// Accumulated strain is clamped to the `strain` layer's valid range.
 const STRAIN_MIN: f64 = -1.0;
 const STRAIN_MAX: f64 = 4.0;
@@ -964,6 +971,8 @@ pub(super) struct RetroArcParams {
     pub(super) width_m: f64,
     /// Share of a fully coupled margin's convergence taken up by the upper plate.
     pub(super) gain: f64,
+    /// Crust thickness the band's ceiling reaches at its middle.
+    pub(super) max_m: f64,
 }
 
 /// Subduction with arcs (findings section 2). Each trench's (downgoing,
@@ -1033,19 +1042,17 @@ pub(super) fn subduction(
         ids: &ids,
         dist: &dist,
         site: &site,
-        strikes: &strikes,
     };
     retro_arc(plates, comp, &fronts, ctx, p);
 }
 
 /// One step's trench fronts with their event ids, the distance (cells) from
-/// every cell to the nearest front cell, that cell, and each front cell's strike.
+/// every cell to the nearest front cell, and that cell.
 struct TrenchFronts<'a> {
     fr: &'a Fronts,
     ids: &'a [u8],
     dist: &'a [f64],
     site: &'a [usize],
-    strikes: &'a [f64],
 }
 
 /// Upper-plate shortening behind the arc (findings section 2: Andean-type
@@ -1058,7 +1065,8 @@ struct TrenchFronts<'a> {
 /// step x `gain` x coupling (km), tapered by w = smoothstep(1 - off / half), off
 /// the distance from the band's middle and half its half-width, and thicken by
 /// that shortening x `COLLISION_M_PER_KM` x w, never above the tapered ceiling
-/// `base_m` + (`MAX_THICKNESS_M` - `base_m`) x w^2 (as a collision zone does).
+/// `base_m` + (`max_m` - `base_m`) x w^2 (shaped as a collision zone's, but
+/// topped at the retro-arc maximum rather than `MAX_THICKNESS_M`).
 /// Strain rises by the thickening over the thickness (pure shear, as in
 /// `rift`): shortening over the compressed band width would saturate the
 /// strain layer within a few steps and stop recording how far a belt has
@@ -1068,10 +1076,17 @@ struct TrenchFronts<'a> {
 /// a collision, terrane, arc, rift or strike-slip record, older or from this
 /// step, keeps its type, age and thickness, so shortening never makes an old
 /// belt young and never reclassifies the arc. A cell takes the event id, orogeny
-/// code `RETRO_ARC_CODE`, the step end time and the trench strike as its fold
+/// code `RETRO_ARC_CODE`, the step end time and the band strike as its fold
 /// angle once it stands `RETRO_ARC_STAMP_EXCESS_M` above `base_m` (or already
 /// carries the code); until then its older `orogeny_t` lets `relax` wear down
-/// what it gained.
+/// what it gained. The band strike is normal to the direction from the nearest
+/// front cell, so it follows the band (a line of equal distance to the trench)
+/// rather than the principal axis of the few front cells near one site: a
+/// trench classifies convergent only on part of its stair steps, and that axis
+/// swings by tens of degrees between neighbouring sites, which turned retro-arc
+/// fold trains oblique to their own belt. Where the nearest site jumps from one
+/// trench stretch to another the band has a crease, so the strike is averaged
+/// (as doubled angles) over `RETRO_STRIKE_SMOOTH_M`.
 fn retro_arc(
     plates: &mut [Plate],
     comp: &Composite,
@@ -1094,6 +1109,35 @@ fn retro_arc(
             front_coupling(&r.coupling, &plates[usize::from(over)], x, z)
         })
         .collect();
+    // Band strike per cell as a doubled-angle unit vector (zero where no front
+    // cell is nearer than infinity or the cell is a front cell).
+    let band: Vec<(f64, f64)> = (0..n * n)
+        .map(|c| {
+            let s = tf.site[c];
+            if s == usize::MAX || s == c {
+                return (0.0, 0.0);
+            }
+            let (dx, dz) = (
+                (c % n) as f64 - (s % n) as f64,
+                (c / n) as f64 - (s / n) as f64,
+            );
+            let a = 2.0 * (libm::atan2(dz, dx) + 0.5 * std::f64::consts::PI);
+            (libm::cos(a), libm::sin(a))
+        })
+        .collect();
+    let reach = (RETRO_STRIKE_SMOOTH_M / ctx.cell_m).round().max(1.0) as usize;
+    let strike_at = |c: usize| {
+        let (i, j) = (c % n, c / n);
+        let (mut sx, mut sz) = (0.0, 0.0);
+        for jj in j.saturating_sub(reach)..=(j + reach).min(n - 1) {
+            for ii in i.saturating_sub(reach)..=(i + reach).min(n - 1) {
+                let (x, z) = band[jj * n + ii];
+                sx += x;
+                sz += z;
+            }
+        }
+        wrap_axial(0.5 * libm::atan2(sz, sx).to_degrees())
+    };
     let half = 0.5 * r.width_m / ctx.cell_m;
     let middle = r.inner_m / ctx.cell_m + half;
     let mut touches = Vec::new();
@@ -1120,15 +1164,16 @@ fn retro_arc(
         // Upper-plate shortening this step in km (mm/yr x Myr).
         let short_km = tf.fr.list[f].rate() * ctx.dt * r.gain * k;
         let now = local.thickness[l];
-        let ceiling = p.base_m + (MAX_THICKNESS_M - p.base_m) * w * w;
+        let ceiling = p.base_m + (r.max_m - p.base_m) * w * w;
         let add = (short_km * COLLISION_M_PER_KM * w).min((ceiling - now).max(0.0));
         let stamped = retro || now + add >= p.base_m + RETRO_ARC_STAMP_EXCESS_M;
+        let strike = strike_at(c);
         touches.push(Touch {
             plate,
             l,
             add,
             strain: add / now,
-            stamp: stamped.then_some((tf.ids[f], tf.strikes[s])),
+            stamp: stamped.then_some((tf.ids[f], strike)),
         });
     }
     stamp(plates, touches, RETRO_ARC_CODE, ctx.t_end());
