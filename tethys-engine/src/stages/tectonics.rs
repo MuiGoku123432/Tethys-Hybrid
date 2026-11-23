@@ -246,11 +246,24 @@ pub fn wedge_band_m_for(side_m: f64, p: &TectonicsParams) -> (f64, f64) {
     (inner, cap)
 }
 
+/// Reach of the arc massif inland of the volcanic front, in metres, on a
+/// `side_m` domain (KTD10): the massif spans `arc_massif_width_m` from the arc
+/// band's seaward edge, so it reaches that width less the band's half-width
+/// inland of the front. On a small domain the width shrinks by the arc
+/// distance's factor, as `wedge_band_m_for` shrinks the wedge's offset; the
+/// reach is never less than the band's half-width.
+pub fn massif_reach_m_for(side_m: f64, p: &TectonicsParams) -> f64 {
+    let (distance, half) = arc_band_m_for(side_m, p);
+    let scale = distance / f64::from(p.arc_distance_m);
+    (f64::from(p.arc_massif_width_m) * scale - half).max(half)
+}
+
 /// The arc band's inland edge (distance from the trench) and the back-arc band
 /// width, in metres, on a `side_m` domain: the width is `backarc_width_m`,
 /// shrunk on a small domain by the arc distance's factor as
 /// `wedge_band_m_for` shrinks the wedge's offset. The history opens the
-/// band one margin-collapse reach inland of that edge.
+/// band at the arc massif's inland edge (`massif_reach_m_for`), and never
+/// closer than one margin-collapse reach inland of the arc band's edge.
 pub fn backarc_band_m_for(side_m: f64, p: &TectonicsParams) -> (f64, f64) {
     let (distance, half) = arc_band_m_for(side_m, p);
     let scale = distance / f64::from(p.arc_distance_m);
@@ -333,8 +346,29 @@ pub struct TectonicsParams {
     /// (really 100-300 km, findings section 2; compressed). A small domain
     /// uses less, and a narrower arc (`arc_band_m_for`).
     pub arc_distance_m: f32,
-    /// Half-width of the arc band around `arc_distance_m`.
+    /// Half-width of the arc band around `arc_distance_m`: the active
+    /// volcanic front, stamped as arc crust.
     pub arc_width_m: f32,
+    /// Width of the arc massif (KTD10), from the arc band's seaward edge
+    /// inland: the arc's magmatic addition spreads over it, peaking at the
+    /// volcanic front (`arc_distance_m`) and falling to nothing at both
+    /// edges, so the arc stands on a broad range under a narrow volcanic
+    /// crest. Massif cells outside the arc band thicken without taking the
+    /// arc record. Arc massifs are about 50-100 km wide; a small domain
+    /// uses less, by the arc distance's factor (`massif_reach_m_for`).
+    pub arc_massif_width_m: f32,
+    /// Net magmatic addition rate at the volcanic front at a 50 mm/yr
+    /// closing rate, in km/Myr (KTD10: about 0.3-0.6); it scales with the
+    /// closing rate and falls with the massif profile toward its edges.
+    pub arc_addition_km_per_myr: f32,
+    /// Most crust a margin arc adds at its volcanic front above normal
+    /// continental crust (`continental_thickness_m`, standing in for the
+    /// pre-arc thickness). Up to 4 km of it spreads over the broad massif and
+    /// the rest stands on the arc band alone, so massif crust beyond the band
+    /// stays under the report's 5 km belt bar. 10 km over 35 km crust lands
+    /// near the Cascades' 40-45 km; only shortening (the retro-arc wedge)
+    /// builds Andean 60-70 km roots.
+    pub arc_massif_cap_m: f32,
     /// Mean coupling texture of a subduction margin: it scales the
     /// plate-motion regime's shortening and extension rates (KTD11). The
     /// texture varies along each margin as low-frequency noise in the
@@ -368,9 +402,11 @@ pub struct TectonicsParams {
     /// `breakup_thickness_m`, so back-arc thinning alone never brings a rift
     /// through the same crust to breakup.
     pub backarc_min_thickness_m: f32,
-    /// Width of the back-arc band an extending margin thins, starting one
-    /// margin-collapse reach (`margin_taper_m` plus the upsampling reach)
-    /// inland of the arc band (real back-arc basins are 100-400 km wide;
+    /// Width of the back-arc band an extending margin thins, starting at the
+    /// arc massif's inland edge, and at least one margin-collapse reach
+    /// (`margin_taper_m` plus the upsampling reach) inland of the arc band,
+    /// so the basin never pulls the volcanic front down (real back-arc
+    /// basins are 100-400 km wide;
     /// compressed, see the struct note). A small domain uses less, by the arc
     /// distance's factor (`backarc_band_m_for`).
     pub backarc_width_m: f32,
@@ -471,6 +507,15 @@ impl Default for TectonicsParams {
             plateau_chance: 0.25,
             arc_distance_m: 50_000.0,
             arc_width_m: 10_000.0,
+            // U11 (KTD10): at full domain size the massif reaches 90 km
+            // inland of the front, so crust 1 km or more above normal spans
+            // more than three times the 20 km arc band (2 km or more, about
+            // 70 km); the 16384-block review domain uses 0.66 of the width.
+            // 0.4 km/Myr fills the 10 km cap at the front in 25 Myr at
+            // 50 mm/yr.
+            arc_massif_width_m: 100_000.0,
+            arc_addition_km_per_myr: 0.4,
+            arc_massif_cap_m: 10_000.0,
             // U12 (KTD11): the plate-motion regime decides where margins
             // deform; the texture only varies the rate along strike, between
             // 0.4 and 1.6 of the regime's rate.
@@ -535,8 +580,8 @@ impl Default for TectonicsParams {
             breakup_thickness_m: 15_000.0,
             transform_zone_m: 8000.0,
             microcontinent_chance: 0.35,
-            // Island arcs grow toward 20 km (rules::ISLAND_ARC_THICKNESS_M) and
-            // never reach it, so the threshold sits below that.
+            // Island arcs grow toward 20 km (rules::ISLAND_ARC_THICKNESS_M) at
+            // `arc_addition_km_per_myr`, so the threshold sits below that.
             accrete_thickness_m: 15_000.0,
             relax_myr: 150.0,
             margin_taper_m: 24_000.0,
@@ -547,7 +592,7 @@ impl Default for TectonicsParams {
 impl TectonicsParams {
     /// Range checks naming `tectonics.{field}`. NaN fails every range check.
     fn validate(&self) -> Result<(), ParamError> {
-        let ranges: [(&str, f32, f32, f32); 42] = [
+        let ranges: [(&str, f32, f32, f32); 45] = [
             ("coarse_cell_m", self.coarse_cell_m, 2000.0, 5000.0),
             ("step_myr", self.step_myr, 0.5, 5.0),
             ("cycle_myr", self.cycle_myr, 100.0, 400.0),
@@ -583,6 +628,19 @@ impl TectonicsParams {
             ("plateau_chance", self.plateau_chance, 0.0, 1.0),
             ("arc_distance_m", self.arc_distance_m, 20_000.0, 300_000.0),
             ("arc_width_m", self.arc_width_m, 10_000.0, 150_000.0),
+            (
+                "arc_massif_width_m",
+                self.arc_massif_width_m,
+                20_000.0,
+                400_000.0,
+            ),
+            (
+                "arc_addition_km_per_myr",
+                self.arc_addition_km_per_myr,
+                0.05,
+                3.0,
+            ),
+            ("arc_massif_cap_m", self.arc_massif_cap_m, 1000.0, 30_000.0),
             ("coupling_mean", self.coupling_mean, 0.0, 2.0),
             ("coupling_contrast", self.coupling_contrast, 0.0, 2.0),
             (
@@ -686,6 +744,12 @@ impl TectonicsParams {
                 "must exceed tectonics.continental_thickness_m",
             ));
         }
+        if self.arc_massif_width_m < 2.0 * self.arc_width_m {
+            return Err(tectonics_error(
+                "arc_massif_width_m",
+                "must be at least twice tectonics.arc_width_m (the massif holds the arc band)",
+            ));
+        }
         if self.retro_arc_offset_m < -self.arc_width_m {
             return Err(tectonics_error(
                 "retro_arc_offset_m",
@@ -757,7 +821,7 @@ impl Stage for Tectonics {
     }
 
     fn code_version(&self) -> u32 {
-        24
+        25
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {

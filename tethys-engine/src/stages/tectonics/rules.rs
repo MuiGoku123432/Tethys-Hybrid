@@ -60,23 +60,21 @@ const RESTORE_FLOOR_M: f64 = 15_000.0;
 // note: mirrors `report::BELT_EXCESS_M`, the excess that defines "belt" and
 // thickened crust in the report; stages do not import `crate::report`.
 const WIDENED_STAMP_EXCESS_M: f64 = 5000.0;
-/// Crust a continental margin arc grows toward: 65 km, the middle of the 60-70 km
-/// Andean band (user gap decision 2026-11-19, SURVEY option 4). Findings section 2
-/// (ocean-continent subduction) gives Andean arc crust 40-70 km and about 4 km
-/// mean Andes height; section 3's Airy rule (about 1 km of uplift per 5-7 km of
-/// extra crust over 35-40 km normal crust) puts 65 km crust near
-/// (65 - 35) / 6, about 5 km, before flexure and margin taper. It stays below
-/// `MAX_THICKNESS_M` (75 km).
-const ARC_THICKNESS_M: f64 = 65_000.0;
 /// Crust an island arc grows toward on an oceanic overriding plate; it stays
 /// oceanic crust (Izu-Bonin arc crust is about 20 km; findings section 2,
 /// ocean-ocean subduction).
 const ISLAND_ARC_THICKNESS_M: f64 = 20_000.0;
-/// At `ARC_REF_RATE_MM_YR` closing an arc closes its gap to the target thickness
-/// over about `ARC_GROWTH_MYR` (one arc lifetime of tens of Myr); faster
-/// subduction grows it faster.
+/// Most crust the broad part of an arc massif adds above `base_m` (KTD10): the
+/// rest of `ArcParams::cap_m` stands on the volcanic front alone. Massif cells
+/// beyond the front then stay under the report's 5 km belt bar (thickened crust
+/// must carry an event, and they take no arc record), with 1 km of margin for
+/// the upsampled thickness.
+// note: mirrors `report::BELT_EXCESS_M` (5 km), as `WIDENED_STAMP_EXCESS_M`
+// does; stages do not import `crate::report`.
+const MASSIF_EXCESS_M: f64 = 4000.0;
+/// Closing rate at which an arc adds crust at its nominal magmatic rate
+/// (`ArcParams::addition_m_per_myr`); faster subduction adds faster.
 const ARC_REF_RATE_MM_YR: f64 = 50.0;
-const ARC_GROWTH_MYR: f64 = 30.0;
 /// Excess thickness over `base_m` a retro-arc cell needs before it takes the
 /// fold-thrust memory (orogeny code `RETRO_ARC_CODE`), about 170 m of relief, so
 /// a weakly coupled margin segment that has barely thickened keeps only its
@@ -997,10 +995,9 @@ pub(super) struct RegimeParams {
     /// Back-arc stretching rate (1/Myr) per mm/yr of extension beyond the
     /// neutral band, at full coupling texture.
     pub(super) extension_per_mm_yr: f64,
-    /// Distance from the trench to the inland side of the arc band: where the
-    /// back-arc band starts.
-    // note (U11): becomes the arc massif's inland edge once the massif exists,
-    // and massif addition then skips cells `back_arc` thinned in the same step.
+    /// Distance from the trench to where the back-arc band starts: the arc
+    /// massif's inland edge, never within one margin-collapse reach of the
+    /// arc band (`history::run`).
     pub(super) backarc_inner_m: f64,
     pub(super) backarc_width_m: f64,
     /// Thinnest crust back-arc extension leaves (`backarc_min_thickness_m`).
@@ -1114,6 +1111,15 @@ pub(super) struct ArcParams {
     pub(super) width_m: f64,
     /// Normal continental crust thickness, where a margin arc's goal starts.
     pub(super) base_m: f64,
+    /// Reach of the arc massif inland of the volcanic front (KTD10,
+    /// `massif_reach_m_for`); on the trench side it ends at the band edge.
+    pub(super) massif_m: f64,
+    /// Net magmatic addition at the volcanic front per Myr at
+    /// `ARC_REF_RATE_MM_YR` closing (`arc_addition_km_per_myr` in metres).
+    pub(super) addition_m_per_myr: f64,
+    /// Most crust a margin arc adds above `base_m` at its volcanic front
+    /// (`arc_massif_cap_m`).
+    pub(super) cap_m: f64,
     pub(super) retro: RetroArcParams,
     pub(super) regime: RegimeParams,
 }
@@ -1137,22 +1143,35 @@ pub(super) struct RetroArcParams {
 }
 
 /// Subduction with arcs (findings section 2). Each trench's (downgoing,
-/// overriding) pair is a Subduction contact. Overriding-plate cells whose distance
-/// to that trench lies within `distance_m` +/- `width_m` thicken at a rate
-/// proportional to the closing rate, tapered across the band, and take the event
-/// id, orogeny code 2, the step end time and the trench strike as their fold
-/// angle. A continental margin arc grows toward a goal that rises from `base_m`
-/// at the band edge to `ARC_THICKNESS_M` under the volcanic front (same taper),
-/// so the arc is thickest at its front and its edge meets unthickened crust
-/// without a step that the upsampled thickness would spread past the arc's
-/// event memory. An island arc grows toward `ISLAND_ARC_THICKNESS_M` (still
-/// oceanic crust).
+/// overriding) pair is a Subduction contact. Overriding-plate cells whose
+/// distance to that trench lies within `distance_m` +/- `width_m` are the
+/// active volcanic front: they take the event id, orogeny code 2, the step end
+/// time and the trench strike as their fold angle.
 ///
-/// A cell holding collision, terrane or retro-arc memory stamped this step
-/// (an active belt) keeps its label and ceiling: the arc thickens it the same
-/// way without restamping it, and a positive gain sets its deformation time.
-/// Every other cell in the band, inactive belts included, becomes arc crust,
-/// so an arc on an old docked terrane keeps its volcanic front.
+/// Arc crust comes from a finite magmatic budget spread over a broad massif
+/// (KTD10). Every overriding-plate cell from the band's seaward edge to
+/// `massif_m` inland of the front adds crust toward a goal above `base_m` of
+/// `MASSIF_EXCESS_M` x smoothstep(1 - (off / reach)^2), with reach the band
+/// half-width on the trench side and `massif_m` inland (a broad top with
+/// shoulders), plus the rest of `cap_m` x smoothstep(1 - |off| / half) inside
+/// the band (the volcanic front): `cap_m` at the front (`distance_m`), nothing
+/// at either edge. Each step it adds `addition_m_per_myr` x closing rate /
+/// `ARC_REF_RATE_MM_YR` x step x the goal's share of `cap_m`, never above the
+/// goal, so a margin arc on normal crust stays near the Cascades' 40-45 km and
+/// only shortening (`retro_wedge`) builds Andean roots. On oceanic crust (an
+/// island arc) the goal is `ISLAND_ARC_THICKNESS_M`, above the accretion
+/// threshold, so island arcs still dock as terranes; an island arc keeps to its
+/// band, at the broad profile's rate. Massif cells outside the band thicken
+/// without taking the arc record, under the report's belt bar, so uplift's
+/// volcanic profile stays on the narrow front. A cell `back_arc` thinned this
+/// step takes no addition (KTD12).
+///
+/// A cell in the band holding collision, terrane or retro-arc memory stamped
+/// this step (an active belt) keeps its label and ceiling: the arc thickens it
+/// the same way without restamping it, and a positive gain sets its
+/// deformation time. Every other cell in the band, inactive belts included,
+/// becomes arc crust, so an arc on an old docked terrane keeps its volcanic
+/// front.
 ///
 /// Deformation is separate from volcanism, and its sense comes from plate
 /// motion (KTD11): every front cell takes R (`front_rs`) in the frame `frame`.
@@ -1160,6 +1179,9 @@ pub(super) struct RetroArcParams {
 /// crust where R is above the neutral band and `back_arc` thins it where R is
 /// below; a neutral segment keeps only its arc. `collided` is this step's
 /// collision zone (`collision`), which back-arc extension leaves alone.
+/// Back-arc extension runs first, so the massif can skip what it thinned; its
+/// band lies beyond the massif and the wedge's cells (shortening fronts) are
+/// not its cells (extending fronts), so the order changes nothing else.
 ///
 /// Returns the step's foreland: every composite cell that accumulated
 /// shortening without lying in a wedge (`retro_wedge`).
@@ -1185,46 +1207,6 @@ pub(super) fn subduction(
     let ids = fr.contacts(EventKind::Subduction, ctx, book);
     let (dist, site) = feature_transform(&fr.mask, n);
     let strikes = front_strikes(&fr, n);
-    let (centre, half) = (p.distance_m / ctx.cell_m, p.width_m / ctx.cell_m);
-    let mut touches = Vec::new();
-    for c in 0..n * n {
-        let off = (dist[c] - centre).abs();
-        let l = comp.local[c];
-        if off > half || l == NO_CELL {
-            continue;
-        }
-        let f = fr.front_at[site[c]];
-        let over = fr.list[f].plates.1;
-        if comp.plate_id[c] != over {
-            continue;
-        }
-        let plate = usize::from(over);
-        let taper = smoothstep(1.0 - off / half);
-        let target = if comp.crust_type[c] == CONTINENTAL {
-            p.base_m + (ARC_THICKNESS_M - p.base_m) * taper * taper
-        } else {
-            ISLAND_ARC_THICKNESS_M
-        };
-        let growth = (fr.list[f].rate() / ARC_REF_RATE_MM_YR * ctx.dt / ARC_GROWTH_MYR).min(1.0);
-        let local = &plates[plate].local;
-        let gap = (target - local.thickness[l]).max(0.0);
-        let add = gap * growth * taper;
-        let belts = [
-            EventKind::Collision.code(),
-            EventKind::Accretion.code(),
-            RETRO_ARC_CODE,
-        ];
-        let active_belt = belts.contains(&local.orogeny[l]) && local.orogeny_t[l] >= ctx.t_end();
-        touches.push(Touch {
-            plate,
-            l,
-            add,
-            strain: 0.0,
-            stamp: (!active_belt).then_some((ids[f], strikes[site[c]])),
-            hold: active_belt,
-        });
-    }
-    stamp(plates, touches, EventKind::Subduction.code(), ctx.t_end());
     let r = front_rs(
         plates,
         comp,
@@ -1241,7 +1223,6 @@ pub(super) fn subduction(
         site: &site,
         strike: BandStrike::new(&site, n, ctx.cell_m),
     };
-    let foreland = retro_wedge(plates, comp, &fronts, ctx, p, &short);
     back_arc(
         plates,
         comp,
@@ -1251,7 +1232,81 @@ pub(super) fn subduction(
         (&ext, collided),
         book,
     );
-    foreland
+    let (centre, half) = (p.distance_m / ctx.cell_m, p.width_m / ctx.cell_m);
+    let inland = p.massif_m / ctx.cell_m;
+    let mut touches = Vec::new();
+    for c in 0..n * n {
+        // Signed distance from the volcanic front, positive inland.
+        let off = dist[c] - centre;
+        // An island arc keeps to its band: only continental crust spreads a
+        // massif (oceanic crust inland of the band is the arc's own plate).
+        let continental = comp.crust_type[c] == CONTINENTAL;
+        let reach = if off < 0.0 || !continental {
+            half
+        } else {
+            inland
+        };
+        let l = comp.local[c];
+        if off.abs() > reach || l == NO_CELL {
+            continue;
+        }
+        let f = fr.front_at[site[c]];
+        let over = fr.list[f].plates.1;
+        if comp.plate_id[c] != over {
+            continue;
+        }
+        let plate = usize::from(over);
+        let local = &plates[plate].local;
+        let thinned =
+            local.orogeny[l] == EventKind::Rift.code() && local.orogeny_t[l] >= ctx.t_end();
+        if thinned {
+            continue;
+        }
+        let x = off / reach;
+        let broad = smoothstep(1.0 - x * x);
+        let (goal, w) = if continental {
+            let massif = p.cap_m.min(MASSIF_EXCESS_M);
+            let front = if off.abs() <= half {
+                smoothstep(1.0 - off.abs() / half)
+            } else {
+                0.0
+            };
+            let excess = massif * broad + (p.cap_m - massif) * front;
+            (p.base_m + excess, excess / p.cap_m)
+        } else {
+            (ISLAND_ARC_THICKNESS_M, broad)
+        };
+        let budget = p.addition_m_per_myr * fr.list[f].rate() / ARC_REF_RATE_MM_YR * ctx.dt * w;
+        let add = budget.min((goal - local.thickness[l]).max(0.0));
+        if off.abs() > half {
+            // Massif beyond the volcanic front: crust only.
+            touches.push(Touch {
+                plate,
+                l,
+                add,
+                strain: 0.0,
+                stamp: None,
+                hold: false,
+            });
+            continue;
+        }
+        let belts = [
+            EventKind::Collision.code(),
+            EventKind::Accretion.code(),
+            RETRO_ARC_CODE,
+        ];
+        let active_belt = belts.contains(&local.orogeny[l]) && local.orogeny_t[l] >= ctx.t_end();
+        touches.push(Touch {
+            plate,
+            l,
+            add,
+            strain: 0.0,
+            stamp: (!active_belt).then_some((ids[f], strikes[site[c]])),
+            hold: active_belt,
+        });
+    }
+    stamp(plates, touches, EventKind::Subduction.code(), ctx.t_end());
+    retro_wedge(plates, comp, &fronts, ctx, p, &short)
 }
 
 /// Shortening and extension rates (mm/yr) beyond the neutral band at every
@@ -1665,7 +1720,7 @@ pub(super) fn cover(
 /// neutral band times the coupling texture (`subduction`), zero on shortening
 /// and neutral segments; every cell takes the rate of its nearest front cell.
 /// Continental cells of the overriding plate whose distance to the trench lies
-/// in the back-arc band (from `backarc_inner_m`, the arc band's inland edge,
+/// in the back-arc band (from `backarc_inner_m`, the arc massif's inland edge,
 /// `backarc_width_m` wide) thin through `thin`, the per-cell thinning `rift`
 /// uses, with stretch `extension_per_mm_yr` x rate x step x w, w =
 /// smoothstep(1 - off / half) across the band, never below `floor_m`; they
@@ -2386,11 +2441,16 @@ mod tests {
         (plates, comp, bounds)
     }
 
+    /// The test margin's arc, with a massif no wider than the arc band
+    /// (`massif_params` gives a broad one).
     fn arc_params() -> ArcParams {
         ArcParams {
             distance_m: 50_000.0,
             width_m: 10_000.0,
             base_m: BASE_M,
+            massif_m: 10_000.0,
+            addition_m_per_myr: 400.0,
+            cap_m: 10_000.0,
             retro: RetroArcParams {
                 coupling: CouplingParams {
                     mean: 1.0,
@@ -2413,6 +2473,16 @@ mod tests {
                 floor_m: 15_000.0,
             },
         }
+    }
+
+    /// The test margin's arc on a massif reaching `massif_m` inland of the
+    /// front, the back-arc band starting at the massif's inland edge, as
+    /// `history::run` places it.
+    fn massif_params(massif_m: f64) -> ArcParams {
+        let mut p = arc_params();
+        p.massif_m = massif_m;
+        p.regime.backarc_inner_m = p.distance_m + massif_m;
+        p
     }
 
     /// Writes plate-1 memory on every cell of column `col` in rows `rows`.
@@ -2668,17 +2738,17 @@ mod tests {
         bounds: &Boundaries,
         steps: usize,
     ) -> Episodes {
-        run_steps_from(plates, comp, bounds, 0, steps)
+        run_steps_from(plates, comp, bounds, (0, steps), &arc_params())
     }
 
-    /// `run_steps` from step `first` (history time 100 Myr plus `first`
-    /// steps).
+    /// `run_steps` with arc parameters `p`, from step `first` (history time
+    /// 100 Myr plus `first` steps).
     fn run_steps_from(
         plates: &mut [Plate],
         comp: &mut Composite,
         bounds: &Boundaries,
-        first: usize,
-        steps: usize,
+        (first, steps): (usize, usize),
+        p: &ArcParams,
     ) -> Episodes {
         let mut book = Episodes::default();
         for k in first..first + steps {
@@ -2692,7 +2762,7 @@ mod tests {
                 comp,
                 bounds,
                 &ctx,
-                &arc_params(),
+                p,
                 &Frame::default(),
                 &collided,
                 &mut book,
@@ -2756,6 +2826,135 @@ mod tests {
         assert_eq!(book.into_events().len(), 1, "only the Subduction episode");
     }
 
+    /// The full-domain arc of the default parameters on the test margin: band
+    /// 50 +/- 10 km, massif reaching `massif_reach_m_for` (90 km) inland of
+    /// the front, addition rate and cap from the defaults.
+    fn default_massif() -> ArcParams {
+        let d = crate::stages::tectonics::TectonicsParams::default();
+        let mut p = massif_params(crate::stages::tectonics::massif_reach_m_for(1.0e7, &d));
+        p.addition_m_per_myr = f64::from(d.arc_addition_km_per_myr) * 1000.0;
+        p.cap_m = f64::from(d.arc_massif_cap_m);
+        p
+    }
+
+    /// R13, KTD10: a neutral margin (R = 5 mm/yr) on normal continental crust
+    /// adds a finite magmatic budget: after 200 Myr no overriding-plate cell
+    /// stands above 47 km (the Cascades' 40-45 km), though the volcanic front
+    /// has grown well above normal crust.
+    #[test]
+    fn a_neutral_margin_arc_stays_under_cascades_thickness() {
+        let (mut plates, mut comp, bounds) = margin_with(0.0, 10.0, 0.0);
+        run_steps_from(&mut plates, &mut comp, &bounds, (0, 40), &default_massif());
+        let thickest = (0..N * N)
+            .filter(|&c| comp.plate_id[c] == 1)
+            .map(|c| comp.thickness[c])
+            .fold(0.0, f64::max);
+        let front = comp.thickness[20 * N + 19];
+        println!("neutral margin: thickest {thickest:.0} m, front {front:.0} m");
+        assert!(thickest < 47_000.0, "arc crust reached {thickest} m");
+        assert!(front > BASE_M + 5000.0, "front grew only to {front} m");
+    }
+
+    /// R13, KTD10: at full domain size the massif is broad under a narrow
+    /// front. On a neutral margin after 200 Myr, the crust standing 1 km or
+    /// more above normal along row 20 spans at least three times the code-2
+    /// volcanic front; massif cells beyond the front gain crust under the
+    /// 5 km belt bar without taking an orogeny record, and the front is the
+    /// crest.
+    #[test]
+    fn the_massif_is_several_times_wider_than_the_volcanic_front() {
+        let (mut plates, mut comp, bounds) = margin_with(0.0, 10.0, 0.0);
+        run_steps_from(&mut plates, &mut comp, &bounds, (0, 40), &default_massif());
+        let row = |col: usize| 20 * N + col;
+        let front_cols = (0..N).filter(|&col| comp.orogeny[row(col)] == 2).count();
+        let massif_cols = (0..N)
+            .filter(|&col| comp.thickness[row(col)] >= BASE_M + 1000.0)
+            .count();
+        let t: Vec<f64> = (TRENCH_COL..N)
+            .map(|col| comp.thickness[row(col)])
+            .collect();
+        println!("front {front_cols} columns, massif {massif_cols} columns: {t:?}");
+        assert!(front_cols > 0);
+        assert!(
+            massif_cols >= 3 * front_cols,
+            "massif {massif_cols} columns, front {front_cols}"
+        );
+        for col in (0..N).filter(|&col| comp.orogeny[row(col)] != 2) {
+            let t = comp.thickness[row(col)];
+            assert!(t < BASE_M + MASSIF_EXCESS_M + 1e-6, "column {col}: {t} m");
+        }
+        assert_eq!(comp.orogeny[row(26)], 0, "massif cell took a code");
+        assert!(comp.thickness[row(26)] > BASE_M + 2000.0);
+        let crest = (0..N)
+            .max_by(|&a, &b| comp.thickness[row(a)].total_cmp(&comp.thickness[row(b)]))
+            .expect("non-empty row");
+        assert_eq!(crest, 19, "crest off the volcanic front");
+    }
+
+    /// R13, KTD10, KTD12: on an extending margin (R = -30 mm/yr) the back-arc
+    /// basin stays behind the massif: after 60 Myr the band beyond the
+    /// massif's inland edge holds code-3 crust below normal thickness, the
+    /// massif itself holds none, and the front keeps its arc code and
+    /// growth.
+    #[test]
+    fn an_extending_margin_keeps_its_basin_behind_the_massif() {
+        let p = massif_params(40_000.0);
+        let (mut plates, mut comp, bounds) = margin_moving(30.0, 0.0);
+        run_steps_from(&mut plates, &mut comp, &bounds, (0, 12), &p);
+        let row = |col: usize| 20 * N + col;
+        // The massif's inland edge is 90 km from the trench: column 27.5.
+        for col in 29..=34 {
+            assert_eq!(comp.orogeny[row(col)], 3, "column {col}");
+            assert!(comp.thickness[row(col)] < BASE_M, "column {col}");
+        }
+        for col in 10..=27 {
+            assert_ne!(comp.orogeny[row(col)], 3, "column {col} in the massif");
+        }
+        assert_eq!(comp.orogeny[row(19)], 2);
+        assert!(comp.thickness[row(19)] > BASE_M + 5000.0);
+    }
+
+    /// KTD12: massif addition skips cells back-arc extension thinned in the
+    /// same step. With the back-arc band moved inside the massif (from 70 km),
+    /// the overlapping cells thin exactly as they do with no magmatic addition
+    /// at all, while the massif cells short of the band still gain crust.
+    #[test]
+    fn massif_addition_skips_cells_thinned_this_step() {
+        let run = |addition: f64| {
+            let mut p = massif_params(40_000.0);
+            p.regime.backarc_inner_m = 70_000.0;
+            p.addition_m_per_myr = addition;
+            let (mut plates, mut comp, bounds) = margin_moving(30.0, 0.0);
+            run_steps_from(&mut plates, &mut comp, &bounds, (0, 6), &p);
+            comp
+        };
+        let (with, without) = (run(400.0), run(0.0));
+        // Columns 24-27 lie 72.5-87.5 km from the trench: massif and band.
+        for col in 24..=27 {
+            let c = 20 * N + col;
+            assert_eq!(with.orogeny[c], 3, "column {col}");
+            assert_eq!(with.thickness[c], without.thickness[c], "column {col}");
+        }
+        let c = 20 * N + 22;
+        assert!(with.thickness[c] > without.thickness[c], "massif lost");
+    }
+
+    /// R13, KTD8, KTD9: only shortening builds an Andean root: on the mature
+    /// shortening margin the wedge's high interior overlaps the arc, and after
+    /// 60 Myr arc crust stands above 55 km there.
+    #[test]
+    fn a_shortening_margin_builds_a_thick_arc_root() {
+        let (mut plates, mut comp, bounds) = margin();
+        run_steps_from(&mut plates, &mut comp, &bounds, (0, 12), &default_massif());
+        let thickest_arc = (17..=21)
+            .map(|col| 20 * N + col)
+            .filter(|&c| comp.orogeny[c] == 2)
+            .map(|c| comp.thickness[c])
+            .fold(0.0, f64::max);
+        println!("shortening margin: thickest arc crust {thickest_arc:.0} m");
+        assert!(thickest_arc > 55_000.0, "arc crust {thickest_arc} m");
+    }
+
     /// Shortening follows R minus the neutral band: a continent moving
     /// trenchward faster thickens the band behind its arc more.
     #[test]
@@ -2813,7 +3012,13 @@ mod tests {
         let mut widths = Vec::new();
         let mut done = 0;
         for steps in [12, 20, 30] {
-            run_steps_from(&mut plates, &mut comp, &bounds, done, steps - done);
+            run_steps_from(
+                &mut plates,
+                &mut comp,
+                &bounds,
+                (done, steps - done),
+                &arc_params(),
+            );
             done = steps;
             widths.push(realised_width_km(&comp));
         }

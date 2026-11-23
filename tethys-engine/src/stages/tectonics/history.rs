@@ -22,7 +22,7 @@ use super::rules::{
 };
 use super::{
     SPEED_LIMIT_MM_YR, TectonicsParams, arc_band_m_for, backarc_band_m_for, coarse_cells,
-    edge_band_m_for, wedge_band_m_for,
+    edge_band_m_for, massif_reach_m_for, wedge_band_m_for,
 };
 use crate::continent::ContinentSpec;
 use crate::hash::{hash, unit_f32};
@@ -539,16 +539,21 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
     let (arc_distance_m, arc_width_m) = arc_band_m_for(side_m, p);
     let (retro_inner_m, wedge_cap_m) = wedge_band_m_for(side_m, p);
     let (arc_edge_m, backarc_width_m) = backarc_band_m_for(side_m, p);
-    // The basin opens one margin-collapse reach behind the arc band
+    let massif_m = massif_reach_m_for(side_m, p);
+    // The basin opens at the arc massif's inland edge (KTD12), and never
+    // closer than one margin-collapse reach behind the arc band
     // (`taper_margins` ramps excess up from thinned crust over the upsampling
     // reach plus `margin_taper_m`), so collapse toward the basin leaves the
-    // volcanic front its height (KTD12 risk check).
-    // note (U11): the band moves to the arc massif's inland edge.
-    let backarc_inner_m = arc_edge_m + f64::from(p.margin_taper_m) + UPSAMPLE_REACH_CELLS * cell_m;
+    // volcanic front its height on a small domain too (KTD12 risk check).
+    let backarc_inner_m = (arc_distance_m + massif_m)
+        .max(arc_edge_m + f64::from(p.margin_taper_m) + UPSAMPLE_REACH_CELLS * cell_m);
     let arc = ArcParams {
         distance_m: arc_distance_m,
         width_m: arc_width_m,
         base_m: f64::from(p.continental_thickness_m),
+        massif_m,
+        addition_m_per_myr: f64::from(p.arc_addition_km_per_myr) * 1000.0,
+        cap_m: f64::from(p.arc_massif_cap_m),
         retro: RetroArcParams {
             coupling: CouplingParams {
                 mean: f64::from(p.coupling_mean),
@@ -1696,6 +1701,11 @@ mod tests {
             distance_m: 50_000.0,
             width_m: 10_000.0,
             base_m: 35_000.0,
+            // About the 16384-block review domain's massif reach (0.66 x 100 km
+            // less the 10 km band half-width: 55 km).
+            massif_m: 50_000.0,
+            addition_m_per_myr: 400.0,
+            cap_m: 10_000.0,
             retro: RetroArcParams {
                 coupling: CouplingParams {
                     mean: 1.0,
@@ -1713,9 +1723,10 @@ mod tests {
                 offset_mm_yr: 0.0,
                 neutral_mm_yr: 10.0,
                 extension_per_mm_yr: 0.0005,
-                // As `run` places it: the arc band's inland edge (60 km) plus
+                // As `run` places it: the massif's inland edge (50 + 50 km),
+                // beyond the arc band's inland edge (60 km) plus
                 // `margin_taper_m` (24 km) and the upsampling reach (2.5 cells).
-                backarc_inner_m: 60_000.0 + 24_000.0 + 2.5 * 5000.0,
+                backarc_inner_m: (50_000.0f64 + 50_000.0).max(60_000.0 + 24_000.0 + 2.5 * 5000.0),
                 backarc_width_m: 40_000.0,
                 floor_m: 15_000.0,
             },
@@ -1750,9 +1761,11 @@ mod tests {
     /// keeps its volcanic-front height. After margin collapse
     /// (`taper_margins`, 24 km on 5 km cells) the excess thickness at the arc
     /// front (column 19) on an extending margin (R = -30 mm/yr) is within 5
-    /// percent of the same arc's on a neutral margin (R = 0). The basin opens one
-    /// collapse reach behind the arc band; opened right at the band's inland
-    /// edge, it pulled the front's excess down from 26 km to under 1 km.
+    /// percent of the same arc's on a neutral margin (R = 0). The basin opens at
+    /// the arc massif's inland edge (KTD12), beyond one collapse reach behind
+    /// the arc band; opened right at the band's inland edge, it pulled the
+    /// front's excess down from 26 km to under 1 km (U12, before the massif's
+    /// finite budget, which now caps the front's excess at 10 km).
     #[test]
     fn the_arc_front_beside_a_back_arc_basin_keeps_its_height() {
         let taper = 24_000.0 / 5000.0;
@@ -1770,7 +1783,7 @@ mod tests {
         println!(
             "arc front excess: neutral {base:.0} m, extending {kept:.0} m; basin {basin:.0} m"
         );
-        assert!(base > 10_000.0, "arc did not grow: {base}");
+        assert!(base > 5000.0, "arc did not grow: {base}");
         assert!(
             (kept - base).abs() <= 0.05 * base,
             "neutral {base}, extending {kept}"

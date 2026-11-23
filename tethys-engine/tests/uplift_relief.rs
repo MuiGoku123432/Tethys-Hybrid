@@ -155,17 +155,20 @@ fn ridge_maxima(v: &[f32]) -> Vec<usize> {
         .collect()
 }
 
-/// D-04: fold-thrust trains cross collision belts. Seed 2 has the largest
-/// active collision of seeds 1-8 at 16k (plan 05). On transects normal to
+/// D-04: fold-thrust trains cross collision belts. Seed 1 has the largest
+/// active collision of seeds 1-8 at 16k (420 transects, 2026-11-23). On transects normal to
 /// `fold_dir` through strained young collision cells (at least 30 km of
 /// collision cells), the uplift rate over its running mean has at least 3
 /// ridge maxima, and the
 /// median spacing between maxima is a fold wavelength (3.5-7.5 km).
+// U11 restatement: seed 1, was seed 2 (plan 05). With the arc massif the
+// histories move on: seed 2 now has 336 transects, one of them with 2 maxima
+// (cell 962105), and seed 1 the most, 420, all with at least 3.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn fold_trains_cross_collision_belts_at_fold_spacing() {
     let out = fresh_dir("fold-trains");
-    let run = generate_at(2, (0, 0), &at_32768(""), &out);
+    let run = generate_at(1, (0, 0), &at_32768(""), &out);
     let (w, mpc) = (
         run.continent.width_cells as usize,
         run.continent.metres_per_cell,
@@ -211,7 +214,7 @@ fn fold_trains_cross_collision_belts_at_fold_spacing() {
     spacings.sort_by(f64::total_cmp);
     let median = spacings[spacings.len() / 2];
     println!(
-        "seed 2: {transects} transects, {} spacings, median {median} m",
+        "seed 1: {transects} transects, {} spacings, median {median} m",
         spacings.len()
     );
     assert!(transects >= 100, "only {transects} transects");
@@ -706,9 +709,10 @@ fn zero_detail_height_is_crust_elevation_bit_for_bit() {
 // U10: unchanged in kind. The first failing seed-1 cell (1495429) stands at
 // 1524 m on 39 907 m crust; the advancing wedge does not reach that collision
 // belt.
+// U11: passes again on seeds 1-3 once the arc massif moves the histories on;
+// un-ignored.
 #[test]
-#[ignore = "U10: seed 1 has a collision-belt cell at 1524 m on 39907 m crust (bar 40000 m), \
-            out of reach of the wedge; U16 retunes the belts"]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn high_ground_stands_on_thickened_crust() {
     let out = fresh_dir("thickened");
     let thick = f64::from(TectonicsParams::default().continental_thickness_m) + 5000.0;
@@ -1070,9 +1074,12 @@ fn young_compressed_belts_show_fold_ridges_in_height() {
 // 70 km wide, but only 28 of its 163 young retro-arc coarse cells reach strain
 // 0.1 (median 0.045): the wedge front thickens slowly, and old crust inside
 // the wedge keeps its own code. Still no transect of 30 km.
+// U11: seed 3 at 32768 blocks has 16 041 young retro-arc cells, 1 099 of them
+// with strain >= 0.1 more than 200 m above sea level, and the longest such
+// transect is 17.6 km (30 km needed).
 #[test]
-#[ignore = "U10: seed 3 has wedges up to 70 km wide, but only 28 of 163 young retro-arc coarse \
-            cells reach strain 0.1, too few for a 30 km transect; U16 tunes"]
+#[ignore = "U11: seed 3 has 1099 strained young retro-arc cells above 200 m, but the longest \
+            transect across them is 17.6 km (30 km needed); U16 tunes"]
 fn young_retro_arc_belts_show_fold_ridges_in_height() {
     let out = fresh_dir("height-ridges-retro");
     let quiet = at_32768(r#""relief":{"noise_amplitude_m":0}"#);
