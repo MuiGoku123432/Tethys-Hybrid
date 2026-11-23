@@ -527,8 +527,8 @@ fn moved(a: &[bool], b: &[bool]) -> usize {
     a.iter().zip(b).filter(|(x, y)| x != y).count()
 }
 
-/// Criterion 5 as restated in D-12: with zero noise `relief/height` equals
-/// `crust/elevation` bit for bit; high ground stands on thickened crust with a
+/// Criterion 5 as restated in D-12: with zero noise (and zero fold amplitude and
+/// age smoothing) `relief/height` equals `crust/elevation` bit for bit; high ground stands on thickened crust with a
 /// logged event; a plate-speed change moves the range cells and a fold-wavelength
 /// change moves the belts' fast-uplift cells (`uplift_rate` >=
 /// [`BELT_RATE_M_PER_MYR`]); user gap decision 2026-11-19, 01.2-SURVEY option 3.
@@ -542,9 +542,11 @@ fn criterion5(
     events: &[Event],
     tectonics: &TectonicsParams,
 ) -> Result<Check, EngineError> {
-    let variant = |field: &str, value: f32| -> Result<Rasters, EngineError> {
+    let variant = |fields: &[(&str, f32)]| -> Result<Rasters, EngineError> {
         let mut changed = overrides.clone();
-        changed.set(field, &value.to_string())?;
+        for &(field, value) in fields {
+            changed.set(field, &value.to_string())?;
+        }
         let run = generate(&Request {
             seed,
             k,
@@ -557,7 +559,12 @@ fn criterion5(
     };
     let belt_thickness_m = tectonics.continental_thickness_m + BELT_EXCESS_M;
 
-    let flat = variant("relief.noise_amplitude_m", 0.0)?;
+    // No detail terms: noise, fold relief and age smoothing all off.
+    let flat = variant(&[
+        ("relief.noise_amplitude_m", 0.0),
+        ("relief.fold_amplitude_m", 0.0),
+        ("relief.smooth_width_old_m", 0.0),
+    ])?;
     let noisy = flat
         .height
         .iter()
@@ -579,7 +586,7 @@ fn criterion5(
         .unwrap_or_default();
 
     let speed = tectonics.speed_max_mm_yr * 2.0 / 3.0;
-    let slow = variant("tectonics.speed_max_mm_yr", speed)?;
+    let slow = variant(&[("tectonics.speed_max_mm_yr", speed)])?;
     let ranges = |r: &Rasters| -> Vec<bool> { r.height.iter().map(|&v| v >= RANGE_M).collect() };
     let ranges_moved = moved(&ranges(base), &ranges(&slow));
 
@@ -590,7 +597,7 @@ fn criterion5(
     } else {
         7000.0
     };
-    let folded = variant("uplift.fold_wavelength_m", wavelength)?;
+    let folded = variant(&[("uplift.fold_wavelength_m", wavelength)])?;
     let fast = |r: &Rasters| -> Vec<bool> {
         r.uplift_rate
             .iter()

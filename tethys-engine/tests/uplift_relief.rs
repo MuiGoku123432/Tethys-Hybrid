@@ -21,6 +21,13 @@ const SIZE_8192: &str = r#""world":{"size_min_blocks":8192,"size_max_blocks":819
 /// Pins the continent to 32768 blocks (2048 cells of 400 m); release only (D-17).
 const SIZE_32768: &str = r#""world":{"size_min_blocks":32768,"size_max_blocks":32768,"metres_per_block":25,"blocks_per_cell":16}"#;
 
+/// Relief overrides that switch off every detail term: noise, fold relief and
+/// age smoothing.
+const ZERO_DETAIL: &str =
+    r#""relief":{"noise_amplitude_m":0,"fold_amplitude_m":0,"smooth_width_old_m":0}"#;
+/// Relief overrides that keep only age smoothing (no noise, no fold relief).
+const SMOOTHING_ONLY: &str = r#""relief":{"noise_amplitude_m":0,"fold_amplitude_m":0}"#;
+
 fn fresh_dir(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("uplift_relief")
@@ -672,12 +679,13 @@ fn no_uplift_far_from_orogens_and_boundaries() {
     }
 }
 
-/// Criterion 5 / D-12: with zero noise every height is exactly the crust
-/// elevation.
+/// Criterion 5 / D-12 as restated for fold relief and range age: with zero
+/// noise, zero fold amplitude and zero age smoothing every height is exactly the
+/// crust elevation.
 #[test]
-fn zero_noise_height_is_crust_elevation_bit_for_bit() {
+fn zero_detail_height_is_crust_elevation_bit_for_bit() {
     let out = fresh_dir("zero-noise");
-    let zero = at_8192(r#""relief":{"noise_amplitude_m":0}"#);
+    let zero = at_8192(ZERO_DETAIL);
     for seed in [1, 2, 3] {
         let run = generate_at(seed, (0, 0), &zero, &out);
         let elevation = f32_layer(&run, "crust", "elevation");
@@ -794,32 +802,54 @@ fn criterion5_holds_across_seeds_and_sizes() {
     );
 }
 
-/// ENG-07 / Pitfall 7: default noise adds bounded detail, never moves a cell
-/// across sea level and touches most cells.
+/// ENG-07 / Pitfall 7: the detail terms are bounded and never move a cell
+/// across sea level. Without age smoothing, noise and fold relief together move
+/// a cell by at most the noise amplitude plus half the fold amplitude (the fold
+/// term is zero-mean, crest to trough at most the fold amplitude). At the
+/// defaults, age smoothing included, no cell crosses sea level, the highest
+/// height exceeds the highest crust elevation by no more than that bound
+/// (smoothing averages, so it adds no new height), and most cells change.
 #[test]
-fn noise_perturbs_detail_but_never_crosses_sea_level() {
+fn detail_terms_are_bounded_and_never_cross_sea_level() {
     let out = fresh_dir("detail-only");
-    let amplitude = ReliefParams::default().noise_amplitude_m;
+    let p = ReliefParams::default();
+    let bound = p.noise_amplitude_m + 0.5 * p.fold_amplitude_m + 0.01;
     for seed in [1, 2, 3] {
-        let run = generate_at(seed, (0, 0), &at_8192(""), &out);
-        let sea = run.continent.sea_level_m;
-        let elevation = f32_layer(&run, "crust", "elevation");
-        let height = f32_layer(&run, "relief", "height");
-        let mut perturbed = 0usize;
+        let unsmoothed = generate_at(
+            seed,
+            (0, 0),
+            &at_8192(r#""relief":{"smooth_width_old_m":0}"#),
+            &out,
+        );
+        let elevation = f32_layer(&unsmoothed, "crust", "elevation");
+        let height = f32_layer(&unsmoothed, "relief", "height");
         for (i, (&h, &e)) in height.iter().zip(&elevation).enumerate() {
             let detail = h - e;
             assert!(
-                detail.abs() <= amplitude + 0.01,
-                "seed {seed}: cell {i} detail {detail} m"
+                detail.abs() <= bound,
+                "seed {seed}: cell {i} detail {detail} m without smoothing"
             );
+        }
+
+        let run = generate_at(seed, (0, 0), &at_8192(""), &out);
+        let sea = run.continent.sea_level_m;
+        let height = f32_layer(&run, "relief", "height");
+        let mut perturbed = 0usize;
+        for (i, (&h, &e)) in height.iter().zip(&elevation).enumerate() {
             assert_eq!(h >= sea, e >= sea, "seed {seed}: cell {i} {e} -> {h} m");
-            if detail != 0.0 {
+            if h != e {
                 perturbed += 1;
             }
         }
         assert!(
+            max(&height) <= max(&elevation) + bound,
+            "seed {seed}: highest height {} over highest elevation {}",
+            max(&height),
+            max(&elevation)
+        );
+        assert!(
             perturbed > height.len() / 2,
-            "seed {seed}: noise touched only {perturbed} cells"
+            "seed {seed}: detail touched only {perturbed} cells"
         );
     }
 }
@@ -847,6 +877,24 @@ fn relief_only_change_restarts_from_relief() {
     assert_ne!(a.cache_key, b.cache_key);
     assert_ne!(a.path, b.path);
     assert!(a.path.exists() && b.path.exists());
+    // The fold-relief and range-age settings are relief settings too.
+    for extra in [
+        r#""relief":{"fold_amplitude_m":300}"#,
+        r#""relief":{"smooth_width_old_m":10000}"#,
+    ] {
+        let third = generate_at(1, (0, 0), &at_8192(extra), &out);
+        for name in ["tectonics", "crust", "uplift"] {
+            assert!(stage(&third, name).cached, "{name} is reused for {extra}");
+            assert_eq!(
+                stage(&first, name).cache_key,
+                stage(&third, name).cache_key,
+                "{name} key for {extra}"
+            );
+        }
+        let c = stage(&third, "relief");
+        assert!(!c.cached, "relief recomputes for {extra}");
+        assert_ne!(a.cache_key, c.cache_key, "{extra}");
+    }
 }
 
 /// D-15 / ENG-06: the ocean ring holds on the final height layer for the 3x3
@@ -897,4 +945,388 @@ fn metre_layers_declare_units_m() {
     }
     seen.sort_unstable();
     assert_eq!(seen, ["elevation", "height", "thickness"]);
+}
+
+/// Orogenic codes whose form the relief stage shapes by age: collisions, arcs,
+/// accreted terranes and retro-arc fold-thrust belts.
+fn orogenic(code: u8) -> bool {
+    matches!(code, COLLISION | ARC | TERRANE | RETRO_ARC)
+}
+
+/// Fold-ridge maxima in height on transects normal to `fold_dir` through
+/// young (orogeny_age under 50 Myr), strongly compressed cells of the belts
+/// `kind` admits (each transect across at least 30 km of such land, at least
+/// 200 m above sea level so the sea-level taper is not measured). Ridges ride
+/// on the belt's elevation envelope, so they are counted on height over its
+/// running mean across about one fold wavelength, as for the uplift rate.
+/// Returns each transect's start cell and maxima.
+fn young_height_maxima(
+    run: &Run,
+    step: usize,
+    kind: impl Fn(u8, f32) -> bool,
+) -> Vec<(usize, Vec<usize>)> {
+    let (w, mpc) = (
+        run.continent.width_cells as usize,
+        run.continent.metres_per_cell,
+    );
+    let sea = run.continent.sea_level_m;
+    let orogeny = u8_layer(run, "tectonics", "orogeny_type");
+    let age = f32_layer(run, "tectonics", "orogeny_age");
+    let fold = f32_layer(run, "tectonics", "fold_dir");
+    let strain = f32_layer(run, "tectonics", "strain");
+    let height = f32_layer(run, "relief", "height");
+    let strong = |j: usize| kind(orogeny[j], strain[j]) && age[j] < 50.0 && height[j] > sea + 200.0;
+    let min_cells = (30_000.0 / mpc) as usize;
+    let half = (2500.0 / mpc) as usize;
+    let mut transects = Vec::new();
+    for i in (0..height.len()).step_by(step) {
+        if !strong(i) {
+            continue;
+        }
+        let cells = transect(i, w, f64::from(fold[i]) + 90.0, 100, strong);
+        if cells.len() < min_cells {
+            continue;
+        }
+        let raw: Vec<f32> = cells.iter().map(|&j| height[j] - sea).collect();
+        let profile: Vec<f32> = (0..raw.len())
+            .map(|k| {
+                let window = &raw[k.saturating_sub(half)..(k + half + 1).min(raw.len())];
+                raw[k] / (window.iter().sum::<f32>() / window.len() as f32)
+            })
+            .collect();
+        transects.push((i, ridge_maxima(&profile)));
+    }
+    transects
+}
+
+/// Asserts at least 100 transects, each with at least 3 ridge maxima, and a
+/// median spacing of a fold wavelength (3.5-7.5 km).
+fn assert_fold_ridges(label: &str, transects: &[(usize, Vec<usize>)], mpc: f64) {
+    for (cell, maxima) in transects {
+        assert!(
+            maxima.len() >= 3,
+            "{label}: transect at cell {cell}: {} maxima",
+            maxima.len()
+        );
+    }
+    let median = median_spacing(transects, mpc);
+    println!(
+        "{label}: {} transects, median ridge spacing {median} m",
+        transects.len()
+    );
+    assert!(
+        transects.len() >= 100,
+        "{label}: only {} transects",
+        transects.len()
+    );
+    assert!(
+        (3500.0..=7500.0).contains(&median),
+        "{label}: median spacing {median} m"
+    );
+}
+
+/// Young strongly compressed belts show several parallel ridges in the height
+/// the game builds, not only in the uplift rate: across young collision belts
+/// (seed 2, strain above 0.5) and young strongly coupled retro-arc belts
+/// (`RETRO_ARC_SEED`, strain at least `relief.fold_full_strain`), transects
+/// normal to the fold strike cross at least 3 ridges at fold spacing. Noise is
+/// off so the ridges counted are the fold structure, not detail noise.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn young_compressed_belts_show_fold_ridges_in_height() {
+    let out = fresh_dir("height-ridges");
+    let quiet = at_32768(r#""relief":{"noise_amplitude_m":0}"#);
+    let collisions = generate_at(2, (0, 0), &quiet, &out);
+    let transects = young_height_maxima(&collisions, 997, |code, strain| {
+        (code == COLLISION || code == TERRANE) && strain > 0.5
+    });
+    assert_fold_ridges(
+        "seed 2 collisions",
+        &transects,
+        collisions.continent.metres_per_cell,
+    );
+
+    let full = ReliefParams::default().fold_full_strain;
+    let retro = generate_at(RETRO_ARC_SEED, (0, 0), &quiet, &out);
+    let transects = young_height_maxima(&retro, 199, |code, strain| {
+        code == RETRO_ARC && strain >= full
+    });
+    assert_fold_ridges(
+        &format!("seed {RETRO_ARC_SEED} retro-arc belts"),
+        &transects,
+        retro.continent.metres_per_cell,
+    );
+}
+
+/// Mean |gradient| (central differences, m per m) and mean detrended relief at
+/// the fold wavelength (|height minus its mean over a square about one fold
+/// wavelength wide|, m) over the cells `pick` selects whose whole square is
+/// land.
+fn slope_and_fold_relief(
+    height: &[f32],
+    w: usize,
+    mpc: f64,
+    sea: f32,
+    pick: impl Fn(usize) -> bool,
+) -> (f64, f64, usize) {
+    let r = (2500.0 / mpc) as usize;
+    let (mut slope, mut relief, mut n) = (0.0, 0.0, 0usize);
+    for z in r..w - r {
+        for x in r..w - r {
+            let i = z * w + x;
+            if !pick(i) {
+                continue;
+            }
+            let mut sum = 0.0f64;
+            let mut land = true;
+            for zz in z - r..=z + r {
+                for xx in x - r..=x + r {
+                    let v = height[zz * w + xx];
+                    land &= v > sea;
+                    sum += f64::from(v);
+                }
+            }
+            if !land {
+                continue;
+            }
+            let mean = sum / ((2 * r + 1) * (2 * r + 1)) as f64;
+            let dx = f64::from(height[i + 1] - height[i - 1]) / (2.0 * mpc);
+            let dz = f64::from(height[i + w] - height[i - w]) / (2.0 * mpc);
+            slope += libm::sqrt(dx * dx + dz * dz);
+            relief += (f64::from(height[i]) - mean).abs();
+            n += 1;
+        }
+    }
+    (slope / n.max(1) as f64, relief / n.max(1) as f64, n)
+}
+
+/// Range form changes with age: across seeds 1-4, orogenic land older than
+/// 300 Myr has under half the mean slope and under half the detrended relief at
+/// the fold wavelength of active orogenic land (orogeny_age 0).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn old_belts_are_gentler_and_smoother_than_active_ones() {
+    let out = fresh_dir("age-form");
+    let (mut old, mut young) = ((0.0, 0.0, 0usize), (0.0, 0.0, 0usize));
+    for seed in 1..=4 {
+        let run = generate_at(seed, (0, 0), &at_32768(""), &out);
+        let w = run.continent.width_cells as usize;
+        let (mpc, sea) = (run.continent.metres_per_cell, run.continent.sea_level_m);
+        let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
+        let age = f32_layer(&run, "tectonics", "orogeny_age");
+        let height = f32_layer(&run, "relief", "height");
+        let o = slope_and_fold_relief(&height, w, mpc, sea, |i| {
+            orogenic(orogeny[i]) && age[i] > 300.0
+        });
+        let y = slope_and_fold_relief(&height, w, mpc, sea, |i| {
+            orogenic(orogeny[i]) && age[i] == 0.0
+        });
+        println!("seed {seed}: old (slope, relief, n) {o:?}, active {y:?}");
+        for (acc, part) in [(&mut old, o), (&mut young, y)] {
+            acc.0 += part.0 * part.2 as f64;
+            acc.1 += part.1 * part.2 as f64;
+            acc.2 += part.2;
+        }
+    }
+    assert!(
+        old.2 > 1000 && young.2 > 1000,
+        "{} old, {} active cells",
+        old.2,
+        young.2
+    );
+    let (os, or) = (old.0 / old.2 as f64, old.1 / old.2 as f64);
+    let (ys, yr) = (young.0 / young.2 as f64, young.1 / young.2 as f64);
+    println!("old slope {os}, relief {or} m; active slope {ys}, relief {yr} m");
+    assert!(os < 0.5 * ys, "old slope {os} vs active {ys}");
+    assert!(or < 0.5 * yr, "old relief {or} m vs active {yr} m");
+}
+
+/// Old belts keep a faint fold signal and their fold layout: on folded belts
+/// (collisions, accreted terranes, retro-arc belts) older than 350 Myr on seeds
+/// 1, 2 and 4, the fold term in height (default height minus height with zero
+/// fold amplitude) is non-zero on at least 90 percent of the cells whose
+/// `uplift/fold_relief` is non-zero, and never exceeds the residual fraction
+/// of a young belt's crest amplitude (half the fold amplitude).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn old_belts_keep_a_faint_fold_signal() {
+    let out = fresh_dir("faint-folds");
+    let p = ReliefParams::default();
+    let cap = p.fold_residual_frac * 0.5 * p.fold_amplitude_m + 0.01;
+    let (mut laid_out, mut signalled) = (0, 0);
+    for seed in [1, 2, 4] {
+        let run = generate_at(seed, (0, 0), &at_32768(""), &out);
+        let flat = generate_at(
+            seed,
+            (0, 0),
+            &at_32768(r#""relief":{"fold_amplitude_m":0}"#),
+            &out,
+        );
+        let sea = run.continent.sea_level_m;
+        let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
+        let age = f32_layer(&run, "tectonics", "orogeny_age");
+        let layout = f32_layer(&run, "uplift", "fold_relief");
+        let elevation = f32_layer(&run, "crust", "elevation");
+        let (h, h0) = (
+            f32_layer(&run, "relief", "height"),
+            f32_layer(&flat, "relief", "height"),
+        );
+        let mut cells = 0;
+        for i in 0..h.len() {
+            let folded = matches!(orogeny[i], COLLISION | TERRANE | RETRO_ARC);
+            if !(folded && age[i] > 350.0 && elevation[i] > sea + p.noise_taper_m) {
+                continue;
+            }
+            cells += 1;
+            let signal = h[i] - h0[i];
+            assert!(
+                signal.abs() <= cap,
+                "seed {seed}: cell {i} fold signal {signal} m over {cap}"
+            );
+            if layout[i] != 0.0 {
+                laid_out += 1;
+                if signal != 0.0 {
+                    signalled += 1;
+                }
+            }
+        }
+        println!("seed {seed}: {cells} old folded cells");
+    }
+    println!("{laid_out} old cells laid out, {signalled} with a fold signal");
+    assert!(
+        laid_out > 1000,
+        "only {laid_out} old cells carry a fold layout"
+    );
+    assert!(
+        signalled * 10 >= laid_out * 9,
+        "{signalled} of {laid_out} laid-out cells show a fold signal"
+    );
+}
+
+/// Smoothing-only runs (noise and fold relief off) against the unsmoothed crust
+/// elevation, seeds 1-4 at 16k.
+fn smoothing_runs(out: &PathBuf) -> Vec<(Run, Vec<f32>, Vec<f32>)> {
+    (1..=4)
+        .map(|seed| {
+            let run = generate_at(seed, (0, 0), &at_32768(SMOOTHING_ONLY), out);
+            let height = f32_layer(&run, "relief", "height");
+            let elevation = f32_layer(&run, "crust", "elevation");
+            (run, height, elevation)
+        })
+        .collect()
+}
+
+/// Age smoothing leaves young belts alone, steps nowhere at an old belt's
+/// edge and borrows no height from a neighbouring belt (seeds 1-4, noise and
+/// fold relief off):
+/// - every active orogenic cell (orogeny_age 0) keeps its crust elevation
+///   bit for bit;
+/// - on transects normal to the fold strike leaving an old belt (orogeny_age
+///   over 300 Myr) onto land without an orogeny, the mean height change from
+///   the belt's last cell to the land beyond is no larger than the mean change
+///   between the belt's last six cells;
+/// - old orogenic cells within one smoothing width of an active belt of
+///   another event do not rise on average.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn age_smoothing_spares_young_belts_and_has_no_edge_step() {
+    let out = fresh_dir("age-smoothing");
+    let reach_m = f64::from(ReliefParams::default().smooth_width_old_m);
+    let (mut edge, mut inside, mut transects) = (0.0f64, 0.0f64, 0usize);
+    let (mut near_before, mut near_after, mut near) = (0.0f64, 0.0f64, 0usize);
+    for (run, height, elevation) in smoothing_runs(&out) {
+        let seed = run.continent.seed;
+        let w = run.continent.width_cells as usize;
+        let (mpc, sea) = (run.continent.metres_per_cell, run.continent.sea_level_m);
+        let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
+        let event = u8_layer(&run, "tectonics", "event_id");
+        let age = f32_layer(&run, "tectonics", "orogeny_age");
+        let fold = f32_layer(&run, "tectonics", "fold_dir");
+        for i in 0..height.len() {
+            if orogenic(orogeny[i]) && age[i] == 0.0 {
+                assert_eq!(
+                    height[i].to_bits(),
+                    elevation[i].to_bits(),
+                    "seed {seed}: active cell {i}"
+                );
+            }
+        }
+        let old = |j: usize| orogenic(orogeny[j]) && age[j] > 300.0 && elevation[j] > sea;
+        for i in (0..height.len()).step_by(97) {
+            if !old(i) {
+                continue;
+            }
+            let belt = |j: usize| old(j) && event[j] == event[i];
+            let cells = transect(i, w, f64::from(fold[i]) + 90.0, 400, belt);
+            if cells.len() < 10 {
+                continue;
+            }
+            // The cell just past the belt's far end, along the same line.
+            let past = transect(i, w, f64::from(fold[i]) + 90.0, 400, |j| {
+                belt(j) || orogeny[j] == 0
+            });
+            let Some(pos) = past.iter().position(|&j| j == cells[cells.len() - 1]) else {
+                continue;
+            };
+            let Some(&next) = past.get(pos + 1) else {
+                continue;
+            };
+            if orogeny[next] != 0 || elevation[next] <= sea {
+                continue;
+            }
+            let last = cells[cells.len() - 1];
+            edge += f64::from((height[next] - height[last]).abs());
+            // The belt's last five cell-to-cell steps before its edge: the
+            // smoothed crest farther in is flat by design, and the belt tapers
+            // toward its edge.
+            let tail = &cells[cells.len() - 6..];
+            inside += tail
+                .windows(2)
+                .map(|p| f64::from((height[p[1]] - height[p[0]]).abs()))
+                .sum::<f64>()
+                / 5.0;
+            transects += 1;
+        }
+        let r = (reach_m / mpc) as usize;
+        let young_other = |j: usize, e: u8| orogenic(orogeny[j]) && age[j] == 0.0 && event[j] != e;
+        for z in r..w - r {
+            for x in r..w - r {
+                let i = z * w + x;
+                if !old(i) {
+                    continue;
+                }
+                let close = (z - r..=z + r).step_by(2).any(|zz| {
+                    (x - r..=x + r)
+                        .step_by(2)
+                        .any(|xx| young_other(zz * w + xx, event[i]))
+                });
+                if close {
+                    near_before += f64::from(elevation[i]);
+                    near_after += f64::from(height[i]);
+                    near += 1;
+                }
+            }
+        }
+    }
+    println!(
+        "{transects} transects leave an old belt: mean edge step {} m, inside {} m; \
+         {near} old cells near a young belt: mean {} -> {} m",
+        edge / transects.max(1) as f64,
+        inside / transects.max(1) as f64,
+        near_before / near.max(1) as f64,
+        near_after / near.max(1) as f64
+    );
+    assert!(
+        transects >= 20,
+        "only {transects} transects leave an old belt"
+    );
+    assert!(
+        edge <= inside,
+        "edge step {edge} over inside {inside} (summed)"
+    );
+    assert!(near > 100, "only {near} old cells near a young belt");
+    assert!(
+        near_after <= near_before,
+        "old cells near young belts rose: {near_before} -> {near_after} (summed)"
+    );
 }

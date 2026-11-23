@@ -29,7 +29,7 @@ const SALT_ROUGH: u64 = 0x5552_4f55; // "UROU"
 
 /// Strain at which an orogen's envelope reaches its full rate (findings
 /// section 2: 50 percent shortening builds a mature belt).
-const FULL_STRAIN: f64 = 0.5;
+pub(crate) const FULL_STRAIN: f64 = 0.5;
 /// An orogen's rate envelope ramps up over this distance inside its zone edge,
 /// so belts taper instead of ending on the code layer's staircase.
 const EDGE_TAPER_M: f64 = 20_000.0;
