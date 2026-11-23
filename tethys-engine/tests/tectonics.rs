@@ -13,10 +13,11 @@ use tethys_engine::pipeline::{EngineError, Request, Run, Stage, StageRecord, gen
 use tethys_engine::report;
 use tethys_engine::stages::PIPELINE;
 use tethys_engine::stages::tectonics::history::{
-    CONTINENTAL, CONVERGENT, EventKind, History, MAX_PLATES, OCEANIC,
+    CONTINENTAL, CONVERGENT, EventKind, History, MAX_PLATES, OCEANIC, RETRO_ARC_CODE as RETRO_ARC,
 };
 use tethys_engine::stages::tectonics::{
-    Tectonics, TectonicsParams, edge_band_m_for, history, history_for,
+    Tectonics, TectonicsParams, arc_band_m_for, edge_band_m_for, history, history_for,
+    retro_arc_band_m_for,
 };
 
 /// A 4096-block continent (512 cells) at 50 m per block.
@@ -402,7 +403,8 @@ fn history_at(seed: u64, world: &str, extra: &str) -> History {
 }
 
 /// D-22, Pitfall 10: ids are exactly 1..=len in creation order, len <= 255, every
-/// non-zero event_id is in the log, and a cell's orogeny code is its event's.
+/// non-zero event_id is in the log, and a cell's orogeny code is its event's (a
+/// retro-arc belt carries its subduction event).
 fn check_event_log(h: &History, label: &str) {
     assert!(h.events.len() <= 255, "{label}: {} events", h.events.len());
     for (k, e) in h.events.iter().enumerate() {
@@ -422,7 +424,15 @@ fn check_event_log(h: &History, label: &str) {
             .events
             .get(usize::from(id) - 1)
             .unwrap_or_else(|| panic!("{label}: cell {c} event {id} not in the log"));
-        assert_eq!(h.orogeny_type[c], e.kind.code(), "{label}: cell {c} code");
+        // A retro-arc fold-thrust belt is shortened by its subduction margin and
+        // carries that margin's event.
+        let retro_arc = h.orogeny_type[c] == RETRO_ARC && e.kind == EventKind::Subduction;
+        assert!(
+            h.orogeny_type[c] == e.kind.code() || retro_arc,
+            "{label}: cell {c} code {} for a {} event",
+            h.orogeny_type[c],
+            e.kind.as_str()
+        );
     }
 }
 
@@ -889,7 +899,11 @@ fn rifts_failed_rifts_and_strike_slip_appear_across_seeds_at_16k() {
     assert!(rifts > 0, "no Rift event on seeds 1..=8");
     assert!(failed > 0, "no failed rift on seeds 1..=8");
     assert!(transform_stamped, "no Transform event with stamped cells");
-    assert_eq!(codes, BTreeSet::from([0, 1, 2, 3, 4, 5]), "orogeny codes");
+    assert_eq!(
+        codes,
+        BTreeSet::from([0, 1, 2, 3, 4, 5, 6]),
+        "orogeny codes"
+    );
 }
 
 /// The cells an event still marks (`event_id`).
@@ -1245,5 +1259,497 @@ fn codes_move_at_most_one_coarse_cell() {
                 );
             }
         }
+    }
+}
+
+// Upper-plate shortening at subduction margins: retro-arc fold-thrust belts
+// behind the volcanic arc, whose strength varies along each margin.
+
+/// Overrides that turn subduction coupling off everywhere.
+const NO_COUPLING: &str = r#""tectonics":{"coupling_mean":0,"coupling_contrast":0}"#;
+
+/// Active trench front cells: convergent oceanic cells with trench depth.
+fn trench_cells(h: &History) -> Vec<usize> {
+    (0..h.n * h.n)
+        .filter(|&c| {
+            h.boundary_type[c] == CONVERGENT
+                && h.crust_type[c] == OCEANIC
+                && h.trench_depth[c] > 0.0
+        })
+        .collect()
+}
+
+/// Nearest of `sites` to every cell: (distance in coarse cells, site index;
+/// infinite and `usize::MAX` when `sites` is empty).
+fn nearest_site(n: usize, sites: &[usize]) -> Vec<(f64, usize)> {
+    (0..n * n)
+        .map(|c| {
+            sites.iter().map(|&s| (cell_dist2(n, c, s), s)).fold(
+                (f64::INFINITY, usize::MAX),
+                |a, b| if b.0 < a.0 { b } else { a },
+            )
+        })
+        .map(|(d2, s)| (d2.sqrt(), s))
+        .collect()
+}
+
+/// Arc front distance, arc half-width and the outer edge of the retro-arc band,
+/// in coarse cells from the trench, at default parameters on `h`'s domain.
+fn arc_bands_cells(h: &History) -> (f64, f64, f64) {
+    let p = TectonicsParams::default();
+    let side_m = h.n as f64 * h.cell_m;
+    let (centre, half) = arc_band_m_for(side_m, &p);
+    let (inner, width) = retro_arc_band_m_for(side_m, &p);
+    (
+        centre / h.cell_m,
+        half / h.cell_m,
+        (inner + width) / h.cell_m,
+    )
+}
+
+fn retro_arc_cells(h: &History) -> Vec<usize> {
+    (0..h.n * h.n)
+        .filter(|&c| h.orogeny_type[c] == RETRO_ARC)
+        .collect()
+}
+
+/// Largest distance in coarse cells between two of `cells`.
+fn span(n: usize, cells: &[usize]) -> f64 {
+    let mut d2: f64 = 0.0;
+    for &a in cells {
+        for &b in cells {
+            d2 = d2.max(cell_dist2(n, a, b));
+        }
+    }
+    d2.sqrt()
+}
+
+/// Groups `cells` into components whose cells link within `link` coarse cells
+/// (a trench line classifies convergent only on part of its stair steps, so
+/// its cells are a broken line).
+fn components(n: usize, cells: &[usize], link: f64) -> Vec<Vec<usize>> {
+    let mut seen = vec![false; cells.len()];
+    let mut out = Vec::new();
+    for start in 0..cells.len() {
+        if seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        let (mut stack, mut comp) = (vec![start], Vec::new());
+        while let Some(a) = stack.pop() {
+            comp.push(cells[a]);
+            for b in 0..cells.len() {
+                if !seen[b] && cell_dist2(n, cells[a], cells[b]) <= link * link {
+                    seen[b] = true;
+                    stack.push(b);
+                }
+            }
+        }
+        out.push(comp);
+    }
+    out
+}
+
+/// A continent with a long subduction margin mixes strongly and weakly
+/// compressed segments. Every seed has shortened some upper plate into a
+/// retro-arc belt, and across seeds 1..=4 a continental arc margin active at the
+/// end has a strongly shortened segment and a segment of at least 100 km that
+/// carries no retro-arc belt (only the narrow volcanic arc). A trench cell is on
+/// a continental arc margin when an active continental arc cell lies within the
+/// arc band of it. Every retro-arc cell within the retro-arc band of the trench
+/// backs its nearest trench cell; a margin cell is strong when a trench cell
+/// within 2 coarse cells is backed by an active retro-arc cell, and carries
+/// none when no trench cell within 2 coarse cells is backed by a retro-arc cell
+/// of any age. (A margin active at the end can be shorter than 100 km on one
+/// seed, so the long weak segment is required across the seeds.)
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn subduction_margins_mix_strong_and_weak_shortening_at_16k() {
+    let (mut strong_total, mut longest_weak_km) = (0, 0.0f64);
+    for seed in 1..=4 {
+        let h = history_at(seed, WORLD_16K, "");
+        let n = h.n;
+        let (centre, half, outer) = arc_bands_cells(&h);
+        let tol = 1.5;
+        let trench = trench_cells(&h);
+        let near = nearest_site(n, &trench);
+        let retro = retro_arc_cells(&h);
+        let (mut backed, mut backed_active) = (vec![false; n * n], vec![false; n * n]);
+        for &c in &retro {
+            let (d, s) = near[c];
+            if d <= outer + tol {
+                backed[s] = true;
+                backed_active[s] |= h.orogeny_age[c] == 0.0;
+            }
+        }
+        let arcs: Vec<usize> = (0..n * n)
+            .filter(|&c| {
+                h.orogeny_type[c] == EventKind::Subduction.code()
+                    && h.orogeny_age[c] == 0.0
+                    && h.crust_type[c] == CONTINENTAL
+            })
+            .collect();
+        let within = |t: usize, cells: &[usize], reach: f64| {
+            cells.iter().any(|&c| cell_dist2(n, t, c) <= reach * reach)
+        };
+        let backed_near =
+            |t: usize, by: &[bool]| trench.iter().any(|&s| by[s] && cell_dist2(n, t, s) <= 4.0);
+        let (mut strong, mut weak) = (0, Vec::new());
+        for &t in &trench {
+            if !within(t, &arcs, centre + half + tol) {
+                continue;
+            }
+            if backed_near(t, &backed_active) {
+                strong += 1;
+            } else if !backed_near(t, &backed) {
+                weak.push(t);
+            }
+        }
+        let weak_km = components(n, &weak, 2.0)
+            .iter()
+            .map(|comp| span(n, comp) * h.cell_m / 1000.0)
+            .fold(0.0, f64::max);
+        println!(
+            "seed {seed}: {} retro-arc cells, {strong} strong trench cells, {} weak trench \
+             cells, longest weak segment {weak_km:.0} km",
+            retro.len(),
+            weak.len()
+        );
+        assert!(!retro.is_empty(), "seed {seed}: no retro-arc belt");
+        strong_total += strong;
+        longest_weak_km = longest_weak_km.max(weak_km);
+    }
+    assert!(
+        strong_total > 0,
+        "no strongly shortened active margin on seeds 1..=4"
+    );
+    assert!(
+        longest_weak_km >= 100.0,
+        "longest weakly shortened arc segment on seeds 1..=4: {longest_weak_km:.0} km"
+    );
+}
+
+/// With coupling off (mean 0, contrast 0) no retro-arc belt forms and the
+/// volcanic arc keeps its thickness: active arc cells on the same plate in both
+/// runs are within 1 percent of each other on at least 95 percent of cells.
+#[test]
+fn no_coupling_gives_no_retro_arc_belt_and_the_same_arcs() {
+    let mut compared = 0;
+    for seed in 1..=3 {
+        let h = history_at(seed, WORLD_4096, "");
+        let z = history_at(seed, WORLD_4096, NO_COUPLING);
+        assert!(
+            !z.orogeny_type.contains(&RETRO_ARC),
+            "seed {seed}: retro-arc cells without coupling"
+        );
+        let arc = |x: &History, c: usize| {
+            x.orogeny_type[c] == EventKind::Subduction.code() && x.orogeny_age[c] == 0.0
+        };
+        let both: Vec<usize> = (0..h.n * h.n)
+            .filter(|&c| arc(&h, c) && arc(&z, c) && h.plate_id[c] == z.plate_id[c])
+            .collect();
+        let close = both
+            .iter()
+            .filter(|&&c| (h.thickness[c] - z.thickness[c]).abs() <= 0.01 * z.thickness[c])
+            .count();
+        println!("seed {seed}: {close} of {} arc cells match", both.len());
+        assert!(
+            close * 100 >= both.len() * 95,
+            "seed {seed}: {close} of {} arc cells match",
+            both.len()
+        );
+        compared += both.len();
+    }
+    assert!(compared > 0, "no active arc cell on seeds 1..=3");
+}
+
+/// Retro-arc belts lie inland of the volcanic arc along transects normal to the
+/// trench: every active retro-arc cell is at least the arc front distance from
+/// the nearest active trench (1.5 coarse cells of tolerance for the discrete
+/// trench line), and at least 90 percent lie beyond the arc band.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn retro_arc_belts_lie_inland_of_the_arc_at_16k() {
+    let mut checked = 0;
+    for seed in 1..=4 {
+        let h = history_at(seed, WORLD_16K, "");
+        let (centre, half, _) = arc_bands_cells(&h);
+        let tol = 1.5;
+        let near = nearest_site(h.n, &trench_cells(&h));
+        let active: Vec<usize> = retro_arc_cells(&h)
+            .into_iter()
+            .filter(|&c| h.orogeny_age[c] == 0.0)
+            .collect();
+        let seaward: Vec<usize> = active
+            .iter()
+            .copied()
+            .filter(|&c| near[c].0 < centre - tol)
+            .collect();
+        let beyond = active
+            .iter()
+            .filter(|&&c| near[c].0 >= centre + half - tol)
+            .count();
+        println!(
+            "seed {seed}: {} active retro-arc cells, {} seaward of the arc front, {beyond} \
+             beyond the arc band",
+            active.len(),
+            seaward.len()
+        );
+        assert!(
+            seaward.is_empty(),
+            "seed {seed}: retro-arc cells seaward of the arc front, first {:?}",
+            seaward.first()
+        );
+        assert!(
+            beyond * 10 >= active.len() * 9,
+            "seed {seed}: {beyond} of {} beyond the arc band",
+            active.len()
+        );
+        checked += active.len();
+    }
+    assert!(checked > 0, "no active retro-arc cell on seeds 1..=4");
+}
+
+/// Mean strain and mean excess thickness (above `continental_thickness_m`) over
+/// retro-arc cells (None when there are none).
+fn retro_arc_means(h: &History) -> Option<(f64, f64)> {
+    let base = f64::from(TectonicsParams::default().continental_thickness_m);
+    let cells = retro_arc_cells(h);
+    let excess: Vec<f64> = h.thickness.iter().map(|&t| t - base).collect();
+    Some((mean_over(&h.strain, &cells)?, mean_over(&excess, &cells)?))
+}
+
+/// Strain and thickness on retro-arc cells grow with `shortening_gain`.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn retro_arc_strain_and_thickness_grow_with_the_gain_at_16k() {
+    let gain = TectonicsParams::default().shortening_gain;
+    let doubled = format!(r#""tectonics":{{"shortening_gain":{}}}"#, 2.0 * gain);
+    for seed in 1..=2 {
+        let low = retro_arc_means(&history_at(seed, WORLD_16K, "")).expect("retro-arc cells");
+        let high =
+            retro_arc_means(&history_at(seed, WORLD_16K, &doubled)).expect("retro-arc cells");
+        println!("seed {seed}: (strain, excess m) at gain {gain}: {low:?}, doubled: {high:?}");
+        assert!(high.0 > low.0, "seed {seed}: strain {low:?} -> {high:?}");
+        assert!(high.1 > low.1, "seed {seed}: excess {low:?} -> {high:?}");
+    }
+}
+
+/// Strike (axial degrees from +x toward +z) of `cells` within 5 coarse cells
+/// of cell `s` (the history's front strike reach): the principal axis of their
+/// positions, and how many there are.
+fn strike_near(n: usize, cells: &[usize], s: usize) -> (f64, usize) {
+    let near: Vec<usize> = cells
+        .iter()
+        .copied()
+        .filter(|&t| cell_dist2(n, s, t) <= 25.0)
+        .collect();
+    (suture_strike(n, &near, s), near.len())
+}
+
+/// The plate across the boundary from cell `c`, as the history assigns it: the
+/// lowest plate id among 4-neighbours on another plate (None inside a plate).
+fn across(h: &History, c: usize) -> Option<u8> {
+    let n = h.n;
+    let (i, j) = (c % n, c / n);
+    [
+        (i + 1 < n).then(|| c + 1),
+        (j + 1 < n).then(|| c + n),
+        (i > 0).then(|| c - 1),
+        (j > 0).then(|| c - n),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|o| h.plate_id[o])
+    .filter(|&p| p != h.plate_id[c])
+    .min()
+}
+
+/// Fewest front cells within the strike reach for a trench strike to be
+/// defined: the principal axis of one or two cells is arbitrary.
+const MIN_STRIKE_CELLS: usize = 5;
+
+/// Retro-arc folds run along the margin: `fold_dir` on active retro-arc cells
+/// is within 10 degrees of the strike of the nearest trench front on at least
+/// 90 percent of cells. The front
+/// is the trench cells across from the retro-arc cell's plate (`across`) on
+/// the downgoing plate of the nearest of them; cells whose front has fewer than
+/// `MIN_STRIKE_CELLS` cells within the reach have no strike to compare with.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn retro_arc_folds_follow_the_trench_strike_at_16k() {
+    let mut checked = 0;
+    for seed in 1..=4 {
+        let h = history_at(seed, WORLD_16K, "");
+        let n = h.n;
+        let trench = trench_cells(&h);
+        let (mut aligned, mut total) = (0usize, 0usize);
+        for c in retro_arc_cells(&h) {
+            if h.orogeny_age[c] != 0.0 {
+                continue;
+            }
+            let over = h.plate_id[c];
+            let facing: Vec<usize> = trench
+                .iter()
+                .copied()
+                .filter(|&t| across(&h, t) == Some(over))
+                .collect();
+            let Some(&s) = facing
+                .iter()
+                .min_by(|&&a, &&b| cell_dist2(n, c, a).total_cmp(&cell_dist2(n, c, b)))
+            else {
+                continue;
+            };
+            let front: Vec<usize> = facing
+                .iter()
+                .copied()
+                .filter(|&t| h.plate_id[t] == h.plate_id[s])
+                .collect();
+            let (strike, cells) = strike_near(n, &front, s);
+            if cells < MIN_STRIKE_CELLS {
+                continue;
+            }
+            total += 1;
+            aligned += usize::from(axial_diff(h.fold_dir[c], strike) <= 10.0);
+        }
+        println!(
+            "seed {seed}: {aligned} of {total} active retro-arc cells follow the trench strike"
+        );
+        assert!(
+            aligned * 10 >= total * 9,
+            "seed {seed}: {aligned} of {total} aligned"
+        );
+        checked += total;
+    }
+    assert!(checked > 0, "no active retro-arc cell on seeds 1..=4");
+}
+
+/// Shortening never makes an old belt young: a cell that holds a collision,
+/// terrane or arc orogeny with nonzero age in the run without coupling is never
+/// a retro-arc cell in the default run (compared where both runs put the same
+/// plate and crust on the cell).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn shortening_never_restamps_an_older_belt_at_16k() {
+    let mut compared = 0;
+    for seed in 1..=4 {
+        let h = history_at(seed, WORLD_16K, "");
+        let z = history_at(seed, WORLD_16K, NO_COUPLING);
+        assert!(
+            h.orogeny_type.contains(&RETRO_ARC),
+            "seed {seed}: no retro-arc belt"
+        );
+        let mut restamped = Vec::new();
+        for c in 0..h.n * h.n {
+            let same = h.plate_id[c] == z.plate_id[c] && h.crust_type[c] == z.crust_type[c];
+            if !same || z.orogeny_age[c] == 0.0 || !matches!(z.orogeny_type[c], 1 | 2 | 5) {
+                continue;
+            }
+            compared += 1;
+            if h.orogeny_type[c] == RETRO_ARC {
+                restamped.push(c);
+            }
+        }
+        assert!(
+            restamped.is_empty(),
+            "seed {seed}: {} older belt cells became retro-arc, first {:?}",
+            restamped.len(),
+            restamped.first()
+        );
+    }
+    assert!(compared > 0, "no older belt cell on seeds 1..=4");
+}
+
+/// The review seed (Phase 2 in-game review).
+const REVIEW_SEED: u64 = 2_444_543_505_858_278_042;
+/// The default world, pinned: 25 m per block, 16 blocks per cell.
+const WORLD_DEFAULT: &str = r#""world":{"metres_per_block":25,"blocks_per_cell":16}"#;
+
+/// The review seed's old range (about 433 Myr; reviewed near block 13376,
+/// 10608 at 50 m per block, so near 26752, 21216 at 25 m) keeps its orogeny type
+/// and age when shortening is on: every cell within 4 coarse cells of the target
+/// with an orogeny at least 100 Myr old in the run without coupling has the same
+/// type and age in the default run.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn review_seed_old_range_keeps_its_type_and_age() {
+    let doc = overrides(WORLD_DEFAULT, "");
+    let (world, _): (WorldParams, Vec<u8>) =
+        resolve_section(doc.section("world"), "world").expect("world resolves");
+    let spec = continent_spec(REVIEW_SEED, (0, 0), &world);
+    let h = history_at(REVIEW_SEED, WORLD_DEFAULT, "");
+    let z = history_at(REVIEW_SEED, WORLD_DEFAULT, NO_COUPLING);
+    let n = h.n;
+    let to_coarse = |block: i64, origin: i64| {
+        (block - origin) as f64 / spec.blocks_per_cell as f64 * n as f64
+            / f64::from(spec.width_cells)
+    };
+    let (tx, tz) = (
+        to_coarse(26752, spec.origin_x),
+        to_coarse(21216, spec.origin_z),
+    );
+    assert!(
+        (0.0..n as f64).contains(&tx) && (0.0..n as f64).contains(&tz),
+        "target ({tx}, {tz}) outside the {n}-cell grid"
+    );
+    let old: Vec<usize> = (0..n * n)
+        .filter(|&c| {
+            let (x, zc) = ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5);
+            (x - tx) * (x - tx) + (zc - tz) * (zc - tz) <= 16.0
+                && z.orogeny_type[c] != 0
+                && z.orogeny_age[c] >= 100.0
+        })
+        .collect();
+    let ages: BTreeSet<u64> = old.iter().map(|&c| z.orogeny_age[c] as u64).collect();
+    println!(
+        "review seed: {} old cells near ({tx:.1}, {tz:.1}), ages {ages:?}",
+        old.len()
+    );
+    assert!(!old.is_empty(), "no old range near the review target");
+    for &c in &old {
+        assert_eq!(
+            (h.orogeny_type[c], h.orogeny_age[c].to_bits()),
+            (z.orogeny_type[c], z.orogeny_age[c].to_bits()),
+            "cell {c}: old range changed"
+        );
+    }
+}
+
+/// Belt memory covers the upsampling reach of retro-arc belts too: no
+/// continental cell beside (8 neighbours) a retro-arc cell stands on thickened
+/// crust (`report::BELT_EXCESS_M` above normal) without an event.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn high_crust_beside_retro_arc_belts_carries_an_event_at_16k() {
+    let p = TectonicsParams::default();
+    let high = f64::from(p.continental_thickness_m) + f64::from(report::BELT_EXCESS_M);
+    for seed in 1..=4 {
+        let h = history_at(seed, WORLD_16K, "");
+        let n = h.n;
+        assert!(
+            h.orogeny_type.contains(&RETRO_ARC),
+            "seed {seed}: no retro-arc belt"
+        );
+        let beside = |c: usize| {
+            let (i, j) = ((c % n) as i64, (c / n) as i64);
+            (-1..=1)
+                .flat_map(|dj| (-1..=1).map(move |di| (i + di, j + dj)))
+                .filter(|&(ni, nj)| ni >= 0 && nj >= 0 && ni < n as i64 && nj < n as i64)
+                .any(|(ni, nj)| h.orogeny_type[nj as usize * n + ni as usize] == RETRO_ARC)
+        };
+        let stray: Vec<usize> = (0..n * n)
+            .filter(|&c| {
+                h.crust_type[c] == CONTINENTAL
+                    && h.event_id[c] == 0
+                    && h.thickness[c] >= high
+                    && beside(c)
+            })
+            .collect();
+        assert!(
+            stray.is_empty(),
+            "seed {seed}: {} high cells beside a retro-arc belt without an event, first {:?}",
+            stray.len(),
+            stray.first()
+        );
     }
 }

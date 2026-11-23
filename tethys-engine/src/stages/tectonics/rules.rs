@@ -9,7 +9,9 @@
 //! gathers at `to_local` and never scatters (RESEARCH Pattern 2). Loops run in
 //! row-major global order, ties go to plate rank then cell index (D-19).
 
-use super::history::{CONTINENTAL, CONVERGENT, Event, EventKind, OCEANIC, TRANSFORM};
+use super::history::{
+    CONTINENTAL, CONVERGENT, Event, EventKind, OCEANIC, RETRO_ARC_CODE, TRANSFORM,
+};
 use super::plates::{Composite, MAX_THICKNESS_M, NO_CELL, Plate, transfer, wrap_axial};
 use crate::hash::{hash, splitmix64, unit_f32};
 use crate::noise::{fbm, smoothstep};
@@ -74,6 +76,11 @@ const ISLAND_ARC_THICKNESS_M: f64 = 20_000.0;
 /// subduction grows it faster.
 const ARC_REF_RATE_MM_YR: f64 = 50.0;
 const ARC_GROWTH_MYR: f64 = 30.0;
+/// Excess thickness over `base_m` a retro-arc cell needs before it takes the
+/// fold-thrust memory (orogeny code `RETRO_ARC_CODE`), about 170 m of relief, so
+/// a weakly coupled margin segment that has barely thickened keeps only its
+/// volcanic arc.
+const RETRO_ARC_STAMP_EXCESS_M: f64 = 1000.0;
 /// Closing rate at which a trench reaches its full `trench_depth_m` (D-05).
 const TRENCH_FULL_RATE_MM_YR: f64 = 50.0;
 /// An episode closes once its pair has had no contact for longer than this. The
@@ -905,12 +912,58 @@ fn trench_fronts(n: usize, comp: &Composite, bounds: &Boundaries, book: &Episode
     fr.prune()
 }
 
+const SALT_COUPLING: u64 = 0x4350_4c47; // "CPLG"
+/// Octaves of the coupling noise: the coarsest carries the along-strike
+/// wavelength, the second breaks up its regularity.
+const COUPLING_OCTAVES: u32 = 2;
+
+/// Subduction coupling (`TectonicsParams` fields in f64; the wavelength in
+/// coarse cells), keyed by (seed, continent cell).
+pub(super) struct CouplingParams {
+    pub(super) mean: f64,
+    pub(super) contrast: f64,
+    pub(super) wavelength_cells: f64,
+    pub(super) key: (u64, (i32, i32)),
+}
+
+/// Coupling (0..1) of the margin of overriding plate `plate` at body point
+/// (bx, bz): `mean` plus `contrast` times low-frequency noise keyed by seed,
+/// continent cell and plate, clamped. The noise lives in the plate's body frame,
+/// so a margin segment keeps its coupling while the plate moves, though the
+/// trench fronts are rebuilt every step.
+fn coupling(p: &CouplingParams, plate: u8, bx: f64, bz: f64) -> f64 {
+    let (seed, k) = p.key;
+    let salt = SALT_COUPLING | (u64::from(plate) << 32);
+    let (u, v) = (bx / p.wavelength_cells, bz / p.wavelength_cells);
+    let noise = fbm(seed, salt, k, COUPLING_OCTAVES, 2.0, 0.5, u, v);
+    (p.mean + p.contrast * noise).clamp(0.0, 1.0)
+}
+
+/// Coupling of overriding plate `plate` at global point (x, z).
+fn front_coupling(p: &CouplingParams, plate: &Plate, x: f64, z: f64) -> f64 {
+    let (bx, bz) = plate.to_local(x, z);
+    coupling(p, plate.rank, bx, bz)
+}
+
 /// Arc parameters (`TectonicsParams` fields in f64, metres).
 pub(super) struct ArcParams {
     pub(super) distance_m: f64,
     pub(super) width_m: f64,
     /// Normal continental crust thickness, where a margin arc's goal starts.
     pub(super) base_m: f64,
+    pub(super) retro: RetroArcParams,
+}
+
+/// Upper-plate shortening parameters (`TectonicsParams` fields in f64, metres;
+/// the band from `retro_arc_band_m_for`).
+pub(super) struct RetroArcParams {
+    pub(super) coupling: CouplingParams,
+    /// Distance from the trench to the inland side of the arc band plus the
+    /// offset: where the retro-arc band starts.
+    pub(super) inner_m: f64,
+    pub(super) width_m: f64,
+    /// Share of a fully coupled margin's convergence taken up by the upper plate.
+    pub(super) gain: f64,
 }
 
 /// Subduction with arcs (findings section 2). Each trench's (downgoing,
@@ -924,6 +977,9 @@ pub(super) struct ArcParams {
 /// without a step that the upsampled thickness would spread past the arc's
 /// event memory. An island arc grows toward `ISLAND_ARC_THICKNESS_M` (still
 /// oceanic crust).
+///
+/// Deformation is separate from volcanism: after the arc, `retro_arc` shortens
+/// the overriding plate's continental crust behind it, by the margin's coupling.
 pub(super) fn subduction(
     plates: &mut [Plate],
     comp: &Composite,
@@ -972,6 +1028,110 @@ pub(super) fn subduction(
         });
     }
     stamp(plates, touches, EventKind::Subduction.code(), ctx.t_end());
+    let fronts = TrenchFronts {
+        fr: &fr,
+        ids: &ids,
+        dist: &dist,
+        site: &site,
+        strikes: &strikes,
+    };
+    retro_arc(plates, comp, &fronts, ctx, p);
+}
+
+/// One step's trench fronts with their event ids, the distance (cells) from
+/// every cell to the nearest front cell, that cell, and each front cell's strike.
+struct TrenchFronts<'a> {
+    fr: &'a Fronts,
+    ids: &'a [u8],
+    dist: &'a [f64],
+    site: &'a [usize],
+    strikes: &'a [f64],
+}
+
+/// Upper-plate shortening behind the arc (findings section 2: Andean-type
+/// margins shorten their upper plate into retro-arc fold-thrust belts, such as
+/// the Subandean ranges, while weakly coupled margins keep only the arc).
+/// Every trench front cell takes the coupling of its overriding plate at its
+/// position (`front_coupling`), and every cell takes the coupling of its nearest
+/// front cell. Continental cells of the overriding plate whose distance to the
+/// trench lies in the retro-arc band shorten by the front's mean closing rate x
+/// step x `gain` x coupling (km), tapered by w = smoothstep(1 - off / half), off
+/// the distance from the band's middle and half its half-width, and thicken by
+/// that shortening x `COLLISION_M_PER_KM` x w, never above the tapered ceiling
+/// `base_m` + (`MAX_THICKNESS_M` - `base_m`) x w^2 (as a collision zone does).
+/// Strain rises by the thickening over the thickness (pure shear, as in
+/// `rift`): shortening over the compressed band width would saturate the
+/// strain layer within a few steps and stop recording how far a belt has
+/// shortened.
+///
+/// Only cells whose plate memory holds no orogeny or a retro-arc one take part:
+/// a collision, terrane, arc, rift or strike-slip record, older or from this
+/// step, keeps its type, age and thickness, so shortening never makes an old
+/// belt young and never reclassifies the arc. A cell takes the event id, orogeny
+/// code `RETRO_ARC_CODE`, the step end time and the trench strike as its fold
+/// angle once it stands `RETRO_ARC_STAMP_EXCESS_M` above `base_m` (or already
+/// carries the code); until then its older `orogeny_t` lets `relax` wear down
+/// what it gained.
+fn retro_arc(
+    plates: &mut [Plate],
+    comp: &Composite,
+    tf: &TrenchFronts,
+    ctx: &StepCtx,
+    p: &ArcParams,
+) {
+    let n = ctx.n;
+    let r = &p.retro;
+    if r.gain <= 0.0 {
+        return;
+    }
+    let coupling_at: Vec<f64> = (0..n * n)
+        .map(|c| {
+            if !tf.fr.mask[c] {
+                return 0.0;
+            }
+            let over = tf.fr.list[tf.fr.front_at[c]].plates.1;
+            let (x, z) = ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5);
+            front_coupling(&r.coupling, &plates[usize::from(over)], x, z)
+        })
+        .collect();
+    let half = 0.5 * r.width_m / ctx.cell_m;
+    let middle = r.inner_m / ctx.cell_m + half;
+    let mut touches = Vec::new();
+    for c in 0..n * n {
+        let off = (tf.dist[c] - middle).abs();
+        let l = comp.local[c];
+        if off >= half || l == NO_CELL || comp.crust_type[c] != CONTINENTAL {
+            continue;
+        }
+        let s = tf.site[c];
+        let f = tf.fr.front_at[s];
+        let over = tf.fr.list[f].plates.1;
+        let k = coupling_at[s];
+        if comp.plate_id[c] != over || k <= 0.0 {
+            continue;
+        }
+        let plate = usize::from(over);
+        let local = &plates[plate].local;
+        let retro = local.orogeny[l] == RETRO_ARC_CODE;
+        if local.orogeny[l] != 0 && !retro {
+            continue;
+        }
+        let w = smoothstep(1.0 - off / half);
+        // Upper-plate shortening this step in km (mm/yr x Myr).
+        let short_km = tf.fr.list[f].rate() * ctx.dt * r.gain * k;
+        let now = local.thickness[l];
+        let ceiling = p.base_m + (MAX_THICKNESS_M - p.base_m) * w * w;
+        let add = (short_km * COLLISION_M_PER_KM * w).min((ceiling - now).max(0.0));
+        let stamped = retro || now + add >= p.base_m + RETRO_ARC_STAMP_EXCESS_M;
+        touches.push(Touch {
+            plate,
+            l,
+            add,
+            strain: add / now,
+            stamp: stamped.then_some((tf.ids[f], tf.strikes[s])),
+        });
+    }
+    stamp(plates, touches, RETRO_ARC_CODE, ctx.t_end());
 }
 
 /// Trench parameters (`TectonicsParams` fields in f64, metres).
@@ -1346,6 +1506,45 @@ mod tests {
             let dd = (dx * dx + dz * dz).sqrt();
             assert_eq!(dd.to_bits(), dist[c].to_bits(), "cell {c}: site distance");
         }
+    }
+
+    /// Subduction coupling belongs to the overriding plate's body frame: a body
+    /// point keeps its coupling after the plate rotates and moves (the trench
+    /// masks are rebuilt every step, the plate frame is not), and coupling
+    /// varies along the margin and between plates.
+    #[test]
+    fn coupling_follows_the_overriding_plate() {
+        let p = CouplingParams {
+            mean: 0.4,
+            contrast: 1.5,
+            wavelength_cells: 30.0,
+            key: (7, (1, -2)),
+        };
+        let mut plate = Plate::new(3, (20.0, 20.0), 40, &[]);
+        let body: Vec<(f64, f64)> = (0..12)
+            .map(|k| (4.5 + 3.0 * f64::from(k), 12.5 + 1.5 * f64::from(k)))
+            .collect();
+        let at = |plate: &Plate| -> Vec<f64> {
+            body.iter()
+                .map(|&(bx, bz)| {
+                    let (x, z) = plate.to_global(bx, bz);
+                    front_coupling(&p, plate, x, z)
+                })
+                .collect()
+        };
+        let before = at(&plate);
+        plate.advance(0.35, 6.25, -3.5);
+        let after = at(&plate);
+        for (k, (a, b)) in before.iter().zip(&after).enumerate() {
+            assert!((a - b).abs() < 1e-9, "point {k}: {a} then {b}");
+            assert!((0.0..=1.0).contains(a), "point {k}: {a}");
+        }
+        let (lo, hi) = before.iter().fold((f64::INFINITY, 0.0f64), |(lo, hi), &v| {
+            (lo.min(v), hi.max(v))
+        });
+        assert!(hi - lo > 0.1, "coupling barely varies: {lo}..{hi}");
+        let other = Plate::new(4, (20.0, 20.0), 40, &[]);
+        assert_ne!(before, at(&other), "two plates share one coupling field");
     }
 
     #[test]

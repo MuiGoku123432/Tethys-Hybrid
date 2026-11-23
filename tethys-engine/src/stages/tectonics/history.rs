@@ -15,10 +15,13 @@
 
 use super::plates::{Cell, Composite, GapRule, Plate, composite};
 use super::rules::{
-    self, AccretionParams, ArcParams, Boundaries, CollisionParams, Episodes, RiftZone, StepCtx,
-    TrenchParams,
+    self, AccretionParams, ArcParams, Boundaries, CollisionParams, CouplingParams, Episodes,
+    RetroArcParams, RiftZone, StepCtx, TrenchParams,
 };
-use super::{SPEED_LIMIT_MM_YR, TectonicsParams, arc_band_m_for, coarse_cells, edge_band_m_for};
+use super::{
+    SPEED_LIMIT_MM_YR, TectonicsParams, arc_band_m_for, coarse_cells, edge_band_m_for,
+    retro_arc_band_m_for,
+};
 use crate::continent::ContinentSpec;
 use crate::hash::{hash, unit_f32};
 use crate::noise;
@@ -101,6 +104,12 @@ const MICROCONTINENT_AREA_FRAC: f64 = 0.03;
 /// plus a ring of its own ocean floor.
 const MICROPLATE_REACH: f64 = 1.5;
 
+/// `orogeny_type` code of a retro-arc fold-thrust belt: upper-plate crust a
+/// subduction margin shortened behind its volcanic arc. It carries that
+/// margin's Subduction event id; the arc itself is `EventKind::Subduction`'s
+/// code.
+pub const RETRO_ARC_CODE: u8 = 6;
+
 /// The setting of a logged episode (D-02).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventKind {
@@ -171,7 +180,8 @@ pub struct History {
     pub reused_episodes: u32,
     /// Id of the episode that last thickened, created or thinned the cell (0 none).
     pub event_id: Vec<u8>,
-    /// `EventKind::code` of that episode (0 none).
+    /// `EventKind::code` of that episode, or `RETRO_ARC_CODE` for a retro-arc
+    /// belt (0 none).
     pub orogeny_type: Vec<u8>,
     /// Myr since that episode last touched the cell (0 while active or where
     /// `orogeny_type` is 0).
@@ -430,10 +440,22 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         key: (spec.seed, spec.k),
     };
     let (arc_distance_m, arc_width_m) = arc_band_m_for(side_m, p);
+    let (retro_inner_m, retro_width_m) = retro_arc_band_m_for(side_m, p);
     let arc = ArcParams {
         distance_m: arc_distance_m,
         width_m: arc_width_m,
         base_m: f64::from(p.continental_thickness_m),
+        retro: RetroArcParams {
+            coupling: CouplingParams {
+                mean: f64::from(p.coupling_mean),
+                contrast: f64::from(p.coupling_contrast),
+                wavelength_cells: f64::from(p.coupling_wavelength_m) / cell_m,
+                key: (spec.seed, spec.k),
+            },
+            inner_m: retro_inner_m,
+            width_m: retro_width_m,
+            gain: f64::from(p.shortening_gain),
+        },
     };
     let accrete = AccretionParams {
         thickness_m: f64::from(p.accrete_thickness_m),
@@ -704,7 +726,8 @@ fn taper_margins(comp: &mut Composite, n: usize, base_m: f64, taper: f64) {
 }
 
 /// Belt memory covers the upsampling reach: a continental cell with no event,
-/// at least `base_m` thick, that touches (8 neighbours) thickened collision crust takes the event,
+/// at least `base_m` thick, that touches (8 neighbours) thickened collision or
+/// retro-arc crust takes the event,
 /// orogeny code, time and fold angle of the thickest such neighbour (the first
 /// in row-major order on a tie). The full-resolution thickness is a smooth
 /// upsampling of this grid, so beside a steep belt edge it stands high one cell
@@ -726,8 +749,9 @@ fn extend_belt_memory(comp: &mut Composite, n: usize, base_m: f64) {
                     continue;
                 }
                 let nc = nj as usize * n + ni as usize;
+                let belt = [EventKind::Collision.code(), RETRO_ARC_CODE];
                 if comp.event[nc] != 0
-                    && comp.orogeny[nc] == EventKind::Collision.code()
+                    && belt.contains(&comp.orogeny[nc])
                     && comp.thickness[nc] > base_m
                     && donor.is_none_or(|d| comp.thickness[nc] > comp.thickness[d])
                 {

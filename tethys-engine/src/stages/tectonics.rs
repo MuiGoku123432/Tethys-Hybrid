@@ -88,9 +88,9 @@ const OUTPUTS: &[LayerSpec] = &[
     },
     LayerSpec {
         name: "orogeny_type",
-        units: "code: 0 none, 1 collision, 2 arc, 3 rift, 4 strike-slip, 5 accreted terrane",
+        units: "code: 0 none, 1 collision, 2 arc, 3 rift, 4 strike-slip, 5 accreted terrane, 6 retro-arc fold-thrust belt",
         meaning: "setting of the episode that last thickened, created or thinned the cell",
-        valid: (0.0, 5.0),
+        valid: (0.0, 6.0),
         dtype: DType::U8,
         signed: false,
     },
@@ -190,6 +190,18 @@ pub fn arc_band_m_for(side_m: f64, p: &TectonicsParams) -> (f64, f64) {
     (distance, width)
 }
 
+/// Inner distance from the trench and width, in metres, of the retro-arc band on
+/// a `side_m` domain: it starts `retro_arc_offset_m` inland of the arc band's
+/// inland edge and is `retro_arc_width_m` wide. On a small domain, where the arc
+/// moves closer to the trench (`arc_band_m_for`), the offset and width shrink by
+/// the same factor, so the belt keeps its place behind the arc.
+pub fn retro_arc_band_m_for(side_m: f64, p: &TectonicsParams) -> (f64, f64) {
+    let (distance, half) = arc_band_m_for(side_m, p);
+    let scale = distance / f64::from(p.arc_distance_m);
+    let inner = distance + half + f64::from(p.retro_arc_offset_m) * scale;
+    (inner, f64::from(p.retro_arc_width_m) * scale)
+}
+
 /// Width in metres of the band along the border of a `side_m` domain kept free of
 /// continental crust: `edge_band_m`, or `EDGE_BAND_SIDE_FRAC` of the side if
 /// that is less.
@@ -268,6 +280,26 @@ pub struct TectonicsParams {
     pub arc_distance_m: f32,
     /// Half-width of the arc band around `arc_distance_m`.
     pub arc_width_m: f32,
+    /// Mean coupling of a subduction margin (0..1): how much of the plate
+    /// convergence the overriding plate takes up as shortening. Coupling varies
+    /// along each margin as low-frequency noise in the overriding plate's frame.
+    pub coupling_mean: f32,
+    /// Spread of coupling along a margin: coupling is `coupling_mean` plus this
+    /// times noise in about -1..1, clamped to 0..1, so a high contrast leaves
+    /// uncoupled segments that keep only their volcanic arc.
+    pub coupling_contrast: f32,
+    /// Along-strike wavelength of the coupling noise.
+    pub coupling_wavelength_m: f32,
+    /// Gap between the inland edge of the arc band and the retro-arc fold-thrust
+    /// band. A small domain uses less (`retro_arc_band_m_for`).
+    pub retro_arc_offset_m: f32,
+    /// Width of the retro-arc fold-thrust band (real retro-arc belts such as
+    /// the Subandean ranges are 100-200 km wide; compressed, see the struct
+    /// note).
+    pub retro_arc_width_m: f32,
+    /// Share of a fully coupled margin's convergence taken up as upper-plate
+    /// shortening; it thickens the retro-arc band like a collision zone.
+    pub shortening_gain: f32,
     /// Width of the trench on the downgoing plate, from the subduction front.
     pub trench_width_m: f32,
     /// Extra seafloor depth at the trench axis at full closing rate (D-05).
@@ -324,6 +356,17 @@ impl Default for TectonicsParams {
             plateau_chance: 0.25,
             arc_distance_m: 50_000.0,
             arc_width_m: 10_000.0,
+            // Coupling is zero where the noise falls below -0.1. Measured on
+            // seeds 1-4 at 16k (2026-11-23): retro-arc belts on every seed,
+            // while about 70 % of the continental arc margin active at the end
+            // carries none, in segments up to 160 km, so one continent mixes
+            // Andean-style and narrow volcanic margins.
+            coupling_mean: 0.2,
+            coupling_contrast: 2.0,
+            coupling_wavelength_m: 400_000.0,
+            retro_arc_offset_m: 5000.0,
+            retro_arc_width_m: 40_000.0,
+            shortening_gain: 0.15,
             trench_width_m: 24_000.0,
             trench_depth_m: 2500.0,
             rift_chance: 0.6,
@@ -346,7 +389,7 @@ impl Default for TectonicsParams {
 impl TectonicsParams {
     /// Range checks naming `tectonics.{field}`. NaN fails every range check.
     fn validate(&self) -> Result<(), ParamError> {
-        let ranges: [(&str, f32, f32, f32); 25] = [
+        let ranges: [(&str, f32, f32, f32); 31] = [
             ("coarse_cell_m", self.coarse_cell_m, 2000.0, 5000.0),
             ("step_myr", self.step_myr, 0.5, 5.0),
             ("cycle_myr", self.cycle_myr, 100.0, 400.0),
@@ -382,6 +425,27 @@ impl TectonicsParams {
             ("plateau_chance", self.plateau_chance, 0.0, 1.0),
             ("arc_distance_m", self.arc_distance_m, 20_000.0, 300_000.0),
             ("arc_width_m", self.arc_width_m, 10_000.0, 150_000.0),
+            ("coupling_mean", self.coupling_mean, 0.0, 1.0),
+            ("coupling_contrast", self.coupling_contrast, 0.0, 4.0),
+            (
+                "coupling_wavelength_m",
+                self.coupling_wavelength_m,
+                50_000.0,
+                2_000_000.0,
+            ),
+            (
+                "retro_arc_offset_m",
+                self.retro_arc_offset_m,
+                0.0,
+                100_000.0,
+            ),
+            (
+                "retro_arc_width_m",
+                self.retro_arc_width_m,
+                10_000.0,
+                300_000.0,
+            ),
+            ("shortening_gain", self.shortening_gain, 0.0, 2.0),
             ("trench_width_m", self.trench_width_m, 10_000.0, 200_000.0),
             ("trench_depth_m", self.trench_depth_m, 0.0, 5000.0),
             ("rift_chance", self.rift_chance, 0.0, 1.0),
@@ -477,7 +541,7 @@ impl Stage for Tectonics {
     }
 
     fn code_version(&self) -> u32 {
-        19
+        20
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
