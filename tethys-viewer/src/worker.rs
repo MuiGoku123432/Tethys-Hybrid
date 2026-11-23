@@ -68,6 +68,7 @@ pub struct Frame {
     pub spec: &'static LayerSpec,
     pub stage: &'static str,
     pub metres_per_cell: f64,
+    pub blocks_per_cell: i64,
     pub elapsed_ms: u128,
 }
 
@@ -232,6 +233,7 @@ fn run_view(job: &ViewJob, cached: &mut Option<Cached>, cache: &Path) -> Result<
         spec,
         stage: v.stage,
         metres_per_cell: header.metres_per_cell,
+        blocks_per_cell: c.run.continent.blocks_per_cell,
         elapsed_ms: start.elapsed().as_millis(),
     })
 }
@@ -386,9 +388,9 @@ mod tests {
         }
     }
 
-    const SIZE_4K: [(&str, &str); 2] = [
-        ("world.size_max_blocks", "4096"),
-        ("world.size_min_blocks", "4096"),
+    const SIZE_8K: [(&str, &str); 2] = [
+        ("world.size_max_blocks", "8192"),
+        ("world.size_min_blocks", "8192"),
     ];
 
     fn cell(id: u64, overrides: &[(&str, &str)], x: u32, z: u32) -> CellJob {
@@ -456,7 +458,7 @@ mod tests {
     fn profile_job_samples_relief_height_from_the_start_cell() {
         let cache = TempCache::new("worker-profile");
         let mut cached = None;
-        let job = profile(1, &SIZE_4K, (10.0, 20.0), (100.0, 50.0));
+        let job = profile(1, &SIZE_8K, (10.0, 20.0), (100.0, 50.0));
         let got = run_profile(&job, &mut cached, &cache.0).unwrap();
         assert!(got.heights.len() >= 2, "{} heights", got.heights.len());
 
@@ -474,7 +476,7 @@ mod tests {
     fn run_cell_reads_every_stage_and_names_the_axis_outside_the_map() {
         let cache = TempCache::new("worker-cell");
         let mut cached = None;
-        let values = run_cell(&cell(1, &SIZE_4K, 10, 20), &mut cached, &cache.0).unwrap();
+        let values = run_cell(&cell(1, &SIZE_8K, 10, 20), &mut cached, &cache.0).unwrap();
         assert_eq!((values.x, values.z), (10, 20));
         let stages: Vec<_> = values.stages.iter().map(|s| s.stage).collect();
         let pipeline: Vec<_> = PIPELINE.iter().map(|s| s.name()).collect();
@@ -484,7 +486,7 @@ mod tests {
         }
 
         let width = cached.as_ref().unwrap().run.continent.width_cells;
-        let e = run_cell(&cell(2, &SIZE_4K, width, 0), &mut cached, &cache.0).unwrap_err();
+        let e = run_cell(&cell(2, &SIZE_8K, width, 0), &mut cached, &cache.0).unwrap_err();
         assert_eq!(e.field.as_deref(), Some("x"), "{}", e.message);
     }
 
@@ -492,7 +494,7 @@ mod tests {
     fn view_job_renders_the_generated_continent() {
         let cache = TempCache::new("worker");
         let mut cached = None;
-        let shaded = run_view(&job(1, &SIZE_4K, true), &mut cached, &cache.0).unwrap();
+        let shaded = run_view(&job(1, &SIZE_8K, true), &mut cached, &cache.0).unwrap();
         let continent = &cached.as_ref().unwrap().run.continent;
         let cells = [
             continent.width_cells as usize,
@@ -502,7 +504,7 @@ mod tests {
         assert_eq!(shaded.image.size, shaded.size);
         assert!(shaded.resolved.hillshade);
 
-        let flat = run_view(&job(2, &SIZE_4K, false), &mut cached, &cache.0).unwrap();
+        let flat = run_view(&job(2, &SIZE_8K, false), &mut cached, &cache.0).unwrap();
         assert!(!flat.resolved.hillshade);
         assert_eq!(flat.size, cells);
         assert_ne!(flat.image.pixels, shaded.image.pixels);

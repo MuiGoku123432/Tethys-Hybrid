@@ -1,9 +1,8 @@
-//! `read_cell` (D-10, VWR-04) on a 4096-block continent: stage and layer order,
+//! `read_cell` (D-10, VWR-04) on an 8192-block continent at 16 blocks per cell: stage and layer order,
 //! cell-centre block coordinates, bounds naming the axis, and idempotency.
 
 use std::path::{Path, PathBuf};
 
-use tethys_engine::continent::BLOCKS_PER_CELL;
 use tethys_engine::params::Overrides;
 use tethys_engine::pipeline::{Request, Run, generate};
 use tethys_engine::stages::PIPELINE;
@@ -17,14 +16,16 @@ fn fresh_dir(name: &str) -> PathBuf {
     dir
 }
 
-fn at_4096() -> Overrides {
+fn at_8192() -> Overrides {
     let mut overrides = Overrides::default();
-    overrides
-        .set("world.size_min_blocks", "4096")
-        .expect("valid override");
-    overrides
-        .set("world.size_max_blocks", "4096")
-        .expect("valid override");
+    for (field, value) in [
+        ("world.size_min_blocks", "8192"),
+        ("world.size_max_blocks", "8192"),
+        ("world.metres_per_block", "25"),
+        ("world.blocks_per_cell", "16"),
+    ] {
+        overrides.set(field, value).expect("valid override");
+    }
     overrides
 }
 
@@ -42,18 +43,13 @@ fn generate_into(out: &Path, overrides: &Overrides) -> Run {
 
 #[test]
 fn read_cell_lists_stages_and_layers_in_pipeline_order_at_the_cell_centre() {
-    let run = generate_into(&fresh_dir("order"), &at_4096());
+    let run = generate_into(&fresh_dir("order"), &at_8192());
     let cell = read_cell(&run, 10, 20).expect("in-domain cell reads");
     let c = &run.continent;
     assert_eq!((cell.seed, cell.k, cell.x, cell.z), (42, (0, 0), 10, 20));
-    assert_eq!(
-        cell.block_x,
-        c.origin_x + 10 * BLOCKS_PER_CELL + BLOCKS_PER_CELL / 2
-    );
-    assert_eq!(
-        cell.block_z,
-        c.origin_z + 20 * BLOCKS_PER_CELL + BLOCKS_PER_CELL / 2
-    );
+    // 16 blocks per cell: the centre block of cell 10 is 10 * 16 + 8 in.
+    assert_eq!(cell.block_x, c.origin_x + 10 * 16 + 8);
+    assert_eq!(cell.block_z, c.origin_z + 20 * 16 + 8);
     let names: Vec<&str> = cell.stages.iter().map(|s| s.stage).collect();
     let expected: Vec<&str> = PIPELINE.iter().map(|s| s.name()).collect();
     assert_eq!(names, expected);
@@ -73,7 +69,7 @@ fn read_cell_lists_stages_and_layers_in_pipeline_order_at_the_cell_centre() {
 
 #[test]
 fn read_cell_accepts_the_last_cell_and_rejects_one_past_naming_the_axis() {
-    let run = generate_into(&fresh_dir("bounds"), &at_4096());
+    let run = generate_into(&fresh_dir("bounds"), &at_8192());
     let (w, h) = (run.continent.width_cells, run.continent.height_cells);
     assert!(read_cell(&run, w - 1, h - 1).is_ok());
     assert_eq!(
@@ -95,7 +91,7 @@ fn read_cell_accepts_the_last_cell_and_rejects_one_past_naming_the_axis() {
 #[test]
 fn read_cell_is_idempotent_and_regeneration_reuses_every_stage() {
     let out = fresh_dir("idempotent");
-    let overrides = at_4096();
+    let overrides = at_8192();
     let first = generate_into(&out, &overrides);
     let a = read_cell(&first, 100, 200).expect("cell reads");
     let b = read_cell(&first, 100, 200).expect("cell reads");

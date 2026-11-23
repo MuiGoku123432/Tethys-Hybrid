@@ -33,10 +33,10 @@ pub(crate) fn gradient_noise(
     let (ix, iz) = (x0 as i64, z0 as i64);
     let corner = |dx: i64, dz: i64| {
         // Corner indices fit 24 bits (16.7M) for every validated parameter set.
-        // Worst case is relief: a 16384-block side at 100 m per block over its
-        // 500 m minimum wavelength is 3277 lattice units, times 3^7 = 2187 at
-        // its eighth octave, 7.2M. Crust coast roughness at the default 400 m
-        // cells (50 m per block): 819.2 km over the 2000 m minimum wavelength is
+        // Worst case is relief: a 32768-block side at 100 m per block over its
+        // 500 m minimum wavelength is 6554 lattice units, times 3^7 = 2187 at
+        // its eighth octave, 14.3M. Crust coast roughness at the default 400 m
+        // cells (25 m per block): 819.2 km over the 2000 m minimum wavelength is
         // 410 units, times 2^7 = 52480.
         let packed = ((ix + dx) as u64 & 0xff_ffff)
             | (((iz + dz) as u64 & 0xff_ffff) << 24)

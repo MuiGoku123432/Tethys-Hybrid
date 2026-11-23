@@ -4,10 +4,10 @@
 #
 # usage: eng08-fixed-set.sh <tethys-binary> <out-dir> <manifest-file>
 #
-# Fixed set: seeds 1-4 at 4096 and 8192 blocks on k 0,0, plus seed 1 at k -1,2 at 4096
+# Fixed set: seeds 1-4 at 8192 and 16384 blocks on k 0,0, plus seed 1 at k -1,2 at 8192
 # (negative-cell arithmetic). No --through: the last stage (erosion_preview) is hashed
-# too. Sizes below 4096 are not used: tectonics.edge_band_m needs a side of at least
-# 4096 blocks at 50 m/block.
+# too. Sizes below 8192 are not used: tectonics.edge_band_m needs a side of at least
+# 8192 blocks at the default 25 m/block.
 set -euo pipefail
 
 # Files in the manifest: 9 generates x (1 continent JSON + 5 stage .tmap files) = 54.
@@ -39,12 +39,12 @@ generate() {
     rm -f "$log"
 }
 
-for size in 4096 8192; do
+for size in 8192 16384; do
     for seed in 1 2 3 4; do
         generate "$seed" "$size" 0,0 "size-$size"
     done
 done
-generate 1 4096 -1,2 k-neg
+generate 1 8192 -1,2 k-neg
 
 "$tethys" manifest --dir "$out" >"$manifest"
 

@@ -36,9 +36,9 @@ fn manifest_lists_every_file_sorted_with_blake3() {
         "--out",
         dir_arg,
         "--set",
-        "world.size_min_blocks=4096",
+        "world.size_min_blocks=8192",
         "--set",
-        "world.size_max_blocks=4096",
+        "world.size_max_blocks=8192",
         "--through",
         "relief",
     ]);

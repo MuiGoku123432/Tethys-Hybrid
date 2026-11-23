@@ -1,6 +1,7 @@
 //! Tectonics stage (D-10, D-14, D-19): the coarse plate history writes seven
 //! full-resolution layers whose codes, plate counts and repeat runs hold.
-//! Every test pins `world.metres_per_block` (50) explicitly.
+//! Every test pins its scale explicitly: `world.metres_per_block` 50 with
+//! `world.blocks_per_cell` 8 (400 m cells), or the 25 m, 16 block defaults.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -19,8 +20,7 @@ use tethys_engine::stages::tectonics::{
 };
 
 /// A 4096-block continent (512 cells) at 50 m per block.
-const WORLD_4096: &str =
-    r#""world":{"size_min_blocks":4096,"size_max_blocks":4096,"metres_per_block":50}"#;
+const WORLD_4096: &str = r#""world":{"size_min_blocks":4096,"size_max_blocks":4096,"metres_per_block":50,"blocks_per_cell":8}"#;
 
 fn fresh_dir(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -165,8 +165,7 @@ fn f32_layer(run: &Run, name: &str) -> Vec<f32> {
 }
 
 /// A 16384-block continent (2048 cells) at 50 m per block.
-const WORLD_16K: &str =
-    r#""world":{"size_min_blocks":16384,"size_max_blocks":16384,"metres_per_block":50}"#;
+const WORLD_16K: &str = r#""world":{"size_min_blocks":16384,"size_max_blocks":16384,"metres_per_block":50,"blocks_per_cell":8}"#;
 
 /// The edge band of `run`'s domain at default parameters (narrower than
 /// `tectonics.edge_band_m` on a small domain).
@@ -341,6 +340,7 @@ fn coarse_cell_count_is_pinned_at_eight_per_side() {
         let world = WorldParams {
             experimental_small_sizes: true,
             metres_per_block: 20.0,
+            blocks_per_cell: 8,
             size_min_blocks: size,
             size_max_blocks: size,
             ..WorldParams::default()
@@ -367,6 +367,9 @@ fn coarse_cell_count_is_pinned_at_eight_per_side() {
 fn later_stages_accept_through_the_default_spec_check() {
     let world = WorldParams {
         metres_per_block: 50.0,
+        blocks_per_cell: 8,
+        size_min_blocks: 4096,
+        size_max_blocks: 16384,
         ..WorldParams::default()
     };
     let spec = continent_spec(1, (0, 0), &world);
@@ -490,7 +493,7 @@ fn every_continent_meets_a_convergent_margin() {
     let half = 0.5 * f64::from(p.cycle_myr);
     let final_close_start = f64::from(2 * p.wilson_cycles - 1) * half;
     let belt_m = f64::from(p.continental_thickness_m + report::BELT_EXCESS_M);
-    let default_size = r#""world":{"metres_per_block":50}"#;
+    let default_size = r#""world":{"metres_per_block":25,"blocks_per_cell":16}"#;
     let cases = (1..=24u64)
         .map(|seed| (seed, "default", default_size))
         .chain([1u64, 2, 3, 5, 8].map(|seed| (seed, "4096", WORLD_4096)));
@@ -622,8 +625,7 @@ fn collision_belts_taper_away_from_the_suture_at_16k() {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "the 600-step history runs in release")]
 fn event_log_stays_bounded_at_the_largest_history() {
-    const WORLD_8K: &str =
-        r#""world":{"size_min_blocks":8192,"size_max_blocks":8192,"metres_per_block":50}"#;
+    const WORLD_8K: &str = r#""world":{"size_min_blocks":8192,"size_max_blocks":8192,"metres_per_block":50,"blocks_per_cell":8}"#;
     let max = r#""tectonics":{"wilson_cycles":3,"cycle_myr":400,"step_myr":2,"plates_max":8,"microcontinent_chance":1,"rift_chance":1}"#;
     for seed in [1, 2] {
         let h = history_at(seed, WORLD_8K, max);

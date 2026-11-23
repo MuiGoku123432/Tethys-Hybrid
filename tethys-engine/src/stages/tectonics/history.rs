@@ -1285,6 +1285,7 @@ mod tests {
     fn fragment_mask(seed: u64, amplitude_frac: f64) -> (Vec<bool>, usize) {
         let world = WorldParams {
             metres_per_block: 50.0,
+            blocks_per_cell: 8,
             size_min_blocks: 16384,
             size_max_blocks: 16384,
             ..WorldParams::default()

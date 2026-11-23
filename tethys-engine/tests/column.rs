@@ -1,4 +1,5 @@
-//! The column rule on a generated 4096-block continent (COL-01).
+//! The column rule on a generated 8192-block continent at the default scale
+//! (25 m blocks, 16 blocks per 400 m cell) (COL-01).
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -7,7 +8,7 @@ use tethys_engine::column::{
     Column, ColumnSettings, ContinentColumns, Material, SAND_FLOOR_M, VERTICAL_M_PER_BLOCK_DEFAULT,
     column_at, covering_continent, find_spawn, ocean_column,
 };
-use tethys_engine::continent::{BLOCKS_PER_CELL, ContinentSpec};
+use tethys_engine::continent::ContinentSpec;
 use tethys_engine::mapfile::{self, LayerData};
 use tethys_engine::params::{Overrides, WorldParams};
 use tethys_engine::pipeline::{Request, generate};
@@ -28,8 +29,13 @@ fn fixture() -> &'static Fixture {
         let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("column");
         let _ = std::fs::remove_dir_all(&out);
         let mut overrides = Overrides::default();
-        for field in ["world.size_min_blocks", "world.size_max_blocks"] {
-            overrides.set(field, "4096").expect("valid override");
+        for (field, value) in [
+            ("world.size_min_blocks", "8192"),
+            ("world.size_max_blocks", "8192"),
+            ("world.metres_per_block", "25"),
+            ("world.blocks_per_cell", "16"),
+        ] {
+            overrides.set(field, value).expect("valid override");
         }
         let columns =
             ContinentColumns::load(SEED, (0, 0), &overrides, &out).expect("column load succeeds");
@@ -89,8 +95,9 @@ fn expected_column(h_m: f64, sea_level_m: f64, s: &ColumnSettings) -> Column {
 }
 
 /// The first cell (row-major) whose height and the heights of its right, lower and
-/// diagonal neighbours all satisfy `pick`, as (column, row). The centre block of
-/// such a cell samples only those four cells, so the band holds at the block.
+/// diagonal neighbours all satisfy `pick`, as (column, row). Blocks from the
+/// centre of such a cell to the centre of its diagonal neighbour sample only those
+/// four cells, so the band holds at those blocks.
 fn first_cell(heights: &[f32], width: usize, pick: impl Fn(f32) -> bool) -> (usize, usize) {
     let rows = heights.len() / width;
     (0..rows - 1)
@@ -104,10 +111,11 @@ fn first_cell(heights: &[f32], width: usize, pick: impl Fn(f32) -> bool) -> (usi
 }
 
 /// The relief height at block `(x, z)`, restating the sampling rule (D-06):
-/// cell-centre coordinates `u = (x - origin_x + 0.5) / 8 - 0.5`, bilinear mix.
+/// cell-centre coordinates `u = (x - origin_x + 0.5) / blocks_per_cell - 0.5`,
+/// bilinear mix.
 fn height_at_block(fx: &Fixture, x: i64, z: i64) -> f64 {
     let width = fx.spec.width_cells as usize;
-    let cell = BLOCKS_PER_CELL as f64;
+    let cell = fx.spec.blocks_per_cell as f64;
     let coord = |block: i64, origin: i64| ((block - origin) as f64 + 0.5) / cell - 0.5;
     let (u, v) = (coord(x, fx.spec.origin_x), coord(z, fx.spec.origin_z));
     let (i, j) = (u.floor() as usize, v.floor() as usize);
@@ -119,8 +127,9 @@ fn height_at_block(fx: &Fixture, x: i64, z: i64) -> f64 {
 }
 
 #[test]
-fn column_matches_relief_height_at_cell_centres() {
+fn column_matches_relief_height_between_cell_centres() {
     let fx = fixture();
+    assert_eq!(fx.spec.blocks_per_cell, 16);
     let s = ColumnSettings::default();
     let width = fx.spec.width_cells as usize;
     let sea = f64::from(fx.spec.sea_level_m);
@@ -133,13 +142,22 @@ fn column_matches_relief_height_at_cell_centres() {
         ),
     ];
     let mut materials = Vec::new();
+    let bpc = fx.spec.blocks_per_cell;
     for (name, (i, j)) in cells {
-        let x = fx.spec.origin_x + BLOCKS_PER_CELL * i64::try_from(i).expect("cell index") + 4;
-        let z = fx.spec.origin_z + BLOCKS_PER_CELL * i64::try_from(j).expect("cell index") + 4;
-        let got = column_at(&fx.columns, x, z, &s);
-        let want = expected_column(height_at_block(fx, x, z), sea, &s);
-        assert_eq!(got, want, "{name} cell ({i}, {j})");
-        materials.push(got.material);
+        let x0 = fx.spec.origin_x + bpc * i64::try_from(i).expect("cell index");
+        let z0 = fx.spec.origin_z + bpc * i64::try_from(j).expect("cell index");
+        // With an even blocks per cell no block sits on a cell centre: offsets
+        // bpc/2..bpc/2+bpc run from just past this centre to just before the next.
+        for dz in bpc / 2..bpc / 2 + bpc {
+            for dx in bpc / 2..bpc / 2 + bpc {
+                let (x, z) = (x0 + dx, z0 + dz);
+                let got = column_at(&fx.columns, x, z, &s);
+                let want = expected_column(height_at_block(fx, x, z), sea, &s);
+                assert_eq!(got, want, "{name} cell ({i}, {j}) offset ({dx}, {dz})");
+            }
+        }
+        let centre = column_at(&fx.columns, x0 + bpc / 2, z0 + bpc / 2, &s);
+        materials.push(centre.material);
     }
     assert_eq!(
         materials,
@@ -149,11 +167,13 @@ fn column_matches_relief_height_at_cell_centres() {
     assert_eq!(VERTICAL_M_PER_BLOCK_DEFAULT, 7.0);
 }
 
-/// World parameters matching the fixture's 4096-block continents.
-fn world_4096() -> WorldParams {
+/// World parameters matching the fixture's 8192-block continents.
+fn world_8192() -> WorldParams {
     WorldParams {
-        size_min_blocks: 4096,
-        size_max_blocks: 4096,
+        metres_per_block: 25.0,
+        blocks_per_cell: 16,
+        size_min_blocks: 8192,
+        size_max_blocks: 8192,
         ..WorldParams::default()
     }
 }
@@ -177,7 +197,7 @@ fn outside_domain_is_open_ocean_without_simulation() {
 #[test]
 fn domain_edge_is_half_open() {
     let spec = &fixture().spec;
-    let world = world_4096();
+    let world = world_8192();
     let (ox, oz, size) = (spec.origin_x, spec.origin_z, spec.size_blocks);
     let at = |x, z| covering_continent(SEED, x, z, &world);
     assert_eq!(at(ox, oz), Some((0, 0)));
@@ -238,18 +258,18 @@ fn columns_are_continuous_across_chunk_borders() {
         .chunks(width)
         .flat_map(|row| row.windows(2).map(|w| f64::from((w[1] - w[0]).abs())))
         .fold(0.0_f64, f64::max);
-    let per_block = max_cell_step / BLOCKS_PER_CELL as f64 / s.vertical_m_per_block;
+    let per_block = max_cell_step / fx.spec.blocks_per_cell as f64 / s.vertical_m_per_block;
     let allowed = per_block.ceil() as i32 + 1;
     let z = fx.spec.origin_z + fx.spec.size_blocks / 2;
     let surfaces: Vec<i32> = (fx.spec.origin_x..fx.spec.origin_x + fx.spec.size_blocks)
         .map(|x| column_at(&fx.columns, x, z, &s).surface_y)
         .collect();
-    assert_eq!(surfaces.len(), 4096);
+    assert_eq!(surfaces.len(), 8192);
     let worst = surfaces
         .windows(2)
         .map(|w| (w[1] - w[0]).abs())
         .max()
-        .expect("a 4096-block row");
+        .expect("an 8192-block row");
     assert!(worst <= allowed, "step {worst} exceeds allowed {allowed}");
 }
 
@@ -257,7 +277,7 @@ fn columns_are_continuous_across_chunk_borders() {
 fn find_spawn_is_dry_land_and_repeatable() {
     let fx = fixture();
     let s = ColumnSettings::default();
-    let spawn = find_spawn(&fx.columns, &s).expect("a 4096-block continent has dry land");
+    let spawn = find_spawn(&fx.columns, &s).expect("seed 1 at the default scale has dry land");
     assert_eq!(find_spawn(&fx.columns, &s), Some(spawn));
     let column = column_at(&fx.columns, spawn.x, spawn.z, &s);
     assert_eq!(column.material, Material::Soil);

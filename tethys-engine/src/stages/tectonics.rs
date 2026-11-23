@@ -213,9 +213,9 @@ const CODE_WARP_OCTAVES: u32 = 3;
 ///
 /// Tectonic compression (user decision 2026-11-20): the default zone widths are
 /// about a quarter of the real ones in findings section 2. A continent is
-/// 200-820 km across (4096-16384 blocks at 50 m per block), so real widths
+/// 200-820 km across (8192-32768 blocks at 25 m per block), so real widths
 /// (orogens 200-900 km) fill it with one belt; compressed, a collision range
-/// is 800-1200 blocks across and one landmass holds several settings. Heights
+/// is 1600-2400 blocks across and one landmass holds several settings. Heights
 /// stay real metres (D-18 maps them to the 1024-block world height).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -308,8 +308,8 @@ impl Default for TectonicsParams {
             plates_max: 8,
             fragments_max: 2,
             continent_area_frac: 0.30,
-            // 0.2 x the 204800 m side of the smallest default continent (4096
-            // blocks at 50 m per block) is 40960 m, so check_spec passes.
+            // 0.2 x the 204800 m side of the smallest default continent (8192
+            // blocks at 25 m per block) is 40960 m, so check_spec passes.
             edge_band_m: 40_000.0,
             speed_max_mm_yr: 60.0,
             continental_thickness_m: 35_000.0,

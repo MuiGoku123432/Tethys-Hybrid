@@ -265,12 +265,12 @@ mod tests {
     #[test]
     fn default_text_or_reset_removes_the_edit() {
         let mut f = form();
-        f.edit("world.size_min_blocks", "8192");
+        f.edit("world.size_min_blocks", "16384");
         assert_eq!(f.overrides().unwrap().1.len(), 1);
-        f.edit("world.size_min_blocks", "4096");
+        f.edit("world.size_min_blocks", "8192");
         assert!(f.overrides().unwrap().1.is_empty());
 
-        f.edit("world.size_min_blocks", "8192");
+        f.edit("world.size_min_blocks", "16384");
         f.reset("world.size_min_blocks");
         assert!(f.overrides().unwrap().1.is_empty());
     }

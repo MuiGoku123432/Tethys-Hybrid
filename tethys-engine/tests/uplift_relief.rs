@@ -16,10 +16,10 @@ use tethys_engine::stages::crust::{CrustParams, edge_fade_m_for};
 use tethys_engine::stages::relief::ReliefParams;
 use tethys_engine::stages::tectonics::TectonicsParams;
 
-/// Pins the continent to 4096 blocks (512 cells), inside the default range.
-const SIZE_4096: &str = r#""world":{"size_min_blocks":4096,"size_max_blocks":4096}"#;
-/// Pins the continent to 16384 blocks (2048 cells); release only (D-17).
-const SIZE_16384: &str = r#""world":{"size_min_blocks":16384,"size_max_blocks":16384}"#;
+/// Pins the continent to 8192 blocks (512 cells of 400 m), inside the default range.
+const SIZE_8192: &str = r#""world":{"size_min_blocks":8192,"size_max_blocks":8192,"metres_per_block":25,"blocks_per_cell":16}"#;
+/// Pins the continent to 32768 blocks (2048 cells of 400 m); release only (D-17).
+const SIZE_32768: &str = r#""world":{"size_min_blocks":32768,"size_max_blocks":32768,"metres_per_block":25,"blocks_per_cell":16}"#;
 
 fn fresh_dir(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -39,12 +39,12 @@ fn sized(size: &str, extra: &str) -> Overrides {
     Overrides::from_json_bytes(json.as_bytes()).expect("valid override document")
 }
 
-fn at_4096(extra: &str) -> Overrides {
-    sized(SIZE_4096, extra)
+fn at_8192(extra: &str) -> Overrides {
+    sized(SIZE_8192, extra)
 }
 
-fn at_16384(extra: &str) -> Overrides {
-    sized(SIZE_16384, extra)
+fn at_32768(extra: &str) -> Overrides {
+    sized(SIZE_32768, extra)
 }
 
 fn generate_at(seed: u64, k: (i32, i32), overrides: &Overrides, out: &PathBuf) -> Run {
@@ -157,7 +157,7 @@ fn ridge_maxima(v: &[f32]) -> Vec<usize> {
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn fold_trains_cross_collision_belts_at_fold_spacing() {
     let out = fresh_dir("fold-trains");
-    let run = generate_at(2, (0, 0), &at_16384(""), &out);
+    let run = generate_at(2, (0, 0), &at_32768(""), &out);
     let (w, mpc) = (
         run.continent.width_cells as usize,
         run.continent.metres_per_cell,
@@ -224,11 +224,11 @@ fn fold_wavelength_moves_the_uplift_belts() {
         let rate = f32_layer(run, "uplift", "uplift_rate");
         (0..rate.len()).filter(|&i| rate[i] >= 200.0).collect()
     };
-    let base = fast(&generate_at(1, (0, 0), &at_16384(""), &out));
+    let base = fast(&generate_at(1, (0, 0), &at_32768(""), &out));
     let wide = fast(&generate_at(
         1,
         (0, 0),
-        &at_16384(r#""uplift":{"fold_wavelength_m":7000}"#),
+        &at_32768(r#""uplift":{"fold_wavelength_m":7000}"#),
         &out,
     ));
     assert!(!base.is_empty(), "seed 1 has uplift belts");
@@ -246,7 +246,7 @@ fn fold_wavelength_moves_the_uplift_belts() {
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn arcs_peak_along_their_volcanic_front() {
     let out = fresh_dir("arcs");
-    let run = generate_at(4, (0, 0), &at_16384(""), &out);
+    let run = generate_at(4, (0, 0), &at_32768(""), &out);
     let (w, mpc) = (
         run.continent.width_cells as usize,
         run.continent.metres_per_cell,
@@ -304,7 +304,7 @@ fn arcs_peak_along_their_volcanic_front() {
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn rifts_have_grabens_and_shoulders() {
     let out = fresh_dir("rifts");
-    let run = generate_at(3, (0, 0), &at_16384(""), &out);
+    let run = generate_at(3, (0, 0), &at_32768(""), &out);
     let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
     let rate = f32_layer(&run, "uplift", "uplift_rate");
     let rift = |pred: fn(f32) -> bool| {
@@ -326,7 +326,7 @@ fn rifts_have_grabens_and_shoulders() {
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn strike_slip_bends_push_up_and_pull_apart() {
     let out = fresh_dir("bends");
-    let run = generate_at(1, (0, 0), &at_16384(""), &out);
+    let run = generate_at(1, (0, 0), &at_32768(""), &out);
     let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
     let boundary = u8_layer(&run, "tectonics", "boundary_type");
     let closing = f32_layer(&run, "tectonics", "closing_rate");
@@ -361,7 +361,7 @@ fn strike_slip_bends_push_up_and_pull_apart() {
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn young_collisions_uplift_faster_than_old_ones() {
     let out = fresh_dir("young-old");
-    let run = generate_at(2, (0, 0), &at_16384(""), &out);
+    let run = generate_at(2, (0, 0), &at_32768(""), &out);
     let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
     let age = f32_layer(&run, "tectonics", "orogeny_age");
     let rate = f32_layer(&run, "uplift", "uplift_rate");
@@ -385,7 +385,7 @@ fn young_collisions_uplift_faster_than_old_ones() {
 fn fast_uplift_traces_to_an_event() {
     let out = fresh_dir("traced");
     for seed in [1, 2, 3] {
-        let run = generate_at(seed, (0, 0), &at_16384(""), &out);
+        let run = generate_at(seed, (0, 0), &at_32768(""), &out);
         let event = u8_layer(&run, "tectonics", "event_id");
         let rate = f32_layer(&run, "uplift", "uplift_rate");
         let fast = (0..rate.len()).filter(|&i| rate[i] >= 200.0).count();
@@ -411,7 +411,7 @@ fn fast_uplift_traces_to_an_event() {
 fn erodibility_is_hard_in_cratons_and_soft_in_fills() {
     let out = fresh_dir("erodibility");
     for seed in [1, 3, 4] {
-        let run = generate_at(seed, (0, 0), &at_16384(""), &out);
+        let run = generate_at(seed, (0, 0), &at_32768(""), &out);
         let crust_type = u8_layer(&run, "tectonics", "crust_type");
         let crust_age = f32_layer(&run, "tectonics", "crust_age");
         let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
@@ -464,7 +464,7 @@ fn erodibility_is_hard_in_cratons_and_soft_in_fills() {
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn old_orogens_band_erodibility_along_the_grain() {
     let out = fresh_dir("bands");
-    let run = generate_at(11, (0, 0), &at_16384(""), &out);
+    let run = generate_at(11, (0, 0), &at_32768(""), &out);
     let (w, mpc) = (
         run.continent.width_cells as usize,
         run.continent.metres_per_cell,
@@ -501,7 +501,7 @@ fn old_orogens_band_erodibility_along_the_grain() {
 fn no_uplift_far_from_orogens_and_boundaries() {
     let out = fresh_dir("quiet-interiors");
     for seed in [1, 2, 3] {
-        let run = generate_at(seed, (0, 0), &at_16384(""), &out);
+        let run = generate_at(seed, (0, 0), &at_32768(""), &out);
         let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
         let edge = f32_layer(&run, "tectonics", "plate_edge_dist");
         let rate = f32_layer(&run, "uplift", "uplift_rate");
@@ -518,7 +518,7 @@ fn no_uplift_far_from_orogens_and_boundaries() {
 #[test]
 fn zero_noise_height_is_crust_elevation_bit_for_bit() {
     let out = fresh_dir("zero-noise");
-    let zero = at_4096(r#""relief":{"noise_amplitude_m":0}"#);
+    let zero = at_8192(r#""relief":{"noise_amplitude_m":0}"#);
     for seed in [1, 2, 3] {
         let run = generate_at(seed, (0, 0), &zero, &out);
         let elevation = f32_layer(&run, "crust", "elevation");
@@ -538,7 +538,7 @@ fn high_ground_stands_on_thickened_crust() {
     let out = fresh_dir("thickened");
     let thick = f64::from(TectonicsParams::default().continental_thickness_m) + 5000.0;
     for seed in [1, 2, 3] {
-        let run = generate_at(seed, (0, 0), &at_16384(""), &out);
+        let run = generate_at(seed, (0, 0), &at_32768(""), &out);
         let height = f32_layer(&run, "relief", "height");
         let thickness = f32_layer(&run, "tectonics", "thickness");
         let top = max(&height);
@@ -567,14 +567,14 @@ fn high_cells(run: &Run) -> Vec<usize> {
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn ranges_move_with_tectonics_and_uplift_parameters() {
     let out = fresh_dir("moving-ranges");
-    let baseline = generate_at(1, (0, 0), &at_16384(""), &out);
+    let baseline = generate_at(1, (0, 0), &at_32768(""), &out);
     let s0 = high_cells(&baseline);
     assert!(!s0.is_empty(), "baseline has high ground");
 
     let slow = generate_at(
         1,
         (0, 0),
-        &at_16384(r#""tectonics":{"speed_max_mm_yr":40}"#),
+        &at_32768(r#""tectonics":{"speed_max_mm_yr":40}"#),
         &out,
     );
     assert_ne!(high_cells(&slow), s0, "speed_max_mm_yr moves the ranges");
@@ -583,7 +583,7 @@ fn ranges_move_with_tectonics_and_uplift_parameters() {
     let half = generate_at(
         1,
         (0, 0),
-        &at_16384(r#""uplift":{"orogen_rate_m_per_myr":1500}"#),
+        &at_32768(r#""uplift":{"orogen_rate_m_per_myr":1500}"#),
         &out,
     );
     let half_max = max(&f32_layer(&half, "uplift", "uplift_rate"));
@@ -595,7 +595,7 @@ fn ranges_move_with_tectonics_and_uplift_parameters() {
 /// Criterion 5 / D-12 through `report::report` (the definition `tethys report`
 /// uses) on the cases the 01.2 survey and verifier saw fail: a flat (4), an
 /// arc-and-terrane (9) and an arc-only (15) continent at default size, and two
-/// collision seeds (1, 2) and a flat seed (8) at 4096 blocks. Every case runs and
+/// collision seeds (1, 2) and a flat seed (8) at 8192 blocks. Every case runs and
 /// every failure is listed, so one failing case does not hide the others.
 #[test]
 #[cfg_attr(
@@ -607,9 +607,9 @@ fn criterion5_holds_across_seeds_and_sizes() {
         (4, "default", Overrides::default()),
         (9, "default", Overrides::default()),
         (15, "default", Overrides::default()),
-        (1, "4096", at_4096("")),
-        (2, "4096", at_4096("")),
-        (8, "4096", at_4096("")),
+        (1, "8192", at_8192("")),
+        (2, "8192", at_8192("")),
+        (8, "8192", at_8192("")),
     ];
     let mut failures = Vec::new();
     for (seed, label, overrides) in &cases {
@@ -642,7 +642,7 @@ fn noise_perturbs_detail_but_never_crosses_sea_level() {
     let out = fresh_dir("detail-only");
     let amplitude = ReliefParams::default().noise_amplitude_m;
     for seed in [1, 2, 3] {
-        let run = generate_at(seed, (0, 0), &at_4096(""), &out);
+        let run = generate_at(seed, (0, 0), &at_8192(""), &out);
         let sea = run.continent.sea_level_m;
         let elevation = f32_layer(&run, "crust", "elevation");
         let height = f32_layer(&run, "relief", "height");
@@ -670,11 +670,11 @@ fn noise_perturbs_detail_but_never_crosses_sea_level() {
 #[test]
 fn relief_only_change_restarts_from_relief() {
     let out = fresh_dir("restart");
-    let first = generate_at(1, (0, 0), &at_4096(""), &out);
+    let first = generate_at(1, (0, 0), &at_8192(""), &out);
     let second = generate_at(
         1,
         (0, 0),
-        &at_4096(r#""relief":{"noise_amplitude_m":50}"#),
+        &at_8192(r#""relief":{"noise_amplitude_m":50}"#),
         &out,
     );
     for name in ["tectonics", "crust", "uplift"] {

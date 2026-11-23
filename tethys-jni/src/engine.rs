@@ -278,7 +278,7 @@ mod tests {
     use tethys_engine::continent::continent_spec;
     use tethys_engine::determinism::hash_tree;
 
-    const SMALL_WORLD: &str = r#"{"world":{"size_min_blocks":4096,"size_max_blocks":4096}}"#;
+    const SMALL_WORLD: &str = r#"{"world":{"size_min_blocks":8192,"size_max_blocks":8192}}"#;
 
     /// A fresh directory under the system temp dir, removed on drop.
     struct TempDir(PathBuf);

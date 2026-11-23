@@ -265,7 +265,7 @@ fn border_distance_m(x: usize, z: usize, w: usize, h: usize, metres_per_cell: f6
 
 /// ENG-06/D-15 at default world sizes (D-17): every continent of the 3x3 grid is
 /// deep abyss within a quarter of the edge fade band and has a plausible land
-/// fraction (IN-06 floor 0.10); the world is 50 m per block.
+/// fraction (IN-06 floor 0.10); the world is 25 m per block, 16 blocks per cell.
 #[test]
 fn every_continent_of_the_3x3_grid_is_closed_by_ocean() {
     let out = fresh_dir("closure");
@@ -282,7 +282,7 @@ fn every_continent_of_the_3x3_grid_is_closed_by_ocean() {
             let run = generate(&req).expect("generate succeeds");
             let file = mapfile::read(&crust(&run).path).expect("crust file reads");
             let h = &file.header;
-            assert_eq!(h.metres_per_cell, 400.0, "50 m per block x 8");
+            assert_eq!(h.metres_per_cell, 400.0, "25 m per block x 16");
             let sea = run.continent.sea_level_m;
             let heights = f32_named(&file, "elevation");
             let (w, ht) = (h.width as usize, h.height as usize);
@@ -332,9 +332,9 @@ impl CoastCase {
 }
 
 /// The 12 fixed coast continents: seed 42 over the 3x3 grid at default sizes and
-/// seeds 1, 2, 3 at 8192 blocks, generated through crust. (At 50 m per block a
-/// 4096-block continent is 205 km across, and its history can thin all of its
-/// continental crust below sea level; the land floor is asserted at 8k-16k.)
+/// seeds 1, 2, 3 at 16384 blocks, generated through crust. (At 25 m per block an
+/// 8192-block continent is 205 km across, and its history can thin all of its
+/// continental crust below sea level; the land floor is asserted at 16k-32k.)
 fn coast_cases(dir_name: &str) -> Vec<CoastCase> {
     coast_cases_in(&fresh_dir(dir_name), None)
 }
@@ -347,7 +347,7 @@ fn coast_cases_in(out: &Path, roughness: Option<f32>) -> Vec<CoastCase> {
         .unwrap_or_default();
     let default = overrides(&format!(r#"{{"world":{{}}{section}}}"#));
     let big = overrides(&format!(
-        r#"{{"world":{{"size_min_blocks":8192,"size_max_blocks":8192}}{section}}}"#
+        r#"{{"world":{{"size_min_blocks":16384,"size_max_blocks":16384,"metres_per_block":25,"blocks_per_cell":16}}{section}}}"#
     ));
     let mut cases: Vec<(u64, (i32, i32), &Overrides)> = Vec::new();
     for kx in -1..=1 {
@@ -696,7 +696,7 @@ fn coastal_steps_stay_within_the_limit_at_every_roughness() {
 fn edge_fade_is_pinned_at_a_fifth_of_the_side() {
     let at = |fade: f32| {
         overrides(&format!(
-            r#"{{"world":{{"size_min_blocks":4096,"size_max_blocks":4096,"metres_per_block":50}},"crust":{{"edge_fade_m":{fade}}}}}"#
+            r#"{{"world":{{"size_min_blocks":4096,"size_max_blocks":4096,"metres_per_block":50,"blocks_per_cell":8}},"crust":{{"edge_fade_m":{fade}}}}}"#
         ))
     };
     run(&at(40_960.0), "fade-at-limit").expect("40960 m passes");
@@ -723,13 +723,15 @@ fn edge_fade_is_pinned_at_a_fifth_of_the_side() {
 
 /// D-20, T-01.2-13: a flexure cell size whose padded transform would exceed
 /// 1024 cells fails the spec check naming `crust.flexure_cell_m` (878.9 m on a
-/// 16384-block continent needs 2048; 879.0 m fits in 1024). These sizes are
-/// below the validated range, so the check is called directly.
+/// 32768-block continent needs 2048; 879.0 m fits in 1024). The check is
+/// called directly.
 #[test]
 fn flexure_transform_size_is_pinned_at_1024() {
     let world = WorldParams {
-        size_min_blocks: 16_384,
-        size_max_blocks: 16_384,
+        metres_per_block: 25.0,
+        blocks_per_cell: 16,
+        size_min_blocks: 32_768,
+        size_max_blocks: 32_768,
         ..WorldParams::default()
     };
     let spec = continent_spec(42, (0, 0), &world);
@@ -746,7 +748,7 @@ fn flexure_transform_size_is_pinned_at_1024() {
     assert!(err.message.contains("1024"), "{}", err.message);
 }
 
-/// One 16384-block continent of `seed` generated through crust into `out`
+/// One 32768-block continent (2048 cells of 400 m) of `seed` generated through crust into `out`
 /// with the given crust override section (may be empty).
 fn generate_16k(seed: u64, crust_section: &str, out: &Path) -> Run {
     let crust = if crust_section.is_empty() {
@@ -755,7 +757,7 @@ fn generate_16k(seed: u64, crust_section: &str, out: &Path) -> Run {
         format!(r#","crust":{{{crust_section}}}"#)
     };
     let doc = overrides(&format!(
-        r#"{{"world":{{"size_min_blocks":16384,"size_max_blocks":16384}}{crust}}}"#
+        r#"{{"world":{{"size_min_blocks":32768,"size_max_blocks":32768,"metres_per_block":25,"blocks_per_cell":16}}{crust}}}"#
     ));
     let req = Request {
         seed,

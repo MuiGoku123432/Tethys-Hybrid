@@ -4,7 +4,6 @@
 
 pub use tethys_engine::column::VERTICAL_M_PER_BLOCK_DEFAULT;
 use tethys_engine::column::bilinear;
-use tethys_engine::continent::BLOCKS_PER_CELL;
 use tethys_engine::mapfile::LayerData;
 use tethys_engine::pipeline::{EngineError, Run};
 
@@ -14,14 +13,18 @@ use crate::{RenderError, load_layer};
 pub const PROFILE_SAMPLES_MAX: usize = 4096;
 
 /// D-18 vertical exaggeration: horizontal metres per block over vertical metres per
-/// block, `metres_per_cell / BLOCKS_PER_CELL / vertical_m_per_block` (about 7.1 for
-/// 400 m cells at 7 m/block). Display only (cross-section aspect): it never enters
-/// `WorldParams` or a cache key (ENG-03); Phase 2 applies its own chunk-time setting.
+/// block, `metres_per_cell / blocks_per_cell / vertical_m_per_block` (about 3.6 for
+/// 400 m cells of 16 blocks at 7 m/block). Display only (cross-section aspect): it
+/// never enters a cache key (ENG-03); Phase 2 applies its own chunk-time setting.
 #[must_use]
-// BLOCKS_PER_CELL is 8, exact in f64.
+// Blocks per cell is at most 32, exact in f64.
 #[allow(clippy::cast_precision_loss)]
-pub fn vertical_exaggeration(metres_per_cell: f64, vertical_m_per_block: f64) -> f64 {
-    metres_per_cell / BLOCKS_PER_CELL as f64 / vertical_m_per_block
+pub fn vertical_exaggeration(
+    metres_per_cell: f64,
+    blocks_per_cell: i64,
+    vertical_m_per_block: f64,
+) -> f64 {
+    metres_per_cell / blocks_per_cell as f64 / vertical_m_per_block
 }
 
 /// Heights along a line from `a` to `b` (clamped cell-centre coordinates).
@@ -156,10 +159,11 @@ mod tests {
 
     #[test]
     fn vertical_exaggeration_is_metres_per_block_over_vertical_scale() {
-        // 400 m cells are 50 m blocks; 640 m cells are 80 m blocks (8 blocks per cell).
-        assert_eq!(vertical_exaggeration(400.0, 7.0), 50.0 / 7.0);
-        assert_eq!(vertical_exaggeration(640.0, 7.0), 80.0 / 7.0);
+        // 400 m cells of 16 blocks are 25 m blocks; of 8 blocks, 50 m blocks.
+        assert_eq!(vertical_exaggeration(400.0, 16, 7.0), 25.0 / 7.0);
+        assert_eq!(vertical_exaggeration(400.0, 8, 7.0), 50.0 / 7.0);
+        assert_eq!(vertical_exaggeration(640.0, 8, 7.0), 80.0 / 7.0);
         // Doubling the vertical scale halves the exaggeration.
-        assert_eq!(vertical_exaggeration(400.0, 14.0), 50.0 / 14.0);
+        assert_eq!(vertical_exaggeration(400.0, 16, 14.0), 25.0 / 14.0);
     }
 }

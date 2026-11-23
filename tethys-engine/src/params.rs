@@ -40,11 +40,14 @@ impl std::error::Error for ParamError {}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct WorldParams {
-    /// Horizontal scale in metres per block (D-07, D-10); the plan 11 seed survey
-    /// compares 80.
+    /// Horizontal scale in metres per block (D-07, D-10). With `blocks_per_cell`
+    /// it sets the simulation cell: 25 m x 16 blocks is a 400 m cell.
     pub metres_per_block: f64,
     /// Height datum in metres; all heights are relative to it (D-10).
     pub sea_level_m: f32,
+    /// Blocks along one side of a simulation cell: a power of two in 4..=32. Every
+    /// continent size is a whole number of cells.
+    pub blocks_per_cell: i64,
     /// Smallest continent domain side, in blocks.
     pub size_min_blocks: i64,
     /// Largest continent domain side, in blocks.
@@ -61,19 +64,20 @@ pub struct WorldParams {
 impl Default for WorldParams {
     fn default() -> Self {
         Self {
-            metres_per_block: 50.0,
+            metres_per_block: 25.0,
             sea_level_m: 0.0,
-            size_min_blocks: 4096,
-            size_max_blocks: 16384,
-            spacing_blocks: 20480,
+            blocks_per_cell: 16,
+            size_min_blocks: 8192,
+            size_max_blocks: 32768,
+            spacing_blocks: 40960,
             jitter_frac: 0.8,
             experimental_small_sizes: false,
         }
     }
 }
 
-/// Largest continent domain side, in blocks.
-const SIZE_MAX_BLOCKS: i64 = 16384;
+/// Largest continent domain side, in blocks: 2048 cells at 16 blocks per cell.
+const SIZE_MAX_BLOCKS: i64 = 32768;
 /// Smallest size without the experimental override (D-17).
 const SIZE_FLOOR_BLOCKS: i64 = 4096;
 /// Smallest size with `experimental_small_sizes` (D-17, test-only).
@@ -86,6 +90,13 @@ const SPACING_MAX_BLOCKS: i64 = 1 << 20;
 impl WorldParams {
     /// Checks every field against its allowed range, naming the first bad field.
     pub fn validate(&self) -> Result<(), ParamError> {
+        let bpc = self.blocks_per_cell;
+        if !(4..=32).contains(&bpc) || bpc.count_ones() != 1 {
+            return Err(world_error(
+                "blocks_per_cell",
+                "must be a power of two in 4..=32",
+            ));
+        }
         let floor = if self.experimental_small_sizes {
             SIZE_FLOOR_EXPERIMENTAL_BLOCKS
         } else {
@@ -93,12 +104,13 @@ impl WorldParams {
         };
         let size_rule = if self.experimental_small_sizes {
             format!(
-                "must be a multiple of 8 in {floor}..={SIZE_MAX_BLOCKS} \
-                 (experimental/test-only floor)"
+                "must be a multiple of world.blocks_per_cell ({bpc}) in \
+                 {floor}..={SIZE_MAX_BLOCKS} (experimental/test-only floor)"
             )
         } else {
             format!(
-                "must be a multiple of 8 in {floor}..={SIZE_MAX_BLOCKS} (smaller sizes need \
+                "must be a multiple of world.blocks_per_cell ({bpc}) in \
+                 {floor}..={SIZE_MAX_BLOCKS} (smaller sizes need \
                  world.experimental_small_sizes, which is experimental/test-only)"
             )
         };
@@ -106,9 +118,19 @@ impl WorldParams {
             ("size_min_blocks", self.size_min_blocks),
             ("size_max_blocks", self.size_max_blocks),
         ] {
-            if !(floor..=SIZE_MAX_BLOCKS).contains(&size) || size % 8 != 0 {
+            if !(floor..=SIZE_MAX_BLOCKS).contains(&size) || size % bpc != 0 {
                 return Err(world_error(field, &size_rule));
             }
+        }
+        let max_cells = i64::from(crate::mapfile::MAX_DIM);
+        if self.size_max_blocks / bpc > max_cells {
+            return Err(world_error(
+                "size_max_blocks",
+                &format!(
+                    "must be at most {max_cells} cells of world.blocks_per_cell ({bpc}) \
+                     blocks, the map-file limit"
+                ),
+            ));
         }
         if self.size_min_blocks > self.size_max_blocks {
             return Err(world_error(
@@ -305,33 +327,87 @@ mod tests {
     }
 
     #[test]
-    fn validate_accepts_default_size_bounds() {
+    fn defaults_are_25_m_blocks_in_400_m_cells_with_doubled_size_bounds() {
         let w = WorldParams::default();
-        assert_eq!((w.size_min_blocks, w.size_max_blocks), (4096, 16384));
+        assert_eq!(w.metres_per_block, 25.0);
+        assert_eq!(w.blocks_per_cell, 16);
+        assert_eq!((w.size_min_blocks, w.size_max_blocks), (8192, 32768));
+        assert_eq!(w.spacing_blocks, 40960);
         assert_eq!(w.validate(), Ok(()));
     }
 
     #[test]
     fn validate_rejects_sizes_outside_bounds() {
-        let w = world_with(|w| w.size_min_blocks = 4088);
+        let w = world_with(|w| w.size_min_blocks = 4096 - 16);
         assert_eq!(invalid_field(&w), "world.size_min_blocks");
-        let w = world_with(|w| w.size_max_blocks = 16392);
+        let w = world_with(|w| w.size_max_blocks = 32768 + 16);
         assert_eq!(invalid_field(&w), "world.size_max_blocks");
     }
 
     #[test]
-    fn validate_rejects_sizes_not_multiple_of_8() {
-        let w = world_with(|w| w.size_min_blocks = 4100);
-        assert_eq!(invalid_field(&w), "world.size_min_blocks");
-        let w = world_with(|w| w.size_max_blocks = 16380);
-        assert_eq!(invalid_field(&w), "world.size_max_blocks");
+    fn validate_rejects_sizes_not_a_whole_number_of_cells() {
+        // 8200 is a multiple of 8 but not of the default 16 blocks per cell.
+        for (field, w) in [
+            (
+                "world.size_min_blocks",
+                world_with(|w| w.size_min_blocks = 8200),
+            ),
+            (
+                "world.size_max_blocks",
+                world_with(|w| w.size_max_blocks = 32760),
+            ),
+        ] {
+            let err = w
+                .validate()
+                .expect_err("size is not a whole number of cells");
+            assert_eq!(err.field, field);
+            assert!(err.message.contains("world.blocks_per_cell"), "{err}");
+        }
+        // The same size passes at 8 blocks per cell.
+        let w = world_with(|w| {
+            w.blocks_per_cell = 8;
+            w.size_min_blocks = 8200;
+        });
+        assert_eq!(w.validate(), Ok(()));
+    }
+
+    #[test]
+    fn validate_accepts_only_powers_of_two_from_4_to_32_blocks_per_cell() {
+        for ok in [4, 8, 16, 32] {
+            let w = world_with(|w| {
+                w.blocks_per_cell = ok;
+                w.size_max_blocks = 16384;
+            });
+            assert_eq!(w.validate(), Ok(()), "blocks_per_cell {ok}");
+        }
+        for bad in [0, 1, 2, 3, 12, 24, 64, -16] {
+            assert_eq!(
+                invalid_field(&world_with(|w| w.blocks_per_cell = bad)),
+                "world.blocks_per_cell",
+                "blocks_per_cell {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_rejects_continents_wider_than_a_map_file() {
+        // 32768 blocks at 4 blocks per cell would be 8192 cells; map files hold 4096.
+        let w = world_with(|w| w.blocks_per_cell = 4);
+        let err = w.validate().expect_err("8192 cells do not fit a map file");
+        assert_eq!(err.field, "world.size_max_blocks");
+        assert!(err.message.contains("4096 cells"), "{err}");
+        let w = world_with(|w| {
+            w.blocks_per_cell = 4;
+            w.size_max_blocks = 16384;
+        });
+        assert_eq!(w.validate(), Ok(()));
     }
 
     #[test]
     fn validate_rejects_min_above_max() {
         let w = world_with(|w| {
-            w.size_min_blocks = 8192;
-            w.size_max_blocks = 4096;
+            w.size_min_blocks = 16384;
+            w.size_max_blocks = 8192;
         });
         assert_eq!(invalid_field(&w), "world.size_min_blocks");
     }
@@ -345,16 +421,16 @@ mod tests {
         assert_eq!(w.validate(), Ok(()));
         let w = world_with(|w| {
             w.experimental_small_sizes = true;
-            w.size_min_blocks = 248;
+            w.size_min_blocks = 240;
         });
         assert_eq!(invalid_field(&w), "world.size_min_blocks");
     }
 
     #[test]
     fn validate_rejects_spacing_without_margin() {
-        let w = world_with(|w| w.spacing_blocks = 16384 + 511);
+        let w = world_with(|w| w.spacing_blocks = 32768 + 511);
         assert_eq!(invalid_field(&w), "world.spacing_blocks");
-        let w = world_with(|w| w.spacing_blocks = 16384 + 512);
+        let w = world_with(|w| w.spacing_blocks = 32768 + 512);
         assert_eq!(w.validate(), Ok(()));
         let w = world_with(|w| w.spacing_blocks = i64::MAX / 2);
         assert_eq!(invalid_field(&w), "world.spacing_blocks");

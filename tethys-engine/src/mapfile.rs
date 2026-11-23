@@ -23,7 +23,8 @@ const MAX_STR: usize = 256;
 /// Most inputs or layers one file may declare.
 const MAX_ENTRIES: usize = 64;
 /// Largest width or height, in cells.
-const MAX_DIM: u32 = 4096;
+/// Largest map side, in cells.
+pub const MAX_DIM: u32 = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DType {

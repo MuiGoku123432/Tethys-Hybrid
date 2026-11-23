@@ -10,10 +10,10 @@ use tethys_engine::pipeline::{Request, Run, StageRecord, generate};
 use tethys_engine::stages::PIPELINE;
 use tethys_engine::stages::preview::PreviewParams;
 
-/// Pins the continent to 4096 blocks (512 cells), inside the default range.
-const SIZE_4096: &str = r#""world":{"size_min_blocks":4096,"size_max_blocks":4096}"#;
-/// Pins the continent to 16384 blocks (2048 cells); release only (D-17).
-const SIZE_16384: &str = r#""world":{"size_min_blocks":16384,"size_max_blocks":16384}"#;
+/// Pins the continent to 8192 blocks (512 cells of 400 m), inside the default range.
+const SIZE_8192: &str = r#""world":{"size_min_blocks":8192,"size_max_blocks":8192,"metres_per_block":25,"blocks_per_cell":16}"#;
+/// Pins the continent to 32768 blocks (2048 cells of 400 m); release only (D-17).
+const SIZE_32768: &str = r#""world":{"size_min_blocks":32768,"size_max_blocks":32768,"metres_per_block":25,"blocks_per_cell":16}"#;
 
 fn fresh_dir(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -110,7 +110,7 @@ fn preview_layer_says_preview_and_not_phase_3() {
 #[test]
 fn sea_cells_keep_their_relief_height_exactly() {
     let out = fresh_dir("sea-cells");
-    let run = generate_at(3, &sized(SIZE_4096, ""), &out, false);
+    let run = generate_at(3, &sized(SIZE_8192, ""), &out, false);
     let sea = run.continent.sea_level_m;
     let (relief, _, preview) = surfaces(&run);
     let mut sea_cells = 0;
@@ -126,7 +126,7 @@ fn sea_cells_keep_their_relief_height_exactly() {
 #[test]
 fn land_stays_under_its_uplifted_height_and_mostly_changes() {
     let out = fresh_dir("land-bounds");
-    let run = generate_at(3, &sized(SIZE_4096, ""), &out, false);
+    let run = generate_at(3, &sized(SIZE_8192, ""), &out, false);
     let sea = run.continent.sea_level_m;
     let t = PreviewParams::default().time_myr;
     let (relief, rate, preview) = surfaces(&run);
@@ -156,7 +156,7 @@ fn land_stays_under_its_uplifted_height_and_mostly_changes() {
 
 #[test]
 fn two_uncached_generates_write_the_same_preview_file() {
-    let overrides = sized(SIZE_4096, "");
+    let overrides = sized(SIZE_8192, "");
     let first = generate_at(5, &overrides, &fresh_dir("repeat-a"), true);
     let second = generate_at(5, &overrides, &fresh_dir("repeat-b"), true);
     let (a, b) = (
@@ -176,18 +176,18 @@ fn preview_alone_at_16k_runs_in_bounded_time() {
     let out = fresh_dir("cost-16k");
     generate_at(
         1,
-        &sized(SIZE_16384, r#""erosion_preview":{"time_myr":5}"#),
+        &sized(SIZE_32768, r#""erosion_preview":{"time_myr":5}"#),
         &out,
         false,
     );
-    let run = generate_at(1, &sized(SIZE_16384, ""), &out, false);
+    let run = generate_at(1, &sized(SIZE_32768, ""), &out, false);
     assert!(
         stage(&run, "relief").cached,
         "upstream comes from the cache"
     );
     let preview = stage(&run, "erosion_preview");
     assert!(!preview.cached);
-    println!("erosion_preview at 16384 blocks: {} ms", preview.elapsed_ms);
+    println!("erosion_preview at 32768 blocks: {} ms", preview.elapsed_ms);
     assert!(
         preview.elapsed_ms <= 4000,
         "preview took {} ms",
@@ -200,7 +200,7 @@ fn preview_alone_at_16k_runs_in_bounded_time() {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn full_size_previews_are_in_range_keep_outlets_and_repeat() {
-    let overrides = sized(SIZE_16384, "");
+    let overrides = sized(SIZE_32768, "");
     let valid = PIPELINE.last().expect("pipeline is not empty").outputs()[0].valid;
     for seed in 1..=3 {
         let first = generate_at(

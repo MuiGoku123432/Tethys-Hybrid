@@ -2,7 +2,6 @@
 //! read from the stage map files a run produced (DEC-A15). `tethys serve /cell` and
 //! the native viewer's inspector both read cells through this.
 
-use tethys_engine::continent::BLOCKS_PER_CELL;
 use tethys_engine::mapfile::{self, LayerData};
 use tethys_engine::pipeline::{EngineError, Run};
 use tethys_engine::stages::PIPELINE;
@@ -117,8 +116,9 @@ pub fn read_cell(run: &Run, x: u32, z: u32) -> Result<CellValues, CellError> {
         });
     }
     // Block coordinates of the cell centre.
-    let block_x = c.origin_x + i64::from(x) * BLOCKS_PER_CELL + BLOCKS_PER_CELL / 2;
-    let block_z = c.origin_z + i64::from(z) * BLOCKS_PER_CELL + BLOCKS_PER_CELL / 2;
+    let bpc = c.blocks_per_cell;
+    let block_x = c.origin_x + i64::from(x) * bpc + bpc / 2;
+    let block_z = c.origin_z + i64::from(z) * bpc + bpc / 2;
     Ok(CellValues {
         seed: c.seed,
         k: c.k,

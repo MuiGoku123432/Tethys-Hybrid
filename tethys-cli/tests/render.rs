@@ -11,12 +11,12 @@ use tethys_engine::stages::PIPELINE;
 /// Width of the legend strip `render` appends to the map (render::LEGEND_WIDTH).
 const LEGEND_WIDTH: u64 = 240;
 
-/// Pins the continent to 4096 blocks, inside the default size range (D-17).
-const SIZE_4096: [&str; 4] = [
+/// Pins the continent to 8192 blocks, inside the default size range (D-17).
+const SIZE_8192: [&str; 4] = [
     "--set",
-    "world.size_min_blocks=4096",
+    "world.size_min_blocks=8192",
     "--set",
-    "world.size_max_blocks=4096",
+    "world.size_max_blocks=8192",
 ];
 
 const SIDECAR_KEYS: [&str; 22] = [
@@ -61,7 +61,7 @@ fn tethys(args: &[&str]) -> Output {
         .expect("spawn tethys")
 }
 
-/// Runs `tethys render` for seed 42, k 0,0 at 4096 blocks, writing into `work/out`.
+/// Runs `tethys render` for seed 42, k 0,0 at 8192 blocks, writing into `work/out`.
 fn render(work: &Path, stage: &str, layer: &str) -> Output {
     render_with(work, stage, layer, &[])
 }
@@ -85,7 +85,7 @@ fn render_with(work: &Path, stage: &str, layer: &str, extra: &[&str]) -> Output 
         "--cache",
         cache.to_str().expect("utf-8 path"),
     ];
-    args.extend(SIZE_4096);
+    args.extend(SIZE_8192);
     args.extend(extra);
     tethys(&args)
 }

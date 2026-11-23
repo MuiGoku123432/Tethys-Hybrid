@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use crate::continent::{BLOCKS_PER_CELL, continent_cell_for_block, continent_spec};
+use crate::continent::{continent_cell_for_block, continent_spec};
 use crate::mapfile::{self, LayerData};
 use crate::params::{Overrides, ParamError, WorldParams};
 use crate::pipeline::{EngineError, Request, generate};
@@ -144,6 +144,7 @@ pub struct ContinentColumns {
     origin_z: i64,
     width: usize,
     height: usize,
+    blocks_per_cell: i64,
     sea_level_m: f64,
     heights: Vec<f32>,
 }
@@ -194,6 +195,7 @@ impl ContinentColumns {
             origin_z: run.continent.origin_z,
             width: run.continent.width_cells as usize,
             height: run.continent.height_cells as usize,
+            blocks_per_cell: run.continent.blocks_per_cell,
             sea_level_m: f64::from(run.continent.sea_level_m),
             heights,
         })
@@ -234,7 +236,7 @@ pub struct Spawn {
 /// used once per world.
 #[must_use]
 pub fn find_spawn(c: &ContinentColumns, s: &ColumnSettings) -> Option<Spawn> {
-    let cell = BLOCKS_PER_CELL;
+    let cell = c.blocks_per_cell;
     let half = |cells: usize| i64::try_from(cells).expect("cell count fits i64") * cell / 2;
     let (centre_x, centre_z) = (c.origin_x + half(c.width), c.origin_z + half(c.height));
     let mut best: Option<(i64, Spawn)> = None;
@@ -263,7 +265,7 @@ pub fn find_spawn(c: &ContinentColumns, s: &ColumnSettings) -> Option<Spawn> {
 // Cell counts are at most 16384 cells wide, exact in f64.
 #[allow(clippy::cast_precision_loss)]
 pub fn column_at(c: &ContinentColumns, x: i64, z: i64, s: &ColumnSettings) -> Column {
-    let cell = BLOCKS_PER_CELL as f64;
+    let cell = c.blocks_per_cell as f64;
     let u = (((x - c.origin_x) as f64 + 0.5) / cell - 0.5).clamp(0.0, (c.width - 1) as f64);
     let v = (((z - c.origin_z) as f64 + 0.5) / cell - 0.5).clamp(0.0, (c.height - 1) as f64);
     let h = bilinear(&c.heights, c.width, c.height, u, v);
@@ -308,6 +310,7 @@ mod tests {
             origin_z: 0,
             width: 4,
             height: 4,
+            blocks_per_cell: 8,
             sea_level_m: 0.0,
             heights,
         }
