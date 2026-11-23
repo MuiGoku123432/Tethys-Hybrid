@@ -291,7 +291,7 @@ const BASE_SEA_WEIGHT: f64 = 1e-3;
 
 /// Settings whose form the relief stage shapes by age: collision (1), arc (2),
 /// accreted terrane (5) and retro-arc fold-thrust belt (6).
-fn orogenic(code: u8) -> bool {
+pub(crate) fn orogenic(code: u8) -> bool {
     matches!(code, 1 | 2 | 5 | 6)
 }
 

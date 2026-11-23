@@ -7,8 +7,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Instant;
 
+use tethys_engine::column::{ColumnSettings, column_from_height};
 use tethys_engine::mapfile::{self, LayerData};
 use tethys_engine::params::Overrides;
+use tethys_engine::pipeline::{Request, generate};
 use tethys_engine::report::report;
 
 /// A fresh `CARGO_TARGET_TMPDIR/{name}` directory.
@@ -100,6 +102,13 @@ fn report_passes_on_seed_1_with_determinism_and_lists_every_event() {
         );
     }
     assert!(stdout.lines().any(|l| l == "checks failed: 0"), "{stdout}");
+    for stat in ["tallest_peak", "retro_arc_belts", "mean_slope"] {
+        let line = format!("stat {stat}: ");
+        assert!(
+            stdout.lines().any(|l| l.starts_with(&line)),
+            "{stat}: {stdout}"
+        );
+    }
 
     assert!(
         stdout
@@ -184,5 +193,44 @@ fn library_report_passes_on_seeds_2_and_3() {
         assert!(r.determinism.is_none(), "seed {seed}");
         let failed: Vec<_> = r.failures().collect();
         assert!(failed.is_empty(), "seed {seed}: {failed:?}");
+
+        // The tallest-peak statistic is the highest relief/height above sea
+        // level, taken to a block y by the column rule.
+        let stats = &continent.stats;
+        println!("seed {seed}: {stats:?}");
+        let overrides = Overrides::default();
+        let run = generate(&Request {
+            seed,
+            k: (0, 0),
+            overrides: &overrides,
+            out_dir: &out,
+            through: None,
+            no_cache: false,
+        })
+        .expect("cached generate");
+        let relief = run
+            .stages
+            .iter()
+            .find(|s| s.name == "relief")
+            .expect("relief stage");
+        let height = mapfile::read(&relief.path)
+            .expect("read relief map file")
+            .layers
+            .into_iter()
+            .find(|l| l.name == "height")
+            .expect("height layer");
+        let LayerData::F32(height) = height.data else {
+            panic!("height is not f32");
+        };
+        let top = height.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let peak_m = top - run.continent.sea_level_m;
+        assert_eq!(stats.peak_m, peak_m, "seed {seed}");
+        let column = column_from_height(f64::from(peak_m), &ColumnSettings::default());
+        assert_eq!(stats.peak_y, column.surface_y, "seed {seed}");
+        assert!(stats.retro_arc_cells > 0, "seed {seed}: retro-arc belts");
+        assert!(
+            stats.young_slope.cells > 0 && stats.old_slope.cells > 0,
+            "seed {seed}"
+        );
     }
 }

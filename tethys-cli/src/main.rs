@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use clap::{Args, Parser, Subcommand};
+use tethys_engine::column::ColumnSettings;
 use tethys_engine::determinism::{GRID, check_determinism, hash_tree};
 use tethys_engine::hex;
 use tethys_engine::params::Overrides;
 use tethys_engine::pipeline::{Request, continent_dir, generate};
-use tethys_engine::report::{self, Check};
+use tethys_engine::report::{self, Check, Statistics};
 use tethys_engine::stages::PIPELINE;
 use tethys_render as render;
 use tethys_render::view::parse_k;
@@ -487,6 +488,34 @@ fn print_check(check: &Check) {
     println!("{verdict} {}: {}", check.name, check.detail);
 }
 
+/// The terrain statistics as `stat NAME: ...` lines.
+fn print_stats(stats: &Statistics) {
+    let column = ColumnSettings::default();
+    println!(
+        "stat tallest_peak: {:.0} m above sea level at ({}, {}), surface y {} at {} m/block \
+         (sea level y {})",
+        stats.peak_m,
+        stats.peak_cell.0,
+        stats.peak_cell.1,
+        stats.peak_y,
+        column.vertical_m_per_block,
+        column.sea_level_y
+    );
+    println!(
+        "stat retro_arc_belts: {} cells, {:.0} km2",
+        stats.retro_arc_cells, stats.retro_arc_km2
+    );
+    println!(
+        "stat mean_slope: active orogenic land {:.4} m/m over {} cells, older than {:.0} Myr \
+         {:.4} m/m over {} cells",
+        stats.young_slope.mean,
+        stats.young_slope.cells,
+        report::OLD_BELT_MYR,
+        stats.old_slope.mean,
+        stats.old_slope.cells
+    );
+}
+
 fn run_report(args: &ReportArgs) -> ExitCode {
     let determinism_orders = match args.orders {
         0 => None,
@@ -521,6 +550,7 @@ fn run_report(args: &ReportArgs) -> ExitCode {
         for check in &continent.checks {
             print_check(check);
         }
+        print_stats(&continent.stats);
         println!("event id kind plates start_myr end_myr peak_mm_yr");
         for e in &continent.events {
             println!(
