@@ -93,8 +93,8 @@ Validated:
   the default path alone in spike 001.
 
 Not validated:
-- **Appearance.** Not seen from this session, and not yet reported by the user for hybrid mode.
-  In particular, how the swap from bare tile to featured tile looks is unknown.
+- **Appearance, by screenshot.** Not seen from this session. The user watched the run 9 client and
+  reported "it does look correct"; nothing more specific about the swap from bare to featured tile.
 - **Why the Rust pass is 3x slower in hybrid mode** (about 310 s against 93 s) even with the
   feature pass held back. Likely DH's regeneration queueing competing with new-tile queueing; not
   investigated.
