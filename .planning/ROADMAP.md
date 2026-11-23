@@ -229,6 +229,7 @@ Plans:
   3. A seed survey renders many seeds side by side with overviews and inventories; Scene A and Scene C seeds are picked from it, and no stage or code path branches on a landform name or a specific seed.
   4. The six vanilla multi-noise parameter maps exist as layers, with river corridors carrying valley values whose width scales with discharge and a minimal override layer for lakes, delta or estuary transitions and fjord walls.
   5. In game, biomes come from those parameters: river biomes cover the simulated river corridors, no ocean biomes appear inland except by deliberate choice, and Regions Unexplored biomes appear in a TerraBlender pack (or the recorded fallback mapping is in effect).
+  6. Every stretch of coast carries a type from its tectonic setting, river sediment supply and wave exposure: steep rocky coasts on active margins, broad sandy shores where rivers deliver sediment, pocket beaches between headlands, and shingle or cobble where sand is scarce (beach decision 2026-11-23; VISION-REGISTER V23/V25).
 **Plans**: TBD
 
 ### Phase 5: Block-Scale World
@@ -240,6 +241,7 @@ Plans:
   2. Narrow fjords, estuary channels and islets that are only a few cells wide on the map read correctly at 1:1, both in game and in a 1:1 `tethys render` of the column function's output.
   3. Cliffs, headlands and waterfalls show layered rock: block materials follow the rock layer at depth, hard bands stand as cliffs, and stone types vary with the layer.
   4. Vanilla-style caves still generate, but a scan finds none within N blocks under sea, lake or river beds.
+  5. Beaches follow the Phase 4 coast types in game: sand, gravel, cobble or rock by type, with smooth block-scale gradients from water to land and no steps or terraces on sandy shores.
 **Plans**: TBD
 
 ### Phase 6: Blocky 3D View and POC Sign-off

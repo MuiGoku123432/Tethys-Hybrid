@@ -2,6 +2,8 @@
 
 Updated: 2026-11-23
 
+**Beach and coast decision (2026-11-23, user):** beach and coast types are classified in Phase 4 and built at block scale in Phase 5, so they are not lost between phases. Rows marked with this decision are committed; other coast and beach rows keep their status.
+
 This register preserves the v0.1 vision without expanding the current POC. It records **scope disposition, not implementation or verification status**. The [working roadmap](ROADMAP.md), [requirements](REQUIREMENTS.md), and [project decisions](PROJECT.md) remain the scope authorities. The [vision](../docs/vision/2026-11-17-tethys-vision-v0.1.md) remains the full source of intent and examples.
 
 ## Status meanings and authority
@@ -55,7 +57,7 @@ These entries cover principles, narrative examples, and proposals that are not i
 | P15 | §14 | Overlapping process/landform attributes rather than one mutually exclusive biome or feature enum. | committed | PROJECT working rules DEC-A13/14; attribute approach is a principle, not a promised exhaustive ontology. |
 | P16 | §14 | One explicit generator for every entry in a hundreds-entry landform library. | intentionally excluded | REQUIREMENTS Out of Scope / DEC-A13. Named landforms remain preserved as outcomes, not deleted from the vision. |
 | P17 | §§17, 29, 41 | Ice mass balance, snow accumulation/melt, glacier flow and explicit retreat cycles. | undecided | WAT-07 requires a carving pass; these mechanisms are neither required nor rejected. |
-| P18 | §§22–27 | Wave exposure, tides and longshore transport shaping coasts. | undecided | WAT-05–07 cover drowning, river sediment and glacial carving; marine-process models have no assigned deliverable. |
+| P18 | §§22–27 | Wave exposure, tides and longshore transport shaping coasts. | undecided | WAT-05–07 cover drowning, river sediment and glacial carving. Since 2026-11-23 a wave-exposure index is committed as an input to Phase 4 coast classification (see V25); tide and longshore-transport models still have no deliverable. |
 | P19 | §25 | Foredunes, embryo dunes, parabolic dunes, blowouts, dune slacks and transgressive dune fields. | deferred | Deferred dune family, retained from the prose catalogue; exact coastal coupling unspecified. |
 | P20 | §27 | Salt wedges, partially mixed/well-mixed estuaries and inverse salinity. | undecided | Estuary formation is committed; estuarine salinity/circulation is not specified. |
 | P21 | §28 | Islets/skerries tied to parent continents; cays, motus, atolls and tied islands. | undecided | WAT-05/07 cover coastal islets/skerries; ocean/reef islands are deferred and tied-island construction is unassigned. No blanket island taxonomy commitment. |
@@ -568,8 +570,8 @@ Each `Vss.nnn` row preserves one original list or table entry in its source sect
 | V23.012 | Haff / Nehrung coast — Baltic-style lagoon and long-barrier systems | undecided | No explicit deliverable or disposition for this exact item; retain for a future scope decision. |
 | V23.013 | Liman coast — Partly enclosed drowned river-mouth basins | undecided | No explicit deliverable or disposition for this exact item; retain for a future scope decision. |
 | V23.014 | Wadden / tidal-flat coast — Extensive tidal flats and shallow tidal channels | undecided | No explicit deliverable or disposition for this exact item; retain for a future scope decision. |
-| V23.015 | Rocky erosional coast — Headlands, cliffs, and wave-cut rock surfaces | undecided | No explicit deliverable or disposition for this exact item; retain for a future scope decision. |
-| V23.016 | Sandy depositional coast — Beaches, dune systems, spits, and sediment plains | undecided | No explicit deliverable or disposition for this exact item; retain for a future scope decision. |
+| V23.015 | Rocky erosional coast — Headlands, cliffs, and wave-cut rock surfaces | committed | Beach/coast decision 2026-11-23: Phase 4 classifies each coast stretch (rocky or sandy, exposed or sheltered, pocket or open) from tectonic setting, river sediment and a wave-exposure index; Phase 5 builds the beach materials and block-scale smoothing. |
+| V23.016 | Sandy depositional coast — Beaches, dune systems, spits, and sediment plains | committed | Beach/coast decision 2026-11-23: Phase 4 classifies each coast stretch (rocky or sandy, exposed or sheltered, pocket or open) from tectonic setting, river sediment and a wave-exposure index; Phase 5 builds the beach materials and block-scale smoothing. |
 | V23.017 | Mangrove coast — Sheltered tropical and subtropical tidal forests | deferred | Deferred volcanic/reef/karst/coastal-ecosystem family. |
 | V23.018 | Coral-reef coast — Shorelines influenced by coral reef structures | deferred | Deferred volcanic/reef/karst/coastal-ecosystem family. |
 | V23.019 | Karst coast — Limestone cliffs, flooded caves, and dissolution-related inlets | deferred | Deferred volcanic/reef/karst/coastal-ecosystem family. |
@@ -606,15 +608,15 @@ Each `Vss.nnn` row preserves one original list or table entry in its source sect
 
 | ID | Original item | Status | Existing destination or boundary |
 |---|---|---|---|
-| V25.001 | Sandy beaches | undecided | No explicit deliverable or disposition for this exact item; retain for a future scope decision. |
-| V25.002 | Shingle beaches | undecided | No explicit deliverable or disposition for this exact item; retain for a future scope decision. |
-| V25.003 | Boulder and cobble beaches | undecided | No explicit deliverable or disposition for this exact item; retain for a future scope decision. |
+| V25.001 | Sandy beaches | committed | Beach/coast decision 2026-11-23: Phase 4 classifies each coast stretch (rocky or sandy, exposed or sheltered, pocket or open) from tectonic setting, river sediment and a wave-exposure index; Phase 5 builds the beach materials and block-scale smoothing. |
+| V25.002 | Shingle beaches | committed | Beach/coast decision 2026-11-23: Phase 4 classifies each coast stretch (rocky or sandy, exposed or sheltered, pocket or open) from tectonic setting, river sediment and a wave-exposure index; Phase 5 builds the beach materials and block-scale smoothing. |
+| V25.003 | Boulder and cobble beaches | committed | Beach/coast decision 2026-11-23: Phase 4 classifies each coast stretch (rocky or sandy, exposed or sheltered, pocket or open) from tectonic setting, river sediment and a wave-exposure index; Phase 5 builds the beach materials and block-scale smoothing. |
 | V25.004 | Shell beaches | undecided | No explicit deliverable or disposition for this exact item; retain for a future scope decision. |
 | V25.005 | Volcanic black-sand beaches | deferred | Deferred volcanic/coastal landform family. |
-| V25.006 | Pocket beaches | undecided | No explicit deliverable or disposition for this exact item; retain for a future scope decision. |
-| V25.007 | Embayed beaches | undecided | No explicit deliverable or disposition for this exact item; retain for a future scope decision. |
-| V25.008 | Reflective beaches | undecided | No explicit deliverable or disposition for this exact item; retain for a future scope decision. |
-| V25.009 | Dissipative beaches | undecided | No explicit deliverable or disposition for this exact item; retain for a future scope decision. |
+| V25.006 | Pocket beaches | committed | Beach/coast decision 2026-11-23: Phase 4 classifies each coast stretch (rocky or sandy, exposed or sheltered, pocket or open) from tectonic setting, river sediment and a wave-exposure index; Phase 5 builds the beach materials and block-scale smoothing. |
+| V25.007 | Embayed beaches | committed | Beach/coast decision 2026-11-23: Phase 4 classifies each coast stretch (rocky or sandy, exposed or sheltered, pocket or open) from tectonic setting, river sediment and a wave-exposure index; Phase 5 builds the beach materials and block-scale smoothing. |
+| V25.008 | Reflective beaches | committed | Beach/coast decision 2026-11-23: Phase 4 classifies each coast stretch (rocky or sandy, exposed or sheltered, pocket or open) from tectonic setting, river sediment and a wave-exposure index; Phase 5 builds the beach materials and block-scale smoothing. |
+| V25.009 | Dissipative beaches | committed | Beach/coast decision 2026-11-23: Phase 4 classifies each coast stretch (rocky or sandy, exposed or sheltered, pocket or open) from tectonic setting, river sediment and a wave-exposure index; Phase 5 builds the beach materials and block-scale smoothing. |
 | V25.010 | Barrier beaches | undecided | No explicit deliverable or disposition for this exact item; retain for a future scope decision. |
 | V25.011 | Beach ridges | undecided | No explicit deliverable or disposition for this exact item; retain for a future scope decision. |
 | V25.012 | Spits and hooked spits | undecided | No explicit deliverable or disposition for this exact item; retain for a future scope decision. |
