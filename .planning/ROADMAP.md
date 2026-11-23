@@ -188,13 +188,23 @@ Plans:
 
 **Existing detailed plan:** [Proportions and range age](../docs/plans/2026-11-22-2231-feat-terrain-quality-proportions-and-range-age-plan.md) (R1–R12, KTD1–KTD7, units U1–U8). The TBD fields below are the unreconciled GSD phase summary, not evidence that no plan exists. See the [vision register handoff](VISION-REGISTER.md#phase-21-folds-and-the-downstream-handoff) for boundaries with Phases 3 and 4; possible Phase 2.2 remains undecided.
 
-**Goal:** [Urgent work - to be planned]
-**Requirements**: TBD
+**Goal:** A player walking the review seed finds room to breathe and can tell young ranges from old ones. The world is 25 m per block at 16 blocks per 400 m cell, so continents are twice as wide in blocks, and young peaks stay near y 700. Upper-plate shortening is modelled separately from volcanism, so strongly coupled margins build multi-ridge fold-thrust belts behind the arc. Fold structure enters height (D-12 restated), and age shapes form: young belts are sharp and folded, old belts lower, broader and gentler. Plateaus, swells, coasts and islands are out of scope (possible Phase 2.2).
+**Requirements**: Plan R1–R12 (no new REQUIREMENTS.md IDs)
 **Depends on:** Phase 2
-**Plans:** 0 plans
+**Plans:** 1 plan (U1–U8)
+
+**Success Criteria** (what must be TRUE):
+  1. `world.blocks_per_cell` sets horizontal scale; the default is 25 m per block, and world sizes validate as multiples of it.
+  2. Chunk columns use a monotone cubic between cells, with no overshoot and no straight facets.
+  3. The viewer cross-section samples the same per-block column as the game.
+  4. Retro-arc fold-thrust belts (orogeny type 6) come from upper-plate shortening whose coupling varies along each margin; with coupling off, history is bit-identical to before.
+  5. Fold relief is stored by uplift and added to height, scaled by age and strain; old belts are smoothed and lowered.
+  6. Criterion 5 is restated: zero noise, zero fold amplitude and zero age smoothing give height equal to crust elevation bit for bit; `tethys report` prints peak, retro-arc area and young/old slope.
+  7. The ENG-08 six-target manifests match, and the 5-seed survey is recorded in 02.1-SURVEY.md.
+  8. The user re-walks seed 2444543505858278042 in game and judges proportions and young-versus-old ranges (human gate).
 
 Plans:
-- [ ] TBD (run /gsd-plan-phase 02.1 to break down)
+- [x] [Proportions and range age](../docs/plans/2026-11-22-2231-feat-terrain-quality-proportions-and-range-age-plan.md) — U1–U8 implemented on feat/terrain-quality-02.1; criterion 8 open
 
 ### Phase 3: Rivers Drain the Continent
 **Goal**: On a simulated continent every river reaches the sea or a lake, lakes keep their outlets, rock hardness shapes the erosion, and the developer can trace, tune, compare and review all of it.
