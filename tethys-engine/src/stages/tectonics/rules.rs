@@ -376,13 +376,18 @@ struct Touch {
     /// The event id to stamp and the front's strike in global axial degrees
     /// (`None`: thickness and strain only).
     stamp: Option<(u8, f64)>,
+    /// Deformation that does not restamp the cell: a positive `add` records the
+    /// step end in `deform_t`, so `relax` leaves the gain for this step.
+    hold: bool,
 }
 
 /// Applies `touches` in (plate, raster index) order, once per local cell (the first
 /// in row-major global order wins when rotation maps two global cells to one local
 /// cell): adds the thickness change (capped at `MAX_THICKNESS_M`) and the strain
 /// change (clamped to the layer range), and stamps the event id, orogeny code,
-/// step end time and the strike as the fold angle in the plate's frame.
+/// step end time and the strike as the fold angle in the plate's frame. A held
+/// touch with a positive thickness change records the step end time as the
+/// cell's deformation time.
 fn stamp(plates: &mut [Plate], mut touches: Vec<Touch>, code: u8, t: f64) {
     // Stable sort: equal keys keep row-major order, so dedup keeps the first.
     touches.sort_by_key(|tc| (tc.plate, tc.l));
@@ -394,6 +399,9 @@ fn stamp(plates: &mut [Plate], mut touches: Vec<Touch>, code: u8, t: f64) {
         let (l, local) = (tc.l, &mut plates[tc.plate].local);
         local.thickness[l] = (local.thickness[l] + tc.add).min(MAX_THICKNESS_M);
         local.strain[l] = accumulate(local.strain[l], tc.strain);
+        if tc.hold && tc.add > 0.0 {
+            local.deform_t[l] = t;
+        }
         if let (Some((id, _)), Some(fold)) = (tc.stamp, fold) {
             local.event[l] = id;
             local.orogeny[l] = code;
@@ -736,6 +744,7 @@ pub(super) fn collision(
                 0.0
             },
             stamp: stamped.then_some((ids[f], strikes[site[c]])),
+            hold: false,
         });
     }
     for (f, front) in fronts.iter().enumerate() {
@@ -987,6 +996,12 @@ pub(super) struct RetroArcParams {
 /// event memory. An island arc grows toward `ISLAND_ARC_THICKNESS_M` (still
 /// oceanic crust).
 ///
+/// A cell holding collision, terrane or retro-arc memory stamped this step
+/// (an active belt) keeps its label and ceiling: the arc thickens it the same
+/// way without restamping it, and a positive gain sets its deformation time.
+/// Every other cell in the band, inactive belts included, becomes arc crust,
+/// so an arc on an old docked terrane keeps its volcanic front.
+///
 /// Deformation is separate from volcanism: after the arc, `retro_arc` shortens
 /// the overriding plate's continental crust behind it, by the margin's coupling.
 pub(super) fn subduction(
@@ -1026,14 +1041,22 @@ pub(super) fn subduction(
             ISLAND_ARC_THICKNESS_M
         };
         let growth = (fr.list[f].rate() / ARC_REF_RATE_MM_YR * ctx.dt / ARC_GROWTH_MYR).min(1.0);
-        let gap = (target - plates[plate].local.thickness[l]).max(0.0);
+        let local = &plates[plate].local;
+        let gap = (target - local.thickness[l]).max(0.0);
         let add = gap * growth * taper;
+        let belts = [
+            EventKind::Collision.code(),
+            EventKind::Accretion.code(),
+            RETRO_ARC_CODE,
+        ];
+        let active_belt = belts.contains(&local.orogeny[l]) && local.orogeny_t[l] >= ctx.t_end();
         touches.push(Touch {
             plate,
             l,
             add,
             strain: 0.0,
-            stamp: Some((ids[f], strikes[site[c]])),
+            stamp: (!active_belt).then_some((ids[f], strikes[site[c]])),
+            hold: active_belt,
         });
     }
     stamp(plates, touches, EventKind::Subduction.code(), ctx.t_end());
@@ -1072,14 +1095,16 @@ struct TrenchFronts<'a> {
 /// strain layer within a few steps and stop recording how far a belt has
 /// shortened.
 ///
-/// Only cells whose plate memory holds no orogeny or a retro-arc one take part:
-/// a collision, terrane, arc, rift or strike-slip record, older or from this
-/// step, keeps its type, age and thickness, so shortening never makes an old
-/// belt young and never reclassifies the arc. A cell takes the event id, orogeny
-/// code `RETRO_ARC_CODE`, the step end time and the band strike as its fold
-/// angle once it stands `RETRO_ARC_STAMP_EXCESS_M` above `base_m` (or already
-/// carries the code); until then its older `orogeny_t` lets `relax` wear down
-/// what it gained. The band strike is normal to the direction from the nearest
+/// Only cells whose plate memory holds no orogeny, a retro-arc one or an arc
+/// one take part: a collision, terrane, rift or strike-slip record, older or
+/// from this step, keeps its type, age and thickness, so shortening never makes
+/// an old belt young. Arc crust thickens like the rest of the band but keeps
+/// its arc code, event and age (never reclassified), and a positive gain sets
+/// its deformation time so `relax` does not wear it down while the band still
+/// shortens it. A cell takes the event id, orogeny code `RETRO_ARC_CODE`, the
+/// step end time and the band strike as its fold angle once it stands
+/// `RETRO_ARC_STAMP_EXCESS_M` above `base_m` (or already carries the code);
+/// until then its older `orogeny_t` lets `relax` wear down what it gained. The band strike is normal to the direction from the nearest
 /// front cell, so it follows the band (a line of equal distance to the trench)
 /// rather than the principal axis of the few front cells near one site: a
 /// trench classifies convergent only on part of its stair steps, and that axis
@@ -1157,7 +1182,8 @@ fn retro_arc(
         let plate = usize::from(over);
         let local = &plates[plate].local;
         let retro = local.orogeny[l] == RETRO_ARC_CODE;
-        if local.orogeny[l] != 0 && !retro {
+        let arc = local.orogeny[l] == EventKind::Subduction.code();
+        if local.orogeny[l] != 0 && !retro && !arc {
             continue;
         }
         let w = smoothstep(1.0 - off / half);
@@ -1166,7 +1192,7 @@ fn retro_arc(
         let now = local.thickness[l];
         let ceiling = p.base_m + (r.max_m - p.base_m) * w * w;
         let add = (short_km * COLLISION_M_PER_KM * w).min((ceiling - now).max(0.0));
-        let stamped = retro || now + add >= p.base_m + RETRO_ARC_STAMP_EXCESS_M;
+        let stamped = !arc && (retro || now + add >= p.base_m + RETRO_ARC_STAMP_EXCESS_M);
         let strike = strike_at(c);
         touches.push(Touch {
             plate,
@@ -1174,6 +1200,7 @@ fn retro_arc(
             add,
             strain: add / now,
             stamp: stamped.then_some((tf.ids[f], strike)),
+            hold: arc,
         });
     }
     stamp(plates, touches, RETRO_ARC_CODE, ctx.t_end());
@@ -1368,6 +1395,7 @@ pub(super) fn transform(
                 add: 0.0,
                 strain: 0.0,
                 stamp: Some((ids[f], strikes[site[c]])),
+                hold: false,
             });
         }
     }
@@ -1375,10 +1403,11 @@ pub(super) fn transform(
 }
 
 /// Orogen relaxation (D-02; findings section 2: old ranges wear down while young
-/// ones stay high). On every owned continental cell the step's rules did not touch
-/// (`orogeny_t` before `t`, the step end), the excess thickness above `base_m`
-/// decays by `factor`, exp(-step_myr / relax_myr) computed once per run. Oceanic
-/// crust and active cells are not relaxed.
+/// ones stay high). On every owned continental cell the step's rules neither
+/// stamped nor deformed (`orogeny_t` and `deform_t` before `t`, the step end),
+/// the excess thickness above `base_m` decays by `factor`, exp(-step_myr /
+/// relax_myr) computed once per run. Oceanic crust and active cells are not
+/// relaxed.
 pub(super) fn relax(plates: &mut [Plate], factor: f64, base_m: f64, t: f64) {
     for plate in plates.iter_mut() {
         let local = &mut plate.local;
@@ -1386,7 +1415,8 @@ pub(super) fn relax(plates: &mut [Plate], factor: f64, base_m: f64, t: f64) {
             let worn = local.owned[l]
                 && local.crust_type[l] == CONTINENTAL
                 && local.thickness[l] > base_m
-                && local.orogeny_t[l] < t;
+                && local.orogeny_t[l] < t
+                && local.deform_t[l] < t;
             if worn {
                 // The loss slows as the excess falls below
                 // `RESIDUAL_EXCESS_M`, so an old belt keeps a low root (a worn
@@ -1514,6 +1544,8 @@ impl Envelope {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stages::tectonics::history::INTERIOR;
+    use crate::stages::tectonics::plates::{Cell, GapRule, composite};
 
     /// Brute-force distance and nearest site (ties to the lower index).
     fn brute(mask: &[bool], n: usize) -> Vec<f64> {
@@ -1680,6 +1712,228 @@ mod tests {
         assert_eq!(events[16].t_end_myr, 9001.0);
         for (k, e) in events.iter().enumerate() {
             assert_eq!(usize::from(e.id), k + 1);
+        }
+    }
+
+    // A straight subduction margin: oceanic plate 0 west of column
+    // `TRENCH_COL + 1` goes down under continental plate 1 at 50 mm/yr, on
+    // 5 km cells. The arc band (50 +/- 10 km) covers columns 17-21; the
+    // shortening band (from 40 km, 60 km wide) covers columns 18-28.
+    const N: usize = 40;
+    const TRENCH_COL: usize = 9;
+    const BASE_M: f64 = 35_000.0;
+    const STEP: StepCtx = StepCtx {
+        n: N,
+        cell_m: 5000.0,
+        t: 100.0,
+        dt: 5.0,
+    };
+    const T_END: f64 = 105.0;
+    const RELAX: f64 = 0.9;
+
+    fn margin() -> (Vec<Plate>, Composite, Boundaries) {
+        let (mut ocean, mut land) = (Vec::new(), Vec::new());
+        for j in 0..N {
+            for i in 0..N {
+                let (crust_type, thickness, birth) = if i <= TRENCH_COL {
+                    (OCEANIC, 7000.0, 50.0)
+                } else {
+                    (CONTINENTAL, BASE_M, -500.0)
+                };
+                let cell = Cell {
+                    i,
+                    j,
+                    crust_type,
+                    thickness,
+                    birth,
+                };
+                if i <= TRENCH_COL {
+                    ocean.push(cell);
+                } else {
+                    land.push(cell);
+                }
+            }
+        }
+        let mut plates = vec![
+            Plate::new(0, (5.0, 20.0), N, &ocean),
+            Plate::new(1, (25.0, 20.0), N, &land),
+        ];
+        let rule = GapRule {
+            edge_band: 0.0,
+            thickness: 7000.0,
+            birth_new: T_END,
+            birth_edge: T_END,
+            suture_thickness: BASE_M,
+            suture_birth: -500.0,
+        };
+        let comp = composite(&mut plates, N, &rule);
+        let mut bounds = Boundaries {
+            kind: vec![INTERIOR; N * N],
+            closing: vec![0.0; N * N],
+            shear: vec![0.0; N * N],
+            other: vec![0; N * N],
+        };
+        for j in 0..N {
+            for (i, other) in [(TRENCH_COL, 1), (TRENCH_COL + 1, 0)] {
+                let c = j * N + i;
+                bounds.kind[c] = CONVERGENT;
+                bounds.closing[c] = 50.0;
+                bounds.other[c] = other;
+            }
+        }
+        (plates, comp, bounds)
+    }
+
+    fn arc_params() -> ArcParams {
+        ArcParams {
+            distance_m: 50_000.0,
+            width_m: 10_000.0,
+            base_m: BASE_M,
+            retro: RetroArcParams {
+                coupling: CouplingParams {
+                    mean: 1.0,
+                    contrast: 0.0,
+                    wavelength_cells: 100.0,
+                    key: (1, (0, 0)),
+                },
+                inner_m: 40_000.0,
+                width_m: 60_000.0,
+                gain: 0.7,
+                max_m: 62_000.0,
+            },
+        }
+    }
+
+    /// Writes plate-1 memory on every cell of column `col` in rows `rows`.
+    fn set_memory(
+        plates: &mut [Plate],
+        comp: &Composite,
+        col: usize,
+        rows: std::ops::Range<usize>,
+        (thickness, event, orogeny, orogeny_t): (f64, u8, u8, f64),
+    ) {
+        for j in rows {
+            let l = comp.local[j * N + col];
+            let local = &mut plates[1].local;
+            local.thickness[l] = thickness;
+            local.event[l] = event;
+            local.orogeny[l] = orogeny;
+            local.orogeny_t[l] = orogeny_t;
+        }
+    }
+
+    /// Plate-1 (thickness, event, orogeny, orogeny_t, deform_t) at a cell.
+    fn memory(plates: &[Plate], comp: &Composite, c: usize) -> (f64, u8, u8, f64, f64) {
+        let (l, local) = (comp.local[c], &plates[1].local);
+        (
+            local.thickness[l],
+            local.event[l],
+            local.orogeny[l],
+            local.orogeny_t[l],
+            local.deform_t[l],
+        )
+    }
+
+    fn run_margin(plates: &mut [Plate], comp: &Composite, bounds: &Boundaries) {
+        let mut book = Episodes::default();
+        subduction(plates, comp, bounds, &STEP, &arc_params(), &mut book);
+    }
+
+    /// Shortening reaches older arc crust inside its band: the cell thickens and
+    /// keeps its arc code, event id and age, and records the deformation time.
+    #[test]
+    fn shortening_thickens_old_arc_crust_without_restamping_it() {
+        let (mut plates, comp, bounds) = margin();
+        // Column 24 is 75 km from the trench: in the shortening band, past the arc.
+        set_memory(&mut plates, &comp, 24, 0..N, (BASE_M, 7, 2, 60.0));
+        run_margin(&mut plates, &comp, &bounds);
+        let (thickness, event, orogeny, orogeny_t, deform_t) = memory(&plates, &comp, 20 * N + 24);
+        assert!(
+            thickness > BASE_M + 500.0,
+            "old arc crust gained {thickness}"
+        );
+        assert_eq!((event, orogeny, orogeny_t), (7, 2, 60.0));
+        assert_eq!(deform_t, T_END);
+    }
+
+    /// An arc cell the shortening band has left behind keeps its added crust
+    /// through the step it last thickened and relaxes from the next step on.
+    #[test]
+    fn deformed_arc_crust_relaxes_only_after_its_last_thickening() {
+        let (mut plates, comp, bounds) = margin();
+        set_memory(&mut plates, &comp, 24, 0..N, (BASE_M, 7, 2, 60.0));
+        run_margin(&mut plates, &comp, &bounds);
+        let c = 20 * N + 24;
+        let thickened = memory(&plates, &comp, c).0;
+        relax(&mut plates, RELAX, BASE_M, T_END);
+        assert_eq!(
+            memory(&plates, &comp, c).0,
+            thickened,
+            "relaxed while deforming"
+        );
+        relax(&mut plates, RELAX, BASE_M, T_END + STEP.dt);
+        let worn = memory(&plates, &comp, c).0;
+        assert!(
+            worn < thickened && worn > BASE_M,
+            "no relaxation after the band left: {thickened} then {worn}"
+        );
+    }
+
+    /// The arc does not relabel collision or terrane crust stamped this step: it
+    /// thickens it toward the arc's goal and records the deformation time, and
+    /// the cell keeps its code and event id.
+    #[test]
+    fn arc_thickens_active_collision_and_terrane_crust_without_relabelling() {
+        let (mut plates, comp, bounds) = margin();
+        // Column 19 is the volcanic front, 50 km from the trench.
+        set_memory(&mut plates, &comp, 19, 0..20, (40_000.0, 3, 1, T_END));
+        set_memory(&mut plates, &comp, 19, 20..N, (40_000.0, 4, 5, T_END));
+        run_margin(&mut plates, &comp, &bounds);
+        for (row, event, code) in [(10, 3, 1), (30, 4, 5)] {
+            let (thickness, e, o, t, deform_t) = memory(&plates, &comp, row * N + 19);
+            assert_eq!((e, o, t), (event, code, T_END), "row {row}: label changed");
+            assert!(thickness > 40_000.0, "row {row}: arc added nothing");
+            assert_eq!(deform_t, T_END, "row {row}");
+        }
+    }
+
+    /// Active collision crust the arc cannot thicken further (already above the
+    /// arc's goal) keeps its label but records no deformation, so it relaxes on
+    /// the first step nothing stamps it.
+    #[test]
+    fn active_collision_crust_the_arc_adds_nothing_to_still_relaxes() {
+        let (mut plates, comp, bounds) = margin();
+        set_memory(&mut plates, &comp, 19, 0..N, (70_000.0, 3, 1, T_END));
+        run_margin(&mut plates, &comp, &bounds);
+        let c = 20 * N + 19;
+        let (thickness, event, orogeny, _, deform_t) = memory(&plates, &comp, c);
+        assert_eq!((thickness, event, orogeny), (70_000.0, 3, 1));
+        assert_eq!(deform_t, 0.0);
+        relax(&mut plates, RELAX, BASE_M, T_END + STEP.dt);
+        assert!(memory(&plates, &comp, c).0 < 70_000.0, "did not relax");
+    }
+
+    /// Inactive collision, terrane or retro-arc crust under an active arc band
+    /// becomes arc crust at age 0, as before: an arc on an old docked terrane
+    /// keeps its volcanic front.
+    #[test]
+    fn arc_stamps_inactive_belts_under_its_band() {
+        let (mut plates, comp, bounds) = margin();
+        set_memory(&mut plates, &comp, 19, 0..14, (40_000.0, 3, 1, 60.0));
+        set_memory(&mut plates, &comp, 19, 14..27, (40_000.0, 4, 5, 60.0));
+        set_memory(
+            &mut plates,
+            &comp,
+            19,
+            27..N,
+            (40_000.0, 5, RETRO_ARC_CODE, 100.0),
+        );
+        run_margin(&mut plates, &comp, &bounds);
+        for row in [7, 20, 33] {
+            let (thickness, event, orogeny, orogeny_t, _) = memory(&plates, &comp, row * N + 19);
+            assert_eq!((orogeny, orogeny_t), (2, T_END), "row {row}");
+            assert!(![3, 4, 5].contains(&event), "row {row}: kept event {event}");
+            assert!(thickness > 40_000.0, "row {row}");
         }
     }
 }

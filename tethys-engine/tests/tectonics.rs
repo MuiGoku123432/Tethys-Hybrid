@@ -1429,9 +1429,10 @@ fn subduction_margins_mix_strong_and_weak_shortening_at_16k() {
     );
 }
 
-/// With coupling off (mean 0, contrast 0) no retro-arc belt forms and the
-/// volcanic arc keeps its thickness: active arc cells on the same plate in both
-/// runs are within 1 percent of each other on at least 95 percent of cells.
+/// With coupling off (mean 0, contrast 0) no retro-arc belt forms, and turning
+/// shortening on never thins the volcanic arc, though shortening may thicken
+/// the arc crust it reaches: active arc cells on the same plate in both runs are
+/// no more than 1 percent thinner with coupling on at least 95 percent of cells.
 #[test]
 fn no_coupling_gives_no_retro_arc_belt_and_the_same_arcs() {
     let mut compared = 0;
@@ -1448,14 +1449,21 @@ fn no_coupling_gives_no_retro_arc_belt_and_the_same_arcs() {
         let both: Vec<usize> = (0..h.n * h.n)
             .filter(|&c| arc(&h, c) && arc(&z, c) && h.plate_id[c] == z.plate_id[c])
             .collect();
-        let close = both
+        let kept = both
             .iter()
-            .filter(|&&c| (h.thickness[c] - z.thickness[c]).abs() <= 0.01 * z.thickness[c])
+            .filter(|&&c| h.thickness[c] >= 0.99 * z.thickness[c])
             .count();
-        println!("seed {seed}: {close} of {} arc cells match", both.len());
+        let thicker = both
+            .iter()
+            .filter(|&&c| h.thickness[c] > 1.01 * z.thickness[c])
+            .count();
+        println!(
+            "seed {seed}: {kept} of {} arc cells keep their thickness, {thicker} thicker",
+            both.len()
+        );
         assert!(
-            close * 100 >= both.len() * 95,
-            "seed {seed}: {close} of {} arc cells match",
+            kept * 100 >= both.len() * 95,
+            "seed {seed}: {kept} of {} arc cells keep their thickness",
             both.len()
         );
         compared += both.len();
@@ -1730,4 +1738,109 @@ fn high_crust_beside_retro_arc_belts_carries_an_event_at_16k() {
             stray.first()
         );
     }
+}
+
+/// Seed 1's tallest crust is a collision belt that an arc band also covers: the
+/// arc no longer relabels active collision crust, so the thickest continental
+/// cell at default parameters carries collision code 1 and an event the log
+/// names a collision.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn seed_1_peak_crust_keeps_its_collision_label() {
+    let h = history_at(1, WORLD_DEFAULT, "");
+    let peak = (0..h.n * h.n)
+        .filter(|&c| h.crust_type[c] == CONTINENTAL)
+        .fold(None::<usize>, |best, c| {
+            best.filter(|&b| h.thickness[b] >= h.thickness[c])
+                .or(Some(c))
+        })
+        .expect("seed 1 has continental crust");
+    let id = h.event_id[peak];
+    println!(
+        "seed 1 peak cell {peak}: thickness {:.0} m, code {}, event {id}, age {}",
+        h.thickness[peak], h.orogeny_type[peak], h.orogeny_age[peak]
+    );
+    assert_eq!(h.orogeny_type[peak], EventKind::Collision.code());
+    assert!(id != 0, "peak cell has no event");
+    assert_eq!(h.events[usize::from(id) - 1].kind, EventKind::Collision);
+}
+
+/// Height (m) and orogeny code along the review seed's southern crossing:
+/// block x 21297 from block z 22848 north to 20448 at default parameters, one
+/// cell apart (02.1-SURVEY.md re-walk targets).
+fn review_crossing() -> Vec<(f32, u8)> {
+    let doc = overrides(WORLD_DEFAULT, "");
+    let (world, _): (WorldParams, Vec<u8>) =
+        resolve_section(doc.section("world"), "world").expect("world resolves");
+    let spec = continent_spec(REVIEW_SEED, (0, 0), &world);
+    let out = fresh_dir("review_crossing");
+    let req = Request {
+        seed: REVIEW_SEED,
+        k: (0, 0),
+        overrides: &doc,
+        out_dir: &out,
+        through: None,
+        no_cache: false,
+    };
+    let run = generate(&req).expect("generate succeeds");
+    let read = |stage: &str, name: &str| {
+        let record = run
+            .stages
+            .iter()
+            .find(|s| s.name == stage)
+            .unwrap_or_else(|| panic!("stage {stage} ran"));
+        let file = mapfile::read(&record.path).expect("map file reads");
+        file.layers
+            .into_iter()
+            .find(|l| l.name == name)
+            .map(|l| l.data)
+            .unwrap_or_else(|| panic!("{stage}/{name} exists"))
+    };
+    let (LayerData::F32(height), LayerData::U8(code)) =
+        (read("relief", "height"), read("tectonics", "orogeny_type"))
+    else {
+        panic!("relief/height is f32 and tectonics/orogeny_type is u8");
+    };
+    let w = spec.width_cells as usize;
+    let cell = |block: i64, origin: i64| ((block - origin) / spec.blocks_per_cell) as usize;
+    let x = cell(21297, spec.origin_x);
+    (cell(20448, spec.origin_z)..=cell(22848, spec.origin_z))
+        .rev()
+        .map(|z| (height[z * w + x], code[z * w + x]))
+        .collect()
+}
+
+/// The review seed's southern arc and the fold-thrust belt behind it meet
+/// without a lowland saddle: along the crossing, the lowest ground between the
+/// arc crest (the highest arc cell) and the belt crest (the highest retro-arc
+/// cell) stands at least 1500 m, well above the 798 m saddle the survey
+/// measured.
+///
+/// Ignored: letting shortening thicken arc crust raises this saddle only to
+/// about 844 m. The saddle sits at the arc band's inland edge, where the arc's
+/// goal has tapered to normal crust and the shortening band's ceiling is still
+/// near it (its ceiling rises with the square of the band weight from the arc
+/// front), so neither rule has room to add crust there. A belt whose ceiling
+/// is highest on its arc side is what closes it.
+#[test]
+#[ignore = "needs a shortening ceiling highest on the arc side; arc-crust shortening alone leaves about 844 m"]
+fn review_seed_arc_and_belt_meet_without_a_saddle() {
+    let crossing = review_crossing();
+    let crest = |code: u8| {
+        (0..crossing.len())
+            .filter(|&k| crossing[k].1 == code)
+            .fold(None::<usize>, |best, k| {
+                best.filter(|&b| crossing[b].0 >= crossing[k].0).or(Some(k))
+            })
+            .unwrap_or_else(|| panic!("no code {code} cell on the crossing"))
+    };
+    let (arc, belt) = (crest(EventKind::Subduction.code()), crest(RETRO_ARC));
+    let between = &crossing[arc.min(belt)..=arc.max(belt)];
+    let saddle = between.iter().map(|v| v.0).fold(f32::INFINITY, f32::min);
+    println!(
+        "review crossing: arc crest {} m, belt crest {} m, saddle {saddle} m",
+        crossing[arc].0, crossing[belt].0
+    );
+    assert!(arc < belt, "the belt lies inland (north) of the arc");
+    assert!(saddle >= 1500.0, "saddle {saddle} m between arc and belt");
 }

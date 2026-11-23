@@ -49,6 +49,11 @@ pub(super) struct Local {
     pub(super) event: Vec<u8>,
     pub(super) orogeny: Vec<u8>,
     pub(super) orogeny_t: Vec<f64>,
+    /// History time in Myr of the last step in which a rule that records
+    /// deformation without restamping (shortening on arc crust, an arc on
+    /// active collision or terrane crust) added thickness, so `relax` leaves
+    /// that gain for the step; 0 for none.
+    pub(super) deform_t: Vec<f64>,
     /// Accumulated horizontal strain (shortening positive, extension negative).
     pub(super) strain: Vec<f64>,
     /// Axial strike of the last orogeny in degrees [0, 180), in the body frame,
@@ -71,6 +76,7 @@ impl Local {
             event: vec![0; len],
             orogeny: vec![0; len],
             orogeny_t: vec![0.0; len],
+            deform_t: vec![0.0; len],
             strain: vec![0.0; len],
             fold: vec![0.0; len],
         }
@@ -85,6 +91,7 @@ impl Local {
         self.event[l] = src.event[s];
         self.orogeny[l] = src.orogeny[s];
         self.orogeny_t[l] = src.orogeny_t[s];
+        self.deform_t[l] = src.deform_t[s];
         self.strain[l] = src.strain[s];
         self.fold[l] = src.fold[s];
     }
@@ -445,6 +452,7 @@ pub(super) struct Composite {
     pub(super) event: Vec<u8>,
     pub(super) orogeny: Vec<u8>,
     pub(super) orogeny_t: Vec<f64>,
+    pub(super) deform_t: Vec<f64>,
     pub(super) strain: Vec<f64>,
     /// The owning plate's fold angle in the global frame (degrees, [0, 180)).
     pub(super) fold: Vec<f64>,
@@ -467,6 +475,7 @@ impl Composite {
             self.event[c] = local.event[l];
             self.orogeny[c] = local.orogeny[l];
             self.orogeny_t[c] = local.orogeny_t[l];
+            self.deform_t[c] = local.deform_t[l];
             self.strain[c] = local.strain[l];
             self.fold[c] = plate.axial_to_global(local.fold[l]);
         }
@@ -505,6 +514,7 @@ pub(super) fn composite(plates: &mut [Plate], n: usize, rule: &GapRule) -> Compo
         event: vec![0; n * n],
         orogeny: vec![0; n * n],
         orogeny_t: vec![0.0; n * n],
+        deform_t: vec![0.0; n * n],
         strain: vec![0.0; n * n],
         fold: vec![0.0; n * n],
     };
@@ -550,6 +560,7 @@ pub(super) fn composite(plates: &mut [Plate], n: usize, rule: &GapRule) -> Compo
             out.event[c] = local.event[l];
             out.orogeny[c] = local.orogeny[l];
             out.orogeny_t[c] = local.orogeny_t[l];
+            out.deform_t[c] = local.deform_t[l];
             out.strain[c] = local.strain[l];
             out.fold[c] = plates[p].axial_to_global(local.fold[l]);
         }
@@ -659,21 +670,22 @@ fn heal_sutures(plates: &mut [Plate], comp: &mut Composite, n: usize, rule: &Gap
             )
         })
         .collect();
-    let memory: Vec<(u8, u8, f64, f64, f64)> = fills
+    let memory: Vec<(u8, u8, f64, f64, f64, f64)> = fills
         .iter()
         .map(|&(_, _, donor)| {
-            donor.map_or((0, 0, 0.0, 0.0, 0.0), |d| {
+            donor.map_or((0, 0, 0.0, 0.0, 0.0, 0.0), |d| {
                 (
                     comp.event[d],
                     comp.orogeny[d],
                     comp.orogeny_t[d],
+                    comp.deform_t[d],
                     comp.strain[d],
                     comp.fold[d],
                 )
             })
         })
         .collect();
-    for (&(c, thickness, _), &(event, orogeny, orogeny_t, strain, fold)) in
+    for (&(c, thickness, _), &(event, orogeny, orogeny_t, deform_t, strain, fold)) in
         fills.iter().zip(&memory)
     {
         // Plates are stored in rank order, so a plate id indexes `plates`.
@@ -688,6 +700,7 @@ fn heal_sutures(plates: &mut [Plate], comp: &mut Composite, n: usize, rule: &Gap
         local.event[l] = event;
         local.orogeny[l] = orogeny;
         local.orogeny_t[l] = orogeny_t;
+        local.deform_t[l] = deform_t;
         local.strain[l] = strain;
         local.fold[l] = body_fold;
         comp.crust_type[c] = CONTINENTAL;
@@ -696,6 +709,7 @@ fn heal_sutures(plates: &mut [Plate], comp: &mut Composite, n: usize, rule: &Gap
         comp.event[c] = event;
         comp.orogeny[c] = orogeny;
         comp.orogeny_t[c] = orogeny_t;
+        comp.deform_t[c] = deform_t;
         comp.strain[c] = strain;
         comp.fold[c] = fold;
     }
@@ -741,6 +755,7 @@ fn fill_gap(plates: &mut [Plate], x: f64, z: f64, thickness: f64, birth: f64) ->
     plate.local.event[l] = 0;
     plate.local.orogeny[l] = 0;
     plate.local.orogeny_t[l] = 0.0;
+    plate.local.deform_t[l] = 0.0;
     plate.local.strain[l] = 0.0;
     plate.local.fold[l] = 0.0;
     (p, l)
