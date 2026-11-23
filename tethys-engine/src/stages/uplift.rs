@@ -1,16 +1,18 @@
 //! Uplift stage (D-04, D-11): the present-day rock uplift rate in m/Myr, drawn
 //! by per-setting structure rules oriented by the tectonic history's fold
 //! direction and zone geometry (`structure`). Each cell takes the one setting
-//! of its `tectonics/orogeny_type`: collision orogens and accreted terranes
-//! carry segmented, plunging fold-thrust trains whose rate decays with
-//! orogeny age down to an old-orogen floor; arcs a volcanic front and coastal
+//! of its `tectonics/orogeny_type`: collision orogens, accreted terranes and
+//! retro-arc fold-thrust belts carry segmented, plunging fold-thrust trains
+//! whose rate decays with orogeny age down to an old-orogen floor; arcs a volcanic front and coastal
 //! range; rifts alternating half-grabens; strike-slip zones push-ups and
 //! pull-aparts at bends. Noise only roughens the rate inside the structure.
 //! Beside the rate it writes `erodibility` (D-10: hard cratons and arc plutons,
 //! soft rift fill, foreland basins and passive-margin sediment, hard and soft
-//! bands along an orogen's grain) and `fabric`, the strength of the grain.
-//! Phase 3 erosion consumes `uplift_rate` with `erodibility`; the rate is
-//! never added to relief (D-12).
+//! bands along an orogen's grain), `fabric`, the strength of the grain, and
+//! `fold_relief`, the fold-train layout of every orogen as a zero-mean ridge
+//! field. Phase 3 erosion consumes `uplift_rate` with `erodibility`; the rate
+//! is never added to relief, but the fold structure is: the relief stage adds
+//! `fold_relief` to height, so Phase 3 must apply only the rate.
 
 mod structure;
 
@@ -20,6 +22,7 @@ use crate::mapfile::{DType, Layer, LayerData};
 use crate::noise::{fbm, smoothstep};
 use crate::params::{ParamError, resolve_section};
 use crate::pipeline::{EngineError, Inputs, LayerSpec, Stage, StageCtx};
+use crate::stages::tectonics::history::RETRO_ARC_CODE;
 use crate::stages::tectonics::rules::distance_transform;
 
 const SALT_ROUGH: u64 = 0x5552_4f55; // "UROU"
@@ -41,6 +44,9 @@ const BEND_SMOOTH_M: f64 = 20_000.0;
 
 /// Valid range of `uplift_rate`; results are clamped into it.
 const RATE_RANGE: (f32, f32) = (-20_000.0, 20_000.0);
+/// Valid range of `fold_relief`: the centred fold ridge field
+/// (`structure::Fold::centred`) times an envelope shape in 0..=1.
+const FOLD_RELIEF_RANGE: (f32, f32) = (-0.5, 0.5);
 /// Valid range of `erodibility`; results are clamped into it.
 const K_RANGE: (f32, f32) = (0.1, 10.0);
 
@@ -79,6 +85,14 @@ const OUTPUTS: &[LayerSpec] = &[
         valid: (0.0, 1.0),
         dtype: DType::F32,
         signed: false,
+    },
+    LayerSpec {
+        name: "fold_relief",
+        units: "ratio",
+        meaning: "fold-thrust ridge layout of collision, terrane and retro-arc belts: the fold-train ridge field centred on zero (crests positive, synclines negative) times the belt envelope shape (strain and edge taper, 0..1), without age decay; 0 off those belts. Height carries this fold structure (scaled by an age-dependent amplitude in relief) while uplift_rate stays out of height",
+        valid: FOLD_RELIEF_RANGE,
+        dtype: DType::F32,
+        signed: true,
     },
 ];
 
@@ -203,7 +217,8 @@ fn uplift_error(field: &str, message: &str) -> ParamError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Setting {
     None,
-    /// Collision orogen (code 1) or accreted terrane (code 5).
+    /// Collision orogen (code 1), accreted terrane (code 5) or retro-arc
+    /// fold-thrust belt (code 6).
     Orogen,
     Arc,
     Rift,
@@ -213,7 +228,7 @@ enum Setting {
 impl Setting {
     fn of(code: u8) -> Setting {
         match code {
-            1 | 5 => Setting::Orogen,
+            1 | 5 | RETRO_ARC_CODE => Setting::Orogen,
             2 => Setting::Arc,
             3 => Setting::Rift,
             4 => Setting::StrikeSlip,
@@ -407,7 +422,7 @@ impl Stage for Uplift {
     }
 
     fn code_version(&self) -> u32 {
-        7
+        8
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -471,24 +486,48 @@ impl Stage for Uplift {
         let (fault_closing, fault_shear) = fault_kinematics(&settings, closing, shear, w, mpc);
         let rough_wavelength = f64::from(p.fold_segment_m);
         let sea = f64::from(spec.sea_level_m);
-        // Structure rate and the rock it exposes, per cell.
-        let structure_at = |i: usize| -> (f64, Rock) {
+        // Roughness factor on the rate at (x, z) metres: noise only roughens it.
+        let roughen = |x_m: f64, z_m: f64| {
+            let rough = fbm(
+                spec.seed,
+                SALT_ROUGH,
+                spec.k,
+                ROUGH_OCTAVES,
+                ROUGH_LACUNARITY,
+                ROUGH_GAIN,
+                x_m / rough_wavelength,
+                z_m / rough_wavelength,
+            );
+            1.0 + f64::from(p.roughness) * rough
+        };
+        // Structure rate, the rock it exposes and the fold relief, per cell.
+        let structure_at = |i: usize| -> (f64, Rock, f64) {
             let x_m = ((i % w) as f64 + 0.5) * mpc;
             let z_m = ((i / w) as f64 + 0.5) * mpc;
             let fold_deg = f64::from(fold[i]);
             let medial = (depth[i] / half[zone_slot(settings[i], event[i], age[i])]).min(1.0);
             let (rate, rock) = match settings[i] {
-                Setting::None => return (0.0, Rock::Plain),
+                Setting::None => return (0.0, Rock::Plain, 0.0),
                 Setting::Orogen => {
+                    // The envelope's shape (0..1) is shared by the rate and the
+                    // fold relief. Only the rate decays with age: the fold
+                    // relief carries layout, and the relief stage shapes
+                    // height by age.
+                    let shape = (f64::from(strain[i]) / FULL_STRAIN).clamp(0.0, 1.0)
+                        * smoothstep(depth[i] * mpc / EDGE_TAPER_M);
                     let envelope = p
                         .decayed(p.orogen_rate_m_per_myr, age[i])
                         .max(f64::from(p.old_orogen_rate_m_per_myr))
-                        * (f64::from(strain[i]) / FULL_STRAIN).clamp(0.0, 1.0)
-                        * smoothstep(depth[i] * mpc / EDGE_TAPER_M);
+                        * shape;
                     let folds = structure::fold_train(&p, spec.seed, spec.k, x_m, z_m, fold_deg);
                     let relief = f64::from(p.fold_relief);
                     let rate = envelope * ((1.0 - relief) + relief * folds.relief);
-                    (rate, Rock::Banded(folds.ridge))
+                    let rough = roughen(x_m, z_m);
+                    return (
+                        rate * rough,
+                        Rock::Banded(folds.ridge),
+                        folds.centred * shape,
+                    );
                 }
                 Setting::Arc => {
                     let inward = gradient(|j| depth[j], i, w);
@@ -523,22 +562,14 @@ impl Stage for Uplift {
                     (rate, Rock::Plain)
                 }
             };
-            let rough = fbm(
-                spec.seed,
-                SALT_ROUGH,
-                spec.k,
-                ROUGH_OCTAVES,
-                ROUGH_LACUNARITY,
-                ROUGH_GAIN,
-                x_m / rough_wavelength,
-                z_m / rough_wavelength,
-            );
-            (rate * (1.0 + f64::from(p.roughness) * rough), rock)
+            (rate * roughen(x_m, z_m), rock, 0.0)
         };
         let mut uplift_rate = Vec::with_capacity(w * w);
         let mut erodibility = Vec::with_capacity(w * w);
+        let mut fold_relief = Vec::with_capacity(w * w);
         for i in 0..w * w {
-            let (rate, rock) = structure_at(i);
+            let (rate, rock, folds) = structure_at(i);
+            fold_relief.push((folds as f32).clamp(FOLD_RELIEF_RANGE.0, FOLD_RELIEF_RANGE.1));
             let continental = crust_type[i] == CONTINENTAL;
             // Open-sea margin: low continental crust that is not an enclosed basin.
             let margin = continental
@@ -559,10 +590,10 @@ impl Stage for Uplift {
             .zip(strain)
             .map(|(&s, &e)| fabric(s, e, p.fabric_strain))
             .collect();
-        // In declared output order: uplift_rate, erodibility, fabric.
+        // In declared output order: uplift_rate, erodibility, fabric, fold_relief.
         Ok(OUTPUTS
             .iter()
-            .zip([uplift_rate, erodibility, fabric])
+            .zip([uplift_rate, erodibility, fabric, fold_relief])
             .map(|(spec, data)| Layer {
                 name: spec.name.to_owned(),
                 data: LayerData::F32(data),

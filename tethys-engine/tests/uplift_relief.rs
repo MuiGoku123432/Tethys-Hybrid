@@ -102,6 +102,7 @@ const ARC: u8 = 2;
 const RIFT: u8 = 3;
 const STRIKE_SLIP: u8 = 4;
 const TERRANE: u8 = 5;
+const RETRO_ARC: u8 = 6;
 /// `tectonics/boundary_type` code of a transform boundary.
 const TRANSFORM: u8 = 3;
 
@@ -211,6 +212,164 @@ fn fold_trains_cross_collision_belts_at_fold_spacing() {
         (3500.0..=7500.0).contains(&median),
         "median spacing {median} m"
     );
+}
+
+/// Fold-relief ridge maxima on transects normal to `fold_dir` through strained
+/// retro-arc fold-thrust cells (strain at least 0.1, the most strained third
+/// or so of them), each across at least 30 km of retro-arc cells: each
+/// transect's start cell and maxima (sample indices, one cell apart). The
+/// layer's amplitude follows strain, which is low on retro-arc belts, so each
+/// transect is scaled by its largest |value| and shifted by 1 (into 0..=2)
+/// before maxima are found.
+fn retro_arc_fold_maxima(run: &Run) -> Vec<(usize, Vec<usize>)> {
+    let (w, mpc) = (
+        run.continent.width_cells as usize,
+        run.continent.metres_per_cell,
+    );
+    let orogeny = u8_layer(run, "tectonics", "orogeny_type");
+    let fold = f32_layer(run, "tectonics", "fold_dir");
+    let strain = f32_layer(run, "tectonics", "strain");
+    let relief = f32_layer(run, "uplift", "fold_relief");
+    let in_belt = |j: usize| orogeny[j] == RETRO_ARC;
+    let min_cells = (30_000.0 / mpc) as usize;
+    let mut transects = Vec::new();
+    for i in (0..orogeny.len()).step_by(499) {
+        if !(in_belt(i) && strain[i] >= 0.1) {
+            continue;
+        }
+        let cells = transect(i, w, f64::from(fold[i]) + 90.0, 100, in_belt);
+        if cells.len() < min_cells {
+            continue;
+        }
+        let peak = cells.iter().map(|&j| relief[j].abs()).fold(0.0, f32::max);
+        if peak == 0.0 {
+            continue;
+        }
+        let profile: Vec<f32> = cells.iter().map(|&j| 1.0 + relief[j] / peak).collect();
+        transects.push((i, ridge_maxima(&profile)));
+    }
+    transects
+}
+
+/// Median spacing, in metres, between neighbouring maxima over all transects.
+fn median_spacing(transects: &[(usize, Vec<usize>)], mpc: f64) -> f64 {
+    let mut spacings: Vec<f64> = transects
+        .iter()
+        .flat_map(|(_, maxima)| maxima.windows(2).map(|m| (m[1] - m[0]) as f64 * mpc))
+        .collect();
+    assert!(!spacings.is_empty(), "no ridge spacings");
+    spacings.sort_by(f64::total_cmp);
+    spacings[spacings.len() / 2]
+}
+
+/// Seed whose 16k continent carries the most strained retro-arc fold-thrust
+/// belts of seeds 1-8 (strain 0.31 at the 90th percentile, 2026-11-23).
+const RETRO_ARC_SEED: u64 = 3;
+
+/// Fold trains enter height through `uplift/fold_relief`, retro-arc belts
+/// included: on transects normal to `fold_dir` across strained retro-arc cells,
+/// the layer has at least 3 ridge maxima and their median spacing is a fold
+/// wavelength (3.5-7.5 km).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn fold_relief_crosses_retro_arc_belts_at_fold_spacing() {
+    let out = fresh_dir("fold-relief-retro-arc");
+    let run = generate_at(RETRO_ARC_SEED, (0, 0), &at_32768(""), &out);
+    let transects = retro_arc_fold_maxima(&run);
+    assert!(transects.len() >= 20, "only {} transects", transects.len());
+    for (cell, maxima) in &transects {
+        assert!(
+            maxima.len() >= 3,
+            "transect at cell {cell}: {} maxima",
+            maxima.len()
+        );
+    }
+    let median = median_spacing(&transects, run.continent.metres_per_cell);
+    println!(
+        "seed {RETRO_ARC_SEED}: {} retro-arc transects, median spacing {median} m",
+        transects.len()
+    );
+    assert!(
+        (3500.0..=7500.0).contains(&median),
+        "median spacing {median} m"
+    );
+}
+
+/// `uplift/fold_relief` is zero-mean structure, not a second range height: over
+/// each belt (orogen cells of one event, at least 2000 of them) it averages
+/// within 0.05 of zero. It is exactly zero on cells without an orogeny and on
+/// arc, rift and strike-slip cells, and inside -0.5..=0.5 everywhere. Seed 2
+/// carries the large collision belts, `RETRO_ARC_SEED` the retro-arc belts.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn fold_relief_is_zero_mean_on_belts_and_zero_elsewhere() {
+    let out = fresh_dir("fold-relief-mean");
+    let mut belts = 0;
+    for seed in [2, RETRO_ARC_SEED] {
+        let run = generate_at(seed, (0, 0), &at_32768(""), &out);
+        let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
+        let event = u8_layer(&run, "tectonics", "event_id");
+        let relief = f32_layer(&run, "uplift", "fold_relief");
+        let mut sums = vec![(0.0f64, 0usize); 256];
+        for i in 0..relief.len() {
+            assert!(
+                (-0.5..=0.5).contains(&relief[i]),
+                "seed {seed}: cell {i} {}",
+                relief[i]
+            );
+            match orogeny[i] {
+                COLLISION | TERRANE | RETRO_ARC => {
+                    let s = &mut sums[usize::from(event[i])];
+                    s.0 += f64::from(relief[i]);
+                    s.1 += 1;
+                }
+                _ => assert_eq!(relief[i], 0.0, "seed {seed}: cell {i} type {}", orogeny[i]),
+            }
+        }
+        for (id, &(sum, n)) in sums.iter().enumerate() {
+            if n < 2000 {
+                continue;
+            }
+            let mean = sum / n as f64;
+            println!("seed {seed}: belt of event {id}, {n} cells, mean fold relief {mean}");
+            assert!(mean.abs() <= 0.05, "seed {seed}: event {id} mean {mean}");
+            belts += 1;
+        }
+    }
+    assert!(belts >= 2, "only {belts} belts checked");
+}
+
+/// Changing the fold wavelength moves the fold-relief maxima: widening it from
+/// 5000 to 7000 m widens the median spacing of retro-arc ridge maxima.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn fold_wavelength_moves_the_fold_relief_maxima() {
+    let out = fresh_dir("fold-relief-wavelength");
+    let median = |extra: &str| {
+        let run = generate_at(RETRO_ARC_SEED, (0, 0), &at_32768(extra), &out);
+        median_spacing(&retro_arc_fold_maxima(&run), run.continent.metres_per_cell)
+    };
+    let (base, wide) = (median(""), median(r#""uplift":{"fold_wavelength_m":7000}"#));
+    println!("median retro-arc ridge spacing {base} -> {wide} m");
+    assert!(wide > base, "{wide} <= {base}");
+}
+
+/// `uplift/fold_relief` declares itself: a signed f32 ratio in -0.5..=0.5.
+#[test]
+fn fold_relief_layer_declares_units_and_range() {
+    let uplift = PIPELINE
+        .iter()
+        .find(|s| s.name() == "uplift")
+        .expect("uplift stage");
+    let spec = uplift
+        .outputs()
+        .iter()
+        .find(|s| s.name == "fold_relief")
+        .expect("uplift declares fold_relief");
+    assert_eq!(spec.units, "ratio");
+    assert_eq!(spec.valid, (-0.5, 0.5));
+    assert!(spec.signed);
+    assert_eq!(spec.dtype, mapfile::DType::F32);
 }
 
 /// Criterion 5 (D-12): changing an uplift structure parameter moves the belts.

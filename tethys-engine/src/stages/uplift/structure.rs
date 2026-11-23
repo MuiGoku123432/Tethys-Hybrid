@@ -39,6 +39,10 @@ pub(super) struct Fold {
     /// `ridge` times the segment's plunge and amplitude, in [0, 1]: what modulates
     /// the uplift rate.
     pub relief: f64,
+    /// `ridge` centred on its band mean (one half) times the segment's plunge
+    /// and amplitude, in [-0.5, 0.5]: zero-mean across strike, so it shapes
+    /// ridges and valleys without adding height on average.
+    pub centred: f64,
 }
 
 /// Fold-thrust train at (`x_m`, `z_m`) metres for a fold strike of `fold_deg`
@@ -67,6 +71,7 @@ pub(super) fn fold_train(
     Fold {
         ridge: f0.ridge + w * (f1.ridge - f0.ridge),
         relief: f0.relief + w * (f1.relief - f0.relief),
+        centred: f0.centred + w * (f1.centred - f0.centred),
     }
 }
 
@@ -97,6 +102,8 @@ fn fold_bin(p: &UpliftParams, seed: u64, k: (i32, i32), bin: i64, x_m: f64, z_m:
     Fold {
         ridge,
         relief: ridge * plunge * amplitude,
+        // The half-cosine profile averages exactly one half over its band.
+        centred: (ridge - 0.5) * plunge * amplitude,
     }
 }
 
@@ -292,6 +299,37 @@ mod tests {
             (0.95 * wl..=1.05 * wl).contains(&spacing),
             "spacing {spacing} m"
         );
+    }
+
+    /// The centred ridge field is zero-mean across strike and stays inside
+    /// -0.5..=0.5: averaged over whole bands on lines across a bin-centre strike
+    /// it is within 0.01 of zero, and it reaches both signs.
+    #[test]
+    fn centred_ridges_average_zero_across_strike() {
+        let p = UpliftParams::default();
+        let wl = f64::from(p.fold_wavelength_m);
+        let samples = 400;
+        for (along, deg) in [(1000.0, 0.0), (12_345.0, 30.0), (-7000.0, 75.0)] {
+            let (c, s) = (
+                libm::cos(f64::to_radians(deg)),
+                libm::sin(f64::to_radians(deg)),
+            );
+            // 40 whole bands, sampled 100 times per band.
+            let values: Vec<f64> = (0..samples * 10)
+                .map(|i| {
+                    let across = i as f64 * wl / 100.0;
+                    let (x, z) = (along * c - across * s, along * s + across * c);
+                    fold_train(&p, 5, (0, 1), x, z, deg).centred
+                })
+                .collect();
+            let mean = values.iter().sum::<f64>() / values.len() as f64;
+            assert!(mean.abs() < 0.01, "{deg} deg: mean {mean}");
+            assert!(values.iter().all(|v| (-0.5..=0.5).contains(v)));
+            let (lo, hi) = values
+                .iter()
+                .fold((0.0f64, 0.0f64), |(l, h), &v| (l.min(v), h.max(v)));
+            assert!(lo < -0.1 && hi > 0.1, "{deg} deg: {lo}..{hi}");
+        }
     }
 
     /// D-04 bend classifier on synthetic geometry. Plates slip at `slip` along
