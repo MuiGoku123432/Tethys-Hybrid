@@ -22,6 +22,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 01.1: Native Viewer Application** (INSERTED) - A native Rust desktop viewer replaces the browser page as the human-facing UI; the HTTP JSON twin stays for agents (completed 2026-11-18)
 - [x] **Phase 01.2: Tectonic Continent Base** (INSERTED) - Research-grounded crust and uplift: plausible continent, plates and curving, tapering mountain belts before Phase 3 erosion is tuned on them (completed 2026-11-21)
 - [ ] **Phase 2: Native Bridge and First Chunks** - Sable-style packaged Rust natives, JNI, Tethys terrain in a NeoForge world up to y 1024, and the TerraBlender spike
+- [ ] **Phase 02.1: Terrain quality: relief shape, horizontal scale, and old versus young range distinction in game**
 - [ ] **Phase 3: Rivers Drain the Continent** - Lake-aware drainage and implicit erosion over rock strata, with leak and sink checks, tracing, tuning, reports and first measured speeds
 - [ ] **Phase 4: Climate and Coasts, Scenes Emerge** - Climate, glaciation, sea-level change and sediment produce Scene A and Scene C found by seed survey, with biomes in game
 - [ ] **Phase 5: Block-Scale World** - Explicit water, rock-strata blocks, sub-cell refinement and a cave water-safety mask hold at block resolution with 0 leaking river blocks
@@ -180,6 +181,16 @@ Plans:
 
 **Wave 7** *(blocked on Wave 6 completion)*
 - [x] 02-09-PLAN.md — Production-path archive run, README, end-of-phase in-game checks; checkpoint: 50 m/block and ranges judgment; DEC-P2-04 (wave 7)
+
+### Phase 02.1: Terrain quality: relief shape, horizontal scale, and old versus young range distinction in game (INSERTED)
+
+**Goal:** [Urgent work - to be planned]
+**Requirements**: TBD
+**Depends on:** Phase 2
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 02.1 to break down)
 
 ### Phase 3: Rivers Drain the Continent
 **Goal**: On a simulated continent every river reaches the sea or a lake, lakes keep their outlets, rock hardness shapes the erosion, and the developer can trace, tune, compare and review all of it.

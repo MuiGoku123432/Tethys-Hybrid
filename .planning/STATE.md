@@ -5,12 +5,12 @@ current_phase: 02
 current_phase_name: Native Bridge and First Chunks
 status: verifying
 stopped_at: Completed 02-09-PLAN.md; in-game review FAILED, check 3 open; awaiting phase verification and terrain-quality phase insertion
-last_updated: "2026-11-23T03:31:00.414Z"
+last_updated: "2026-11-23T03:59:04.099Z"
 last_activity: 2026-11-22
 last_activity_desc: Phase 02 execution started
-state_head: b6893e59d90903ae47ab9ca381e1596a920ccd6a
+state_head: 0ad1555a0d24f2f1c7a99801a5e61c96b578b2aa
 progress:
-  total_phases: 8
+  total_phases: 9
   completed_phases: 3
   total_plans: 41
   completed_plans: 41
@@ -229,6 +229,7 @@ None yet.
 
 - Phase 1.1 inserted after Phase 1: Native Rust desktop viewer (egui/eframe, user's recommendation) replacing the browser page as the human UI: stage/layer stepping, pan/zoom, heat-map controls, cell inspector, overrides, same render core; the axum JSON twin stays for agents (VWR-02). Runs after the Phase 1 continent gap closure. (URGENT)
 - Phase 01.2 inserted after Phase 1: Tectonic Continent Base: research-grounded crust and uplift rebuild before Phase 3 erosion (from 01-UAT.md test 2 deferred follow-up) (URGENT)
+- Phase 02.1 inserted after Phase 2: Terrain quality after the Phase 2 in-game review failed (DEC-P2-04): relief shape, horizontal scale (DEC-P12-04), old vs young ranges; also carries human check 3 (client join) once terrain passes (URGENT)
 
 ## Deferred Items
 
