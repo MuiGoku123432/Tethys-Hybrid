@@ -2,7 +2,8 @@
 
 use eframe::egui;
 use tethys_engine::stages::PIPELINE;
-use tethys_render::Cmap;
+use tethys_render::profile::vertical_exaggeration;
+use tethys_render::{Cmap, format_value};
 
 use super::App;
 use crate::view::step;
@@ -14,6 +15,28 @@ const CMAPS: [Option<Cmap>; 5] = [
     Some(Cmap::Categorical),
     Some(Cmap::Cyclic),
 ];
+
+/// The cross-section's vertical exaggeration with the scales it comes from, such as
+/// "x3.6 (25 m blocks / 7 m)" for 400 m cells of 16 blocks at 7 m per block.
+fn exaggeration_readout(
+    metres_per_cell: f64,
+    blocks_per_cell: i64,
+    vertical_m_per_block: f64,
+) -> String {
+    // Blocks per cell is at most 32, exact in f64; display values fit f32.
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+    let (metres_per_block, vertical) = (
+        (metres_per_cell / blocks_per_cell as f64) as f32,
+        vertical_m_per_block as f32,
+    );
+    let exaggeration =
+        vertical_exaggeration(metres_per_cell, blocks_per_cell, vertical_m_per_block);
+    format!(
+        "x{exaggeration:.1} ({} m blocks / {} m)",
+        format_value(metres_per_block),
+        format_value(vertical)
+    )
+}
 
 impl App {
     fn field_error(&self, ui: &mut egui::Ui, field: &str) {
@@ -164,6 +187,13 @@ impl App {
             );
             ui.label("vertical m/block");
         });
+        if let Some(sh) = &self.shown {
+            ui.label(exaggeration_readout(
+                sh.metres_per_cell,
+                sh.blocks_per_cell,
+                self.vertical_m_per_block,
+            ));
+        }
         ui.separator();
 
         egui::CollapsingHeader::new("Parameters").show(ui, |ui| {
@@ -198,5 +228,22 @@ impl App {
             c.select_layer(step(layer, 1, c.stage_def().outputs().len()));
         }
         (c.stage, c.layer) != (stage, layer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exaggeration_readout_at_defaults_is_25_m_blocks_over_7_m() {
+        assert_eq!(
+            exaggeration_readout(400.0, 16, 7.0),
+            "x3.6 (25 m blocks / 7 m)"
+        );
+        assert_eq!(
+            exaggeration_readout(400.0, 8, 10.0),
+            "x5.0 (50 m blocks / 10 m)"
+        );
     }
 }

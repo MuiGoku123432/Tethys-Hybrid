@@ -303,23 +303,31 @@ pub fn find_spawn(c: &ContinentColumns, s: &ColumnSettings) -> Option<Spawn> {
     best.map(|(_, spawn)| spawn)
 }
 
+/// The cell-centre coordinate of the centre of the block `offset` blocks past the
+/// continent origin along one axis, clamped to the outer cell centres
+/// `0..=cells-1`: `(offset + 0.5) / blocks_per_cell - 0.5`.
+#[must_use]
+// Offsets and cell counts are at most 16384 cells of 32 blocks, exact in f64.
+#[allow(clippy::cast_precision_loss)]
+pub fn block_cell_coordinate(offset: i64, blocks_per_cell: i64, cells: usize) -> f64 {
+    ((offset as f64 + 0.5) / blocks_per_cell as f64 - 0.5).clamp(0.0, (cells - 1) as f64)
+}
+
 /// The column at block `(x, z)` of a loaded continent, sampling `relief/height`
 /// with [`monotone_cubic`] at the block centre in cell-centre coordinates.
 #[must_use]
-// Cell counts are at most 16384 cells wide, exact in f64.
-#[allow(clippy::cast_precision_loss)]
 pub fn column_at(c: &ContinentColumns, x: i64, z: i64, s: &ColumnSettings) -> Column {
-    let cell = c.blocks_per_cell as f64;
-    let u = (((x - c.origin_x) as f64 + 0.5) / cell - 0.5).clamp(0.0, (c.width - 1) as f64);
-    let v = (((z - c.origin_z) as f64 + 0.5) / cell - 0.5).clamp(0.0, (c.height - 1) as f64);
+    let u = block_cell_coordinate(x - c.origin_x, c.blocks_per_cell, c.width);
+    let v = block_cell_coordinate(z - c.origin_z, c.blocks_per_cell, c.height);
     let h = monotone_cubic(&c.heights, c.width, c.height, u, v);
     column_from_height(h - c.sea_level_m, s)
 }
 
 /// The column for height `h_rel_m` metres above (or below) sea level.
+#[must_use]
 // The value is clamped to the dimension's y range before the cast, so it fits i32.
 #[allow(clippy::cast_possible_truncation)]
-fn column_from_height(h_rel_m: f64, s: &ColumnSettings) -> Column {
+pub fn column_from_height(h_rel_m: f64, s: &ColumnSettings) -> Column {
     let base = f64::from(s.sea_level_y - 1);
     let y = (base + (h_rel_m / s.vertical_m_per_block).floor())
         .clamp(f64::from(s.min_y + 1), f64::from(s.max_y));
