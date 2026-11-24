@@ -1342,9 +1342,14 @@ fn young_compressed_belts_show_fold_ridges_in_height() {
 // most of these cells are the outer wedge, which now carries foothill folds.
 // U16: unchanged at the defaults (no transect long enough; "no ridge
 // spacings"); no tectonics default was changed in the survey.
+// Once the wedge keeps the crust it absorbs, seed 3 has 10 424 strained young
+// interior-zone retro-arc cells above 200 m and transects up to 39.2 km, but
+// only 40 transects reach 30 km (100 needed) and 9 of them cross fewer than 3
+// ridges (counts 0, 1 x6 and 2 x2).
 #[test]
-#[ignore = "U13: seed 3 has 36 strained young interior-zone retro-arc cells above 200 m (1099 \
-            over all zones); longest transect 2 km interior, 18.8 km overall (30 km needed)"]
+#[ignore = "seed 3 has 40 interior-zone retro-arc transects of 30 km or more (bar 100), 9 of \
+            them with fewer than 3 ridge maxima (bar 3); 10 424 strained young interior-zone \
+            cells above 200 m, longest transect 39.2 km"]
 fn young_retro_arc_belts_show_fold_ridges_in_height() {
     let out = fresh_dir("height-ridges-retro");
     let quiet = at_32768(r#""relief":{"noise_amplitude_m":0}"#);

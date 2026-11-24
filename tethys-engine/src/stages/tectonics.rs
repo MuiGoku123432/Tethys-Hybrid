@@ -436,11 +436,12 @@ pub struct TectonicsParams {
     /// shortening; it widens the retro-arc wedge and thickens it like a
     /// collision zone.
     pub shortening_gain: f32,
-    /// Thickest crust upper-plate shortening builds, at the wedge's arc-side
-    /// edge (the ceiling ramps down to `continental_thickness_m` at its
-    /// front). Andean retro-arc crust is 60-70 km (findings section 2); a
-    /// long, strongly coupled margin fills to this ceiling and widens into a
-    /// broad high belt instead of rising to the collision ceiling.
+    /// Thickest crust upper-plate shortening builds, over the inner half of
+    /// the wedge (the ceiling then falls to `continental_thickness_m` at its
+    /// front). Andean retro-arc crust is 60-70 km (findings section 2); the
+    /// wedge keeps the crust it absorbs, so a long, strongly coupled margin
+    /// fills to this ceiling and widens into a broad high belt instead of
+    /// rising to the collision ceiling.
     pub retro_arc_max_thickness_m: f32,
     /// Sediment cover (above a nominal detachment) that stable continental
     /// platform approaches (KTD13); rift and back-arc basins and wedge
@@ -567,7 +568,7 @@ impl Default for TectonicsParams {
             // (R2 revised 2026-11-23), so belt heights were not retuned.
             wedge_taper_deg: 7.0,
             shortening_gain: 0.7,
-            retro_arc_max_thickness_m: 62_000.0,
+            retro_arc_max_thickness_m: 70_000.0,
             // Cratonic platform cover is a few kilometres; foreland basins
             // reach about twice that. Cover reaches 63 % of its target in
             // 100 Myr and an orogen hinterland loses it over about 30 Myr.
@@ -825,7 +826,7 @@ impl Stage for Tectonics {
     }
 
     fn code_version(&self) -> u32 {
-        25
+        26
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {

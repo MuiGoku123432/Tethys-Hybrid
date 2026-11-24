@@ -1511,37 +1511,147 @@ fn wedge_geometry(
     Wedge { reach, ramp }
 }
 
+/// Passes of the water-fill that hands a wedge's clipped crust to cells still
+/// below their ceilings, first within the strip and then within the front.
+const FILL_PASSES: usize = 3;
+
+/// A wedge cell that can take crust: its strip (an index into the supplies),
+/// its front, its share weight (the ramp) and its room below its ceiling (m).
+struct Sink {
+    strip: usize,
+    front: usize,
+    weight: f64,
+    room: f64,
+}
+
+/// The crust one strip delivers this step: its front and its area, the base
+/// thickness times its shortening per unit strike, in metres of thickness
+/// summed over cells (m2 per metre of strike over the cell width).
+struct Supply {
+    front: usize,
+    area: f64,
+}
+
+/// Deposits each strip's crustal area on its sinks in proportion to their
+/// weights, never above a sink's room. `sinks` are in row-major order, and the
+/// weight sums run in that order; `order` lists them in (plate, cell) order
+/// for the water-fill. Area clipped at the ceilings is water-filled in
+/// proportion to weight into the strip's sinks still below their ceilings,
+/// then into the rest of its front's sinks, up to `FILL_PASSES` passes each;
+/// a strip with no sink sends all of its area to its front. Returns every
+/// sink's thickness gain (m) and every front's residual area (same unit as
+/// `Supply::area`): what found no room.
+fn deposit(
+    sinks: &[Sink],
+    order: &[usize],
+    supplies: &[Supply],
+    fronts: usize,
+) -> (Vec<f64>, Vec<f64>) {
+    let mut sum = vec![0.0; supplies.len()];
+    for sink in sinks {
+        sum[sink.strip] += sink.weight;
+    }
+    let mut add: Vec<f64> = sinks
+        .iter()
+        .map(|sink| {
+            if sum[sink.strip] > 0.0 {
+                (supplies[sink.strip].area * sink.weight / sum[sink.strip]).min(sink.room)
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let mut left: Vec<f64> = supplies.iter().map(|s| s.area).collect();
+    for (sink, &a) in sinks.iter().zip(&add) {
+        left[sink.strip] -= a;
+    }
+    for l in &mut left {
+        *l = l.max(0.0);
+    }
+    fill(sinks, order, &mut add, &mut left, |sink| sink.strip);
+    let mut residual = vec![0.0; fronts];
+    for (supply, l) in supplies.iter().zip(&left) {
+        residual[supply.front] += l;
+    }
+    fill(sinks, order, &mut add, &mut residual, |sink| sink.front);
+    (add, residual)
+}
+
+/// Water-fills the area `left` of every group (`group` of a sink) into the
+/// group's sinks still below their ceilings, in proportion to weight, over up
+/// to `FILL_PASSES` passes in `order`; what is handed out leaves `left`.
+fn fill(
+    sinks: &[Sink],
+    order: &[usize],
+    add: &mut [f64],
+    left: &mut [f64],
+    group: impl Fn(&Sink) -> usize,
+) {
+    for _ in 0..FILL_PASSES {
+        let mut sum = vec![0.0; left.len()];
+        for &k in order {
+            let g = group(&sinks[k]);
+            if left[g] > 0.0 && sinks[k].room > add[k] {
+                sum[g] += sinks[k].weight;
+            }
+        }
+        if sum.iter().all(|&s| s <= 0.0) {
+            return;
+        }
+        let mut given = vec![0.0; left.len()];
+        for &k in order {
+            let g = group(&sinks[k]);
+            if sum[g] > 0.0 && sinks[k].room > add[k] {
+                let d = (left[g] * sinks[k].weight / sum[g]).min(sinks[k].room - add[k]);
+                add[k] += d;
+                given[g] += d;
+            }
+        }
+        for (l, g) in left.iter_mut().zip(&given) {
+            *l = (*l - g).max(0.0);
+        }
+    }
+}
+
 /// Upper-plate shortening behind the arc as an advancing fold-thrust wedge
-/// (KTD9; findings section 2: Andean-type margins shorten their upper plate
-/// into retro-arc fold-thrust belts, such as the Subandean ranges, that widen
-/// as shortening accumulates, while other margins keep only the arc). The
-/// wedge geometry comes from `wedge_geometry`, at the shortening and cover the
+/// (findings section 2: Andean-type margins shorten their upper plate into
+/// retro-arc fold-thrust belts, such as the Subandean ranges, that widen as
+/// shortening accumulates, while other margins keep only the arc). The wedge
+/// geometry comes from `wedge_geometry`, at the shortening and cover the
 /// cells hold at the start of the step.
 ///
-/// Every wedge cell shortens by its front's rate x step x `gain` (km) and
-/// thickens by that shortening x `COLLISION_M_PER_KM` x the ramp (1 at the
-/// arc-side edge, falling to 0 at the front), never above the ceiling
-/// `base_m` + (`max_m` - `base_m`) x ramp, so the wedge has a high interior
-/// beside the arc that steps down to the front. Strain rises by the
-/// thickening over the thickness (pure shear, as in `rift`).
+/// The wedge keeps the crust it absorbs. Every strip (the cells in reach
+/// sharing one nearest front cell) shortens by its front cell's rate x step x
+/// `gain` (km) and delivers that shortening times `base_m` as crustal area per
+/// unit strike. Each wedge cell of the strip takes that area x its ramp / the
+/// strip's summed ramp x cell width, so crust follows each strip's own
+/// shortening and wedge width. No cell rises above its ceiling `base_m` +
+/// (`max_m` - `base_m`) x min(1, 2 x ramp): flat at `max_m` over the wedge's
+/// inner half, then falling to `base_m` at the front, a high interior beside
+/// the arc that steps down through foothills. Clipped area is water-filled
+/// (`deposit`) into the strip's other cells below their ceilings, then the
+/// rest of its front's; what still finds no room is the front's residual.
+/// Strain rises by the thickening over the thickness (pure shear, as in
+/// `rift`).
 ///
 /// A cell holding no orogeny or a retro-arc one takes the event id, orogeny
 /// code `RETRO_ARC_CODE`, the step end time and the band strike (`BandStrike`)
 /// as its fold angle once it stands `RETRO_ARC_STAMP_EXCESS_M` above `base_m`
 /// (or already carries the code); until then its older `orogeny_t` lets
 /// `relax` wear down what it gained. Collision, arc and terrane crust inside
-/// the wedge thickens the same way without being restamped (KTD8), so the
-/// wedge has no holes where it crosses old terranes and sutures, and a
-/// positive gain sets its deformation time. Rift and strike-slip records keep
-/// their type, age and thickness; outside the wedge every record does, so
-/// shortening never makes an old belt young.
+/// the wedge thickens the same way without being restamped, so the wedge has
+/// no holes where it crosses old terranes and sutures and shortening margins
+/// build thick arc roots, and a positive gain sets its deformation time. Rift
+/// and strike-slip records keep their type, age and thickness and take no
+/// crust; outside the wedge every record does, so shortening never makes an
+/// old belt young.
 ///
-/// Flux follows the collision accounting: per front, the nominal thickening
-/// and the share the ceiling clipped are summed in row-major order, and after
-/// the cell loop every cell in reach adds its shortening this step to its
-/// accumulated shortening, raised by its front's clipped share: a wedge at its
-/// ceiling grows outward (critical taper). Front order cannot change the
-/// result. Returns the foreland: cells in reach outside the wedge.
+/// All sums run in row-major order (the water-fill in (plate, cell) order),
+/// and changes apply after the cell loop, so front order cannot change the
+/// result. Every cell in reach then adds its strip's shortening this step to
+/// its accumulated shortening, raised by its front's residual over the area
+/// the front delivered: a wedge at its ceiling grows outward (critical
+/// taper). Returns the foreland: cells in reach outside the wedge.
 fn retro_wedge(
     plates: &mut [Plate],
     comp: &Composite,
@@ -1557,8 +1667,11 @@ fn retro_wedge(
     }
     let geo = wedge_geometry(comp, tf, short, r, (n, ctx.cell_m));
     let fronts = tf.fr.list.len();
-    let (mut raw, mut clipped) = (vec![0.0; fronts], vec![0.0; fronts]);
-    let mut touches = Vec::new();
+    // Compact strip index of every front cell with a cell in reach.
+    let mut strip_of = vec![usize::MAX; n * n];
+    let mut supplies: Vec<Supply> = Vec::new();
+    // Candidate sinks in row-major order: (plate, local cell, composite cell, sink).
+    let mut candidates: Vec<(usize, usize, usize, Sink)> = Vec::new();
     // (plate, local cell, front, shortening this step in km), row-major.
     let mut reached: Vec<(usize, usize, usize, f64)> = Vec::new();
     for c in (0..n * n).filter(|&c| geo.reach[c]) {
@@ -1568,22 +1681,71 @@ fn retro_wedge(
         // Upper-plate shortening this step in km (mm/yr x Myr).
         let short_km = short[s] * ctx.dt * r.gain;
         reached.push((plate, l, f, short_km));
+        if strip_of[s] == usize::MAX {
+            strip_of[s] = supplies.len();
+            supplies.push(Supply {
+                front: f,
+                area: short_km * 1000.0 * p.base_m / ctx.cell_m,
+            });
+        }
         let ramp = geo.ramp[c];
         if ramp <= 0.0 {
             continue;
         }
         let local = &plates[plate].local;
         let code = local.orogeny[l];
-        let held = matches!(code, 1 | 2 | 5);
-        if code != 0 && code != RETRO_ARC_CODE && !held {
+        if code != 0 && code != RETRO_ARC_CODE && !matches!(code, 1 | 2 | 5) {
             continue;
         }
+        let ceiling = p.base_m + (r.max_m - p.base_m) * (2.0 * ramp).min(1.0);
+        candidates.push((
+            plate,
+            l,
+            c,
+            Sink {
+                strip: strip_of[s],
+                front: f,
+                weight: ramp,
+                room: (ceiling - local.thickness[l]).max(0.0),
+            },
+        ));
+    }
+    // Once per local cell, the first in row-major order (as `stamp`); the
+    // survivors keep row-major order, and `order` visits them by (plate, cell).
+    let mut by_cell: Vec<usize> = (0..candidates.len()).collect();
+    by_cell.sort_by_key(|&k| (candidates[k].0, candidates[k].1, k));
+    let mut keep = vec![false; candidates.len()];
+    let mut last = None;
+    for &k in &by_cell {
+        let key = (candidates[k].0, candidates[k].1);
+        if last != Some(key) {
+            keep[k] = true;
+            last = Some(key);
+        }
+    }
+    let mut index = vec![usize::MAX; candidates.len()];
+    let mut cells = Vec::new();
+    let mut sinks = Vec::new();
+    for (k, (plate, l, c, sink)) in candidates.into_iter().enumerate() {
+        if keep[k] {
+            index[k] = sinks.len();
+            cells.push((plate, l, c));
+            sinks.push(sink);
+        }
+    }
+    let order: Vec<usize> = by_cell
+        .into_iter()
+        .filter(|&k| keep[k])
+        .map(|k| index[k])
+        .collect();
+    let (add, residual) = deposit(&sinks, &order, &supplies, fronts);
+    let mut touches = Vec::new();
+    for (&(plate, l, c), &add) in cells.iter().zip(&add) {
+        let local = &plates[plate].local;
+        let code = local.orogeny[l];
+        let held = matches!(code, 1 | 2 | 5);
         let now = local.thickness[l];
-        let ceiling = p.base_m + (r.max_m - p.base_m) * ramp;
-        let nominal = short_km * COLLISION_M_PER_KM * ramp;
-        let add = nominal.min((ceiling - now).max(0.0));
-        raw[f] += nominal;
-        clipped[f] += nominal - add;
+        let f = tf.fr.front_at[tf.site[c]];
         let stamped =
             !held && (code == RETRO_ARC_CODE || now + add >= p.base_m + RETRO_ARC_STAMP_EXCESS_M);
         touches.push(Touch {
@@ -1596,12 +1758,16 @@ fn retro_wedge(
         });
     }
     stamp(plates, touches, RETRO_ARC_CODE, ctx.t_end());
+    let mut delivered = vec![0.0; fronts];
+    for supply in &supplies {
+        delivered[supply.front] += supply.area;
+    }
     // Once per local cell, the first in row-major order (as `stamp`).
     reached.sort_by_key(|cell| (cell.0, cell.1));
     reached.dedup_by_key(|cell| (cell.0, cell.1));
     for (plate, l, f, short_km) in reached {
-        let share = if raw[f] > 0.0 {
-            clipped[f] / raw[f]
+        let share = if delivered[f] > 0.0 {
+            (residual[f] / delivered[f]).min(1.0)
         } else {
             0.0
         };
@@ -3001,14 +3167,17 @@ mod tests {
             .fold(0.0, f64::max)
     }
 
-    /// R15, KTD9: a margin stepped at constant shortening (R = 20 mm/yr, 10
+    /// R15, KTD9: a margin stepped at constant shortening (R = 12 mm/yr, 2
     /// beyond the neutral band) from no accumulated shortening grows a belt
     /// whose realised width keeps growing over 60, 100 and 150 Myr: the wedge
     /// advances as shortening accumulates, where a fixed band fills to its own
     /// width and stops.
+    // The wedge keeps the crust it absorbs, so at 10 mm/yr beyond the band it
+    // reached the width cap within 60 Myr (35 km after 12, 20 and 30 steps);
+    // the slower margin keeps widening over the whole run (5, 10 and 20 km).
     #[test]
     fn a_constant_shortening_margin_widens_its_belt() {
-        let (mut plates, mut comp, bounds) = margin_with(-20.0, 0.0, 0.0);
+        let (mut plates, mut comp, bounds) = margin_with(-12.0, 0.0, 0.0);
         let mut widths = Vec::new();
         let mut done = 0;
         for steps in [12, 20, 30] {
@@ -3030,10 +3199,11 @@ mod tests {
         assert!(widths[2] >= 2.0 * widths[0].max(5.0), "widths {widths:?}");
     }
 
-    /// R14, KTD9: across a mature wedge the crust thins steadily from the arc
-    /// side to the front along the trench normal, also on a row that crosses an
-    /// embedded old terrane; the terrane thickens without restamping (its code,
-    /// event id and age stay).
+    /// R14, KTD9: across a mature wedge the crust stands flat at the ceiling
+    /// over the wedge's inner half and thins steadily from there to the front
+    /// along the trench normal, also on a row that crosses an embedded old
+    /// terrane; the terrane thickens without restamping (its code, event id
+    /// and age stay).
     #[test]
     fn wedge_thickness_falls_from_the_arc_to_the_front_across_an_old_terrane() {
         let (mut plates, mut comp, bounds) = margin();
@@ -3053,10 +3223,273 @@ mod tests {
                 );
             }
             assert!(t[20] > BASE_M + 10_000.0, "row {row}: interior {}", t[20]);
+            // The wedge spans columns 17-28 (60 km); its inner half stands
+            // flat at the ceiling.
+            for (col, &v) in t.iter().enumerate().take(24).skip(18) {
+                assert!(
+                    (v - 62_000.0).abs() < 1.0,
+                    "row {row}: inner column {col} at {v} m"
+                );
+            }
         }
         let (thickness, event, orogeny, orogeny_t, deform_t) = memory(&plates, &comp, 20 * N + 25);
         assert_eq!((event, orogeny, orogeny_t), (9, 5, 60.0));
         assert!(thickness > BASE_M + 1000.0, "terrane gained {thickness}");
         assert!(deform_t > 0.0);
+    }
+
+    /// The test margin's parameters with no magmatic addition, so every
+    /// thickness change behind the arc comes from the wedge.
+    fn wedge_only_params() -> ArcParams {
+        let mut p = arc_params();
+        p.addition_m_per_myr = 0.0;
+        p
+    }
+
+    /// Runs one subduction step with arc parameters `p` and returns, per
+    /// row of the continent, the thickness gained across strike times the
+    /// cell width (m2 per metre of strike) and the shortening the row's
+    /// arc-side wedge cell (column 18) added this step (km).
+    fn one_wedge_step(
+        plates: &mut [Plate],
+        comp: &Composite,
+        bounds: &Boundaries,
+        p: &ArcParams,
+    ) -> Vec<(f64, f64)> {
+        let before = (
+            plates[1].local.thickness.clone(),
+            plates[1].local.shortening_km.clone(),
+        );
+        let mut book = Episodes::default();
+        let collided = vec![false; N * N];
+        subduction(
+            plates,
+            comp,
+            bounds,
+            &STEP,
+            p,
+            &Frame::default(),
+            &collided,
+            &mut book,
+        );
+        let after = &plates[1].local;
+        (0..N)
+            .map(|row| {
+                let gained = (TRENCH_COL + 1..N)
+                    .map(|col| {
+                        let l = comp.local[row * N + col];
+                        (after.thickness[l] - before.0[l]) * STEP.cell_m
+                    })
+                    .sum();
+                let l = comp.local[row * N + 18];
+                (gained, after.shortening_km[l] - before.1[l])
+            })
+            .collect()
+    }
+
+    /// A wedge keeps the crust its shortening absorbs: on a straight mature
+    /// margin shortening at a constant 2 mm/yr beyond the neutral band (R =
+    /// 12 mm/yr), so that no cell reaches its ceiling, the middle row delivers
+    /// 0.7 x 2 mm/yr x 5 Myr = 7 km of shortening, and every row gains across
+    /// strike the continental base thickness times the shortening it
+    /// delivered within 1 % (the rows near the margin's ends, whose front
+    /// cells see a bent trench, deliver less); none of it is sent to widening.
+    #[test]
+    fn a_wedge_keeps_the_crust_its_shortening_absorbs() {
+        let (mut plates, comp, bounds) = margin_with(-12.0, 0.0, MATURE_KM);
+        let rows = one_wedge_step(&mut plates, &comp, &bounds, &wedge_only_params());
+        println!(
+            "gained per row (1e6 m2 per m) {:?}",
+            rows.iter()
+                .map(|r| (r.0 / 1e5).round() / 10.0)
+                .collect::<Vec<_>>(),
+        );
+        println!(
+            "base thickness x delivered per row {:?}",
+            rows.iter()
+                .map(|r| (BASE_M * r.1 / 1e2).round() / 10.0)
+                .collect::<Vec<_>>(),
+        );
+        assert!(
+            (rows[20].1 - 0.7 * 2.0 * STEP.dt).abs() < 1e-9,
+            "shortening {} km",
+            rows[20].1
+        );
+        for (row, &(gained, short_km)) in rows.iter().enumerate() {
+            let expected = BASE_M * short_km * 1000.0;
+            assert!(
+                (gained - expected).abs() <= 0.01 * expected,
+                "row {row}: gained {gained} m2 per m, expected {expected}"
+            );
+        }
+    }
+
+    /// Where the ceilings clip, the wedge sends what finds no room to
+    /// widening: on the mature margin shortening at 40 mm/yr beyond the band
+    /// (140 km in one step, far more crust than the wedge has room for), the
+    /// crust the margin gains across strike plus the residual its shortening
+    /// record took as widening share equals the base thickness times the
+    /// shortening it delivered within 1 %.
+    #[test]
+    fn clipped_wedge_crust_goes_to_widening() {
+        let (mut plates, comp, bounds) = margin();
+        let rows = one_wedge_step(&mut plates, &comp, &bounds, &wedge_only_params());
+        let delivered_km = 0.7 * 40.0 * STEP.dt;
+        // The middle row delivered `delivered_km` and recorded it raised by
+        // the front's widening share.
+        let share = rows[20].1 / delivered_km - 1.0;
+        assert!(share > 0.5 && share < 1.0, "share {share}");
+        let gained: f64 = rows.iter().map(|r| r.0).sum();
+        let delivered: f64 = rows
+            .iter()
+            .map(|r| BASE_M * r.1 / (1.0 + share) * 1000.0)
+            .sum();
+        let kept = gained / delivered;
+        println!("share {share:.4}, kept {kept:.4}");
+        assert!(
+            (kept + share - 1.0).abs() < 0.01,
+            "kept {kept}, share {share}"
+        );
+    }
+
+    /// A front whose cells all stand at their ceilings deposits nothing, and
+    /// its whole area becomes widening share: after one step the mature
+    /// margin's wedge is full, and the next step adds no crust behind the arc
+    /// while every reached cell records twice its shortening.
+    #[test]
+    fn a_full_wedge_sends_all_its_crust_to_widening() {
+        let (mut plates, mut comp, bounds) = margin();
+        let p = wedge_only_params();
+        one_wedge_step(&mut plates, &comp, &bounds, &p);
+        comp.refresh(&plates);
+        let rows = one_wedge_step(&mut plates, &comp, &bounds, &p);
+        assert!(
+            rows.iter().all(|r| r.0 == 0.0),
+            "gained {:?}",
+            rows.iter().map(|r| r.0).collect::<Vec<_>>()
+        );
+        let delivered_km = 0.7 * 40.0 * STEP.dt;
+        assert!(
+            (rows[20].1 - 2.0 * delivered_km).abs() < 1e-9,
+            "shortening {}",
+            rows[20].1
+        );
+    }
+
+    /// Crust follows each strip's own shortening and wedge width: on a slow
+    /// margin whose coupling texture varies along strike and whose southern
+    /// half carries a narrow young wedge (100 km of shortening: 22 km wide)
+    /// beside the northern half's full one, no cell reaches its ceiling and
+    /// every row gains the base thickness times its own delivered shortening
+    /// within 1 %.
+    #[test]
+    fn each_strip_keeps_its_own_shortening() {
+        let (mut plates, comp, bounds) = margin_with(-12.0, 0.0, MATURE_KM);
+        for row in 20..N {
+            for col in TRENCH_COL + 1..N {
+                let l = comp.local[row * N + col];
+                plates[1].local.shortening_km[l] = 100.0;
+            }
+        }
+        let mut comp = comp;
+        comp.refresh(&plates);
+        let mut p = wedge_only_params();
+        p.retro.coupling.contrast = 0.6;
+        p.retro.coupling.wavelength_cells = 8.0;
+        let rows = one_wedge_step(&mut plates, &comp, &bounds, &p);
+        let delivered: Vec<f64> = rows.iter().map(|r| r.1).collect();
+        println!("delivered per row {delivered:.1?}");
+        let (lo, hi) = delivered[4..N - 4]
+            .iter()
+            .fold((f64::MAX, 0.0f64), |(lo, hi), &d| (lo.min(d), hi.max(d)));
+        assert!(
+            hi > 1.25 * lo,
+            "shortening barely varies along strike: {lo}..{hi}"
+        );
+        for (row, &(gained, short_km)) in rows.iter().enumerate() {
+            let expected = BASE_M * short_km * 1000.0;
+            assert!(
+                (gained - expected).abs() <= 0.01 * expected,
+                "row {row}: gained {gained} m2 per m, expected {expected}"
+            );
+        }
+    }
+
+    /// A strip of a single cell (at a concave corner of a trench, a front cell
+    /// may own one wedge cell) gets no spike: it rises only to its own
+    /// ceiling, and the rest of its area goes to its front's other cells in
+    /// proportion to their ramps, within their rooms; area that finds no room
+    /// anywhere is the front's residual.
+    #[test]
+    fn a_single_cell_strip_fills_only_to_its_ceiling() {
+        let sink = |strip, front, weight, room| Sink {
+            strip,
+            front,
+            weight,
+            room,
+        };
+        // Strip 0: one cell with 2 km of room and 30 km of area. Strip 1 on
+        // the same front: three cells. Strip 2: another front, no room.
+        let sinks = [
+            sink(0, 0, 0.9, 2000.0),
+            sink(1, 0, 1.0, 9000.0),
+            sink(1, 0, 0.5, 9000.0),
+            sink(1, 0, 0.25, 9000.0),
+            sink(2, 1, 1.0, 0.0),
+        ];
+        let supplies = [
+            Supply {
+                front: 0,
+                area: 30_000.0,
+            },
+            Supply {
+                front: 0,
+                area: 3500.0,
+            },
+            Supply {
+                front: 1,
+                area: 1000.0,
+            },
+        ];
+        let order: Vec<usize> = (0..sinks.len()).collect();
+        let (add, residual) = deposit(&sinks, &order, &supplies, 2);
+        println!("add {add:?}, residual {residual:?}");
+        assert_eq!(add[0], 2000.0);
+        for (k, s) in sinks.iter().enumerate() {
+            assert!(
+                add[k] <= s.room,
+                "sink {k} at {} above room {}",
+                add[k],
+                s.room
+            );
+        }
+        // Strip 1's own share is 2000, 1000 and 500 m; the corner's 28 km of
+        // excess fills it to 9 km at most.
+        assert_eq!(&add[1..4], &[9000.0, 9000.0, 9000.0]);
+        let deposited: f64 = add.iter().sum();
+        let area: f64 = supplies.iter().map(|s| s.area).sum();
+        assert!((deposited + residual[0] + residual[1] - area).abs() < 1e-6);
+        assert!(
+            (residual[0] - (33_500.0 - 29_000.0)).abs() < 1e-6,
+            "{residual:?}"
+        );
+        assert_eq!(residual[1], 1000.0);
+    }
+
+    /// A long-lived strong margin at the default ceiling builds a broad high
+    /// interior: after 60 Myr the wedge's inner half on the mature margin
+    /// stands between 55 and 70 km.
+    #[test]
+    fn a_long_lived_strong_margin_builds_a_high_interior() {
+        let (mut plates, mut comp, bounds) = margin();
+        let mut p = arc_params();
+        p.retro.max_m = f64::from(
+            crate::stages::tectonics::TectonicsParams::default().retro_arc_max_thickness_m,
+        );
+        run_steps_from(&mut plates, &mut comp, &bounds, (0, 12), &p);
+        for col in 18..24 {
+            let t = comp.thickness[20 * N + col];
+            assert!((55_000.0..=70_000.0).contains(&t), "column {col}: {t} m");
+        }
     }
 }

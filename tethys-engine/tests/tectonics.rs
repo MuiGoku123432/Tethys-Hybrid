@@ -2007,12 +2007,11 @@ fn review_crossing() -> Vec<(f32, u8)> {
 /// cell) stands at least 1500 m, well above the 798 m saddle the survey
 /// measured.
 ///
-/// Ignored: letting shortening thicken arc crust raises this saddle only to
-/// about 844 m. The saddle sits at the arc band's inland edge, where the arc's
-/// goal has tapered to normal crust and the shortening band's ceiling is still
-/// near it (its ceiling rises with the square of the band weight from the arc
-/// front), so neither rule has room to add crust there. A belt whose ceiling
-/// is highest on its arc side is what closes it.
+/// Letting shortening thicken arc crust alone raised this saddle only to
+/// about 844 m. The saddle sat at the arc band's inland edge, where the arc's
+/// goal has tapered to normal crust and the shortening band's ceiling was
+/// still near it, so neither rule had room to add crust there. A belt whose
+/// ceiling is highest on its arc side is what closes it.
 // U10: the advancing wedge has that ceiling, but it does not reach this
 // crossing. Since U12 the crossing's margin ends the history extending (regime
 // 3 along the whole crossing) with a back-arc rift behind it, so no wedge is
@@ -2028,9 +2027,10 @@ fn review_crossing() -> Vec<(f32, u8)> {
 // from the arc crest (1903 m) straight onto the wedge (1437 m on its first
 // cell) with no saddle, but its wedge never reaches 1500 m, so this bar is
 // not moved there.
+// Once the wedge keeps the crust it absorbs, the review seed's history moves
+// on again: the saddle is 2558 m, the belt crest, with the arc crest at
+// 4612 m, so the test runs again.
 #[test]
-#[ignore = "U11: no active wedge reaches the crossing; saddle 989 m, the belt crest, with the \
-            arc crest at 2194 m (bar 1500 m)"]
 fn review_seed_arc_and_belt_meet_without_a_saddle() {
     let crossing = review_crossing();
     let crest = |code: u8| {
@@ -2280,9 +2280,12 @@ fn wedge_segments(h: &History) -> Vec<(f64, f64)> {
 // U16: re-measured at the defaults: 5 segments, mean width 45.6 km below the
 // median shortening (935 km) and 20.8 km above, so both bars fail; no
 // tectonics default was changed in the survey.
-#[ignore = "U16: the review seed ends with 5 active shortening trench cells (the bar needs \
-            10 segments), with mean wedges 45.6 km below and 20.8 km above the median \
-            shortening; before U11 it had 27, with wedges 10.8 km below and 20.5 km above"]
+// Once the wedge keeps the crust it absorbs: still 5 segments, now with mean
+// width 17.7 km below the median shortening (1606 km) and 26.1 km above, so
+// only the segment-count bar fails.
+#[ignore = "the review seed ends with 5 active shortening trench cells (the bar needs 10 \
+            segments); mean wedges 17.7 km below and 26.1 km above the median shortening \
+            (1606 km), so width does rise with shortening across those 5"]
 fn wedge_width_rises_with_accumulated_shortening_at_16k() {
     let h = history_at(REVIEW_SEED, WORLD_DEFAULT, "");
     let mut segments = wedge_segments(&h);
