@@ -13,8 +13,9 @@
 //!   boundary, so belts meet without a step. Across the boundary to land
 //!   without an orogeny the belt and plain rules blend over `type_blend_m`,
 //!   so an old belt meets an old rift without a step.
-//!   Old arc crust that an active wedge reactivates counts by the younger of its
-//!   orogeny and deformation ages (KTD9), here and in the fold and noise terms.
+//!   Old collision, arc or terrane crust that an active wedge reactivates
+//!   counts by the younger of its orogeny and deformation ages (KTD9) here;
+//!   in the fold and noise terms only old arc crust does.
 //! - **Fold ridges.** `uplift/fold_relief`, the zero-mean fold-train layout,
 //!   enters height scaled by a fold amplitude that decays with age to a faint
 //!   residual, so young belts carry parallel ridges and valleys without a
@@ -179,7 +180,7 @@ impl Stage for Relief {
     }
 
     fn code_version(&self) -> u32 {
-        6
+        7
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -218,12 +219,13 @@ impl Stage for Relief {
             })?;
         let elevation = inputs.f32("crust", "elevation");
         let orogeny = inputs.u8("tectonics", "orogeny_type");
-        let age = effective_age(
-            orogeny,
+        let (orogeny_age, deform_age, wedge) = (
             inputs.f32("tectonics", "orogeny_age"),
             inputs.f32("tectonics", "deform_age"),
             inputs.f32("tectonics", "wedge_position"),
         );
+        let age = effective_age(orogeny, orogeny_age, deform_age, wedge, |c| c == ARC_CODE);
+        let smooth_age = effective_age(orogeny, orogeny_age, deform_age, wedge, held);
         let strain = inputs.f32("tectonics", "strain");
         let fold_relief = inputs.f32("uplift", "fold_relief");
         let spec = ctx.spec;
@@ -237,7 +239,7 @@ impl Stage for Relief {
         let belts = Belts {
             elevation,
             orogeny,
-            age: &age,
+            age: &smooth_age,
             event: inputs.u8("tectonics", "event_id"),
             w,
             h,
@@ -318,15 +320,34 @@ pub(crate) fn orogenic(code: u8) -> bool {
 /// `tectonics/orogeny_type` code of a volcanic arc.
 const ARC_CODE: u8 = 2;
 
-/// Age (Myr) relief shapes each cell by: its orogeny age, except that old arc
-/// crust inside an active wedge (an arc cell with orogeny age above 0 and a
-/// wedge position, as uplift's KTD13 rule) takes the younger of its orogeny
-/// and deformation ages, so the wedge interior beside the arc keeps young
-/// folds and form.
-fn effective_age(orogeny: &[u8], age: &[f32], deform_age: &[f32], wedge: &[f32]) -> Vec<f32> {
+/// Whether a cell holds an older code that an active wedge thickens without
+/// restamping (KTD8, KTD20): a collision (1), an arc (2) or an accreted
+/// terrane (5).
+fn held(code: u8) -> bool {
+    matches!(code, 1 | 2 | 5)
+}
+
+/// Age (Myr) relief shapes each cell by: its orogeny age, except that old
+/// crust inside an active wedge (a cell whose code `reactivated` admits, with
+/// orogeny age above 0 and a wedge position) takes the younger of its orogeny
+/// and deformation ages (KTD9). The fold and noise terms admit arcs only (as
+/// uplift's KTD13 rule), so the wedge interior beside the arc keeps young
+/// folds and form. Age smoothing admits every held code (`held`): wedge crust
+/// deposited into an old collision or terrane is young, so it lends no height
+/// to the rest of its belt. Smoothing a reactivated old terrane by its
+/// orogeny age alone spread the wedge's thickened crust over the terrane
+/// around it and lifted it by hundreds of metres. The report likewise counts
+/// reactivated old crust by its deformation age.
+fn effective_age(
+    orogeny: &[u8],
+    age: &[f32],
+    deform_age: &[f32],
+    wedge: &[f32],
+    reactivated: impl Fn(u8) -> bool,
+) -> Vec<f32> {
     (0..age.len())
         .map(|i| {
-            if orogeny[i] == ARC_CODE && age[i] > 0.0 && wedge[i] > 0.0 {
+            if reactivated(orogeny[i]) && age[i] > 0.0 && wedge[i] > 0.0 {
                 age[i].min(deform_age[i])
             } else {
                 age[i]
@@ -1104,6 +1125,83 @@ mod tests {
             if (i / w) + blend_cells < 40 {
                 assert_eq!(surface[i].to_bits(), elev[i].to_bits(), "active cell {i}");
             }
+        }
+    }
+
+    /// An old belt is not lifted toward the active wedge that reactivates part
+    /// of it: an old accreted terrane (code 5, 424 Myr, one event) whose middle
+    /// columns (60-99) lie inside an active wedge (wedge position 0.5,
+    /// deformation age 0) and stand about 5 km high on wedge-thickened crust,
+    /// while the rest of the terrane is a smooth plateau about 1000 m high,
+    /// with plain ground at both ends. On the 30 plateau columns either side
+    /// of the wedge no cell ends more than 7 m (one block) above its crust
+    /// elevation: the plateau there is flat, so any larger lift is height
+    /// borrowed from the wedge (the terrane's own edge against the plain, 20
+    /// columns away, only lowers it). Inside the wedge the crust is young and
+    /// keeps its elevation bit for bit. Smoothing the wedge by the terrane's
+    /// orogeny age spread its excess over the plateau and lifted it by
+    /// hundreds of metres onto crust under 40 km (the U19 criterion 5 strays).
+    #[test]
+    fn an_old_belt_is_not_lifted_toward_an_active_wedge_inside_it() {
+        let (w, h) = (160, 60);
+        let n = w * h;
+        let in_wedge = |x: usize| (60..=99).contains(&x);
+        // Plateau 1000 m rising smoothly to a 5000 m wedge interior.
+        let elevation = |x: usize| {
+            let d = if x < 60 {
+                (60 - x) as f32
+            } else if x > 99 {
+                (x - 99) as f32
+            } else {
+                0.0
+            };
+            let core = 1.0 - (d / 6.0).min(1.0);
+            let ramp = |x: usize| (x as f32 / 4.0).min(1.0);
+            match x {
+                0..=9 | 150..=159 => 300.0,
+                _ => {
+                    300.0
+                        + 700.0 * ramp(x - 9).min(ramp(150 - x))
+                        + 4000.0 * core * core * (3.0 - 2.0 * core)
+                }
+            }
+        };
+        let mut elev = vec![0.0f32; n];
+        let (mut orogeny, mut orogeny_age, mut event) =
+            (vec![0u8; n], vec![0.0f32; n], vec![0u8; n]);
+        let (mut deform_age, mut wedge) = (vec![500.0f32; n], vec![0.0f32; n]);
+        for i in 0..n {
+            let x = i % w;
+            elev[i] = elevation(x);
+            if (10..=149).contains(&x) {
+                (orogeny[i], orogeny_age[i], event[i]) = (5, 424.0, 1);
+            }
+            if in_wedge(x) {
+                (deform_age[i], wedge[i]) = (0.0, 0.5);
+            }
+        }
+        let age = effective_age(&orogeny, &orogeny_age, &deform_age, &wedge, held);
+        let belts = Belts {
+            elevation: &elev,
+            orogeny: &orogeny,
+            age: &age,
+            event: &event,
+            w,
+            h,
+            sea: 0.0,
+        };
+        let surface = age_smoothed(&belts, &ReliefParams::default(), 400.0);
+        let (mut worst, mut at) = (f32::NEG_INFINITY, 0);
+        let plateau = |x: usize| (30..=59).contains(&x) || (100..=129).contains(&x);
+        for i in (0..n).filter(|&i| plateau(i % w)) {
+            if surface[i] - elev[i] > worst {
+                (worst, at) = (surface[i] - elev[i], i % w);
+            }
+        }
+        println!("largest plateau lift beside the wedge {worst} m at column {at}");
+        assert!(worst <= 7.0, "plateau lifted {worst} m at column {at}");
+        for i in (0..n).filter(|&i| in_wedge(i % w)) {
+            assert_eq!(surface[i].to_bits(), elev[i].to_bits(), "wedge cell {i}");
         }
     }
 
