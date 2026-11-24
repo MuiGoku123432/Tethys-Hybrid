@@ -1673,6 +1673,70 @@ fn age_smoothing_spares_young_belts_and_has_no_edge_step() {
     );
 }
 
+/// Land without an orogeny meets an orogen without a step (seeds 1-4,
+/// noise and fold relief off). Boundary cells are land cells with a
+/// 4-neighbour on land of the other kind, one orogenic and one not (a rift,
+/// a strike-slip zone or ground without a setting). On every 4-adjacent land
+/// pair with a boundary cell in it, the jump in height minus the jump in
+/// crust elevation is measured; its 99th percentile is at most 7 m. The pairs
+/// one cell inside the boundary count too: the regional base's snap to the
+/// adjacent plain level made the step there, along the rift's cell outline.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn orogens_meet_land_without_an_orogeny_without_a_step() {
+    let out = fresh_dir("type-boundary");
+    let mut added: Vec<f32> = Vec::new();
+    for (run, height, elevation) in smoothing_runs(&out) {
+        let w = run.continent.width_cells as usize;
+        let sea = run.continent.sea_level_m;
+        let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
+        let land = |i: usize| elevation[i] >= sea && height[i] >= sea;
+        let neighbours = |i: usize| {
+            let (x, z) = (i % w, i / w);
+            [
+                (x > 0).then(|| i - 1),
+                (x + 1 < w).then(|| i + 1),
+                (z > 0).then(|| i - w),
+                (z + 1 < w).then(|| i + w),
+            ]
+        };
+        let boundary: Vec<bool> = (0..height.len())
+            .map(|i| {
+                land(i)
+                    && neighbours(i)
+                        .into_iter()
+                        .flatten()
+                        .any(|j| land(j) && orogenic(orogeny[j]) != orogenic(orogeny[i]))
+            })
+            .collect();
+        for i in (0..height.len()).filter(|&i| land(i)) {
+            let (x, z) = (i % w, i / w);
+            let right = (x + 1 < w).then_some(i + 1);
+            let below = (z + 1 < w).then_some(i + w);
+            for j in [right, below].into_iter().flatten() {
+                if land(j) && (boundary[i] || boundary[j]) {
+                    added.push((height[j] - height[i]).abs() - (elevation[j] - elevation[i]).abs());
+                }
+            }
+        }
+    }
+    added.sort_by(f32::total_cmp);
+    let at = |q: f64| added[((added.len() - 1) as f64 * q) as usize];
+    println!(
+        "{} boundary pairs: added jump median {} m, 99th percentile {} m, largest {} m",
+        added.len(),
+        at(0.5),
+        at(0.99),
+        at(1.0)
+    );
+    assert!(added.len() > 1000, "only {} boundary pairs", added.len());
+    assert!(
+        at(0.99) <= 7.0,
+        "99th percentile added jump {} m at orogen boundaries",
+        at(0.99)
+    );
+}
+
 /// The review seed: the continent walked in game (default size, 27232
 /// blocks).
 const REVIEW_SEED: u64 = 2_444_543_505_858_278_042;

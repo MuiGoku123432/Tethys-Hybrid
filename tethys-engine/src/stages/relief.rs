@@ -10,7 +10,9 @@
 //!   past its code edge; active cells are untouched and lend no height. Each
 //!   cell's smoothing width and share (of its belt, one `event_id`) taper
 //!   toward a younger neighbour of any belt instead of switching at the event
-//!   boundary, so belts meet without a step (KTD15).
+//!   boundary, so belts meet without a step. Across the boundary to land
+//!   without an orogeny the belt and plain rules blend over `type_blend_m`,
+//!   so an old belt meets an old rift without a step.
 //!   Old arc crust that an active wedge reactivates counts by the younger of its
 //!   orogeny and deformation ages (KTD9), here and in the fold and noise terms.
 //! - **Fold ridges.** `uplift/fold_relief`, the zero-mean fold-train layout,
@@ -83,6 +85,10 @@ pub struct ReliefParams {
     pub smooth_age_scale_myr: f32,
     /// Share of the noise amplitude old orogenic belts keep.
     pub noise_old_frac: f32,
+    /// Width in metres over which age smoothing blends from the belt rule to
+    /// the rule for land without an orogeny across the boundary between them,
+    /// centred on the boundary.
+    pub type_blend_m: f32,
 }
 
 impl Default for ReliefParams {
@@ -101,6 +107,7 @@ impl Default for ReliefParams {
             smooth_width_old_m: 20_000.0,
             smooth_age_scale_myr: 400.0,
             noise_old_frac: 0.3,
+            type_blend_m: 3200.0,
         }
     }
 }
@@ -152,6 +159,9 @@ impl ReliefParams {
         if !(0.0..=1.0).contains(&self.noise_old_frac) {
             return Err(relief_error("noise_old_frac", "must be in 0..=1"));
         }
+        if !(2400.0..=6400.0).contains(&self.type_blend_m) {
+            return Err(relief_error("type_blend_m", "must be in 2400..=6400"));
+        }
         Ok(())
     }
 }
@@ -169,7 +179,7 @@ impl Stage for Relief {
     }
 
     fn code_version(&self) -> u32 {
-        5
+        6
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -418,7 +428,18 @@ const SMOOTH_LEVELS: usize = 6;
 /// orogeny gains the spread times the mean share of the orogenic cells in
 /// reach, at the width of the nearest orogenic cell, so it meets a belt's
 /// edge level and an old belt tapers past its code edge.
-/// Water is never written.
+///
+/// The two rules blend across the boundary between orogenic land and land
+/// without an orogeny (a rift, a strike-slip zone or ground without a
+/// setting): each land cell has a belt membership (`membership`) ramping
+/// from 0 to 1 over `type_blend_m` centred on the boundary, applied after
+/// the share taper. Land without an orogeny inside the ramp takes the share
+/// of its nearest orogenic cell, the moving excess, share and member count
+/// each cell lends are weighted by its membership, and the correction mixes
+/// the two rules by it (`blended_correction`), so the surface does not step
+/// where the belt rule (which subtracts the cell's excess) meets the plain
+/// rule (which does not). No rule depends on which setting the plain side
+/// is. Water is never written.
 fn age_smoothed(b: &Belts, p: &ReliefParams, mpc: f64) -> Vec<f32> {
     let mut surface = b.elevation.to_vec();
     if p.smooth_width_old_m <= 0.0 {
@@ -463,32 +484,54 @@ fn age_smoothed(b: &Belts, p: &ReliefParams, mpc: f64) -> Vec<f32> {
         z0: 0,
         z1: b.h,
     };
-    let mut moving = vec![0.0f64; n];
-    let (mut weight, mut held, mut members) = (vec![0.0f64; n], vec![0.0f64; n], vec![0.0f64; n]);
-    for i in 0..n {
-        if land(i) {
-            weight[i] = 1.0;
-        }
-        if in_belt(i) {
-            moving[i] = share[i] * excess(i);
-            held[i] = share[i];
-            members[i] = 1.0;
-        }
-    }
-    // Land without an orogeny takes the width of the nearest orogenic cell,
-    // so it meets a belt's edge at the edge's own width.
-    let nearest = nearest_value(b, &in_belt, &width);
+    // Land without an orogeny takes the width and share of the nearest
+    // orogenic cell, so it meets a belt's edge at the edge's own width and
+    // blends toward its share.
+    let to_belt = nearest(b, &in_belt, &width);
+    let nearest_share = nearest(b, &in_belt, &share);
+    let to_plain = nearest(b, &plain, &vec![0.0; n]);
     let cell_width: Vec<f64> = (0..n)
         .map(|i| {
             if in_belt(i) {
                 width[i]
             } else if plain(i) {
-                nearest[i]
+                to_belt[i].1
             } else {
                 0.0
             }
         })
         .collect();
+    let cell_share: Vec<f64> = (0..n)
+        .map(|i| {
+            if in_belt(i) {
+                share[i]
+            } else if plain(i) {
+                nearest_share[i].1
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    // Belt membership of each land cell across the boundary between belt and
+    // land without an orogeny; water is neither.
+    let ramp = f64::from(p.type_blend_m);
+    let member: Vec<f64> = (0..n)
+        .map(|i| {
+            if land(i) {
+                membership(to_plain[i].0 * mpc, to_belt[i].0 * mpc, ramp)
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let mut moving = vec![0.0f64; n];
+    let (mut weight, mut held, mut members) = (vec![0.0f64; n], vec![0.0f64; n], vec![0.0f64; n]);
+    for i in (0..n).filter(|&i| land(i)) {
+        weight[i] = 1.0;
+        moving[i] = member[i] * cell_share[i] * excess(i);
+        held[i] = member[i] * cell_share[i];
+        members[i] = member[i];
+    }
 
     // Per level, the normalised spread and (for land without an orogeny) the
     // mean share in reach; level 0 is no smoothing at all.
@@ -539,14 +582,11 @@ fn age_smoothed(b: &Belts, p: &ReliefParams, mpc: f64) -> Vec<f32> {
             if wi <= hi_w || level == SMOOTH_LEVELS {
                 let f = ((wi - lo_w) / (hi_w - lo_w)).min(1.0);
                 let spread = spread_lo[i] + f * (spread_hi[i] - spread_lo[i]);
-                if in_belt(i) {
-                    let t = share[i];
-                    if t > 0.0 {
-                        surface[i] = (f64::from(b.elevation[i]) + t * (spread - excess(i))) as f32;
-                    }
-                } else if spread != 0.0 {
-                    let t = mean_lo[i] + f * (mean_hi[i] - mean_lo[i]);
-                    surface[i] = (f64::from(b.elevation[i]) + t * spread) as f32;
+                let mean = mean_lo[i] + f * (mean_hi[i] - mean_lo[i]);
+                let correction =
+                    blended_correction(member[i], cell_share[i], spread, excess(i), mean);
+                if correction != 0.0 {
+                    surface[i] = (f64::from(b.elevation[i]) + correction) as f32;
                 }
                 done[i] = true;
             }
@@ -557,10 +597,28 @@ fn age_smoothed(b: &Belts, p: &ReliefParams, mpc: f64) -> Vec<f32> {
     surface
 }
 
-/// On every cell, `value` of the nearest cell `inside` selects (by an
-/// 8-neighbour chamfer distance in two fixed-order passes; ties keep the
-/// first found), or 0 where none is selected.
-fn nearest_value(b: &Belts, inside: &impl Fn(usize) -> bool, value: &[f64]) -> Vec<f64> {
+/// Belt membership of a land cell `to_plain` metres from the nearest land
+/// without an orogeny and `to_belt` metres from the nearest orogenic land: a
+/// linear ramp `ramp` metres wide centred on the boundary between them, 1 on
+/// belt cells and 0 on plain cells farther than half the ramp from it.
+fn membership(to_plain: f64, to_belt: f64, ramp: f64) -> f64 {
+    (0.5 + (to_plain - to_belt) / ramp).clamp(0.0, 1.0)
+}
+
+/// Age-smoothing correction of a land cell with belt membership `m`: the belt
+/// rule (move from the cell's own excess toward the spread by its share) and
+/// the rule for land without an orogeny (gain the spread times the mean share
+/// in reach), mixed by membership. A cell with membership 0 takes the plain
+/// rule exactly, and one with membership 1 the belt rule exactly.
+fn blended_correction(m: f64, share: f64, spread: f64, excess: f64, mean: f64) -> f64 {
+    m * share * (spread - excess) + (1.0 - m) * mean * spread
+}
+
+/// On every cell, the chamfer distance in cells to the nearest cell `inside`
+/// selects and that cell's `value` (by an 8-neighbour chamfer distance in two
+/// fixed-order passes; ties keep the first found), or (infinity, 0) where
+/// none is selected.
+fn nearest(b: &Belts, inside: &impl Fn(usize) -> bool, value: &[f64]) -> Vec<(f64, f64)> {
     let (w, h) = (b.w, b.h);
     let mut best: Vec<(f64, f64)> = (0..w * h)
         .map(|i| {
@@ -612,7 +670,7 @@ fn nearest_value(b: &Belts, inside: &impl Fn(usize) -> bool, value: &[f64]) -> V
             }
         }
     }
-    best.into_iter().map(|(_, v)| v).collect()
+    best
 }
 
 /// `value` on the cells `inside` selects, lowered wherever a lower value lies
@@ -675,13 +733,16 @@ fn cone_min(
 }
 
 /// The regional base level: the elevation of land without an orogeny
-/// (`plain`), carried into the belts. Box-smoothed plain elevation at three
-/// scales (the 3 x 3 neighbours, an eighth of `smooth_width_old_m` and
-/// `smooth_width_old_m`), each normalised by the plain share it saw and handed
-/// to the next finer scale with weight `BASE_HANDOVER`: next to plain land
-/// the base is that land's local level, so a belt's edge meets its neighbours
-/// without a step, and deep inside a wide belt it is the regional level. Where
-/// no plain land is in reach it eases to sea level.
+/// (`plain`), carried into the belts. Box-smoothed plain elevation at two
+/// scales (an eighth of `smooth_width_old_m` and `smooth_width_old_m`), each
+/// normalised by the plain share it saw, the finer handed the coarser with
+/// weight `BASE_HANDOVER`: near plain land the base is that land's nearby
+/// level, and deep inside a wide belt it is the regional level. Where no
+/// plain land is in reach it eases to sea level. The base stays smooth across
+/// a belt's edge; the belt-membership blend in `age_smoothed`, not the base,
+/// makes the edge meet its neighbours. A 3 x 3 scale that snapped the base to
+/// the adjacent plain cells made the excess jump one cell inside every belt
+/// edge, a step along the outline of the land beside it.
 fn regional_base(
     b: &Belts,
     plain: &impl Fn(usize) -> bool,
@@ -700,12 +761,10 @@ fn regional_base(
         .map(|i| mask[i] * f64::from(b.elevation[i]))
         .collect();
     let width_cells = f64::from(p.smooth_width_old_m) / mpc;
-    // (radius, passes): the finest scale is one 3 x 3 mean, so beside plain
-    // land the base is the level of the adjacent cells.
+    // (radius, passes), coarsest first.
     let scales = [
         (box_radius(width_cells), 3),
         (box_radius(width_cells / 8.0).max(1), 3),
-        (1, 1),
     ];
     let mut base = vec![f64::from(b.sea); n];
     for (step, (r, passes)) in scales.into_iter().enumerate() {
@@ -778,7 +837,7 @@ mod tests {
     #[test]
     fn out_of_range_age_and_fold_settings_are_rejected() {
         type Break = fn(&mut ReliefParams);
-        let cases: [(&str, Break); 7] = [
+        let cases: [(&str, Break); 9] = [
             ("fold_amplitude_m", |p| p.fold_amplitude_m = -1.0),
             ("fold_age_decay_myr", |p| p.fold_age_decay_myr = 0.0),
             ("fold_residual_frac", |p| p.fold_residual_frac = 1.5),
@@ -786,6 +845,8 @@ mod tests {
             ("smooth_width_old_m", |p| p.smooth_width_old_m = f32::NAN),
             ("smooth_age_scale_myr", |p| p.smooth_age_scale_myr = 0.0),
             ("noise_old_frac", |p| p.noise_old_frac = -0.1),
+            ("type_blend_m", |p| p.type_blend_m = 2399.0),
+            ("type_blend_m", |p| p.type_blend_m = 6401.0),
         ];
         for (field, break_it) in cases {
             let mut p = ReliefParams::default();
@@ -939,6 +1000,143 @@ mod tests {
         }
         println!("largest coastal lift {worst} m");
         assert!(worst <= 20.0, "coastal belt cells lifted by {worst} m");
+    }
+
+    /// The extra height change across the cell pair `(i, j)` that smoothing
+    /// adds over the crust-elevation change there.
+    fn added_jump(elev: &[f32], surface: &[f32], i: usize, j: usize) -> f32 {
+        (surface[j] - surface[i]).abs() - (elev[j] - elev[i]).abs()
+    }
+
+    /// A broad crest (peak 1000 m at column 55) descending smoothly to a
+    /// 400 m plain.
+    fn broad_crest(x: usize) -> f32 {
+        let u = (x as f32 - 55.0) / 25.0;
+        400.0 + 600.0 * libm::expf(-u * u)
+    }
+
+    /// An old belt meets an old setting without an orogeny without a step: an
+    /// old retro-arc belt (code 6, 300 Myr) beside an older failed rift (code 3,
+    /// 400 Myr) on smooth crust, the crest standing inside the belt near the
+    /// boundary at column 70. On every cell pair within three cells of the
+    /// boundary the surface jump exceeds the crust-elevation jump by no more
+    /// than 7 m. The belt rule subtracting its excess on one side and the plain
+    /// rule adding the spread on the other stepped the surface along the
+    /// rift's cell outline.
+    #[test]
+    fn an_old_belt_meets_an_old_rift_without_a_step() {
+        let (w, h) = (160, 60);
+        let (elev, surface) = smoothed_strip((w, h), broad_crest, |x| match x {
+            10..=69 => (6, 300.0, 1),
+            70..=129 => (3, 400.0, 2),
+            _ => (0, 0.0, 0),
+        });
+        let (mut worst, mut at) = (f32::NEG_INFINITY, 0);
+        for z in 0..h {
+            for x in 67..=72 {
+                let added = added_jump(&elev, &surface, z * w + x - 1, z * w + x);
+                if added > worst {
+                    (worst, at) = (added, x);
+                }
+            }
+        }
+        let mid = (h / 2) * w;
+        println!(
+            "largest added jump {worst} m into column {at}; surface {:?}, crust {:?}",
+            &surface[mid + 66..=mid + 72],
+            &elev[mid + 66..=mid + 72]
+        );
+        assert!(worst <= 7.0, "belt-rift boundary adds a {worst} m jump");
+        // The old belt is smoothed at all: its crest sinks.
+        assert!(surface[mid + 55] < elev[mid + 55] - 50.0);
+    }
+
+    /// Where an old belt, an active belt and an old rift meet, no boundary
+    /// steps: columns 0-69 are an old retro-arc belt (300 Myr); past column 69
+    /// the rows above row 40 are an active collision belt (0 Myr, another
+    /// event) and the rows from row 40 an old rift (400 Myr). On every
+    /// 4-adjacent pair across any of the three boundaries the surface jump
+    /// exceeds the crust-elevation jump by no more than 7 m, and active cells
+    /// farther than the ground-type blend from the rift keep their elevation
+    /// bit for bit.
+    #[test]
+    fn an_old_belt_an_active_belt_and_a_rift_meet_without_a_step() {
+        let (w, h) = (160, 80);
+        let n = w * h;
+        let mut elev = vec![0.0f32; n];
+        let (mut orogeny, mut age, mut event) = (vec![0u8; n], vec![0.0f32; n], vec![0u8; n]);
+        for i in 0..n {
+            let (x, z) = (i % w, i / w);
+            elev[i] = broad_crest(x);
+            (orogeny[i], age[i], event[i]) = match (x, z) {
+                (0..=69, _) => (6, 300.0, 1),
+                (_, 0..=39) => (1, 0.0, 2),
+                _ => (3, 400.0, 3),
+            };
+        }
+        let belts = Belts {
+            elevation: &elev,
+            orogeny: &orogeny,
+            age: &age,
+            event: &event,
+            w,
+            h,
+            sea: 0.0,
+        };
+        let p = ReliefParams::default();
+        let surface = age_smoothed(&belts, &p, 400.0);
+        let kind = |i: usize| orogeny[i];
+        let mut worst = f32::NEG_INFINITY;
+        for i in 0..n {
+            let (x, z) = (i % w, i / w);
+            let right = (x + 1 < w).then_some(i + 1);
+            let below = (z + 1 < h).then_some(i + w);
+            for j in [right, below].into_iter().flatten() {
+                if kind(j) != kind(i) {
+                    worst = worst.max(added_jump(&elev, &surface, i, j));
+                }
+            }
+        }
+        println!("largest added jump across a boundary {worst} m");
+        assert!(worst <= 7.0, "a boundary adds a {worst} m jump");
+        let blend_cells = (f64::from(p.type_blend_m) / 400.0).ceil() as usize;
+        for i in (0..n).filter(|&i| kind(i) == 1) {
+            if (i / w) + blend_cells < 40 {
+                assert_eq!(surface[i].to_bits(), elev[i].to_bits(), "active cell {i}");
+            }
+        }
+    }
+
+    /// Far from every orogen a rift is plain ground: a rift cell more than
+    /// the ground-type blend from any orogenic cell has membership exactly 0,
+    /// so its correction is exactly the plain correction, and a rift (code 3)
+    /// smooths bit for bit like land without any setting (code 0).
+    #[test]
+    fn a_rift_far_from_any_orogen_keeps_the_plain_correction() {
+        let ramp = f64::from(ReliefParams::default().type_blend_m);
+        // A plain cell (0 m to plain ground) more than the blend from any belt.
+        assert_eq!(membership(0.0, ramp + 1.0, ramp), 0.0);
+        assert_eq!(membership(ramp + 1.0, 0.0, ramp), 1.0);
+        let (spread, mean, share, excess) = (123.456_f64, 0.37_f64, 0.81_f64, 98.7_f64);
+        assert_eq!(
+            blended_correction(0.0, share, spread, excess, mean).to_bits(),
+            (mean * spread).to_bits()
+        );
+        let (w, h) = (160, 60);
+        let with = |code: u8| {
+            smoothed_strip((w, h), broad_crest, move |x| match x {
+                10..=69 => (6, 300.0, 1),
+                70..=129 => (code, if code == 0 { 0.0 } else { 400.0 }, 2),
+                _ => (0, 0.0, 0),
+            })
+            .1
+        };
+        let (rift, plain) = (with(3), with(0));
+        assert!(
+            rift.iter()
+                .zip(&plain)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
     }
 
     /// The blur keeps constants (away from the border) and mass, leaves windows
