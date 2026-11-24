@@ -90,6 +90,7 @@ fn report_passes_on_seed_1_with_determinism_and_lists_every_event() {
     );
     for name in [
         "coast_step",
+        "build_top",
         "enclosed_water",
         "belts_traced",
         "criterion5",
@@ -116,6 +117,9 @@ fn report_passes_on_seed_1_with_determinism_and_lists_every_event() {
         "back_arc",
         "foreland",
         "wedge_vs_shortening",
+        "collision_fold_band",
+        "type_boundary_jump",
+        "shortening_interior",
     ] {
         let line = format!("stat {stat}: ");
         assert!(
@@ -202,7 +206,7 @@ fn library_report_passes_on_seeds_2_and_3() {
         for check in &continent.checks {
             println!("seed {seed}: {} {}", check.name, check.detail);
         }
-        assert_eq!(continent.checks.len(), 4, "seed {seed}");
+        assert_eq!(continent.checks.len(), 5, "seed {seed}");
         assert!(!continent.events.is_empty(), "seed {seed}: event table");
         assert!(r.determinism.is_none(), "seed {seed}");
         let failed: Vec<_> = r.failures().collect();

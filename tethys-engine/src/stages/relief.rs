@@ -398,7 +398,13 @@ fn fold_factor(p: &ReliefParams, age: f64) -> f64 {
 /// Collision cells take a gain of 1 (KTD17): their layout is shaped by belt
 /// position and fill, not strain, since collision strain saturates and no
 /// longer measures shortening.
-fn fold_metres(p: &ReliefParams, age: f64, layout: f32, strain: f32, collision: bool) -> f64 {
+pub(crate) fn fold_metres(
+    p: &ReliefParams,
+    age: f64,
+    layout: f32,
+    strain: f32,
+    collision: bool,
+) -> f64 {
     let full = f64::from(p.fold_full_strain);
     let gain = if collision {
         1.0
@@ -406,6 +412,42 @@ fn fold_metres(p: &ReliefParams, age: f64, layout: f32, strain: f32, collision: 
         FULL_STRAIN / f64::from(strain).clamp(full, FULL_STRAIN)
     };
     f64::from(p.fold_amplitude_m) * fold_factor(p, age) * f64::from(layout) * gain
+}
+
+/// The tectonics layers age smoothing reads, for one continent.
+pub(crate) struct SmoothingInputs<'a> {
+    pub elevation: &'a [f32],
+    pub orogeny: &'a [u8],
+    pub orogeny_age: &'a [f32],
+    pub deform_age: &'a [f32],
+    pub wedge_position: &'a [f32],
+    pub event: &'a [u8],
+    pub w: usize,
+    pub h: usize,
+    pub sea: f32,
+}
+
+/// The age-smoothed surface the relief stage adds its fold and noise terms
+/// to: `crust/elevation` plus the age-smoothing correction alone, by the
+/// stage's own rule (the report measures the correction from it).
+pub(crate) fn smoothed_surface(s: &SmoothingInputs, p: &ReliefParams, mpc: f64) -> Vec<f32> {
+    let age = effective_age(
+        s.orogeny,
+        s.orogeny_age,
+        s.deform_age,
+        s.wedge_position,
+        held,
+    );
+    let belts = Belts {
+        elevation: s.elevation,
+        orogeny: s.orogeny,
+        age: &age,
+        event: s.event,
+        w: s.w,
+        h: s.h,
+        sea: s.sea,
+    };
+    age_smoothed(&belts, p, mpc)
 }
 
 /// Share of the noise amplitude an orogenic cell keeps at `age` Myr.

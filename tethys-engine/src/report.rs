@@ -15,7 +15,9 @@ use crate::mapfile::{self, LayerData, MapFile};
 use crate::params::Overrides;
 use crate::pipeline::{EngineError, Request, Run, Stage, generate};
 use crate::stages::crust::{Crust, CrustParams, FORELAND_MIN_M, FlexureInputs, flexure_of};
-use crate::stages::relief::orogenic;
+use crate::stages::relief::{
+    Relief, ReliefParams, SmoothingInputs, fold_metres, orogenic, smoothed_surface,
+};
 use crate::stages::tectonics::history::{
     CONTINENTAL, CONVERGENT, Event, History, OCEANIC, REGIME_EXTENDING, REGIME_NEUTRAL,
     REGIME_SHORTENING,
@@ -83,6 +85,40 @@ pub const BELT_WIDTH_LEVELS_M: [f32; 2] = [1000.0, 2000.0];
 /// A wedge cell counts toward a margin segment's realised width when its crust
 /// is at least this much thicker than `tectonics.continental_thickness_m`.
 pub const WEDGE_EXCESS_M: f64 = 1000.0;
+
+/// `tectonics/orogeny_type` code of a collision orogen.
+const COLLISION: u8 = 1;
+
+/// Collision crust younger than this many Myr counts toward the fold-band
+/// statistic (R20): young belts whose folds still carry most of their height.
+pub const FOLD_BAND_MAX_AGE_MYR: f32 = 50.0;
+
+/// Shortest run of fold-band cells a transect must cross for its crests to
+/// count: room for two crests at the upper end of the 10-14 km target with
+/// their tapered ends (as `tests/uplift_relief.rs` counts them).
+pub const FOLD_BAND_RUN_M: f64 = 32_000.0;
+
+/// A fold crest is the highest point of its profile within this distance
+/// either way, so a flat crest top counts once.
+pub const FOLD_CREST_REACH_M: f64 = 3200.0;
+
+/// A fold crest stands at least this share of `relief.fold_amplitude_m`
+/// above the profile's zero.
+pub const FOLD_CREST_FLOOR_FRAC: f32 = 0.05;
+
+/// Transects reach at most this many cells either way from their start.
+const TRANSECT_STEPS: i64 = 100;
+
+/// Every this many cells (row-major) a fold-band cell starts a transect.
+pub const FOLD_BAND_STRIDE: usize = 5;
+
+/// Accumulated upper-plate shortening (`tectonics/shortening_km`) from which
+/// a wedge interior counts as sustained shortening (R22, AE11).
+pub const SUSTAINED_SHORTENING_KM: f32 = 300.0;
+
+/// Wedge interiors are the inner part of an active wedge: wedge position
+/// above 0 and at most this (KTD20's flat ceiling covers the inner half).
+pub const INTERIOR_WEDGE_MAX: f32 = 0.5;
 
 /// Failing components named in a check's detail; the count is always given in full.
 const NAMED_FAILURES: usize = 5;
@@ -160,6 +196,55 @@ pub struct Statistics {
     pub foreland_width: BandWidth,
     /// Realised wedge width against accumulated shortening (R15).
     pub wedges: WedgeShortening,
+    /// Fold crests in collision fold bands (R20).
+    pub fold_band: FoldBand,
+    /// Age-smoothing jump at orogen / non-orogen boundaries (R21).
+    pub boundary_jump: BoundaryJump,
+    /// Sustained-shortening wedge interiors (R22).
+    pub interiors: Interiors,
+}
+
+/// Nearest-rank percentiles of a set of values (index `(n - 1) x q`, rounded
+/// down); all zero when the set is empty.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Spread {
+    pub count: usize,
+    pub p10: f64,
+    pub p50: f64,
+    pub p90: f64,
+    pub p99: f64,
+    pub max: f64,
+}
+
+/// Fold crests in the outer fold band of young collision belts (R20): see
+/// `fold_band` for the filter.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FoldBand {
+    /// Transects that crossed at least [`FOLD_BAND_RUN_M`] of band.
+    pub transects: usize,
+    /// Distance between neighbouring crests on a transect, in metres.
+    pub spacing_m: Spread,
+    /// Crest height above the mean of the troughs either side, in metres.
+    pub relief_m: Spread,
+}
+
+/// Age-smoothing correction jump where orogenic land meets land without an
+/// orogeny (R21): see `boundary_jump`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BoundaryJump {
+    /// |jump in the smoothed surface| - |jump in crust elevation|, metres,
+    /// over the boundary pairs.
+    pub added_m: Spread,
+}
+
+/// Crust and surface of sustained-shortening wedge interiors (R22, AE11):
+/// see `interiors`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Interiors {
+    /// Crust thickness, in metres.
+    pub thickness_m: Spread,
+    /// `relief/height` above sea level, in metres.
+    pub surface_m: Spread,
 }
 
 /// Slope of one class of cells: the median gradient as a physical angle and as
@@ -342,6 +427,7 @@ fn continent_report(
     mark_saturation(&mut traced, reused_episodes);
     let checks = vec![
         coast_step(&base.height, w, h, sea),
+        build_top(&base.height, w, sea, &ColumnSettings::default()),
         enclosed_water(&base.height, &base.low_cause, w, h, sea),
         traced,
         criterion5(
@@ -365,7 +451,22 @@ fn continent_report(
         cap_m,
         base_m: f64::from(tectonics.continental_thickness_m),
     };
-    let stats = statistics(&base, &crust, &margins, &wedge_reach);
+    let relief: ReliefParams = parse_params(
+        &Relief.resolve_params(overrides.section("relief"))?,
+        "relief",
+    )?;
+    let uplift: UpliftParams = parse_params(
+        &Uplift.resolve_params(overrides.section("uplift"))?,
+        "uplift",
+    )?;
+    let stats = statistics(
+        &base,
+        &crust,
+        &margins,
+        &wedge_reach,
+        &relief,
+        uplift.collision_fold_core,
+    );
     Ok(ContinentReport {
         k,
         checks,
@@ -398,6 +499,11 @@ struct Rasters {
     crust_age: Vec<f32>,
     deform_age: Vec<f32>,
     regime: Vec<u8>,
+    wedge_position: Vec<f32>,
+    shortening_km: Vec<f32>,
+    fold_dir: Vec<f32>,
+    belt_pos: Vec<f32>,
+    fold_relief: Vec<f32>,
     metres_per_cell: f64,
     blocks_per_cell: i64,
 }
@@ -429,6 +535,11 @@ impl Rasters {
             crust_age: take_f32(&mut tectonics, "tectonics", "crust_age", cells)?,
             deform_age: take_f32(&mut tectonics, "tectonics", "deform_age", cells)?,
             regime: take_u8(&mut tectonics, "tectonics", "upper_plate_regime", cells)?,
+            wedge_position: take_f32(&mut tectonics, "tectonics", "wedge_position", cells)?,
+            shortening_km: take_f32(&mut tectonics, "tectonics", "shortening_km", cells)?,
+            fold_dir: take_f32(&mut tectonics, "tectonics", "fold_dir", cells)?,
+            belt_pos: take_f32(&mut tectonics, "tectonics", "belt_pos", cells)?,
+            fold_relief: take_f32(&mut uplift, "uplift", "fold_relief", cells)?,
             metres_per_cell: run.continent.metres_per_cell,
             blocks_per_cell: run.continent.blocks_per_cell,
         })
@@ -1001,6 +1112,8 @@ fn statistics(
     crust: &CrustParams,
     margins: &MarginGrid,
     reach: &WedgeReach,
+    relief: &ReliefParams,
+    fold_core: f32,
 ) -> Statistics {
     let (w, h, sea, mpc) = (base.w, base.h, base.sea, base.metres_per_cell);
     let b = basics(
@@ -1065,6 +1178,43 @@ fn statistics(
         foreland: area(&moat, &base.height, sea, mpc),
         foreland_width: band_width(&moat, w, mpc),
         wedges: wedge_shortening(margins, reach),
+        fold_band: fold_band(
+            &FoldLayers {
+                orogeny_type: &base.orogeny_type,
+                orogeny_age: &base.orogeny_age,
+                belt_pos: &base.belt_pos,
+                fold_dir: &base.fold_dir,
+                fold_relief: &base.fold_relief,
+            },
+            w,
+            h,
+            mpc,
+            relief,
+            fold_core,
+        ),
+        boundary_jump: boundary_jump(
+            &base.elevation,
+            &smoothed_surface(
+                &SmoothingInputs {
+                    elevation: &base.elevation,
+                    orogeny: &base.orogeny_type,
+                    orogeny_age: &base.orogeny_age,
+                    deform_age: &base.deform_age,
+                    wedge_position: &base.wedge_position,
+                    event: &base.event_id,
+                    w,
+                    h,
+                    sea,
+                },
+                relief,
+                mpc,
+            ),
+            &base.orogeny_type,
+            w,
+            h,
+            sea,
+        ),
+        interiors: interiors(base),
     }
 }
 
@@ -1271,6 +1421,260 @@ fn wedge_shortening(g: &MarginGrid, reach: &WedgeReach) -> WedgeShortening {
         median_shortening_km: segments.get(half).map_or(0.0, |v| v.0),
         low_width_km: mean(&segments[..half]),
         high_width_km: mean(&segments[half..]),
+    }
+}
+
+/// Nearest-rank percentiles of `values` (see [`Spread`]), sorted in place.
+fn spread(values: &mut [f64]) -> Spread {
+    values.sort_by(f64::total_cmp);
+    let n = values.len();
+    if n == 0 {
+        return Spread::default();
+    }
+    let at = |q: f64| values[((n - 1) as f64 * q) as usize];
+    Spread {
+        count: n,
+        p10: at(0.1),
+        p50: at(0.5),
+        p90: at(0.9),
+        p99: at(0.99),
+        max: values[n - 1],
+    }
+}
+
+/// Cells on the straight line through cell `start` of a w x h grid in
+/// direction `deg` (degrees from +x toward +z), nearest-cell sampled one cell
+/// apart, in order, as far as `max_steps` either way while `keep` holds.
+fn transect(
+    start: usize,
+    (w, h): (usize, usize),
+    deg: f64,
+    max_steps: i64,
+    keep: &impl Fn(usize) -> bool,
+) -> Vec<usize> {
+    let (c, s) = (libm::cos(deg.to_radians()), libm::sin(deg.to_radians()));
+    let (x0, z0) = ((start % w) as f64 + 0.5, (start / w) as f64 + 0.5);
+    let cell = |t: i64| {
+        let (x, z) = (x0 + t as f64 * c, z0 + t as f64 * s);
+        if x < 0.0 || z < 0.0 || x >= w as f64 || z >= h as f64 {
+            return None;
+        }
+        let j = z as usize * w + x as usize;
+        keep(j).then_some(j)
+    };
+    let mut cells: Vec<usize> = (1..=max_steps).map_while(|t| cell(-t)).collect();
+    cells.reverse();
+    cells.push(start);
+    cells.extend((1..=max_steps).map_while(cell));
+    cells
+}
+
+/// Crests of `profile` (sample indices): rising from the previous sample,
+/// above `floor`, the highest within `reach` samples either way, and not the
+/// last sample (a run cut off while still rising is no crest).
+fn crests(profile: &[f64], floor: f64, reach: usize) -> Vec<usize> {
+    (1..profile.len().saturating_sub(1))
+        .filter(|&k| {
+            let window = &profile[k.saturating_sub(reach)..(k + reach + 1).min(profile.len())];
+            profile[k] > floor
+                && profile[k] > profile[k - 1]
+                && window.iter().all(|&v| v <= profile[k])
+        })
+        .collect()
+}
+
+/// The layers the fold-band statistic reads.
+struct FoldLayers<'a> {
+    orogeny_type: &'a [u8],
+    orogeny_age: &'a [f32],
+    belt_pos: &'a [f32],
+    fold_dir: &'a [f32],
+    fold_relief: &'a [f32],
+}
+
+/// Fold crests in the outer band of young collision belts (R20). The band is
+/// collision cells (orogeny code 1) younger than [`FOLD_BAND_MAX_AGE_MYR`]
+/// with belt position at least `core` (`uplift.collision_fold_core`). Every
+/// [`FOLD_BAND_STRIDE`]th cell (row-major) of the band starts a transect
+/// normal to its fold strike, over the run of band cells around it (at most
+/// [`TRANSECT_STEPS`] cells either way); only runs at least
+/// [`FOLD_BAND_RUN_M`] long count. The profile is the fold term relief adds
+/// to height (`relief::fold_metres`: fold amplitude x age factor x
+/// `uplift/fold_relief`, gain 1 on collision cells). Crests are `crests`
+/// above [`FOLD_CREST_FLOOR_FRAC`] of the fold amplitude within
+/// [`FOLD_CREST_REACH_M`]; spacing is between neighbouring crests, and a
+/// crest's relief is its height above the mean of the lowest profile value
+/// on each side up to the neighbouring crest (or the run's end).
+fn fold_band(
+    l: &FoldLayers,
+    w: usize,
+    h: usize,
+    mpc: f64,
+    relief: &ReliefParams,
+    core: f32,
+) -> FoldBand {
+    let band = |j: usize| {
+        l.orogeny_type[j] == COLLISION
+            && l.orogeny_age[j] < FOLD_BAND_MAX_AGE_MYR
+            && l.belt_pos[j] >= core
+    };
+    let min_cells = libm::ceil(FOLD_BAND_RUN_M / mpc) as usize;
+    let reach = (FOLD_CREST_REACH_M / mpc) as usize;
+    let floor = f64::from(FOLD_CREST_FLOOR_FRAC * relief.fold_amplitude_m);
+    let (mut transects, mut spacings, mut reliefs) = (0, Vec::new(), Vec::new());
+    for i in (0..w * h).step_by(FOLD_BAND_STRIDE) {
+        if !band(i) {
+            continue;
+        }
+        let cells = transect(
+            i,
+            (w, h),
+            f64::from(l.fold_dir[i]) + 90.0,
+            TRANSECT_STEPS,
+            &band,
+        );
+        if cells.len() < min_cells {
+            continue;
+        }
+        transects += 1;
+        let profile: Vec<f64> = cells
+            .iter()
+            .map(|&j| {
+                fold_metres(
+                    relief,
+                    f64::from(l.orogeny_age[j]),
+                    l.fold_relief[j],
+                    1.0,
+                    true,
+                )
+            })
+            .collect();
+        let top = crests(&profile, floor, reach);
+        let lowest =
+            |a: usize, b: usize| profile[a..=b].iter().copied().fold(f64::INFINITY, f64::min);
+        for (n, &k) in top.iter().enumerate() {
+            let left = lowest(if n == 0 { 0 } else { top[n - 1] }, k);
+            let right = lowest(k, top.get(n + 1).copied().unwrap_or(profile.len() - 1));
+            reliefs.push(profile[k] - 0.5 * (left + right));
+        }
+        spacings.extend(top.windows(2).map(|p| (p[1] - p[0]) as f64 * mpc));
+    }
+    FoldBand {
+        transects,
+        spacing_m: spread(&mut spacings),
+        relief_m: spread(&mut reliefs),
+    }
+}
+
+/// Age-smoothing jump where orogenic land meets land without an orogeny
+/// (R21). Land cells (crust elevation and `surface` at or above `sea`) with a
+/// land 4-neighbour of the other kind, one orogenic (`relief::orogenic`) and
+/// one not, are boundary cells; over every 4-adjacent land pair with a
+/// boundary cell in it, the jump in `surface` (the age-smoothed surface,
+/// without fold and noise terms) less the jump in crust elevation.
+fn boundary_jump(
+    elevation: &[f32],
+    surface: &[f32],
+    orogeny: &[u8],
+    w: usize,
+    h: usize,
+    sea: f32,
+) -> BoundaryJump {
+    let land = |i: usize| elevation[i] >= sea && surface[i] >= sea;
+    let boundary: Vec<bool> = (0..w * h)
+        .map(|i| {
+            let (x, z) = (i % w, i / w);
+            land(i)
+                && [
+                    (x > 0).then(|| i - 1),
+                    (x + 1 < w).then(|| i + 1),
+                    (z > 0).then(|| i - w),
+                    (z + 1 < h).then(|| i + w),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|j| land(j) && orogenic(orogeny[j]) != orogenic(orogeny[i]))
+        })
+        .collect();
+    let mut added = Vec::new();
+    for i in (0..w * h).filter(|&i| land(i)) {
+        let (x, z) = (i % w, i / w);
+        let right = (x + 1 < w).then_some(i + 1);
+        let below = (z + 1 < h).then_some(i + w);
+        for j in [right, below].into_iter().flatten() {
+            if land(j) && (boundary[i] || boundary[j]) {
+                added.push(f64::from(
+                    (surface[j] - surface[i]).abs() - (elevation[j] - elevation[i]).abs(),
+                ));
+            }
+        }
+    }
+    BoundaryJump {
+        added_m: spread(&mut added),
+    }
+}
+
+/// Sustained-shortening wedge interiors (R22): continental cells in the inner
+/// part of an active wedge (wedge position above 0 and at most
+/// [`INTERIOR_WEDGE_MAX`]) whose nearest subduction front is shortening, with
+/// an arc, terrane or retro-arc code (2, 5, 6; collisions thicken by their
+/// own rule) that is active (orogeny or deformation age 0), and at least
+/// [`SUSTAINED_SHORTENING_KM`] of accumulated shortening.
+fn interiors(r: &Rasters) -> Interiors {
+    let (mut thickness, mut surface) = (Vec::new(), Vec::new());
+    for i in 0..r.w * r.h {
+        if r.crust_type[i] == CONTINENTAL
+            && r.regime[i] == REGIME_SHORTENING
+            && r.wedge_position[i] > 0.0
+            && r.wedge_position[i] <= INTERIOR_WEDGE_MAX
+            && matches!(r.orogeny_type[i], 2 | 5 | 6)
+            && r.orogeny_age[i].min(r.deform_age[i]) == 0.0
+            && r.shortening_km[i] >= SUSTAINED_SHORTENING_KM
+        {
+            thickness.push(f64::from(r.thickness[i]));
+            surface.push(f64::from(r.height[i] - r.sea));
+        }
+    }
+    Interiors {
+        thickness_m: spread(&mut thickness),
+        surface_m: spread(&mut surface),
+    }
+}
+
+/// Fails on any cell whose surface the column rule clamps at the build top:
+/// a surface y of `sea_level_y - 1 + floor(height above sea /
+/// vertical_m_per_block)` (`column::column_from_height` before its clamp) at
+/// or above `max_y`. The detail names the highest unclamped y and its cell.
+fn build_top(height: &[f32], w: usize, sea: f32, column: &ColumnSettings) -> Check {
+    let y_of = |v: f32| {
+        f64::from(column.sea_level_y - 1)
+            + libm::floor(f64::from(v - sea) / column.vertical_m_per_block)
+    };
+    let mut top = 0;
+    for (i, &v) in height.iter().enumerate() {
+        if v > height[top] {
+            top = i;
+        }
+    }
+    let at_top = height
+        .iter()
+        .filter(|&&v| y_of(v) >= f64::from(column.max_y))
+        .count();
+    let highest = height
+        .first()
+        .map_or(f64::NEG_INFINITY, |_| y_of(height[top]));
+    Check {
+        name: "build_top",
+        passed: at_top == 0,
+        detail: format!(
+            "{at_top} cells at or above the build top y {} (surface y {} + floor(height above sea \
+             / {} m), before the column clamp); highest unclamped surface y {highest:.0} at ({}, {})",
+            column.max_y,
+            column.sea_level_y - 1,
+            column.vertical_m_per_block,
+            top % w.max(1),
+            top / w.max(1)
+        ),
     }
 }
 
@@ -1758,6 +2162,11 @@ mod tests {
             crust_age: vec![1000.0; n * n],
             deform_age: vec![1000.0; n * n],
             regime: vec![0; n * n],
+            wedge_position: vec![0.0; n * n],
+            shortening_km: vec![0.0; n * n],
+            fold_dir: vec![0.0; n * n],
+            belt_pos: vec![0.0; n * n],
+            fold_relief: vec![0.0; n * n],
             metres_per_cell: mpc,
             blocks_per_cell: 16,
         };
@@ -1782,7 +2191,7 @@ mod tests {
             cap_m: 32_000.0,
             base_m: MARGIN_BASE_M,
         };
-        let s = statistics(&r, &p, &grid(&m), &reach);
+        let s = statistics(&r, &p, &grid(&m), &reach, &ReliefParams::default(), 0.4);
         assert_eq!(s.back_arc.cells, 3, "{:?}", s.back_arc);
         assert!((s.back_arc.below_sea_km2 - 0.16).abs() < 1e-9);
 
@@ -1818,5 +2227,256 @@ mod tests {
         assert!(s.foreland_width.median_m > 0.0, "{:?}", s.foreland_width);
         assert_eq!(s.peak_orogeny, 0);
         assert_eq!(s.regimes.cells, [10, 5, 5]);
+    }
+
+    // U20 statistics and the build-top check on hand-built grids.
+
+    #[test]
+    fn build_top_fails_on_one_clamped_cell_and_passes_without() {
+        let column = ColumnSettings::default();
+        let (w, sea) = (8, 10.0_f32);
+        // 960 x 7 m above sea is surface y 63 + 960 = 1023, the build top.
+        let mut height = vec![1000.0_f32; w * w];
+        height[3 * w + 5] = sea + 6720.0;
+        let check = build_top(&height, w, sea, &column);
+        assert!(!check.passed, "{check:?}");
+        assert!(
+            check
+                .detail
+                .starts_with("1 cells at or above the build top y 1023"),
+            "{check:?}"
+        );
+        assert!(
+            check
+                .detail
+                .ends_with("highest unclamped surface y 1023 at (5, 3)"),
+            "{check:?}"
+        );
+        // One metre lower is y 1022: nothing is clamped.
+        height[3 * w + 5] = sea + 6719.0;
+        let check = build_top(&height, w, sea, &column);
+        assert!(check.passed, "{check:?}");
+        assert!(check.detail.starts_with("0 cells"), "{check:?}");
+        assert!(check.detail.contains("y 1022 at (5, 3)"), "{check:?}");
+    }
+
+    /// A 200 x 40 grid of 400 m young collision cells with fold strike along
+    /// z (transects run along rows). Columns 40.. are the outer band (belt
+    /// position 0.8), with layout 0.25 cos(2 pi x / 30): crests 12 km apart,
+    /// 400 m crest to trough at the default 800 m fold amplitude. Rows the
+    /// filter must leave out carry 20-cell (8 km) folds: core cells (belt
+    /// position 0.2) west of column 40, rows 30..35 of 60 Myr crust, rows
+    /// 35.. whose band is only 60 cells (24 km) long.
+    #[test]
+    fn fold_band_measures_crest_spacing_and_relief_in_the_outer_band_only() {
+        let (w, h, mpc) = (200, 40, 400.0);
+        let mut l = (
+            vec![COLLISION; w * h],
+            vec![0.0_f32; w * h],
+            vec![0.8_f32; w * h],
+            vec![90.0_f32; w * h],
+            vec![0.0_f32; w * h],
+        );
+        let wave = |x: usize, cells: f64| {
+            (0.25 * libm::cos(2.0 * std::f64::consts::PI * x as f64 / cells)) as f32
+        };
+        for z in 0..h {
+            for x in 0..w {
+                let i = z * w + x;
+                l.4[i] = wave(x, 30.0);
+                if x < 40 {
+                    l.2[i] = 0.2;
+                    l.4[i] = wave(x, 20.0);
+                }
+                if (30..35).contains(&z) {
+                    l.1[i] = 60.0;
+                    l.4[i] = wave(x, 20.0);
+                }
+                if z >= 35 {
+                    l.4[i] = wave(x, 20.0);
+                    if x >= 100 {
+                        l.0[i] = 0;
+                    }
+                }
+            }
+        }
+        let layers = FoldLayers {
+            orogeny_type: &l.0,
+            orogeny_age: &l.1,
+            belt_pos: &l.2,
+            fold_dir: &l.3,
+            fold_relief: &l.4,
+        };
+        let f = fold_band(&layers, w, h, mpc, &ReliefParams::default(), 0.4);
+        // Rows 0..30: 160 band cells, every 5th a start.
+        assert_eq!(f.transects, 30 * 160 / 5, "{f:?}");
+        assert_eq!(
+            (f.spacing_m.p10, f.spacing_m.p50, f.spacing_m.max),
+            (12_000.0, 12_000.0, 12_000.0),
+            "{f:?}"
+        );
+        // Crests stand 400 m above the troughs either side (a few at a run's
+        // end, whose trough the run cuts off, stand lower).
+        assert!((f.relief_m.p50 - 400.0).abs() < 1e-3, "{f:?}");
+        assert!((f.relief_m.max - 400.0).abs() < 1e-3, "{f:?}");
+        // Folds of older crust count at the relief stage's age factor: with
+        // the whole band at 140 Myr (one e-folding) relief scales by 1/e.
+        let old = vec![140.0_f32; w * h];
+        let aged = fold_band(
+            &FoldLayers {
+                orogeny_age: &old,
+                ..layers
+            },
+            w,
+            h,
+            mpc,
+            &ReliefParams::default(),
+            0.4,
+        );
+        assert_eq!(aged.transects, 0, "140 Myr is not young: {aged:?}");
+        let p = ReliefParams {
+            fold_age_decay_myr: 40.0,
+            ..ReliefParams::default()
+        };
+        let at_40 = vec![40.0_f32; w * h];
+        let decayed = fold_band(
+            &FoldLayers {
+                orogeny_age: &at_40,
+                ..layers
+            },
+            w,
+            h,
+            mpc,
+            &p,
+            0.4,
+        );
+        let factor = libm::exp(-1.0);
+        assert!(
+            (decayed.relief_m.p50 - 400.0 * factor).abs() < 1e-3,
+            "{decayed:?}"
+        );
+    }
+
+    #[test]
+    fn boundary_jump_counts_pairs_at_orogen_edges_on_land() {
+        // 12 x 6, sea 0: a code-6 belt at 1000 m for x < 6, plain at 500 m
+        // beyond, water in row 5.
+        let (w, h) = (12, 6);
+        let orogeny: Vec<u8> = (0..w * h).map(|i| if i % w < 6 { 6 } else { 0 }).collect();
+        let elevation: Vec<f32> = (0..w * h)
+            .map(|i| match (i % w, i / w) {
+                (_, 5) => -100.0,
+                (x, _) if x < 6 => 1000.0,
+                _ => 500.0,
+            })
+            .collect();
+        // No correction: nothing added.
+        let flat = boundary_jump(&elevation, &elevation, &orogeny, w, h, 0.0);
+        assert_eq!(flat.added_m.max, 0.0, "{flat:?}");
+        // Boundary cells are columns 5 and 6 on rows 0..5; pairs touching
+        // them: (4,5), (5,6), (6,7) along rows and the vertical pairs in
+        // columns 5 and 6 (4 per column): 3 x 5 + 2 x 4 = 23.
+        assert_eq!(flat.added_m.count, 23, "{flat:?}");
+        // A 20 m step added at the boundary counts; one added between columns
+        // 9 and 10, away from it, does not.
+        let mut surface = elevation.clone();
+        for z in 0..5 {
+            for x in 6..w {
+                surface[z * w + x] -= 20.0;
+            }
+            for x in 10..w {
+                surface[z * w + x] -= 30.0;
+            }
+        }
+        let j = boundary_jump(&elevation, &surface, &orogeny, w, h, 0.0);
+        assert_eq!(j.added_m.count, 23, "{j:?}");
+        assert_eq!(j.added_m.max, 20.0, "{j:?}");
+        // Five of the 23 pairs are the (5,6) step.
+        assert_eq!(j.added_m.p90, 20.0, "{j:?}");
+        assert_eq!(j.added_m.p50, 0.0, "{j:?}");
+    }
+
+    /// A 4 x 4 continent whose cells each fail one clause of the
+    /// sustained-shortening interior filter, except those named passing.
+    #[test]
+    fn interiors_follow_their_filter() {
+        let n = 4;
+        let mut r = Rasters {
+            w: n,
+            h: n,
+            sea: 100.0,
+            height: vec![3100.0; n * n],
+            elevation: vec![0.0; n * n],
+            low_cause: vec![0; n * n],
+            uplift_rate: vec![0.0; n * n],
+            thickness: vec![60_000.0; n * n],
+            event_id: vec![0; n * n],
+            orogeny_type: vec![6; n * n],
+            orogeny_age: vec![0.0; n * n],
+            crust_type: vec![CONTINENTAL; n * n],
+            crust_age: vec![0.0; n * n],
+            deform_age: vec![0.0; n * n],
+            regime: vec![REGIME_SHORTENING; n * n],
+            wedge_position: vec![0.3; n * n],
+            shortening_km: vec![400.0; n * n],
+            fold_dir: vec![0.0; n * n],
+            belt_pos: vec![0.0; n * n],
+            fold_relief: vec![0.0; n * n],
+            metres_per_cell: 400.0,
+            blocks_per_cell: 16,
+        };
+        // Passing cells: 0 (retro-arc), 1 (arc), 2 (terrane), 3 (old arc
+        // reactivated: deformation age 0), 4 (wedge position 0.5).
+        r.orogeny_type[1] = 2;
+        r.orogeny_type[2] = 5;
+        r.orogeny_age[3] = 80.0;
+        r.wedge_position[4] = 0.5;
+        // Failing cells, one clause each.
+        r.crust_type[5] = OCEANIC;
+        r.regime[6] = REGIME_NEUTRAL;
+        r.wedge_position[7] = 0.0;
+        r.wedge_position[8] = 0.6;
+        r.orogeny_type[9] = 1;
+        r.orogeny_type[10] = 0;
+        r.orogeny_age[11] = 10.0;
+        r.deform_age[11] = 2.0;
+        r.shortening_km[12] = 299.0;
+        r.regime[13] = REGIME_EXTENDING;
+        r.orogeny_type[14] = 3;
+        r.crust_type[15] = OCEANIC;
+        for (i, t) in [
+            (0, 55_000.0),
+            (1, 57_000.0),
+            (2, 59_000.0),
+            (3, 61_000.0),
+            (4, 70_000.0),
+        ] {
+            r.thickness[i] = t;
+            r.height[i] = 100.0 + (t - 52_000.0) / 2.0;
+        }
+        let s = interiors(&r);
+        assert_eq!(s.thickness_m.count, 5, "{s:?}");
+        assert_eq!(
+            (s.thickness_m.p10, s.thickness_m.p50, s.thickness_m.max),
+            (55_000.0, 59_000.0, 70_000.0),
+            "{s:?}"
+        );
+        // Surface is above sea level.
+        assert_eq!(
+            (s.surface_m.p10, s.surface_m.max),
+            (1500.0, 9000.0),
+            "{s:?}"
+        );
+    }
+
+    #[test]
+    fn spread_takes_nearest_rank_percentiles() {
+        let mut v: Vec<f64> = (1..=11).rev().map(f64::from).collect();
+        let s = spread(&mut v);
+        assert_eq!(
+            (s.count, s.p10, s.p50, s.p90, s.max),
+            (11, 2.0, 6.0, 10.0, 11.0)
+        );
+        assert_eq!(spread(&mut []), Spread::default());
     }
 }

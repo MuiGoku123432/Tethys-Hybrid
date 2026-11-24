@@ -32,7 +32,7 @@ enum Cmd {
     /// Generate the 3x3 grid k in {-1,0,1}^2 in shuffled visit orders plus a
     /// fresh-process rerun and compare the blake3 of every file (ENG-05).
     CheckDeterminism(CheckArgs),
-    /// Run the counted checks (coastal step, enclosed-water causes, belts traced to
+    /// Run the counted checks (coastal step, build top, enclosed-water causes, belts traced to
     /// events, criterion 5, determinism) for SEED at each K and print the event
     /// history; exits non-zero if any check fails.
     Report(ReportArgs),
@@ -606,6 +606,56 @@ fn print_stats(stats: &Statistics) {
         wd.median_shortening_km,
         wd.high_width_km,
         report::WEDGE_EXCESS_M
+    );
+    let fb = &stats.fold_band;
+    println!(
+        "stat collision_fold_band: {} transects, crest spacing median {:.1} km (p10 {:.1}, p90 \
+         {:.1}) over {} spacings, crest-to-trough fold relief p10 {:.0} m, median {:.0} m, p90 \
+         {:.0} m, max {:.0} m over {} crests; young collision cells (orogeny code 1, orogeny \
+         age below {:.0} Myr) in the outer fold band (belt position at least \
+         uplift.collision_fold_core), every {}th cell starting a transect normal to the fold \
+         strike across a run of at least {:.0} km of band; profile is the fold term of height \
+         (fold amplitude x age factor x uplift/fold_relief), crests are maxima at least {:.2} of \
+         the fold amplitude high and highest within {:.1} km, relief is a crest above the mean \
+         of the lowest points to its neighbouring crests or the run end",
+        fb.transects,
+        fb.spacing_m.p50 / 1000.0,
+        fb.spacing_m.p10 / 1000.0,
+        fb.spacing_m.p90 / 1000.0,
+        fb.spacing_m.count,
+        fb.relief_m.p10,
+        fb.relief_m.p50,
+        fb.relief_m.p90,
+        fb.relief_m.max,
+        fb.relief_m.count,
+        report::FOLD_BAND_MAX_AGE_MYR,
+        report::FOLD_BAND_STRIDE,
+        report::FOLD_BAND_RUN_M / 1000.0,
+        report::FOLD_CREST_FLOOR_FRAC,
+        report::FOLD_CREST_REACH_M / 1000.0
+    );
+    let bj = &stats.boundary_jump.added_m;
+    println!(
+        "stat type_boundary_jump: added jump median {:.1} m, 99th percentile {:.1} m, largest \
+         {:.1} m over {} pairs; 4-adjacent land pairs with a cell bordering land of the other \
+         kind (orogenic code 1, 2, 5 or 6 against any other), jump in the age-smoothed surface \
+         (fold and noise terms off) less the jump in crust elevation",
+        bj.p50, bj.p99, bj.max, bj.count
+    );
+    let si = &stats.interiors;
+    println!(
+        "stat shortening_interior: crust p10 {:.1} km, median {:.1} km, p90 {:.1} km; surface \
+         median {:.2} km, p90 {:.2} km above sea level, over {} cells; continental cells with \
+         wedge position above 0 and at most {:.1}, nearest subduction front shortening, orogeny \
+         code 2, 5 or 6 at orogeny or deformation age 0, accumulated shortening at least {:.0} km",
+        si.thickness_m.p10 / 1000.0,
+        si.thickness_m.p50 / 1000.0,
+        si.thickness_m.p90 / 1000.0,
+        si.surface_m.p50 / 1000.0,
+        si.surface_m.p90 / 1000.0,
+        si.thickness_m.count,
+        report::INTERIOR_WEDGE_MAX,
+        report::SUSTAINED_SHORTENING_KM
     );
 }
 
