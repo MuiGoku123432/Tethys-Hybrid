@@ -255,6 +255,136 @@ fn fft2(re: &mut [f64], im: &mut [f64], size: usize, inverse: bool) {
     }
 }
 
+/// A scalar mixed-radix complex FFT of one size n whose only prime factors are
+/// 2, 3 and 5, with no padding: the transform is periodic over exactly n
+/// samples, as the wrapped world is. It is a Stockham autosort pass per
+/// factor, with every sum in a fixed order and `libm` twiddles, so it is
+/// bit-identical on every target. The forward transform uses e^(-i 2 pi jk/n);
+/// the inverse uses e^(+i ...) and scales by 1/n. The radix-2 padded path
+/// above stays for the per-tile grid.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the world crust path is not built yet")
+)]
+pub(super) struct MixedRadixFft {
+    n: usize,
+    /// Radices in the order the passes apply them.
+    factors: Vec<usize>,
+    /// `(cos, sin)` of 2 pi j / n for j in 0..n.
+    tw: Vec<(f64, f64)>,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the world crust path is not built yet")
+)]
+impl MixedRadixFft {
+    /// The transform of size `n`, or `None` when `n` is zero or has a prime
+    /// factor other than 2, 3 and 5.
+    pub(super) fn new(n: usize) -> Option<MixedRadixFft> {
+        if n == 0 {
+            return None;
+        }
+        let mut factors = Vec::new();
+        let mut rest = n;
+        for p in [2, 3, 5] {
+            while rest.is_multiple_of(p) {
+                factors.push(p);
+                rest /= p;
+            }
+        }
+        if rest != 1 {
+            return None;
+        }
+        let tw = (0..n)
+            .map(|j| {
+                let angle = 2.0 * std::f64::consts::PI * j as f64 / n as f64;
+                (libm::cos(angle), libm::sin(angle))
+            })
+            .collect();
+        Some(MixedRadixFft { n, factors, tw })
+    }
+
+    /// In-place transform of `re` and `im`, each of length n.
+    ///
+    /// Each pass splits the current length `len` (stride `s`, so len s = n) by
+    /// radix p into m = len / p: for every k < m and t < p,
+    /// y[t s + k p s + q] = (sum over r of x[q + s (k + r m)] w_p^(r t)) w_len^(k t),
+    /// a decimation in frequency whose output is already in natural order
+    /// when the last pass ends.
+    pub(super) fn transform(&self, re: &mut [f64], im: &mut [f64], inverse: bool) {
+        let n = self.n;
+        assert!(
+            re.len() == n && im.len() == n,
+            "transform length is not {n}"
+        );
+        let sign = if inverse { 1.0 } else { -1.0 };
+        let twiddle = |j: usize| {
+            let (c, s) = self.tw[j];
+            (c, sign * s)
+        };
+        let (mut xr, mut xi) = (re.to_vec(), im.to_vec());
+        let (mut yr, mut yi) = (vec![0.0; n], vec![0.0; n]);
+        let (mut len, mut s) = (n, 1usize);
+        for &p in &self.factors {
+            let m = len / p;
+            for k in 0..m {
+                for q in 0..s {
+                    let mut ar = [0.0; 5];
+                    let mut ai = [0.0; 5];
+                    for r in 0..p {
+                        ar[r] = xr[q + s * (k + r * m)];
+                        ai[r] = xi[q + s * (k + r * m)];
+                    }
+                    for t in 0..p {
+                        let (mut sr, mut si) = (0.0, 0.0);
+                        for r in 0..p {
+                            let (c, sn) = twiddle(((r * t) % p) * (n / p));
+                            sr += ar[r] * c - ai[r] * sn;
+                            si += ar[r] * sn + ai[r] * c;
+                        }
+                        let (c, sn) = twiddle(k * t * s);
+                        let out = q + s * (p * k + t);
+                        yr[out] = sr * c - si * sn;
+                        yi[out] = sr * sn + si * c;
+                    }
+                }
+            }
+            std::mem::swap(&mut xr, &mut yr);
+            std::mem::swap(&mut xi, &mut yi);
+            len = m;
+            s *= p;
+        }
+        let scale = if inverse { 1.0 / n as f64 } else { 1.0 };
+        for i in 0..n {
+            re[i] = xr[i] * scale;
+            im[i] = xi[i] * scale;
+        }
+    }
+
+    /// In-place 2D transform of an n x n row-major field: every row, then every
+    /// column, in fixed order.
+    pub(super) fn transform2(&self, re: &mut [f64], im: &mut [f64], inverse: bool) {
+        let n = self.n;
+        for z in 0..n {
+            let row = z * n..(z + 1) * n;
+            self.transform(&mut re[row.clone()], &mut im[row], inverse);
+        }
+        let (mut col_re, mut col_im) = (vec![0.0; n], vec![0.0; n]);
+        for x in 0..n {
+            for z in 0..n {
+                col_re[z] = re[z * n + x];
+                col_im[z] = im[z * n + x];
+            }
+            self.transform(&mut col_re, &mut col_im, inverse);
+            for z in 0..n {
+                re[z * n + x] = col_re[z];
+                im[z * n + x] = col_im[z];
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,6 +420,84 @@ mod tests {
                 field[i]
             );
             assert!(im[i].abs() <= 1e-9 * max, "cell {i}: imaginary {}", im[i]);
+        }
+    }
+
+    fn random(n: usize, salt: u64) -> Vec<f64> {
+        (0..n)
+            .map(|i| -4000.0 + 9000.0 * f64::from(unit_f32(hash(6, salt, 0, 0, i as u64))))
+            .collect()
+    }
+
+    #[test]
+    fn mixed_radix_round_trip_returns_the_signal() {
+        for n in [640, 1280, 768] {
+            let fft = MixedRadixFft::new(n).expect("2-3-5 smooth");
+            let (sig_re, sig_im) = (random(n, 1), random(n, 2));
+            let (mut re, mut im) = (sig_re.clone(), sig_im.clone());
+            fft.transform(&mut re, &mut im, false);
+            fft.transform(&mut re, &mut im, true);
+            let max = sig_re
+                .iter()
+                .chain(&sig_im)
+                .fold(0.0f64, |m, v| m.max(v.abs()));
+            for i in 0..n {
+                let err = (re[i] - sig_re[i]).abs().max((im[i] - sig_im[i]).abs());
+                assert!(err <= 1e-9 * max, "{n}: sample {i}: error {err}");
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_radix_matches_a_naive_dft() {
+        let n = 1280;
+        let fft = MixedRadixFft::new(n).expect("2-3-5 smooth");
+        let (sig_re, sig_im) = (random(n, 3), random(n, 4));
+        let (mut re, mut im) = (sig_re.clone(), sig_im.clone());
+        fft.transform(&mut re, &mut im, false);
+        let scale: f64 = sig_re.iter().chain(&sig_im).map(|v| v.abs()).sum();
+        for q in 0..30u64 {
+            let k = (hash(6, 5, 0, 0, q) % n as u64) as usize;
+            let (mut want_re, mut want_im) = (0.0, 0.0);
+            for j in 0..n {
+                let angle = -2.0 * std::f64::consts::PI * ((j * k) % n) as f64 / n as f64;
+                let (c, s) = (libm::cos(angle), libm::sin(angle));
+                want_re += sig_re[j] * c - sig_im[j] * s;
+                want_im += sig_re[j] * s + sig_im[j] * c;
+            }
+            let err = (re[k] - want_re).abs().max((im[k] - want_im).abs());
+            assert!(err <= 1e-9 * scale, "frequency {k}: error {err}");
+        }
+    }
+
+    #[test]
+    fn mixed_radix_rejects_a_size_with_another_prime_factor() {
+        assert!(MixedRadixFft::new(7).is_none());
+        assert!(MixedRadixFft::new(7 * 64).is_none());
+        assert!(MixedRadixFft::new(0).is_none());
+        assert!(MixedRadixFft::new(1).is_some());
+    }
+
+    #[test]
+    fn mixed_radix_2d_round_trip_is_bit_identical_across_two_runs() {
+        let n = 60;
+        let fft = MixedRadixFft::new(n).expect("2-3-5 smooth");
+        let field = random(n * n, 7);
+        let run = || {
+            let (mut re, mut im) = (field.clone(), vec![0.0; n * n]);
+            fft.transform2(&mut re, &mut im, false);
+            let spectrum = (re.clone(), im.clone());
+            fft.transform2(&mut re, &mut im, true);
+            (spectrum, re, im)
+        };
+        let (first, second) = (run(), run());
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&first.0.0), bits(&second.0.0));
+        assert_eq!(bits(&first.0.1), bits(&second.0.1));
+        let max = field.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        for i in 0..n * n {
+            assert!((first.1[i] - field[i]).abs() <= 1e-9 * max, "cell {i}");
+            assert!(first.2[i].abs() <= 1e-9 * max, "cell {i}: imaginary");
         }
     }
 

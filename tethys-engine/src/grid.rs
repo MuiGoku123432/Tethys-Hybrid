@@ -18,27 +18,19 @@ pub(crate) fn upsample_bspline(coarse: &[f64], n: usize, w: usize) -> Vec<f32> {
             let base = base as i64;
             let last = n as i64 - 1;
             let index = [base - 1, base, base + 1, base + 2].map(|k| k.clamp(0, last) as usize);
-            let (t2, s) = (t * t, 1.0 - t);
-            let t3 = t2 * t;
-            let weights = [
-                s * s * s / 6.0,
-                (3.0 * t3 - 6.0 * t2 + 4.0) / 6.0,
-                (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0) / 6.0,
-                t3 / 6.0,
-            ];
-            (index, weights)
+            (index, bspline_weights(t))
         })
         .collect();
     let mut rows = vec![0.0; n * w];
     for r in 0..n {
         for (x, (index, weights)) in taps.iter().enumerate() {
-            rows[r * w + x] = blend(index.map(|k| coarse[r * n + k]), weights);
+            rows[r * w + x] = clamped_blend(index.map(|k| coarse[r * n + k]), weights);
         }
     }
     let mut out = Vec::with_capacity(w * w);
     for (index, weights) in &taps {
         for x in 0..w {
-            out.push(blend(index.map(|k| rows[k * w + x]), weights) as f32);
+            out.push(clamped_blend(index.map(|k| rows[k * w + x]), weights) as f32);
         }
     }
     out
@@ -88,8 +80,22 @@ pub fn max_adjacent_step(v: &[f32], w: usize, keep: impl Fn(usize) -> bool) -> (
     worst
 }
 
+/// The four uniform cubic B-spline weights at fraction `t` in 0..1 past the
+/// second tap: non-negative and summing to one. Shared by the box-edge
+/// upsampler here and the wrapped sampler in `torus`.
+pub(crate) fn bspline_weights(t: f64) -> [f64; 4] {
+    let (t2, s) = (t * t, 1.0 - t);
+    let t3 = t2 * t;
+    [
+        s * s * s / 6.0,
+        (3.0 * t3 - 6.0 * t2 + 4.0) / 6.0,
+        (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0) / 6.0,
+        t3 / 6.0,
+    ]
+}
+
 /// `v[0] + sum(w[k] (v[k] - v[0]))`, clamped to the range of `v`.
-fn blend(v: [f64; 4], w: &[f64; 4]) -> f64 {
+pub(crate) fn clamped_blend(v: [f64; 4], w: &[f64; 4]) -> f64 {
     let mut acc = 0.0;
     let (mut lo, mut hi) = (v[0], v[0]);
     for k in 0..4 {

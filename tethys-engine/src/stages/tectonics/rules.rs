@@ -2375,6 +2375,52 @@ pub(crate) fn feature_transform(mask: &[bool], n: usize) -> (Vec<f64>, Vec<usize
     (dist, site)
 }
 
+/// The wrapped (toroidal) form of [`feature_transform`]: distance is measured
+/// across the seam as well, so the result does not depend on where the grid
+/// starts. Each column and then each row is laid out three times end to end
+/// and the lower envelope runs over the tripled line; the middle copy is read
+/// back. A nearest site is never more than n / 2 away along a line, so it
+/// always lies inside the tripled line. Squared distances stay exact integers
+/// in f64, as in the box form.
+pub(crate) fn feature_transform_periodic(mask: &[bool], n: usize) -> (Vec<f64>, Vec<usize>) {
+    let mut col_sq = vec![f64::INFINITY; n * n];
+    let mut col_row = vec![usize::MAX; n * n];
+    let mut f = vec![f64::INFINITY; 3 * n];
+    let mut d = vec![0.0; 3 * n];
+    let mut arg = vec![0usize; 3 * n];
+    let mut env = Envelope::new(3 * n);
+    for i in 0..n {
+        for j in 0..n {
+            let v = if mask[j * n + i] { 0.0 } else { f64::INFINITY };
+            f[j] = v;
+            f[j + n] = v;
+            f[j + 2 * n] = v;
+        }
+        if env.transform(&f, &mut d, &mut arg) {
+            for j in 0..n {
+                col_sq[j * n + i] = d[n + j];
+                col_row[j * n + i] = arg[n + j] % n;
+            }
+        }
+    }
+    let mut dist = vec![f64::INFINITY; n * n];
+    let mut site = vec![usize::MAX; n * n];
+    for j in 0..n {
+        let row = &col_sq[j * n..(j + 1) * n];
+        for copy in 0..3 {
+            f[copy * n..(copy + 1) * n].copy_from_slice(row);
+        }
+        if env.transform(&f, &mut d, &mut arg) {
+            for i in 0..n {
+                let col = arg[n + i] % n;
+                dist[j * n + i] = d[n + i].sqrt();
+                site[j * n + i] = col_row[j * n + col] * n + col;
+            }
+        }
+    }
+    (dist, site)
+}
+
 /// Scratch space for the 1D squared-distance transform.
 struct Envelope {
     v: Vec<usize>,
