@@ -1,0 +1,405 @@
+//! The world path's parameters, specs, keys and files, and the guarantee that the
+//! per-tile path's bytes and keys did not move when the world path was added.
+
+use std::path::PathBuf;
+
+use tethys_engine::continent::continent_spec;
+use tethys_engine::hex;
+use tethys_engine::mapfile::{self, DType, Header, InputRef, Layer, LayerData, MapFile, WorldTile};
+use tethys_engine::params::{Overrides, WorldMapParams, WorldParams, resolve_section};
+use tethys_engine::pipeline::{
+    Grid, GridMode, LayerSpec, Request, Sidecar, WorldDirs, WorldSpec, WorldStageKey,
+    encode_sidecar, generate, read_sidecar, region_key, world_key, write_sidecar,
+};
+
+fn fresh_dir(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("world")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+/// blake3 of the default per-tile `world` section bytes, recorded before the world
+/// path existed.
+const TILE_WORLD_BYTES_HASH: &str =
+    "211cb210847b6908ad97a9b649f6cfce42033d4d53c072fc7f9b853e25ba66a4";
+
+/// Every per-tile stage cache key for seed 1 at k (0, 0) with default parameters,
+/// recorded before the world path existed.
+const TILE_KEYS_SEED1_K00: &[(&str, &str)] = &[
+    (
+        "tectonics",
+        "5bffa15ca355c9e205a662ef3fd889d0b9232e1a3f6c4ee147c5bb6dc4b28f19",
+    ),
+    (
+        "crust",
+        "42e04c10c0af0511199a8207f9835fbd28d1e33ed5b863b0d239427b92bee820",
+    ),
+    (
+        "uplift",
+        "d873994adff74b0090d4839b3a5b5dd1343178973d5a4d57c448ade0cdd50063",
+    ),
+    (
+        "relief",
+        "6c33487048f4a0970b1d7227ffd37a02e144c916a1dada71f6420b6f0242d86a",
+    ),
+    (
+        "erosion_preview",
+        "e22e143880fe6ad3565f1009b6e3ce7c85fc094cdbca7f06f7e5c920265d341f",
+    ),
+];
+
+#[test]
+fn per_tile_world_bytes_and_cache_keys_are_unchanged() {
+    let (_, world_bytes): (WorldParams, Vec<u8>) =
+        resolve_section(None, "world").expect("defaults resolve");
+    let out = fresh_dir("tile-keys");
+    let overrides = Overrides::default();
+    let run = generate(&Request {
+        seed: 1,
+        k: (0, 0),
+        overrides: &overrides,
+        out_dir: &out,
+        through: None,
+        no_cache: false,
+    })
+    .expect("generate succeeds");
+    let keys: Vec<(&str, String)> = run
+        .stages
+        .iter()
+        .map(|s| (s.name, hex(&s.cache_key)))
+        .collect();
+    let _ = std::fs::remove_dir_all(&out);
+    assert_eq!(
+        blake3::hash(&world_bytes).to_hex().as_str(),
+        TILE_WORLD_BYTES_HASH
+    );
+    let expected: Vec<(&str, String)> = TILE_KEYS_SEED1_K00
+        .iter()
+        .map(|&(n, k)| (n, k.to_owned()))
+        .collect();
+    assert_eq!(keys, expected);
+}
+
+const TILE_SPECS: &[LayerSpec] = &[
+    LayerSpec {
+        name: "h",
+        units: "m",
+        meaning: "test height",
+        valid: (-10.0, 10.0),
+        dtype: DType::F32,
+        signed: true,
+    },
+    LayerSpec {
+        name: "id",
+        units: "",
+        meaning: "test category",
+        valid: (0.0, 9.0),
+        dtype: DType::U8,
+        signed: false,
+    },
+];
+
+fn tile_file() -> MapFile {
+    MapFile {
+        header: Header {
+            schema_version: tethys_engine::SCHEMA_VERSION,
+            engine_version: "0.1.0".to_owned(),
+            stage: "test".to_owned(),
+            stage_code_version: 3,
+            seed: 1,
+            k: (-1, 2),
+            metres_per_cell: 400.0,
+            origin_x: -20_000,
+            origin_z: 40_000,
+            width: 3,
+            height: 2,
+            param_hash: [7; 32],
+            cache_key: [9; 32],
+            inputs: vec![InputRef {
+                stage: "up".to_owned(),
+                layer: "base".to_owned(),
+                hash: [5; 32],
+            }],
+            world: None,
+        },
+        layers: vec![
+            Layer {
+                name: "h".to_owned(),
+                data: LayerData::F32(vec![-1.5, 0.0, 1.0, 2.0, 3.0, 9.5]),
+            },
+            Layer {
+                name: "id".to_owned(),
+                data: LayerData::U8(vec![0, 1, 2, 3, 4, 9]),
+            },
+        ],
+    }
+}
+
+/// blake3 of `tile_file()` encoded, recorded before the world path existed.
+const TILE_FILE_HASH: &str = "ab70c9e593698f45cce8d059510581dd4cf6564e3f6cd73c1f89256951486f45";
+
+#[test]
+fn per_tile_map_file_bytes_are_unchanged() {
+    let bytes = mapfile::encode(&tile_file(), TILE_SPECS).expect("encodes");
+    assert_eq!(blake3::hash(&bytes).to_hex().as_str(), TILE_FILE_HASH);
+}
+
+fn default_world(seed: u64) -> WorldSpec {
+    let (map, _): (WorldMapParams, Vec<u8>) =
+        resolve_section(None, "world_map").expect("defaults resolve");
+    WorldSpec::new(seed, map.geometry().expect("default width is valid"))
+}
+
+#[test]
+fn region_cores_tile_the_playable_world_with_no_gap_or_overlap() {
+    let world = default_world(7);
+    let n = world.geometry.regions_per_side();
+    let playable_cells = world.geometry.playable_blocks / 16;
+    let regions = world.regions();
+    assert_eq!(regions.len(), (n * n) as usize);
+    // Each axis is covered by contiguous core intervals, and a region's x window
+    // depends only on its column and its z window only on its row, so the cores
+    // form a product tiling of the playable square.
+    for axis in 0..2 {
+        let mut next = 0;
+        for i in 0..n {
+            let r = if axis == 0 {
+                world.region((i, 0))
+            } else {
+                world.region((0, i))
+            };
+            let start = if axis == 0 { r.core_x0 } else { r.core_z0 };
+            assert_eq!(start, next, "axis {axis} region {i}");
+            next = start + i64::from(r.core_cells);
+        }
+        assert_eq!(next, playable_cells, "axis {axis}");
+    }
+    for r in &regions {
+        assert_eq!(r.core_x0, world.region((r.index.0, 0)).core_x0);
+        assert_eq!(r.core_z0, world.region((0, r.index.1)).core_z0);
+        assert_eq!((r.core_cells, r.margin_cells), (768, 256));
+        assert_eq!(r.width_cells(), 768 + 2 * 256);
+        assert_eq!(
+            r.origin_blocks(),
+            ((r.core_x0 - 256) * 16, (r.core_z0 - 256) * 16)
+        );
+    }
+}
+
+#[test]
+fn every_spec_reports_its_grid_and_mode() {
+    let world = default_world(7);
+    let region = world.region((3, 5));
+    assert_eq!(region.metres_per_cell(), 400.0);
+    assert_eq!(region.mode(), GridMode::World { salt: world.salt });
+    let broad = world.broad();
+    assert_eq!(broad.metres_per_cell(), 800.0);
+    // 6,144 playable broad cells plus a 128-cell apron on each side.
+    assert_eq!(broad.width_cells(), 6144 + 256);
+    assert_eq!(broad.origin_blocks(), (-128 * 32, -128 * 32));
+    assert_eq!(broad.tiles_per_side(), 7);
+    let continent = continent_spec(1, (0, 0), &WorldParams::default());
+    assert_eq!(continent.mode(), GridMode::Tile { seed: 1, k: (0, 0) });
+    assert_eq!(continent.width_cells(), continent.width_cells);
+    assert_ne!(default_world(8).salt, world.salt);
+}
+
+const BROAD_SPECS: &[LayerSpec] = &[
+    LayerSpec {
+        name: "height",
+        units: "m",
+        meaning: "test height",
+        valid: (-12_000.0, 12_000.0),
+        dtype: DType::F32,
+        signed: true,
+    },
+    LayerSpec {
+        name: "event",
+        units: "",
+        meaning: "test event id",
+        valid: (0.0, 65_535.0),
+        dtype: DType::U16,
+        signed: false,
+    },
+];
+
+fn world_header(index: (u32, u32), origin: (i64, i64), size: (u32, u32)) -> Header {
+    Header {
+        schema_version: mapfile::WORLD_FILE_VERSION,
+        engine_version: "0.1.0".to_owned(),
+        stage: "broad".to_owned(),
+        stage_code_version: 1,
+        seed: 7,
+        k: (0, 0),
+        metres_per_cell: 800.0,
+        origin_x: origin.0,
+        origin_z: origin.1,
+        width: size.0,
+        height: size.1,
+        param_hash: [1; 32],
+        cache_key: [2; 32],
+        inputs: Vec::new(),
+        world: Some(WorldTile { index }),
+    }
+}
+
+#[test]
+fn broad_tiles_round_trip_bit_identical_and_carry_index_and_origin() {
+    // A small stand-in broad grid, 1,500 x 1,100 cells: 2 x 2 tiles of up to 1,024².
+    let (w, h) = (1_500u32, 1_100u32);
+    let cells = (w * h) as usize;
+    let full = vec![
+        Layer {
+            name: "height".to_owned(),
+            data: LayerData::F32((0..cells).map(|i| (i % 9_973) as f32 - 4_000.25).collect()),
+        },
+        Layer {
+            name: "event".to_owned(),
+            data: LayerData::U16((0..cells).map(|i| (i * 7 % 65_536) as u16).collect()),
+        },
+    ];
+    let origin = (-4_096i64, -4_096i64);
+    let cell = 32i64;
+    let dir = fresh_dir("broad-tiles");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let mut rebuilt = vec![
+        Layer {
+            name: "height".to_owned(),
+            data: LayerData::F32(vec![0.0; cells]),
+        },
+        Layer {
+            name: "event".to_owned(),
+            data: LayerData::U16(vec![0; cells]),
+        },
+    ];
+    assert_eq!(mapfile::tiles_per_side(w), 2);
+    for tz in 0..mapfile::tiles_per_side(h) {
+        for tx in 0..mapfile::tiles_per_side(w) {
+            let (x0, z0, tw, th) = mapfile::tile_rect(w, h, (tx, tz));
+            let layers = mapfile::cut_tile(&full, w, h, (tx, tz));
+            let tile_origin = (
+                origin.0 + i64::from(x0) * cell,
+                origin.1 + i64::from(z0) * cell,
+            );
+            let file = MapFile {
+                header: world_header((tx, tz), tile_origin, (tw, th)),
+                layers,
+            };
+            let path = dir.join(format!("t{tx}_{tz}.tmap"));
+            let hash = mapfile::write(&path, &file, BROAD_SPECS).expect("writes");
+            let bytes = std::fs::read(&path).expect("reads");
+            assert_eq!(hash, *blake3::hash(&bytes).as_bytes());
+            let back = mapfile::decode(&bytes).expect("decodes");
+            assert_eq!(back.header.world, Some(WorldTile { index: (tx, tz) }));
+            assert_eq!((back.header.origin_x, back.header.origin_z), tile_origin);
+            assert_eq!(
+                mapfile::encode(&back, BROAD_SPECS).expect("re-encodes"),
+                bytes,
+                "bit-identical"
+            );
+            mapfile::paste_tile(&mut rebuilt, w, h, (tx, tz), &back.layers);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(rebuilt, full);
+}
+
+#[test]
+fn u16_layers_are_world_file_only() {
+    let mut tile = tile_file();
+    tile.layers[1].data = LayerData::U16(vec![0, 1, 2, 3, 4, 9]);
+    let specs = [
+        TILE_SPECS[0],
+        LayerSpec {
+            dtype: DType::U16,
+            ..TILE_SPECS[1]
+        },
+    ];
+    assert!(mapfile::encode(&tile, &specs).is_err());
+    tile.header.schema_version = mapfile::WORLD_FILE_VERSION;
+    tile.header.world = Some(WorldTile { index: (0, 0) });
+    let bytes = mapfile::encode(&tile, &specs).expect("a world file holds u16");
+    assert_eq!(mapfile::decode(&bytes).expect("decodes"), tile);
+}
+
+fn stages() -> [WorldStageKey<'static>; 2] {
+    [
+        WorldStageKey {
+            name: "world_tectonics",
+            code_version: 1,
+            params: b"{}",
+        },
+        WorldStageKey {
+            name: "broad",
+            code_version: 1,
+            params: b"{}",
+        },
+    ]
+}
+
+#[test]
+fn world_key_covers_seed_geometry_section_bytes_and_stages() {
+    let world = default_world(7);
+    let map_bytes = br#"{"world_width_blocks":200000,"broad_cell_blocks":null}"#;
+    let base = world_key(7, &world.geometry, map_bytes, &stages());
+    assert_eq!(base, world_key(7, &world.geometry, map_bytes, &stages()));
+    assert_ne!(base, world_key(8, &world.geometry, map_bytes, &stages()));
+    let mut wider = world.geometry.clone();
+    wider.playable_blocks += 12_288;
+    assert_ne!(base, world_key(7, &wider, map_bytes, &stages()));
+    assert_ne!(base, world_key(7, &world.geometry, b"{}", &stages()));
+    let mut bumped = stages();
+    bumped[1].code_version = 2;
+    assert_ne!(base, world_key(7, &world.geometry, map_bytes, &bumped));
+    let mut tuned = stages();
+    tuned[0].params = br#"{"x":1}"#;
+    assert_ne!(base, world_key(7, &world.geometry, map_bytes, &tuned));
+}
+
+#[test]
+fn sidecars_round_trip_and_one_byte_changes_the_region_key() {
+    let world = default_world(7);
+    let key = world_key(7, &world.geometry, b"{}", &stages());
+    let dirs = WorldDirs::new(&fresh_dir("sidecars"), 7, &key);
+    dirs.create().expect("creates world, broad and regions");
+    for d in [&dirs.world, &dirs.broad, &dirs.regions] {
+        assert!(d.is_dir(), "{}", d.display());
+        assert!(d.starts_with(&dirs.root));
+    }
+    let sidecar = Sidecar {
+        name: "features".to_owned(),
+        key,
+        payload: (0..=255u8).collect(),
+    };
+    let path = dirs.sidecar_path("features", &key);
+    assert_eq!(path.parent(), Some(dirs.world.as_path()));
+    let hash = write_sidecar(&path, &sidecar).expect("writes");
+    let bytes = std::fs::read(&path).expect("reads");
+    assert_eq!(hash, *blake3::hash(&bytes).as_bytes());
+    assert_eq!(read_sidecar(&path).expect("decodes"), sidecar);
+    assert_eq!(encode_sidecar(&sidecar).expect("re-encodes"), bytes);
+
+    let tiles = [((0u32, 0u32), [3u8; 32]), ((1, 0), [4u8; 32])];
+    let base = region_key(&key, (2, 3), &[("features", hash)], &tiles);
+    let mut changed = sidecar.clone();
+    changed.payload[100] ^= 1;
+    let changed_hash = write_sidecar(&path, &changed).expect("writes");
+    assert_ne!(changed_hash, hash);
+    assert_ne!(
+        base,
+        region_key(&key, (2, 3), &[("features", changed_hash)], &tiles)
+    );
+    assert_ne!(
+        base,
+        region_key(&key, (3, 2), &[("features", hash)], &tiles)
+    );
+    let mut other_tiles = tiles;
+    other_tiles[1].1[0] ^= 1;
+    assert_ne!(
+        base,
+        region_key(&key, (2, 3), &[("features", hash)], &other_tiles)
+    );
+    let _ = std::fs::remove_dir_all(dirs.root.parent().unwrap());
+}

@@ -28,6 +28,7 @@ pub fn layers_json() -> serde_json::Value {
                         "dtype": match spec.dtype {
                             DType::F32 => "f32",
                             DType::U8 => "u8",
+                            DType::U16 => "u16",
                         },
                         "signed": spec.signed,
                     })

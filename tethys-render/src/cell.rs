@@ -94,6 +94,8 @@ pub fn read_cell(run: &Run, x: u32, z: u32) -> Result<CellValues, CellError> {
                 .and_then(|l| match &l.data {
                     LayerData::F32(v) => v.get(index).map(|&v| CellValue::F32(v)),
                     LayerData::U8(v) => v.get(index).map(|&b| CellValue::U8(b)),
+                    // Only world files hold u16 layers; this per-tile reader never meets one.
+                    LayerData::U16(v) => v.get(index).map(|&b| CellValue::F32(f32::from(b))),
                 });
             let Some(value) = value else {
                 return Err(CellError::Internal(format!(

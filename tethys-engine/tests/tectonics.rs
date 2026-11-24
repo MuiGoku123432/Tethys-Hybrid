@@ -90,7 +90,7 @@ fn layer(run: &Run, name: &str) -> LayerData {
 fn u8_layer(run: &Run, name: &str) -> Vec<u8> {
     match layer(run, name) {
         LayerData::U8(v) => v,
-        LayerData::F32(_) => panic!("tectonics/{name} is a u8 layer"),
+        LayerData::F32(_) | LayerData::U16(_) => panic!("tectonics/{name} is a u8 layer"),
     }
 }
 
@@ -131,6 +131,7 @@ fn every_layer_has_one_value_per_cell() {
         let len = match &l.data {
             LayerData::F32(v) => v.len(),
             LayerData::U8(v) => v.len(),
+            LayerData::U16(v) => v.len(),
         };
         assert_eq!(len, cells, "tectonics/{}", l.name);
     }
@@ -169,7 +170,7 @@ fn every_declared_boundary_code_appears_across_seeds() {
 fn f32_layer(run: &Run, name: &str) -> Vec<f32> {
     match layer(run, name) {
         LayerData::F32(v) => v,
-        LayerData::U8(_) => panic!("tectonics/{name} is an f32 layer"),
+        LayerData::U8(_) | LayerData::U16(_) => panic!("tectonics/{name} is an f32 layer"),
     }
 }
 

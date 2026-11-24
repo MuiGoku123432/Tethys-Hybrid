@@ -4,11 +4,18 @@
 //! magic `TETHYSMF`, schema u32, engine_version str, stage str, stage_code_version u32,
 //! seed u64, k_x i32, k_z i32, metres_per_cell f64, origin_x i64, origin_z i64,
 //! width u32, height u32, param_hash [u8; 32], cache_key [u8; 32],
+//! (world files only: index_x u32, index_z u32),
 //! n_inputs u16 then {stage str, layer str, file hash [u8; 32]} each,
-//! n_layers u16 then {name str, dtype u8 (0 = f32, 1 = u8), offset u64, len u64} each,
-//! then the payloads, row-major (rows north to south, columns west to east).
-//! A str is a u16 byte length followed by UTF-8. Offsets are absolute.
+//! n_layers u16 then {name str, dtype u8 (0 = f32, 1 = u8, 2 = u16), offset u64,
+//! len u64} each, then the payloads, row-major (rows north to south, columns west
+//! to east). A str is a u16 byte length followed by UTF-8. Offsets are absolute.
 //! No field holds a timestamp, path or hostname.
+//!
+//! Per-tile files carry [`SCHEMA_VERSION`] and never hold u16 layers, so their
+//! bytes are unchanged by the world format. World files carry
+//! [`WORLD_FILE_VERSION`], the region or broad-tile index, and may hold u16 layers.
+//! Grids wider than [`MAX_DIM`] are stored as tiles of [`TILE_CELLS`]
+//! ([`cut_tile`], [`paste_tile`]).
 
 use std::fmt;
 use std::path::Path;
@@ -18,11 +25,16 @@ use crate::{SCHEMA_VERSION, write_atomic};
 
 pub const MAGIC: [u8; 8] = *b"TETHYSMF";
 
+/// Header version of world files; kept far from the per-tile schema numbers.
+pub const WORLD_FILE_VERSION: u32 = 101;
+
+/// Side of one stored tile of a large world grid, in cells.
+pub const TILE_CELLS: u32 = 1024;
+
 /// Longest string field, in bytes.
 const MAX_STR: usize = 256;
 /// Most inputs or layers one file may declare.
 const MAX_ENTRIES: usize = 64;
-/// Largest width or height, in cells.
 /// Largest map side, in cells.
 pub const MAX_DIM: u32 = 4096;
 
@@ -30,6 +42,8 @@ pub const MAX_DIM: u32 = 4096;
 pub enum DType {
     F32,
     U8,
+    /// World files only.
+    U16,
 }
 
 impl DType {
@@ -37,6 +51,7 @@ impl DType {
         match self {
             DType::F32 => 0,
             DType::U8 => 1,
+            DType::U16 => 2,
         }
     }
 
@@ -44,6 +59,7 @@ impl DType {
         match self {
             DType::F32 => 4,
             DType::U8 => 1,
+            DType::U16 => 2,
         }
     }
 }
@@ -52,6 +68,8 @@ impl DType {
 pub enum LayerData {
     F32(Vec<f32>),
     U8(Vec<u8>),
+    /// World files only.
+    U16(Vec<u16>),
 }
 
 impl LayerData {
@@ -59,6 +77,7 @@ impl LayerData {
         match self {
             LayerData::F32(_) => DType::F32,
             LayerData::U8(_) => DType::U8,
+            LayerData::U16(_) => DType::U16,
         }
     }
 
@@ -66,6 +85,33 @@ impl LayerData {
         match self {
             LayerData::F32(v) => v.len(),
             LayerData::U8(v) => v.len(),
+            LayerData::U16(v) => v.len(),
+        }
+    }
+
+    /// An all-zero layer of the same dtype.
+    fn zeros(&self, len: usize) -> LayerData {
+        match self {
+            LayerData::F32(_) => LayerData::F32(vec![0.0; len]),
+            LayerData::U8(_) => LayerData::U8(vec![0; len]),
+            LayerData::U16(_) => LayerData::U16(vec![0; len]),
+        }
+    }
+
+    /// Copies `len` values from `src[src_at..]` to `self[dst_at..]`. Panics if
+    /// the dtypes differ.
+    fn copy_run(&mut self, dst_at: usize, src: &LayerData, src_at: usize, len: usize) {
+        match (self, src) {
+            (LayerData::F32(d), LayerData::F32(s)) => {
+                d[dst_at..dst_at + len].copy_from_slice(&s[src_at..src_at + len]);
+            }
+            (LayerData::U8(d), LayerData::U8(s)) => {
+                d[dst_at..dst_at + len].copy_from_slice(&s[src_at..src_at + len]);
+            }
+            (LayerData::U16(d), LayerData::U16(s)) => {
+                d[dst_at..dst_at + len].copy_from_slice(&s[src_at..src_at + len]);
+            }
+            _ => panic!("tile layer dtype does not match the grid layer"),
         }
     }
 }
@@ -82,6 +128,13 @@ pub struct InputRef {
     pub stage: String,
     pub layer: String,
     pub hash: [u8; 32],
+}
+
+/// What only a world file's header carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorldTile {
+    /// The region index, or the broad tile index, of this file.
+    pub index: (u32, u32),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -101,6 +154,8 @@ pub struct Header {
     pub param_hash: [u8; 32],
     pub cache_key: [u8; 32],
     pub inputs: Vec<InputRef>,
+    /// `Some` exactly when `schema_version` is [`WORLD_FILE_VERSION`].
+    pub world: Option<WorldTile>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -180,6 +235,12 @@ pub fn encode(file: &MapFile, specs: &[LayerSpec]) -> Result<Vec<u8>, MapFileErr
     }
     let cells = h.width as usize * h.height as usize;
     for (layer, spec) in file.layers.iter().zip(specs) {
+        if h.world.is_none() && layer.data.dtype() == DType::U16 {
+            return Err(MapFileError::BadLayerTable(format!(
+                "layer {}: u16 layers belong to world files only",
+                layer.name
+            )));
+        }
         check_layer(&h.stage, layer, spec, cells)?;
     }
 
@@ -199,6 +260,10 @@ pub fn encode(file: &MapFile, specs: &[LayerSpec]) -> Result<Vec<u8>, MapFileErr
     out.extend_from_slice(&h.height.to_le_bytes());
     out.extend_from_slice(&h.param_hash);
     out.extend_from_slice(&h.cache_key);
+    if let Some(world) = h.world {
+        out.extend_from_slice(&world.index.0.to_le_bytes());
+        out.extend_from_slice(&world.index.1.to_le_bytes());
+    }
     out.extend_from_slice(&(h.inputs.len() as u16).to_le_bytes());
     for input in &h.inputs {
         put_str(&mut out, &input.stage);
@@ -223,6 +288,9 @@ pub fn encode(file: &MapFile, specs: &[LayerSpec]) -> Result<Vec<u8>, MapFileErr
                 .iter()
                 .for_each(|x| out.extend_from_slice(&x.to_le_bytes())),
             LayerData::U8(v) => out.extend_from_slice(v),
+            LayerData::U16(v) => v
+                .iter()
+                .for_each(|x| out.extend_from_slice(&x.to_le_bytes())),
         }
     }
     Ok(out)
@@ -245,9 +313,11 @@ pub fn decode(bytes: &[u8]) -> Result<MapFile, MapFileError> {
         return Err(MapFileError::BadMagic);
     }
     let schema_version = r.u32()?;
-    if schema_version != SCHEMA_VERSION {
-        return Err(MapFileError::BadSchema(schema_version));
-    }
+    let is_world = match schema_version {
+        SCHEMA_VERSION => false,
+        WORLD_FILE_VERSION => true,
+        other => return Err(MapFileError::BadSchema(other)),
+    };
     let engine_version = r.str()?;
     let stage = r.str()?;
     let stage_code_version = r.u32()?;
@@ -261,6 +331,13 @@ pub fn decode(bytes: &[u8]) -> Result<MapFile, MapFileError> {
     check_dims(width, height)?;
     let param_hash = r.array()?;
     let cache_key = r.array()?;
+    let world = if is_world {
+        Some(WorldTile {
+            index: (r.u32()?, r.u32()?),
+        })
+    } else {
+        None
+    };
     let n_inputs = usize::from(r.u16()?);
     if n_inputs > MAX_ENTRIES {
         return Err(MapFileError::BadHeader(format!(
@@ -291,6 +368,7 @@ pub fn decode(bytes: &[u8]) -> Result<MapFile, MapFileError> {
         let dtype = match r.u8()? {
             0 => DType::F32,
             1 => DType::U8,
+            2 if is_world => DType::U16,
             other => {
                 return Err(MapFileError::BadLayerTable(format!(
                     "layer {name}: unknown dtype {other}"
@@ -329,6 +407,13 @@ pub fn decode(bytes: &[u8]) -> Result<MapFile, MapFileError> {
                         .collect(),
                 ),
                 DType::U8 => LayerData::U8(raw.to_vec()),
+                DType::U16 => LayerData::U16(
+                    raw.as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|c| u16::from_le_bytes(*c))
+                        .collect(),
+                ),
             };
             Layer { name, data }
         })
@@ -349,6 +434,7 @@ pub fn decode(bytes: &[u8]) -> Result<MapFile, MapFileError> {
             param_hash,
             cache_key,
             inputs,
+            world,
         },
         layers,
     })
@@ -377,6 +463,17 @@ fn check_header(h: &Header) -> Result<(), MapFileError> {
     if h.inputs.len() > MAX_ENTRIES {
         return Err(MapFileError::BadHeader(format!(
             "more than {MAX_ENTRIES} inputs"
+        )));
+    }
+    let expected = if h.world.is_some() {
+        WORLD_FILE_VERSION
+    } else {
+        SCHEMA_VERSION
+    };
+    if h.schema_version != expected {
+        return Err(MapFileError::BadHeader(format!(
+            "schema version {} where {expected} is required",
+            h.schema_version
         )));
     }
     check_dims(h.width, h.height)
@@ -435,6 +532,68 @@ fn check_layer(
             .iter()
             .enumerate()
             .try_for_each(|(i, &x)| check(i, f32::from(x))),
+        LayerData::U16(v) => v
+            .iter()
+            .enumerate()
+            .try_for_each(|(i, &x)| check(i, f32::from(x))),
+    }
+}
+
+/// Tiles of [`TILE_CELLS`] needed to cover `cells` along one side.
+pub fn tiles_per_side(cells: u32) -> u32 {
+    cells.div_ceil(TILE_CELLS)
+}
+
+/// Tile `index` of a `width` x `height` grid, as `(x0, z0, w, h)` in cells; edge
+/// tiles are cut short by the grid's edge.
+pub fn tile_rect(width: u32, height: u32, index: (u32, u32)) -> (u32, u32, u32, u32) {
+    let x0 = index.0 * TILE_CELLS;
+    let z0 = index.1 * TILE_CELLS;
+    (
+        x0,
+        z0,
+        TILE_CELLS.min(width - x0),
+        TILE_CELLS.min(height - z0),
+    )
+}
+
+/// The cells of tile `index` of every layer of a `width` x `height` grid.
+pub fn cut_tile(layers: &[Layer], width: u32, height: u32, index: (u32, u32)) -> Vec<Layer> {
+    let (x0, z0, w, h) = tile_rect(width, height, index);
+    let (w, h) = (w as usize, h as usize);
+    layers
+        .iter()
+        .map(|layer| {
+            let mut data = layer.data.zeros(w * h);
+            for row in 0..h {
+                let src = (z0 as usize + row) * width as usize + x0 as usize;
+                data.copy_run(row * w, &layer.data, src, w);
+            }
+            Layer {
+                name: layer.name.clone(),
+                data,
+            }
+        })
+        .collect()
+}
+
+/// Writes tile `index` back into every layer of a `width` x `height` grid; the
+/// inverse of [`cut_tile`]. Panics if the layers do not match in count or dtype.
+pub fn paste_tile(
+    layers: &mut [Layer],
+    width: u32,
+    height: u32,
+    index: (u32, u32),
+    tile: &[Layer],
+) {
+    assert_eq!(layers.len(), tile.len(), "tile layer count");
+    let (x0, z0, w, h) = tile_rect(width, height, index);
+    let (w, h) = (w as usize, h as usize);
+    for (layer, part) in layers.iter_mut().zip(tile) {
+        for row in 0..h {
+            let dst = (z0 as usize + row) * width as usize + x0 as usize;
+            layer.data.copy_run(dst, &part.data, row * w, w);
+        }
     }
 }
 
@@ -548,6 +707,7 @@ mod tests {
                     layer: "base".to_owned(),
                     hash: [5; 32],
                 }],
+                world: None,
             },
             layers: vec![
                 Layer {

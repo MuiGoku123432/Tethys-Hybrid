@@ -239,6 +239,7 @@ mod tests {
                 param_hash: [0; 32],
                 cache_key: [0; 32],
                 inputs: Vec::new(),
+                world: None,
             },
             layers: Vec::new(),
         };

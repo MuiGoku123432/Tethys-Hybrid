@@ -209,6 +209,7 @@ fn finite_range(data: &LayerData) -> (f32, f32) {
     match data {
         LayerData::F32(v) => v.iter().copied().for_each(&mut see),
         LayerData::U8(v) => v.iter().map(|&b| f32::from(b)).for_each(&mut see),
+        LayerData::U16(v) => v.iter().map(|&b| f32::from(b)).for_each(&mut see),
     }
     if lo > hi { (0.0, 0.0) } else { (lo, hi) }
 }
@@ -318,6 +319,7 @@ pub fn render_layer(data: &LayerData, w: u32, h: u32, r: &Resolved, shade: Optio
     let values: Box<dyn Iterator<Item = f32>> = match data {
         LayerData::F32(v) => Box::new(v.iter().copied()),
         LayerData::U8(v) => Box::new(v.iter().map(|&b| f32::from(b))),
+        LayerData::U16(v) => Box::new(v.iter().map(|&b| f32::from(b))),
     };
     let n = usize::try_from(u64::from(w) * u64::from(h)).unwrap_or(usize::MAX);
     let mut pixels = Vec::with_capacity(n.saturating_mul(4));

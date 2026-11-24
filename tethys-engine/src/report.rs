@@ -579,6 +579,7 @@ fn take(
     let len = match &data {
         LayerData::F32(v) => v.len(),
         LayerData::U8(v) => v.len(),
+        LayerData::U16(v) => v.len(),
     };
     if len != cells {
         return Err(EngineError::Stage {
@@ -597,7 +598,7 @@ fn take_f32(
 ) -> Result<Vec<f32>, EngineError> {
     match take(file, stage, name, cells)? {
         LayerData::F32(v) => Ok(v),
-        LayerData::U8(_) => Err(EngineError::Stage {
+        LayerData::U8(_) | LayerData::U16(_) => Err(EngineError::Stage {
             stage,
             message: format!("layer {name} is not f32"),
         }),
@@ -612,7 +613,7 @@ fn take_u8(
 ) -> Result<Vec<u8>, EngineError> {
     match take(file, stage, name, cells)? {
         LayerData::U8(v) => Ok(v),
-        LayerData::F32(_) => Err(EngineError::Stage {
+        LayerData::F32(_) | LayerData::U16(_) => Err(EngineError::Stage {
             stage,
             message: format!("layer {name} is not u8"),
         }),
