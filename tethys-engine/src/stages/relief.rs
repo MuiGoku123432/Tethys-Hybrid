@@ -12,7 +12,10 @@
 //!   toward a younger neighbour of any belt instead of switching at the event
 //!   boundary, so belts meet without a step. Across the boundary to land
 //!   without an orogeny the belt and plain rules blend over `type_blend_m`,
-//!   so an old belt meets an old rift without a step.
+//!   so an old belt meets an old rift without a step. Smoothing widths and
+//!   shares are averaged over `lift_taper_m`, and the lift land without an
+//!   orogeny gains fades out over that distance from the belts and toward a
+//!   young belt, so the apron spread onto lowland tapers instead of stopping.
 //!   Old collision, arc or terrane crust that an active wedge reactivates
 //!   counts by the younger of its orogeny and deformation ages (KTD9) here;
 //!   in the fold and noise terms only old arc crust does.
@@ -90,6 +93,11 @@ pub struct ReliefParams {
     /// the rule for land without an orogeny across the boundary between them,
     /// centred on the boundary.
     pub type_blend_m: f32,
+    /// Distance in metres over which the lift that age smoothing gives land
+    /// without an orogeny fades to zero away from the orogenic land; the
+    /// smoothing widths and shares of the belts are averaged over the same
+    /// reach.
+    pub lift_taper_m: f32,
 }
 
 impl Default for ReliefParams {
@@ -108,7 +116,8 @@ impl Default for ReliefParams {
             smooth_width_old_m: 20_000.0,
             smooth_age_scale_myr: 400.0,
             noise_old_frac: 0.3,
-            type_blend_m: 3200.0,
+            type_blend_m: 4800.0,
+            lift_taper_m: 24_000.0,
         }
     }
 }
@@ -163,6 +172,9 @@ impl ReliefParams {
         if !(2400.0..=6400.0).contains(&self.type_blend_m) {
             return Err(relief_error("type_blend_m", "must be in 2400..=6400"));
         }
+        if !(8000.0..=32_000.0).contains(&self.lift_taper_m) {
+            return Err(relief_error("lift_taper_m", "must be in 8000..=32000"));
+        }
         Ok(())
     }
 }
@@ -180,7 +192,7 @@ impl Stage for Relief {
     }
 
     fn code_version(&self) -> u32 {
-        7
+        8
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -461,6 +473,21 @@ const SMOOTH_LEVELS: usize = 6;
 /// where the belt rule (which subtracts the cell's excess) meets the plain
 /// rule (which does not). No rule depends on which setting the plain side
 /// is. Water is never written.
+///
+/// The lift tapers away from the belts (`lift_taper_m`). Each land cell's
+/// smoothing width and share are the mean of the belt cells' (above) within
+/// the taper reach (a normalised box blur of a third of it, three passes),
+/// so they vary smoothly across belts and onto the land beside them; a belt
+/// cell's share never exceeds its own, an active cell keeps width 0 (so its
+/// elevation, bit for bit), and land without an orogeny takes no share
+/// above the cone rising from the belt shares (as within belts) and nothing
+/// beyond the reach. The mean share in reach is capped by a cone rising at
+/// the share-taper rate from every active cell, so land beside a young belt
+/// is not lifted at its edge. On land without an orogeny a lift fades with
+/// `1 - smoothstep(d / reach)`, `d` the chamfer distance to the nearest
+/// orogenic land. Taking the width and share of the nearest orogenic cell
+/// instead stepped the lift wherever that cell switched to another belt (to
+/// zero where it switched to an active belt): the lift stopped dead.
 fn age_smoothed(b: &Belts, p: &ReliefParams, mpc: f64) -> Vec<f32> {
     let mut surface = b.elevation.to_vec();
     if p.smooth_width_old_m <= 0.0 {
@@ -505,34 +532,46 @@ fn age_smoothed(b: &Belts, p: &ReliefParams, mpc: f64) -> Vec<f32> {
         z0: 0,
         z1: b.h,
     };
-    // Land without an orogeny takes the width and share of the nearest
-    // orogenic cell, so it meets a belt's edge at the edge's own width and
-    // blends toward its share.
-    let to_belt = nearest(b, &in_belt, &width);
-    let nearest_share = nearest(b, &in_belt, &share);
-    let to_plain = nearest(b, &plain, &vec![0.0; n]);
-    let cell_width: Vec<f64> = (0..n)
-        .map(|i| {
-            if in_belt(i) {
-                width[i]
-            } else if plain(i) {
-                to_belt[i].1
-            } else {
-                0.0
+    // Distances to the nearest orogenic land and to the nearest land without
+    // an orogeny, in cells.
+    let zeros = vec![0.0; n];
+    let to_belt = nearest(b, &in_belt, &zeros);
+    let to_plain = nearest(b, &plain, &zeros);
+    // Belt widths and shares averaged over the lift-taper reach (box radius
+    // a third of it, so three passes reach it exactly).
+    let reach = (f64::from(p.lift_taper_m) / mpc / 3.0).round().max(1.0) as usize;
+    let reach_cells = (3 * reach) as f64;
+    let belt_mask: Vec<f64> = (0..n).map(|i| f64::from(u8::from(in_belt(i)))).collect();
+    let belt_width: Vec<f64> = (0..n).map(|i| belt_mask[i] * width[i]).collect();
+    let belt_share: Vec<f64> = (0..n).map(|i| belt_mask[i] * share[i]).collect();
+    let (mask_s, width_s, share_s) = (
+        gaussian_box(&belt_mask, whole, reach, 3),
+        gaussian_box(&belt_width, whole, reach, 3),
+        gaussian_box(&belt_share, whole, reach, 3),
+    );
+    let share_cone = cone_min_field(b, &in_belt, |i| share[i], 1.0 / taper_cells);
+    let mut cell_width = vec![0.0f64; n];
+    let mut cell_share = vec![0.0f64; n];
+    for i in 0..n {
+        if in_belt(i) {
+            // An active cell (width 0) keeps width 0 and is never written.
+            if width[i] > 0.0 {
+                cell_width[i] = width_s[i] / mask_s[i];
             }
-        })
-        .collect();
-    let cell_share: Vec<f64> = (0..n)
-        .map(|i| {
-            if in_belt(i) {
-                share[i]
-            } else if plain(i) {
-                nearest_share[i].1
-            } else {
-                0.0
-            }
-        })
-        .collect();
+            cell_share[i] = (share_s[i] / mask_s[i]).min(share[i]);
+        } else if plain(i) && mask_s[i] > 0.0 {
+            cell_width[i] = width_s[i] / mask_s[i];
+            cell_share[i] = (share_s[i] / mask_s[i]).min(share_cone[i]);
+        }
+    }
+    // Cap on the mean share in reach: rises from 0 at every active cell at
+    // the share-taper rate (infinite where there is none).
+    let young_cap = cone_min_field(
+        b,
+        &|i| in_belt(i) && width[i] <= 0.0,
+        |_| 0.0,
+        1.0 / taper_cells,
+    );
     // Belt membership of each land cell across the boundary between belt and
     // land without an orogeny; water is neither.
     let ramp = f64::from(p.type_blend_m);
@@ -604,8 +643,17 @@ fn age_smoothed(b: &Belts, p: &ReliefParams, mpc: f64) -> Vec<f32> {
                 let f = ((wi - lo_w) / (hi_w - lo_w)).min(1.0);
                 let spread = spread_lo[i] + f * (spread_hi[i] - spread_lo[i]);
                 let mean = mean_lo[i] + f * (mean_hi[i] - mean_lo[i]);
-                let correction =
-                    blended_correction(member[i], cell_share[i], spread, excess(i), mean);
+                let mut correction = blended_correction(
+                    member[i],
+                    cell_share[i],
+                    spread,
+                    excess(i),
+                    mean.min(young_cap[i]),
+                );
+                // Lift on land without an orogeny fades away from the belts.
+                if plain(i) && correction > 0.0 {
+                    correction *= 1.0 - smoothstep(to_belt[i].0 / reach_cells);
+                }
                 if correction != 0.0 {
                     surface[i] = (f64::from(b.elevation[i]) + correction) as f32;
                 }
@@ -705,6 +753,21 @@ fn cone_min(
     value: impl Fn(usize) -> f64,
     rise: f64,
 ) -> Vec<f64> {
+    let field = cone_min_field(b, inside, value, rise);
+    (0..b.w * b.h)
+        .map(|i| if inside(i) { field[i] } else { 0.0 })
+        .collect()
+}
+
+/// The cone field behind `cone_min` on every cell, selected or not: the
+/// lowest of `value` plus `rise` per cell of chamfer distance over the
+/// selected cells (infinity where none is selected).
+fn cone_min_field(
+    b: &Belts,
+    inside: &impl Fn(usize) -> bool,
+    value: impl Fn(usize) -> f64,
+    rise: f64,
+) -> Vec<f64> {
     let (w, h) = (b.w, b.h);
     let mut field: Vec<f64> = (0..w * h)
         .map(|i| if inside(i) { value(i) } else { f64::INFINITY })
@@ -748,9 +811,7 @@ fn cone_min(
             field[z * w + x] = v;
         }
     }
-    (0..w * h)
-        .map(|i| if inside(i) { field[i] } else { 0.0 })
-        .collect()
+    field
 }
 
 /// The regional base level: the elevation of land without an orogeny
@@ -858,7 +919,7 @@ mod tests {
     #[test]
     fn out_of_range_age_and_fold_settings_are_rejected() {
         type Break = fn(&mut ReliefParams);
-        let cases: [(&str, Break); 9] = [
+        let cases: [(&str, Break); 11] = [
             ("fold_amplitude_m", |p| p.fold_amplitude_m = -1.0),
             ("fold_age_decay_myr", |p| p.fold_age_decay_myr = 0.0),
             ("fold_residual_frac", |p| p.fold_residual_frac = 1.5),
@@ -868,6 +929,8 @@ mod tests {
             ("noise_old_frac", |p| p.noise_old_frac = -0.1),
             ("type_blend_m", |p| p.type_blend_m = 2399.0),
             ("type_blend_m", |p| p.type_blend_m = 6401.0),
+            ("lift_taper_m", |p| p.lift_taper_m = 7999.0),
+            ("lift_taper_m", |p| p.lift_taper_m = 32_001.0),
         ];
         for (field, break_it) in cases {
             let mut p = ReliefParams::default();
@@ -1202,6 +1265,71 @@ mod tests {
         assert!(worst <= 7.0, "plateau lifted {worst} m at column {at}");
         for i in (0..n).filter(|&i| in_wedge(i % w)) {
             assert_eq!(surface[i].to_bits(), elev[i].to_bits(), "wedge cell {i}");
+        }
+    }
+
+    /// Lowland between an old range and an active belt takes the range's
+    /// lift and loses it gradually toward the active belt: an old arc (code
+    /// 2, 300 Myr, event 1) rising smoothly from its foot at column 80 to
+    /// 1000 m, beside 300 m lowland (no setting, code 0, or an old rift, code
+    /// 3, 400 Myr) whose far side, from column 59 down, is an active
+    /// retro-arc belt (code 6, 0 Myr, event 3). On every cell pair from the
+    /// active belt's edge to 40 columns into the arc smoothing adds no more
+    /// than 7 m (one block) to the crust-elevation jump, the lowland's lift
+    /// never rises (by more than 0.5 m) away from the arc, the foot of the
+    /// arc's apron is raised at all, and the active belt keeps its crust
+    /// elevation bit for bit. Lowland cells took the smoothing width of
+    /// their nearest orogenic cell: the half nearer the active belt took its
+    /// width, zero, and kept its elevation, while the half nearer the arc
+    /// took the arc's, so the lift stopped dead with an 18 m cliff where the
+    /// nearest belt switched.
+    #[test]
+    fn lowland_lift_beside_an_old_range_tapers_without_a_step() {
+        let (w, h) = (260, 30);
+        let elevation = |x: usize| {
+            let u = ((x as f32 - 80.0) / 80.0).clamp(0.0, 1.0);
+            300.0 + 700.0 * u * u * (3.0 - 2.0 * u)
+        };
+        for (code, plain_age) in [(0u8, 0.0f32), (3, 400.0)] {
+            let (elev, surface) = smoothed_strip((w, h), elevation, |x| match x {
+                80.. => (2, 300.0, 1),
+                60..=79 => (code, plain_age, 2),
+                _ => (6, 0.0, 3),
+            });
+            let mid = (h / 2) * w;
+            let (mut worst, mut at) = (f32::NEG_INFINITY, 0);
+            for x in 60..=120 {
+                let added = added_jump(&elev, &surface, mid + x - 1, mid + x);
+                if added > worst {
+                    (worst, at) = (added, x);
+                }
+            }
+            let lift = |x: usize| surface[mid + x] - elev[mid + x];
+            println!(
+                "code {code}: largest added jump {worst} m into column {at}; lift on columns \
+                 55-85 {:?}",
+                (55..=85).map(|x| lift(x).round()).collect::<Vec<_>>()
+            );
+            assert!(
+                worst <= 7.0,
+                "code {code}: {worst} m added jump into column {at}"
+            );
+            for x in 59..79 {
+                assert!(
+                    lift(x) <= lift(x + 1) + 0.5,
+                    "code {code}: lift rises away from the arc at column {x}: {} m beside {} m",
+                    lift(x),
+                    lift(x + 1)
+                );
+            }
+            assert!(
+                lift(79) > 20.0,
+                "code {code}: apron foot lift {} m",
+                lift(79)
+            );
+            for i in (0..w * h).filter(|&i| i % w < 60) {
+                assert_eq!(surface[i].to_bits(), elev[i].to_bits(), "active cell {i}");
+            }
         }
     }
 
