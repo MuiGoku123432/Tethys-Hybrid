@@ -13,10 +13,16 @@ execution: code
 ## Goal Capsule
 
 - **Objective:** A player walking a Tethys world finds land with room to breathe (broad crests, wide features, continents that take real walking) and can tell a young mountain belt from an old one on sight, so the Phase 2 in-game review (DEC-P2-04) passes on re-walk. This is the Phase 02.1 area "proportions and range age"; plateaus, swells, coasts and islands are not active scope.
-- **Means:** re-proportion the world at constant simulation cost (KTD1), add upper-plate shortening at convergent margins whose fold-thrust ridges enter height (KTD3, KTD4), and age range form in the relief stage (KTD5). After the first in-game walk: let shortening reach arc crust (KTD8), drive each margin's upper-plate regime from plate motion (KTD11, KTD12), grow the fold-thrust belt as an advancing wedge (KTD9), give arcs a finite-budget massif (KTD10), space foothill folds by sediment cover (KTD13), vary flexural stiffness by place (KTD14), and remove seams (KTD15).
+- **Means:** re-proportion the world at constant simulation cost (KTD1), add upper-plate shortening at convergent margins whose fold-thrust ridges enter height (KTD3, KTD4), and age range form in the relief stage (KTD5). After the first in-game walk: let shortening reach arc crust (KTD8), drive each margin's upper-plate regime from plate motion (KTD11, KTD12), grow the fold-thrust belt as an advancing wedge (KTD9), give arcs a finite-budget massif (KTD10), space foothill folds by sediment cover (KTD13), vary flexural stiffness by place (KTD14), and remove seams (KTD15). After the second walk: zone collision folds by position across the belt (KTD16-KTD18), blend age smoothing across ground-type boundaries (KTD19), and conserve the crust a shortening wedge absorbs (KTD20).
 - **Product authority:** the user, through the in-game re-walk and seed survey in Success Criteria. Product Contract R-IDs win on behavior; KTDs win on mechanism.
-- **Execution profile:** one pull request. U1-U8 are implemented on `feat/terrain-quality-02.1`; U9-U16 follow in the order given under Sequencing. Rust engine, render, viewer and CLI changes plus small JNI and Java test updates.
-- **Stop conditions:** stop and report if six-target determinism (ENG-08) cannot hold, if keeping 400 m cells proves impossible without breaking the map-file format, if shortening cannot produce ridge sets on any of the survey seeds at the default parameters, or if the plate-motion regime classifies every margin of the survey seeds into one regime at every tuned offset.
+- **Execution profile:** one pull request. U1-U16 are implemented on `feat/terrain-quality-02.1`; U17-U20 follow in the order given under Sequencing. Rust engine, render, viewer and CLI changes plus small JNI and Java test updates.
+- **Stop conditions:** stop and report if any of these happens:
+  - six-target determinism (ENG-08) cannot hold;
+  - keeping 400 m cells proves impossible without breaking the map-file format;
+  - shortening cannot produce ridge sets on any of the survey seeds at the default parameters;
+  - the plate-motion regime classifies every margin of the survey seeds into one regime at every tuned offset;
+  - no wedge ceiling and gain keep every survey peak at or below y 960 while lifting sustained-shortening interiors above 55 km of crust;
+  - conserved wedge thickening leaves criterion 5 strays on seeds 1-4 that tuning cannot remove.
 - **Who finishes:** `ce-work` implements and verifies the automated contract; the user walks a rebuilt mod jar before the pull request is opened, and that walk is the final acceptance and is not automatable.
 - **Open blockers:** none.
 
@@ -24,13 +30,15 @@ execution: code
 
 ## Product Contract
 
-Product Contract preservation: changed: R6, AE1 — after planning research found that both ranges walked on the review seed are subduction arcs (71,702 arc cells above 2 km against 12 collision cells), the user directed that parallel ridges come from upper-plate shortening at any convergent margin rather than from collisions only. R12 added for that process. Changed again after the first in-game walk of U1-U8 (2026-11-23): R6's weak-segment clause now points at R13; R13-R19 and AE6-AE8 added for arc massifs, the attached wedge, the plate-motion regime with back-arc extension, foothill fold spacing, foreland width and seams, all user-directed in session. All other R-IDs unchanged.
+Product Contract preservation: changed: R6, AE1 — after planning research found that both ranges walked on the review seed are subduction arcs (71,702 arc cells above 2 km against 12 collision cells), the user directed that parallel ridges come from upper-plate shortening at any convergent margin rather than from collisions only. R12 added for that process. Changed again after the first in-game walk of U1-U8 (2026-11-23): R6's weak-segment clause now points at R13; R13-R19 and AE6-AE8 added for arc massifs, the attached wedge, the plate-motion regime with back-arc extension, foothill fold spacing, foreland width and seams, all user-directed in session. Changed again after the second walk of U9-U16 (2026-11-24): R20-R22 and AE9-AE11 added for collision fold zoning, ground-type boundaries and crust conserved in shortening; R2's heights decision is unchanged. All other R-IDs unchanged.
 
 ### Summary
 
 Re-proportion the world to roughly 25 m per block horizontally, with continents about twice as wide in blocks and young peaks still near y 700. Convergent margins compute upper-plate shortening separately from volcanism, so strongly compressed segments, collisions and subduction margins alike, build several parallel fold-thrust ridges in game. Old belts read lower, broader and gentler, with only faint folding, and the fold layout stays available for Phase 3 erosion.
 
 The second pass follows the first walk. Each subduction margin's upper plate shortens, barely deforms or stretches according to plate motion. Shortening builds a wedge that stays attached to its arc and advances inland into foothills and a broad foreland. Arcs stand on a broad massif, and stretching margins open a basin behind the arc.
+
+The third pass follows the second walk. Young collision belts fold only in their outer foothills, with a few long ridges about 12 km apart and a core without corrugation. Age smoothing blends across ground-type boundaries, so no terrace step traces the cell grid. A shortening wedge keeps all the crust it absorbs, so long-lived shortening margins regain broad high interiors.
 
 ### Problem Frame
 
@@ -48,6 +56,11 @@ The first walk of U1-U8 (2026-11-23) found the proportions improved but young ra
 - Per-cell eligibility cuts and per-band fold parameters leave straight seams.
 - Flexural stiffness is 6 km everywhere, so forelands come out about 4x too narrow.
 
+The second walk of U9-U16 (2026-11-24) found three problems, measured in `02.1-SURVEY.md` ("Second walk findings"):
+- **Collision folds are uniform.** Strain sits at its 4.0 cap on 201,318 of 201,322 collision cells, so every young collision cell gets full-amplitude folds every 5 km from edge to core (about 650 m crest to trough). The crests read as rows of cones.
+- **Ground-type boundaries step.** Where an old belt meets an old rift (block x 22177, z 12573), the surface jumps about 75 m along a cell-grid staircase while crust elevation is smooth. Age smoothing removes excess on orogen cells but not on their non-orogen neighbours.
+- **Mountains are lower.** Land above y 500 fell from 6,562 to 369 km². The wedge adds a fixed 14 m of crust per km of shortening to each cell whatever the wedge width, and drops what its ceiling clips, so retro-arc crust reaches only about a fifth of the Bolivian mass balance.
+
 ### Key Decisions
 
 - **Phase 02.1 owns proportions and range age only.** Plateaus, swells, coast variety and islands are noted for a possible Phase 02.2. (session-settled: user-directed — chosen over also taking plateaus and swells and coasts and islands into 02.1: keep the phase to what decides the re-walk.) Governs R1-R19.
@@ -61,6 +74,8 @@ The first walk of U1-U8 (2026-11-23) found the proportions improved but young ra
 - **Find the tectonic cause of single, narrow ranges.** Foothills and the attached wedge come from the process, not from a larger fold amplitude. (session-settled: user-directed — chosen over raising coupling for more Andes-style pairs and over only broadening: find out why they form this way first.) Governs R13, R14, R17.
 - **The upper-plate regime comes from plate motion, with all three regimes in 02.1.** Shortening, little net deformation and back-arc extension are all built now. (session-settled: user-directed — chosen over keeping the noise switch and over deferring extension to Phase 2.2: the user wants the full process in this phase.) Governs R16.
 - **Flexural stiffness varies by place in 02.1.** (session-settled: user-directed — chosen over keeping 6 km everywhere until Phase 2.2: wide mountain systems should get a wide foreland now.) Governs R18.
+- **Collision folds are fewer and deeper, and only in the foothills.** (session-settled: user-directed — chosen over keeping full-strength folds across the whole collision belt: "more aggressive folding on collisions makes sense but it should maybe be a little less and deeper".) The zoning by position across the belt follows the external research the user commissioned (`02.1-FOLD-RESEARCH.md`). Governs R20.
+- **High ranges come back by conserving the crust shortening absorbs, not by restoring a uniform arc root.** (session-settled: user-approved — chosen over restoring the uniform 65 km arc root and over leaving heights as they are: the user asked for U19 to be planned after seeing both options.) U12's regime split stays as it is while thickening is fixed (session-settled: user-approved — chosen over moving toward the observed 22/52/26 split: a changed split would confound the test). Peaks still only have to stay below the build top (R2). Governs R22.
 - **Beach and coast types belong to Phases 4 and 5.** Phase 4 classifies coasts; Phase 5 builds beaches. (session-settled: user-approved — chosen over leaving them undecided in the vision register: so they are not lost between phases.) Governs no R here; recorded in `.planning/VISION-REGISTER.md`.
 
 ### Requirements
@@ -84,10 +99,13 @@ The first walk of U1-U8 (2026-11-23) found the proportions improved but young ra
 - R16. Each subduction margin's upper plate is in one of three regimes set by plate motion: shortening, little net deformation, or extension that opens a rift or basin behind the arc; regimes vary along and between margins.
 - R17. Foothill fold ridges are spaced more widely than interior folds, with spacing set by the sediment cover above the detachment.
 - R18. The lowland in front of a wide mountain system is broad where the continental interior is old and stiff and narrower where the plate is young, thin or hot.
+- R20. A young collision belt folds only in the outer part of each flank: a few long ridges, broken by saddles, fading toward a core with no regular corrugation.
+- R22. A shortening margin gains crust in proportion to the shortening it absorbs, so long-lived strongly shortening margins carry broad high interiors while neutral and extending margins stay lower.
 
 **Seams**
 
 - R19. Belts show no straight or rectangular steps where sections of different age, shortening or fold band meet.
+- R21. Land shows no step where an orogen meets a non-orogen setting, such as an old belt beside an old rift.
 
 **Old ranges**
 
@@ -111,7 +129,11 @@ The first walk of U1-U8 (2026-11-23) found the proportions improved but young ra
 - AE7. **Covers R14, R15, R17.** **Given** the review seed, **when** the user walks the southern crossing along block x 21297 inland from the arc, **then** they go from the arc onto a high interior and down through several progressively lower, more widely spaced ridges into a lowland, with no saddle near sea level between arc and belt.
 - AE8. **Covers R16.** **Given** a survey seed with a margin the regime classifies as extending, **when** it is viewed, **then** a rift or basin lies behind its arc and no fold-thrust belt forms there.
 
-Block coordinates in AE1 and AE2 move with the new scale; the survey locates the same ranges, not the same block numbers. AE6 and AE7 use coordinates measured at 25 m per block on the U1-U8 build; the survey re-locates them after U9-U16 change the continent.
+- AE9. **Covers R20.** **Given** the review seed, **when** the user crosses the young collision belt (formerly at block x 26961, z 14480-15730), **then** fold ridges appear only toward each flank's outer edge, a few long crests apart with saddles between them, and the core shows no regular corrugation or rows of cones.
+- AE10. **Covers R21.** **Given** the review seed, **when** the user stands where the old belt meets the old rift (formerly block x 22177, z 12573), **then** no squared terrace step follows the boundary.
+- AE11. **Covers R22.** **Given** a survey seed with a long-lived strongly shortening margin, **when** it is viewed, **then** a broad high interior (about 3-4.5 km, y 490-705) stands behind the arc, while neutral margins of the same seed stay at about 0.5-2 km.
+
+Block coordinates in AE1 and AE2 move with the new scale; the survey locates the same ranges, not the same block numbers. AE6 and AE7 use coordinates measured at 25 m per block on the U1-U8 build; the survey re-locates them after U9-U16 change the continent. AE9 and AE10 use coordinates from the U16 build; U20 re-locates them after U19 changes the tectonic history.
 
 ### Success Criteria
 
@@ -119,6 +141,10 @@ Block coordinates in AE1 and AE2 move with the new scale; the survey locates the
 - Pass means all four hold on those seeds: the scale is accepted, crests are no longer narrow, a young strongly compressed belt crossed on foot shows several ridges, and old and young ranges are clearly different.
 - Coasts and crests read less steep than in Phase 2 as a side effect of R1-R3; full coast variety is not judged here.
 - After U9-U16, the user walks AE6 and AE7 on a rebuilt jar before the pull request opens. Measured signals inform that walk but are not gates: young range flanks and foothills move toward the physical slopes measured on real ranges at 400 m (foothills about 5-12°, young flanks about 15-25°, crests and cones reported separately), and young belt width at fixed elevations grows. The 2-5x widening is a prediction to test.
+- After U17-U20, the user walks AE9 and AE10 and views AE11 on a rebuilt jar before the pull request opens. Measured signals inform that walk but are not gates:
+  - median fold spacing in collision fold bands is 10-14 km;
+  - median crest-to-trough fold relief there is 300-600 m, with no segment above about 900 m;
+  - sustained-shortening interiors carry 55-70 km of crust and a 3-4.5 km surface.
 
 ### Scope Boundaries
 
@@ -143,6 +169,11 @@ Block coordinates in AE1 and AE2 move with the new scale; the survey locates the
 - Lowering vertical exaggeration: deferred until the user re-judges widened ranges in game.
 - Pulsed deformation-front jumps: real fronts advance in steps, but a continuous advance is enough to produce foothills; revisit if foothill belts read too regular.
 - Slab age as the regime signal: frame-free and plausible, but the published criterion uses plate velocities and the no-net-rotation frame makes them usable; revisit if the frame proves unstable across epochs.
+- Restoring a uniform 65 km arc root: it would undo the massif width gains and give every margin Andean crust; the user chose conserved wedge thickening (R22).
+- A height rule keyed to old rift cells (code 3): it would create a new class seam, and a buried 300-400 Myr rift reads as ordinary lowland (`02.1-BUGS-RESEARCH.md`); revisit only for rifts with recent extension or inversion.
+- Thrust-sheet steps in collision thrust zones and cores (asymmetric ridges with a steep front): the research recommends them, but cores get their relief from Phase 3 incision; revisit if the walk finds collision cores too smooth.
+- Zoning accreted-terrane (code 5) and retro-arc interior folds the same way as collisions: the walk flagged only collisions; revisit if the walk finds terrane or wedge interiors corrugated.
+- Folds on a microcontinent caught between two sutures: it is core on both sides, so it gets none; accepted.
 
 <!-- ce-section: work-relationships -->
 ### How This Work Fits Together
@@ -171,6 +202,8 @@ This plan covers proportions and range age. The breakdown below is the current u
 - `docs/research/2026-11-18-tectonic-base-findings.md` (arc crust thickness, findings section 2, cited by `tethys-engine/src/stages/tectonics/rules.rs:60-73`).
 - `.planning/phases/02.1-terrain-quality-relief-shape-horizontal-scale-and-old-versus/02.1-SURVEY.md` (U8 survey, re-walk transects, peaks per seed).
 - In-game walk of the U1-U8 build, 2026-11-23: screenshots in the Tethys-Test instance, measured against the saved world cache.
+- In-game walk of the U9-U16 build, 2026-11-24: findings, measurements and code verification in `02.1-SURVEY.md` ("Second walk findings").
+- External research commissioned by the user: `.planning/phases/02.1-terrain-quality-relief-shape-horizontal-scale-and-old-versus/02.1-FOLD-RESEARCH.md` (collision fold zones, spacing and relief) and `02.1-BUGS-RESEARCH.md` (old rifts beside old belts, arc crust by regime, Andean mass balance).
 
 ---
 
@@ -198,6 +231,39 @@ This plan covers proportions and range age. The breakdown below is the current u
   3. Within-belt age smoothing blends across `event_id` boundaries with a soft membership weight instead of treating a neighbouring belt as zero excess.
 
   For peaks, KTD8 stops arcs relabelling and refreshing collision crust (the seed 1 "arc" peak), and the collision ceiling is tuned in the survey with flexural support from KTD14, so collision crust keeps its own label; crest height only has to stay below the build top under KTD7. Governs R19, R2.
+- KTD16. **Collision cells record their position across the belt and how full they are, at stamp time.** Two new per-cell `Local` layers are written when the collision rule stamps a cell, the way `fold` strike is written through the `Touch` stamp:
+  - `belt_pos` is the cell's distance from the suture over its front's stamped extent that step. It is 0 at the suture and 1 at the outermost cell that front stamped, so a widened belt's code edge is 1, not 0.6. Each cell measures from its nearest front, so position is per flank by construction.
+  - `belt_fill` is `(thickness - base) / (local collision ceiling - base)`, clamped to 0..1. It records the shortening absorbed relative to capacity, where raw excess would be largest in the core and near zero in the fold band.
+
+  Both layers are carried like `shortening_km` (transfer, composite, reset on new crust) and become tectonics outputs. Uplift low-passes `belt_pos` over about 2 km before use, so position does not jump where fronts of different widths meet. Reading uplift's `zone_depth` instead was rejected: its edge is the 4 km code staircase, and adjacent belts merge into one depth. A bake-off was not needed, because the two options differ in data already in hand, not in a mechanism needing development. Governs R20.
+- KTD17. **Collision folds come from the foothill trains under an envelope over belt position, driven by fill rather than strain.** For code-1 cells:
+  1. **Layout.** Use U13's foothill trains (KTD13) only. The interior 5 km train no longer applies to collisions. Spacing comes from a separate `collision_cover_ratio` times local cover, tuned in U20 toward a 10-14 km median in the fold band.
+  2. **Envelope.** `E(p) = smoothstep((p - core) / rise) * smoothstep((1 - p) / front)`, with defaults core 0.4, rise 0.2 and front 0.13 as fractions of the flank. Folds are therefore zero in the core, strong from about 0.6 to 0.87, and taper to zero at the front. `E` replaces `EDGE_TAPER_M` for collision cells.
+  3. **Amplitude.** Amplitude is `E * belt_fill * segment amplitude`, and relief's strain gain is 1 for collision cells, since strain saturates and no longer measures shortening. `fold_amplitude_m` is unchanged. U20 checks the relief targets in Success Criteria.
+  4. **Uplift rate.** Only the fold deviation is zoned. The rate keeps its mean fold modulation in the core, so core uplift and the tallest collision peaks do not drop.
+  5. **Code boundaries.** Where code 1 meets code 5 or 6, the fold layout blends between the two rules over about 2 km, so terranes and wedges keep their own folds without a seam.
+
+  Two alternatives were rejected:
+  - keeping the interior train at reduced amplitude in the core, because the research finds no periodic folds in collision cores, only incised ridges and divides;
+  - raising one global fold amplitude, which already failed terrain checks in U8.
+
+  Governs R20, R6, R7, R17. Instantiates the "Collision folds are fewer and deeper" decision.
+- KTD18. **The cone crests are measured before they are fixed.** The leading hypothesis is that `train_at` mixes two straight trains 15° apart, so crests beat into domes about `λ / (2 sin 7.5°)` apart: about 19 km at 5 km spacing and 46 km at 12 km. The test renders `uplift/fold_relief` at a bin-centre strike and at a mid-bin strike. If domes shorter than 20 km along a crest remain after KTD17's wider spacing, narrow `FOLD_BIN_DEG` to 7.5°. Otherwise the beat becomes the saddle spacing the research asks for, and the bins stay. Governs R20.
+- KTD19. **Age smoothing blends belt and plain rules across ground-type boundaries.**
+  1. **Membership.** Each land cell takes a soft belt membership `m` from a two-sided chamfer distance to the orogen edge, ramped over a new relief parameter `type_blend_m` (default 4000 m, range 2400-6400 m, converted to cells by metres per cell).
+  2. **Correction.** The final correction becomes `m * share * (spread - excess) + (1 - m) * mean * spread`.
+  3. **Shares and weights.** Plain cells inside the ramp take `share` from the nearest belt cell (`nearest_value`), and the donor sums (`moving`, `held`, `members`) are weighted by `m`, so removal and redistribution stay consistent.
+  4. **Order.** Membership applies after U14's cone-capped share taper. Water stays untouched.
+
+  Rift and strike-slip cells keep the plain rule away from the ramp; no age rule keys on code 3. With zero smoothing the correction is zero, so criterion 5 still holds bit for bit. Governs R21, R19.
+- KTD20. **The wedge deposits the crustal area each strip absorbs, and keeps clipped area within its front.** Per strip `s` (the reached cells sharing one nearest trench site):
+  1. **Area absorbed.** The strip absorbs `short_km(s) * T0` per unit strike, with `T0` the continental base thickness and `short_km` from KTD11's rate times `shortening_gain`.
+  2. **Deposit.** Each cell of the strip gets that area times `ramp_c / sum over the strip of (ramp x cell width)`. Crust therefore follows each strip's own shortening and wedge width, so a wide strip is not fed by a narrow one.
+  3. **Ceiling.** The ceiling becomes `base + (max - base) * min(1, 2 * ramp)`: flat at the maximum over the wedge's inner half, then linear to the base at the front. `retro_arc_max_thickness_m` moves toward about 70 km in U20, within its 40-75 km range.
+  4. **Clipped area.** Area above a cell's ceiling is water-filled, in proportion to ramp, first into its own strip's cells still below their ceilings, then into the rest of its front's cells. Cells are visited in sorted (plate, cell) order for up to three passes. This is also what stops a single-cell strip at a concave corner from spiking. Any residual becomes the widening share in `shortening_km`, as today.
+  5. **Order.** All sums run row-major, and changes apply after the cell loop (KTD9).
+
+  `COLLISION_M_PER_KM` stays for collisions only. Held code 1, 2 and 5 cells take thickness as touches (KTD8), so shortening-margin arcs reach Andean roots. Governs R22, R13, R15. Instantiates the "High ranges come back by conserving crust" decision.
 
 ### High-Level Technical Design
 
@@ -282,6 +348,29 @@ trench | forearc | arc massif + volcanic front | wedge interior | foothills (wid
                    <- KTD10 ->                  <------- W(S, h) from KTD9 ------->      <- KTD14 te_m ->
 ```
 
+The third pass (U17-U20) across one collision flank, from the suture outward (KTD16, KTD17). Values are U17 defaults that U20 tunes.
+
+| Belt position `p` | 0-0.4 | 0.4-0.6 | 0.6-0.87 | 0.87-1.0 | beyond 1 |
+|---|---|---|---|---|---|
+| Zone | core | thrust zone | foothill fold band | front | foreland |
+| Fold envelope `E` | 0 | rising 0 to 1 | about 1 | falling to 0 | none |
+| Fold spacing | none | foothill trains | about 12 km (cover ratio) | foothill trains | none |
+| Mean uplift | kept | kept | kept | kept | none |
+
+Wedge deposition per strip and history step (KTD20):
+
+```mermaid
+flowchart TB
+  S["per strip: area = short_km x T0"] --> W["weights = ramp x cell width, over the strip's cells"]
+  W --> D["deposit area x weight / sum of weights"]
+  D --> C{"above ceiling base + (max - base) x min(1, 2 ramp)?"}
+  C -->|no| K[keep]
+  C -->|yes| F["water-fill the excess: own strip first, then the front; sorted, up to 3 passes"]
+  F --> R["residual: widening share in shortening_km"]
+  K --> A["apply after the cell loop"]
+  R --> A
+```
+
 ### Implementation Constraints
 
 - Determinism: `libm` for transcendentals, no `HashMap`/`HashSet`, no wall-clock in `tethys-engine` (clippy bans). Every new random value derives from seed, k and position hashes, never visit order.
@@ -304,6 +393,10 @@ trench | forearc | arc massif + volcanic front | wedge interior | foothills (wid
 | Many pinned tests change at once (about 20 named in U9-U16). | Each unit restates its tests in the same commit as the behaviour change, so no unit lands with a failing suite. |
 | Old saved worlds stop loading again (code versions bump). | Accepted pre-release, as in Dependencies / Assumptions. |
 | Scripted homing motion (straight, no rotation) decides most young-margin regimes, so R12's along-margin mix may not appear. | U12 tests for mixed regimes along at least one margin per seed; on failure, the open question below goes to the user. |
+| Conserved wedge thickening and a 70 km ceiling raise peaks toward the build top. | A report check fails on any cell clamped at the build top; U20 tunes the ceiling and gain until the tallest survey peak is at or below y 960. The stop conditions cover the case where no setting does both. |
+| Heavier wedges lift never-thickened neighbours through flexure, so criterion 5 finds stray high cells. | Any stray on seeds 1-4 blocks U19 until the ceiling or gain is tuned; criterion 5 is not loosened. |
+| Removing interior folds from collisions leaves criterion 5's `fold_wavelength_m` clause with too few cells to move. | U17 restates that clause against the wavelengths that still apply (retro-arc interiors and the collision foothill trains) and keeps it non-empty. |
+| U19 changes the tectonic history, so every seed's continent moves again. | U20 re-locates AE9-AE11 and the earlier walk targets; tests use seeds and statistics, not fixed coordinates. |
 
 ### Deferred / Open Questions
 
@@ -314,6 +407,8 @@ trench | forearc | arc massif + volcanic front | wedge interior | foothills (wid
 U1 (scale plumbing) lands first, because every later test builds continents at the new sizes. U2 (interpolation) depends only on U1. U3 (shortening) precedes U4 (fold relief layer), which precedes U5 (relief composition). U6 (viewer parity) needs U1 and U2. U7 (report, criterion 5, measurement) needs U5. U8 (survey and project records) comes last.
 
 The second pass runs U9, U12, U10, U11, U13, U15, U14, then U16. U9 (arc overlap, deformation time, arc relabelling) comes first, because every later rule thickens arc crust through it. U12 (regime and back-arc) gives the wedge its driver. U10 (wedge and cover layer) needs both. U11 (arc massif) is tuned against the regime. U13 (foothill folds) needs the wedge zone and cover. U15 (stiffness) changes crust under the new loads. U14 (seams and peaks) comes after the loads settle, and U16 (survey and records) comes last.
+
+The third pass runs U18, U19, U17, then U20. U18 (type-boundary blend) touches only relief and is proven on a synthetic strip, so it lands first. U19 (conserved wedge thickening) changes the tectonic history that U17's fill and spacing depend on. U17 (collision fold zoning) comes after the loads settle, and U20 (survey, records and jar) comes last.
 
 ### Sources & Research
 
@@ -331,6 +426,17 @@ The second pass runs U9, U12, U10, U11, U13, U15, U14, then U16. U9 (arc overlap
   - Arc crust: MacKenzie et al. 2008 (Nicaragua arc crust about 25 km); Paterson and Ducea 2015 (arc addition rates).
   - Fold spacing: Mouthereau et al. 2007 (Zagros fold wavelength 15.8 ± 5.3 km).
   - Slope at 400 m: DiBiase et al. 2012 (slope versus grid scale). The 400 m slope targets are the least certain values and should be checked against a downsampled real DEM if the survey disputes them.
+- Third pass, code (verified at HEAD a2a01bb):
+  - Collision strain: increment `shortening_km * 1000 / zone_m * w` saturates `STRAIN_MAX` 4.0 within one or two steps (`rules.rs` collision and `accumulate`).
+  - Collision ceiling `base + (MAX - base) * w^2`, and widened cells stamped only at 5 km excess.
+  - `retro_wedge`: fixed `short_km * COLLISION_M_PER_KM * ramp`, ceiling `base + (max_m - base) * ramp`, clipped share only widening `shortening_km`.
+  - Collision flux normalised by `zone_m / W`: the area-conserving pattern KTD20 follows.
+  - `age_smoothed` final lines: belt `elev + share * (spread - excess)`, plain `elev + mean * spread`.
+  - Fold path: `train_at` strike-bin mix, `crest_profile` half-cosine, `EDGE_TAPER_M` and `FULL_STRAIN` in `uplift.rs`, `fold_metres` strain gain in `relief.rs`.
+  - In-game height is `relief/height` only (`tethys-jni/src/engine.rs`); the erosion preview never reaches the game.
+- Third pass, geoscience (from the commissioned research files):
+  - Collision fold zones, spacing (Zagros 14 ± 3 km, Jura 1.5-10 km, Sub-Andes 10-20 km) and relief (Shonbe anticline 800 m): `02.1-FOLD-RESEARCH.md`.
+  - Upper-plate regimes (Lallemand et al. 2008, 166 transects: 22 % shortening, 52 % neutral, 26 % extending), Bolivian shortening (McQuarrie 2002: 300 km over 448 km final width), arc crust by margin and magmatic addition (Bertin et al. 2023: under 2 km regionally): `02.1-BUGS-RESEARCH.md`.
 
 ---
 
@@ -354,6 +460,10 @@ The second pass runs U9, U12, U10, U11, U13, U15, U14, then U16. U9 (arc overlap
 | U14 | Seams and peaks | `uplift/structure.rs`, `relief.rs` | U10, U13, U15 |
 | U15 | Flexural stiffness by place | `crust.rs`, `crust/flexure.rs` | U10, U12 |
 | U16 | Second survey, measurements, records | `report.rs`, survey file | U9-U15 |
+| U17 | Collision fold zoning | `tectonics/rules.rs`, `plates.rs`, `uplift.rs`, `uplift/structure.rs`, `relief.rs` | U19 |
+| U18 | Ground-type boundary blend | `relief.rs` | U14 |
+| U19 | Conserved wedge thickening | `tectonics/rules.rs`, `tectonics.rs` | U10 |
+| U20 | Third survey, records, jar | `report.rs`, survey file | U17-U19 |
 
 ### U1. Scale: blocks per cell as a world parameter and doubled size bounds
 
@@ -874,30 +984,186 @@ The second pass runs U9, U12, U10, U11, U13, U15, U14, then U16. U9 (arc overlap
 
 **Verification:** the survey file records renders, statistics, regime shares and the re-located walk targets; the full suite passes at the tuned defaults; the measurements file records the new costs.
 
+### U18. Ground-type boundary blend
+
+**Goal:** Age smoothing no longer steps where an orogen meets a non-orogen setting.
+
+**Requirements:** R21, R19; KTD19.
+
+**Dependencies:** U14.
+
+**Files:**
+- `tethys-engine/src/stages/relief.rs` (soft membership in `age_smoothed`; `type_blend_m` parameter and range check; code_version bump)
+- `tethys-engine/tests/uplift_relief.rs`
+
+**Approach:**
+1. Compute the two-sided chamfer distance to the orogen edge on land, and from it the membership `m` over `type_blend_m`, per KTD19.
+2. Carry `share` outward to plain cells inside the ramp with `nearest_value`.
+3. Weight the donor sums by `m`, and use the blended final correction.
+4. Apply membership after U14's share taper, and leave water untouched.
+
+**Patterns to follow:** `cone_min` and `nearest_value` in `relief.rs`; the `smoothed_strip` unit-test harness.
+
+**Test scenarios:**
+- A synthetic strip with an old code-6 belt (300 Myr) beside an old code-3 rift (400 Myr) on smooth crust: the surface jump across the boundary exceeds the crust-elevation jump by no more than 7 m.
+- A three-way strip (old belt, young belt, rift): no boundary step above 7 m, and the young belt stays unsmoothed.
+- A rift cell more than `type_blend_m` from any orogen keeps the plain correction exactly.
+- `adjacent_belts_of_different_ages_meet_without_a_step` and `a_low_old_belt_at_a_coast_is_not_lifted` still pass.
+- At 16k on seeds 1-4, at land cell pairs where an orogen meets a non-orogen, the 99th percentile of correction jump in excess of the crust-elevation jump is at most 7 m.
+- `zero_detail_height_is_crust_elevation_bit_for_bit` and `age_smoothing_spares_young_belts_and_has_no_edge_step` still pass.
+- `type_blend_m` outside 2400-6400 m is rejected; add it to the range-check cases.
+
+**Verification:** relief tests pass; a render of `relief/height` at the former step (block x 22177, z 12573 on the U16 build) shows no staircase.
+
+### U19. Conserved wedge thickening
+
+**Goal:** A shortening wedge keeps the crust it absorbs, so long-lived shortening margins build broad high interiors.
+
+**Requirements:** R22, R13, R15; KTD20.
+
+**Dependencies:** U10.
+
+**Files:**
+- `tethys-engine/src/stages/tectonics/rules.rs` (`retro_wedge` deposition, ceiling shape, water-fill, residual widening)
+- `tethys-engine/src/stages/tectonics.rs` (default for `retro_arc_max_thickness_m`; code_version bump)
+- `tethys-engine/tests/tectonics.rs`
+
+**Approach:**
+1. Per strip, sum the absorbed area and the ramp weights over its reached cells in row-major order, per KTD20.
+2. Deposit by weight under the flattened ceiling.
+3. Water-fill clipped area into the strip, then the front, in sorted (plate, cell) order, for up to three passes.
+4. Send any residual to the widening share of `shortening_km`.
+5. Apply everything after the cell loop.
+6. Keep held codes 1, 2 and 5 as touches without stamps (KTD8).
+
+**Execution note:** start with a rules unit test that integrates added thickness across strike on a synthetic margin, and check it against `T0 x delivered shortening` before tuning anything.
+
+**Patterns to follow:** collision flux normalised by `zone_m / W`, with clipped share converted to widening, in `rules.rs`; per-front sums applied after the loop.
+
+**Test scenarios:**
+- On a synthetic margin at constant shortening, added crustal area summed over the front matches `T0 x delivered shortening x strike length` within 1 %, minus any residual sent to widening.
+- On a margin whose shortening and wedge width vary along strike, with no cell clipping, the area deposited in each strip matches `T0 x` that strip's delivered shortening within 1 %.
+- A front whose cells are all at their ceiling deposits nothing, and its whole area becomes widening share.
+- A concave corner with a single-cell strip gets no thickness spike above its neighbours' ceiling.
+- Thickness still falls monotonically from the arc side to the front, including across an embedded old terrane; restate `wedge_thickness_falls_from_the_arc_to_the_front_across_an_old_terrane` for the flattened inner half.
+- A long-lived strong synthetic margin reaches 55-70 km over the wedge's inner half. A neutral margin gains no wedge thickness.
+- Restate `a_shortening_margin_builds_a_thick_arc_root`, `shortening_grows_with_r`, `a_constant_shortening_margin_widens_its_belt` and `retro_arc_strain_and_thickness_grow_with_the_gain_at_16k` for area-based deposition.
+- `criterion5_holds_across_seeds_and_sizes` passes with no stray cells on seeds 1-4.
+- Re-measure `wedge_width_rises_with_accumulated_shortening_at_16k`, `review_seed_arc_and_belt_meet_without_a_saddle` and `young_retro_arc_belts_show_fold_ridges_in_height`. Un-ignore any that now pass, rewrite the reason strings of those that do not, and never loosen a bar.
+
+**Verification:** tectonics tests pass; a render of `tectonics/thickness` shows broad interiors above 55 km behind long-lived shortening margins, while neutral arcs stay near 40-45 km.
+
+### U17. Collision fold zoning
+
+**Goal:** Young collision belts fold only in their outer foothills, with wide, continuous crests and a core without corrugation.
+
+**Requirements:** R20, R6, R7, R17; KTD16, KTD17, KTD18.
+
+**Dependencies:** U19.
+
+**Files:**
+- `tethys-engine/src/stages/tectonics/rules.rs` (write `belt_pos` and `belt_fill` at collision stamps)
+- `tethys-engine/src/stages/tectonics/plates.rs` (new `Local` layers through transfer, composite and reset)
+- `tethys-engine/src/stages/tectonics/history.rs` and `tethys-engine/src/stages/tectonics.rs` (outputs and `LayerSpec`s; code_version bump)
+- `tethys-engine/src/stages/uplift.rs` (collision envelope in place of `EDGE_TAPER_M` and strain shaping; `collision_cover_ratio` and envelope parameters with range checks; zoned fold deviation in the rate; code_version bump)
+- `tethys-engine/src/stages/uplift/structure.rs` (foothill-only layout for code 1; blend at 1/5 and 1/6 boundaries; bin width if KTD18 calls for it)
+- `tethys-engine/src/stages/relief.rs` (strain gain 1 for collision cells; code_version bump)
+- `tethys-engine/src/report.rs` (criterion 5 wavelength clause, if restated)
+- `tethys-engine/tests/uplift_relief.rs`, `tethys-engine/tests/tectonics.rs`
+
+**Approach:**
+1. Write `belt_pos` and `belt_fill` at collision stamps and carry them with the plate, per KTD16.
+2. In uplift, low-pass `belt_pos` and build `E(p)`.
+3. Lay out collision folds from the foothill trains at `collision_cover_ratio` times cover, and scale by `E * belt_fill`, per KTD17.
+4. Zone only the fold deviation in the uplift rate.
+5. Blend fold rules over about 2 km at code-1 boundaries with codes 5 and 6.
+6. Set relief's strain gain to 1 on collision cells.
+7. Render `fold_relief` at a bin-centre and a mid-bin strike, and narrow the strike bins only if KTD18's condition holds.
+
+**Execution note:** render the KTD18 bin-centre and mid-bin comparison before changing bin width, and record the result in the survey file.
+
+**Patterns to follow:** `fold` strike written through the `Touch` stamp; `shortening_km` plumbing in `plates.rs`; `foothill_train` and `wedge_fold` in `structure.rs`; the ≤0.01 blend-step tests in `structure.rs`.
+
+**Test scenarios:**
+- Across a young collision belt at 32768 blocks on seed 1, fold relief is zero where `belt_pos` is below 0.4, and fold maxima sit in the outer band at a median spacing of 8-16 km. Restate `fold_trains_cross_collision_belts_at_fold_spacing`, replacing its 3.5-7.5 km bar.
+- Restate `young_compressed_belts_show_fold_ridges_in_height` for ridges in the outer band only.
+- A widened collision belt (1.5x zone) has `belt_pos` reaching 1 at its stamped code edge, and its fold envelope falls to zero there, not inside the strong band.
+- Core uplift: mean `uplift_rate` over cells with `belt_pos` below 0.4 is within 5 % of its pre-U17 value at the same seed.
+- At code 1/5 and 1/6 boundaries, `fold_relief` shows no step above the blend tolerance.
+- Where two collision fronts of different width meet, the low-passed position shows no jump above tolerance.
+- `fold_relief` stays zero-mean and within ±0.5 on a collision belt.
+- Covers AE9: along a crest in the fold band, the domes separated by saddles are at least 20 km long.
+- Restate `fold_wavelength_moves_the_uplift_belts`, `fold_wavelength_moves_the_fold_relief_maxima` and `foothill_wavelength_moves_only_the_foothill_folds` for the new rules.
+- Range checks reject out-of-range `collision_cover_ratio` and envelope parameters.
+- Criterion 5's wavelength clause still moves a non-empty set of fast-uplift cells.
+- Re-measure `foothill_folds_are_spaced_wider_than_interior_folds`. Un-ignore it if it passes, otherwise rewrite its reason, and never loosen the bar.
+
+**Verification:** uplift, relief and tectonics tests pass; renders of `uplift/fold_relief` and `relief/height` show folds only in collision foothills, with continuous crests.
+
+### U20. Third survey, records and jar
+
+**Goal:** Defaults are tuned after U17-U19, walk targets are re-located, records are updated and a jar is ready for the walk.
+
+**Requirements:** R2, R20-R22; Success Criteria.
+
+**Dependencies:** U17, U18, U19.
+
+**Files:**
+- `tethys-engine/src/report.rs` (statistics: collision fold-band spacing and relief; type-boundary correction jump; crust and surface on sustained-shortening interiors; a check that fails on any cell clamped at the build top)
+- `tethys-cli/src/main.rs` (stat lines)
+- `.planning/phases/02.1-terrain-quality-relief-shape-horizontal-scale-and-old-versus/02.1-SURVEY.md`
+- `.planning/phases/02.1-terrain-quality-relief-shape-horizontal-scale-and-old-versus/02.1-MEASUREMENTS.md`
+- `.planning/PROJECT.md`, `.planning/ROADMAP.md`
+- Parameter defaults in the tectonics, uplift and relief stages as tuning requires
+
+**Approach:**
+1. Add the statistics, stating each filter in the report output.
+2. Run the survey loop on the five survey seeds.
+3. Tune these values:
+   - `retro_arc_max_thickness_m` and `shortening_gain`, toward the R22 targets;
+   - `collision_cover_ratio`, toward a 10-14 km fold-band median;
+   - the envelope fractions, if renders call for it.
+4. Stop tuning when every report check passes and the tallest survey peak is at or below y 960.
+5. Re-locate AE9-AE11 and the earlier walk targets.
+6. Re-measure time and peak memory.
+7. Re-measure all 8 ignored tests, then un-ignore or rewrite each reason.
+8. Record DEC entries for KTD16-KTD20 in PROJECT.md and add the ROADMAP Phase 02.1 criteria.
+9. Build the mod jar.
+
+**Test scenarios:**
+- Report unit tests cover each new statistic on a hand-built grid, including its stated filter.
+- The build-top check fails on a hand-built grid with one clamped cell and passes without it.
+
+**Verification:**
+- The survey file records renders, statistics and the re-located targets.
+- The full suite passes at the tuned defaults.
+- The jar's natives checksum matches `target/natives`.
+
 ---
 
 ## Verification Contract
 
 | Gate | Command | Proves |
 |---|---|---|
-| Rust tests | `cargo test --release --workspace --locked` | U1-U7 and U9-U16 scenarios, including release-only 16k tests |
+| Rust tests | `cargo test --release --workspace --locked` | U1-U7, U9-U19 scenarios and U20 report tests, including release-only 16k tests |
 | Lints and determinism bans | `cargo clippy --workspace --all-targets --locked -- -D warnings` | no banned float or hash APIs in `tethys-engine` |
 | Format | `cargo fmt --all -- --check` | formatting |
 | ENG-08 locally | `cargo build --release --locked -p tethys-cli` then `bash .github/scripts/eng08-fixed-set.sh target/release/tethys <out> <manifest>` | the fixed set runs at the new defaults with the expected file count; CI compares six targets |
 | Java and JNI | `./tethys-mod/gradlew -p tethys-mod test` | generator and native bridge tests at the new block-per-cell values |
-| Visual proxy | `tethys render` of relief height, tectonics thickness, `cover_thickness` and `uplift/fold_relief` for the survey seeds | ridges, attached wedges, back-arc basins and age contrast visible before the human walk |
-| Report statistics | `tethys report` on the survey seeds | regime shares, wedge width against shortening, slope classes and peak heights recorded in the survey file |
+| Visual proxy | `tethys render` of relief height, tectonics thickness, `cover_thickness`, `belt_pos` and `uplift/fold_relief` for the survey seeds | ridges, attached wedges, back-arc basins, age contrast, foothill-only collision folds and step-free type boundaries visible before the human walk |
+| Report statistics | `tethys report` on the survey seeds | regime shares, wedge width against shortening, slope classes, peak heights, collision fold-band spacing and relief, type-boundary jumps and shortening-interior crust recorded in the survey file; no cell clamped at the build top |
 | Mod jar | Docker natives build, then `./tethys-mod/gradlew -p tethys-mod build` | the jar carries natives built from the final engine (checksum matches `target/natives`) |
 
-Human gate before the PR: the user walks AE6 and AE7 on seed 2444543505858278042 with the rebuilt jar and reviews the survey seeds in the viewer and in game (Success Criteria).
+Human gate before the PR: the user walks AE9 and AE10 and views AE11 on seed 2444543505858278042 with the rebuilt jar and reviews the survey seeds in the viewer and in game (Success Criteria). The AE6 and AE7 walk on the U16 jar is done (2026-11-24).
 
 ---
 
 ## Definition of Done
 
 - Every unit's test scenarios exist and pass; all Verification Contract gates pass locally, and CI's six-target hash comparison is green.
-- Defaults are the tuned values from U16, and the survey file records renders, statistics, regime shares and re-walk coordinates.
-- PROJECT.md and ROADMAP.md record DEC-P12-04's resolution, the restated D-12 and criterion 5, the shortening and age-form decisions, and decisions for KTD8-KTD15.
+- Defaults are the tuned values from U20, and the survey file records renders, statistics, regime shares and re-walk coordinates.
+- PROJECT.md and ROADMAP.md record DEC-P12-04's resolution, the restated D-12 and criterion 5, the shortening and age-form decisions, and decisions for KTD8-KTD20.
+- All 8 tests ignored at U16 are re-measured after U17-U19: each one that passes is un-ignored, each one that still fails carries a current measured reason, and no bar is loosened.
 - The two tests weakened during U8 tuning are restated against the new mechanisms rather than left tolerating exceptions: `retro_arc_folds_follow_their_belt_at_16k` (now checks folds against the belt's own trend) and `shortening_never_restamps_an_older_belt_at_16k` (now tolerates 3 cells on seed 2).
 - A mod jar built from the final engine is ready for the user's walk.
 - The measurements file records time and peak memory with the exact commands.
