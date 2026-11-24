@@ -206,10 +206,13 @@ Plans:
   10. Arcs stand on a finite-budget massif (a neutral arc near 45 km of crust), and extending margins open a back-arc basin with no fold-thrust belt (DEC-P21-07, -09).
   11. Flexural stiffness varies by place, so forelands beside old interior are wider than beside young crust (DEC-P21-11); belts show no straight seams where sections of different age or fold band meet (DEC-P21-12).
   12. Peaks stay below y 1023 with headroom on every survey seed (tallest y 900); `tethys report` also prints slopes by class (physical and in blocks), young belt width at 1 and 2 km, regime share, back-arc and foreland areas and wedge width against shortening, each with its filter.
-  13. The user walks seed 2444543505858278042 on a rebuilt jar at the targets in 02.1-SURVEY.md (second survey, AE6 and AE7 re-located) and judges proportions, arc massifs, wedges and young-versus-old ranges (human gate).
+  13. The user walks seed 2444543505858278042 on a rebuilt jar at the targets in 02.1-SURVEY.md (third survey AE9-AE11, second survey AE6 and AE7) and judges proportions, arc massifs, wedges, collision folds and young-versus-old ranges (human gate).
+  14. Young collision belts fold only in their outer foothills; cores carry no periodic folds (DEC-P21-14, -15, -16).
+  15. Where orogenic and non-orogenic ground meet, age smoothing adds no step: added boundary jump p99 at most 7 m on the survey seeds (DEC-P21-17).
+  16. Shortening wedges keep the crust they absorb and taper sideways; `tethys report` fails on any cell clamped at the build top and prints collision fold-band, type-boundary and shortening-interior statistics (DEC-P21-18).
 
 Plans:
-- [x] [Proportions and range age](../docs/plans/2026-11-22-2231-feat-terrain-quality-proportions-and-range-age-plan.md) — U1–U16 implemented on feat/terrain-quality-02.1 (second survey recorded in 02.1-SURVEY.md); the jar build and criterion 13 (in-game walk) open
+- [x] [Proportions and range age](../docs/plans/2026-11-22-2231-feat-terrain-quality-proportions-and-range-age-plan.md) — U1–U20 implemented on feat/terrain-quality-02.1 (third survey recorded in 02.1-SURVEY.md); criterion 13 (in-game walk) open
 
 ### Phase 3: Rivers Drain the Continent
 **Goal**: On a simulated continent every river reaches the sea or a lake, lakes keep their outlets, rock hardness shapes the erosion, and the developer can trace, tune, compare and review all of it.
