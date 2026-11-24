@@ -13,7 +13,13 @@
 //! field. Inside an active fold-thrust wedge the outer folds are foothill
 //! trains spaced by the sediment cover (`tectonics/cover_thickness`), blended
 //! in toward the wedge front (`tectonics/wedge_position`), and old arc crust
-//! the wedge reactivates folds as an orogen (KTD13). Phase 3 erosion consumes
+//! the wedge reactivates folds as an orogen (KTD13). Collision belts fold only
+//! in the outer part of each flank (KTD17): their folds are the foothill
+//! trains spaced by `collision_cover_ratio` times cover, under an envelope
+//! over `tectonics/belt_pos` (zero in the core and at the stamped edge) times
+//! `tectonics/belt_fill`; only the fold deviation of their rate is zoned, so
+//! core uplift keeps its mean, and they blend into terrane and retro-arc
+//! folds over about 2 km. Phase 3 erosion consumes
 //! `uplift_rate` with `erodibility`; the rate is never added to relief, but the
 //! fold structure is: the relief stage adds `fold_relief` to height, so Phase 3
 //! must apply only the rate.
@@ -54,8 +60,16 @@ const FOLD_RELIEF_RANGE: (f32, f32) = (-0.5, 0.5);
 /// Valid range of `erodibility`; results are clamped into it.
 const K_RANGE: (f32, f32) = (0.1, 10.0);
 
+/// `tectonics/orogeny_type` code of a collision orogen.
+const COLLISION_CODE: u8 = 1;
 /// `tectonics/orogeny_type` code of a volcanic arc.
 const ARC_CODE: u8 = 2;
+/// Width over which collision folds low-pass the belt position and blend
+/// with the terrane and retro-arc rules at a code boundary (KTD16, KTD17).
+const COLLISION_BLEND_M: f64 = 2000.0;
+/// Width over which the cover that spaces collision folds is averaged: about
+/// one collision fold wavelength (KTD17's 10-14 km target).
+const COLLISION_COVER_SMOOTH_M: f64 = 12_000.0;
 /// `tectonics/crust_type` code for continental crust.
 const CONTINENTAL: u8 = 2;
 /// `crust/low_cause` code of a foreland basin.
@@ -95,7 +109,7 @@ const OUTPUTS: &[LayerSpec] = &[
     LayerSpec {
         name: "fold_relief",
         units: "ratio",
-        meaning: "fold-thrust ridge layout of collision, terrane and retro-arc belts and of old arc crust inside an active wedge: the fold-train ridge field centred on zero (crests positive, synclines negative; interior folds at fold_wavelength_m, wider foothill folds spaced by sediment cover toward a wedge front) times the belt envelope shape (strain and edge taper, 0..1), without age decay; 0 off those belts. Height carries this fold structure (scaled by an age-dependent amplitude in relief) while uplift_rate stays out of height",
+        meaning: "fold-thrust ridge layout of collision, terrane and retro-arc belts and of old arc crust inside an active wedge: the fold-train ridge field centred on zero (crests positive, synclines negative; interior folds at fold_wavelength_m, wider foothill folds spaced by sediment cover toward a wedge front) times the belt envelope shape (strain and edge taper, 0..1; on collision belts foothill folds spaced by collision_cover_ratio times cover under the belt-position envelope times belt fill, zero in the core and at the stamped edge), without age decay; 0 off those belts. Height carries this fold structure (scaled by an age-dependent amplitude in relief) while uplift_rate stays out of height",
         valid: FOLD_RELIEF_RANGE,
         dtype: DType::F32,
         signed: true,
@@ -127,6 +141,20 @@ pub struct UpliftParams {
     /// Foothill fold spacing over sediment cover thickness: a cell takes the
     /// trains nearest this ratio times its `tectonics/cover_thickness`.
     pub foothill_cover_ratio: f32,
+    /// Collision fold spacing over sediment cover thickness (KTD17): a
+    /// collision cell takes the foothill trains nearest this ratio times its
+    /// `tectonics/cover_thickness` (about 2 km in a collision's fold band, so
+    /// the default spaces folds near 12 km).
+    pub collision_cover_ratio: f32,
+    /// Belt position (0 suture, 1 stamped edge) up to which a collision
+    /// flank has no periodic folds: its core (KTD17).
+    pub collision_fold_core: f32,
+    /// Share of the flank over which collision folds rise from zero beyond
+    /// the core.
+    pub collision_fold_rise: f32,
+    /// Share of the flank inside the stamped edge over which collision folds
+    /// taper back to zero at the front.
+    pub collision_fold_front: f32,
     /// Share of the orogen envelope modulated by the fold ridges (0 flat, 1 full).
     pub fold_relief: f32,
     /// Relative amplitude of roughness noise inside the structure.
@@ -166,6 +194,10 @@ impl Default for UpliftParams {
             foothill_wavelength_min_m: 8000.0,
             foothill_wavelength_max_m: 20_000.0,
             foothill_cover_ratio: 2.0,
+            collision_cover_ratio: 8.0,
+            collision_fold_core: 0.4,
+            collision_fold_rise: 0.2,
+            collision_fold_front: 0.13,
             fold_relief: 0.6,
             roughness: 0.15,
             arc_rate_m_per_myr: 800.0,
@@ -185,7 +217,7 @@ impl UpliftParams {
     /// Range checks naming `uplift.{field}`. NaN fails every range check, and
     /// the lower bounds keep every divisor non-zero (T-01.2-17).
     fn validate(&self) -> Result<(), ParamError> {
-        let ranges: [(&str, f32, f32, f32); 18] = [
+        let ranges: [(&str, f32, f32, f32); 22] = [
             (
                 "orogen_rate_m_per_myr",
                 self.orogen_rate_m_per_myr,
@@ -208,6 +240,15 @@ impl UpliftParams {
                 30_000.0,
             ),
             ("foothill_cover_ratio", self.foothill_cover_ratio, 0.5, 8.0),
+            (
+                "collision_cover_ratio",
+                self.collision_cover_ratio,
+                0.5,
+                16.0,
+            ),
+            ("collision_fold_core", self.collision_fold_core, 0.0, 0.8),
+            ("collision_fold_rise", self.collision_fold_rise, 0.05, 0.5),
+            ("collision_fold_front", self.collision_fold_front, 0.02, 0.4),
             ("fold_relief", self.fold_relief, 0.0, 1.0),
             ("roughness", self.roughness, 0.0, 0.5),
             ("arc_rate_m_per_myr", self.arc_rate_m_per_myr, 0.0, 5000.0),
@@ -242,6 +283,14 @@ impl UpliftParams {
             return Err(uplift_error(
                 "foothill_wavelength_max_m",
                 "must exceed foothill_wavelength_min_m",
+            ));
+        }
+        // The collision envelope's core, rise and front taper fit in one
+        // flank, so the fold band between them is never negative.
+        if self.collision_fold_core + self.collision_fold_rise + self.collision_fold_front > 1.0 {
+            return Err(uplift_error(
+                "collision_fold_front",
+                "collision_fold_core + collision_fold_rise + collision_fold_front must be at most 1",
             ));
         }
         Ok(())
@@ -414,6 +463,69 @@ fn box_sum(values: &[f64], w: usize, radius: usize) -> Vec<f64> {
     out
 }
 
+/// Mean of `values` over the (2 `radius` + 1)^2 box around each cell of a
+/// w x w grid, clipped at the border.
+fn box_mean(values: &[f32], w: usize, radius: usize) -> Vec<f64> {
+    let v: Vec<f64> = values.iter().map(|&x| f64::from(x)).collect();
+    let sum = box_sum(&v, w, radius);
+    let count = box_sum(&vec![1.0; w * w], w, radius);
+    sum.iter().zip(&count).map(|(s, c)| s / c).collect()
+}
+
+/// Axial strike in degrees averaged over the orogen cells in the box of
+/// `radius` around each cell: the doubled-angle mean (RESEARCH Pattern 6), so
+/// 0 and 180 degrees are one strike and the mean never passes through 90 by
+/// wrapping. atan2(0, 0) is 0.
+fn orogen_strike(settings: &[Setting], fold: &[f32], w: usize, radius: usize) -> Vec<f64> {
+    let doubled = |f: fn(f64) -> f64| -> Vec<f64> {
+        (0..w * w)
+            .map(|i| {
+                if settings[i] == Setting::Orogen {
+                    f((2.0 * f64::from(fold[i])).to_radians())
+                } else {
+                    0.0
+                }
+            })
+            .collect()
+    };
+    let c = box_sum(&doubled(libm::cos), w, radius);
+    let s = box_sum(&doubled(libm::sin), w, radius);
+    c.iter()
+        .zip(&s)
+        .map(|(&c, &s)| (0.5 * libm::atan2(s, c).to_degrees()).rem_euclid(180.0))
+        .collect()
+}
+
+/// Share of collision cells (code 1) among the orogen cells in the box of
+/// `radius` around each orogen cell (0 off orogens): 1 inside a collision
+/// belt and 0 inside a terrane or retro-arc belt, ramping across their
+/// boundary, so the collision rule hands over to the other orogen rule
+/// without a seam (KTD17). Plain land, arcs and the sea beside a collision
+/// leave it at 1.
+fn collision_share(settings: &[Setting], orogeny: &[u8], w: usize, radius: usize) -> Vec<f64> {
+    let orogen: Vec<f64> = settings
+        .iter()
+        .map(|&s| f64::from(u8::from(s == Setting::Orogen)))
+        .collect();
+    let collision: Vec<f64> = (0..w * w)
+        .map(|i| {
+            f64::from(u8::from(
+                settings[i] == Setting::Orogen && orogeny[i] == COLLISION_CODE,
+            ))
+        })
+        .collect();
+    let (orogens, collisions) = (box_sum(&orogen, w, radius), box_sum(&collision, w, radius));
+    (0..w * w)
+        .map(|i| {
+            if settings[i] == Setting::Orogen && orogens[i] > 0.0 {
+                collisions[i] / orogens[i]
+            } else {
+                0.0
+            }
+        })
+        .collect()
+}
+
 /// Closing and |shear| rates summed over strike-slip cells within
 /// `BEND_SMOOTH_M` of each cell: the boundary kinematics (which live on the
 /// boundary cells) spread across the strike-slip zone. Empty when the
@@ -469,7 +581,7 @@ impl Stage for Uplift {
     }
 
     fn code_version(&self) -> u32 {
-        11
+        12
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -486,6 +598,8 @@ impl Stage for Uplift {
             ("tectonics", "wedge_position"),
             ("tectonics", "cover_thickness"),
             ("tectonics", "deform_age"),
+            ("tectonics", "belt_pos"),
+            ("tectonics", "belt_fill"),
             ("crust", "elevation"),
             ("crust", "low_cause"),
         ]
@@ -525,6 +639,7 @@ impl Stage for Uplift {
         let wedge_position = inputs.f32("tectonics", "wedge_position");
         let cover = inputs.f32("tectonics", "cover_thickness");
         let deform_age = inputs.f32("tectonics", "deform_age");
+        let belt_fill = inputs.f32("tectonics", "belt_fill");
         let orogeny = inputs.u8("tectonics", "orogeny_type");
         // KTD13: old arc crust inside an active wedge (an inactive arc cell
         // with a wedge position) folds as an orogen, and its rate decays from
@@ -547,6 +662,26 @@ impl Stage for Uplift {
         let depth = zone_depth(&settings, event, age, w);
         let half = band_half_width(&depth, &settings, event, age);
         let (fault_closing, fault_shear) = fault_kinematics(&settings, closing, shear, w, mpc);
+        // KTD16/KTD17: collision folds follow the belt position low-passed
+        // over about 2 km, and blend with the other orogen rules over about
+        // 2 km where a collision meets a terrane or retro-arc belt.
+        // A (2 radius + 1)-cell box spans about `COLLISION_BLEND_M`.
+        let radius = ((COLLISION_BLEND_M / mpc - 1.0) / 2.0).round().max(1.0) as usize;
+        let belt_pos = box_mean(inputs.f32("tectonics", "belt_pos"), w, radius);
+        let collision_share = collision_share(&settings, orogeny, w, radius);
+        // Collision fold spacing follows the cover averaged over about one
+        // fold wavelength: cover thins steeply across a collision flank, and
+        // spacing set by each cell's own cover hands one train over to the
+        // next within a cell or two, a seam of up to a crest to a trough.
+        let cover_radius = ((COLLISION_COVER_SMOOTH_M / mpc - 1.0) / 2.0)
+            .round()
+            .max(1.0) as usize;
+        let collision_cover = box_mean(cover, w, cover_radius);
+        // Their strike is averaged over the same width: a 12 km fold cannot
+        // follow a strike that turns within one wavelength, and the strike
+        // bins' straight trains cross-fade into kinks and twin crests where
+        // it does (collision sutures curve sharply on the coarse grid).
+        let collision_strike = orogen_strike(&settings, fold, w, cover_radius);
         let rough_wavelength = f64::from(p.fold_segment_m);
         let sea = f64::from(spec.sea_level_m);
         // Roughness factor on the rate at (x, z) metres: noise only roughens it.
@@ -587,24 +722,65 @@ impl Stage for Uplift {
                         .decayed(p.orogen_rate_m_per_myr, rate_age)
                         .max(f64::from(p.old_orogen_rate_m_per_myr))
                         * shape;
-                    let folds = structure::wedge_fold(
-                        &p,
-                        spec.seed,
-                        spec.k,
-                        x_m,
-                        z_m,
-                        fold_deg,
-                        f64::from(cover[i]),
-                        f64::from(wedge_position[i]),
-                    );
+                    // (rate modulation in 0..=1, ridge, fold relief) of the
+                    // terrane and retro-arc rule and of the collision rule.
+                    let share = collision_share[i];
+                    let orogen = (share < 1.0).then(|| {
+                        let folds = structure::wedge_fold(
+                            &p,
+                            spec.seed,
+                            spec.k,
+                            x_m,
+                            z_m,
+                            fold_deg,
+                            f64::from(cover[i]),
+                            f64::from(wedge_position[i]),
+                        );
+                        (folds.relief, folds.ridge, folds.centred * shape)
+                    });
+                    let collision = (share > 0.0).then(|| {
+                        let folds = structure::collision_fold(
+                            &p,
+                            spec.seed,
+                            spec.k,
+                            x_m,
+                            z_m,
+                            collision_strike[i],
+                            collision_cover[i],
+                        );
+                        // KTD17: only the fold deviation is zoned, by the
+                        // envelope over belt position times the belt fill;
+                        // the rate keeps its mean fold modulation (the ridge
+                        // less its deviation) everywhere.
+                        // The envelope reaches zero at a belt's stamped front;
+                        // where the belt ends against ground without orogen
+                        // folds anywhere else (its ends along strike, a
+                        // coast), the folds fade out over `COLLISION_BLEND_M`
+                        // instead of stopping on the code edge.
+                        let zoned = structure::collision_envelope(&p, belt_pos[i])
+                            * f64::from(belt_fill[i]).clamp(0.0, 1.0)
+                            * smoothstep(depth[i] * mpc / COLLISION_BLEND_M);
+                        let mean = folds.relief - folds.centred;
+                        (
+                            mean + zoned * folds.centred,
+                            folds.ridge,
+                            folds.centred * zoned,
+                        )
+                    });
+                    let (modulation, ridge, fold_relief) = match (orogen, collision) {
+                        (Some(o), None) => o,
+                        (None, Some(c)) => c,
+                        (Some(o), Some(c)) => (
+                            o.0 + share * (c.0 - o.0),
+                            o.1 + share * (c.1 - o.1),
+                            o.2 + share * (c.2 - o.2),
+                        ),
+                        (None, None) => unreachable!("a share is in 0..=1"),
+                    };
                     let relief = f64::from(p.fold_relief);
-                    let rate = envelope * ((1.0 - relief) + relief * folds.relief);
+                    let rate = envelope * ((1.0 - relief) + relief * modulation);
                     let rough = roughen(x_m, z_m);
-                    return (
-                        rate * rough,
-                        Rock::Banded(folds.ridge),
-                        folds.centred * shape,
-                    );
+                    return (rate * rough, Rock::Banded(ridge), fold_relief);
                 }
                 Setting::Arc => {
                     let inward = gradient(|j| depth[j], i, w);
@@ -763,10 +939,73 @@ mod tests {
                 },
                 "uplift.foothill_wavelength_max_m",
             ),
+            // KTD17: the collision spacing ratio and envelope.
+            (
+                UpliftParams {
+                    collision_cover_ratio: 0.4,
+                    ..d()
+                },
+                "uplift.collision_cover_ratio",
+            ),
+            (
+                UpliftParams {
+                    collision_cover_ratio: 16.1,
+                    ..d()
+                },
+                "uplift.collision_cover_ratio",
+            ),
+            (
+                UpliftParams {
+                    collision_fold_core: 0.81,
+                    ..d()
+                },
+                "uplift.collision_fold_core",
+            ),
+            (
+                UpliftParams {
+                    collision_fold_rise: 0.04,
+                    ..d()
+                },
+                "uplift.collision_fold_rise",
+            ),
+            (
+                UpliftParams {
+                    collision_fold_front: f32::NAN,
+                    ..d()
+                },
+                "uplift.collision_fold_front",
+            ),
+            // Core, rise and front taper fit in one flank.
+            (
+                UpliftParams {
+                    collision_fold_core: 0.6,
+                    collision_fold_rise: 0.3,
+                    collision_fold_front: 0.2,
+                    ..d()
+                },
+                "uplift.collision_fold_front",
+            ),
         ];
         for (p, field) in cases {
             assert_eq!(p.validate().expect_err("out of range").field, field);
         }
+    }
+
+    /// KTD17: the collision envelope is zero in the core and at the stamped
+    /// edge, full between core + rise and the front taper, and never outside
+    /// 0..=1.
+    #[test]
+    fn collision_envelope_is_zero_in_the_core_and_at_the_edge() {
+        let p = UpliftParams::default();
+        let e = |pos: f64| structure::collision_envelope(&p, pos);
+        for pos in [0.0, 0.2, 0.4, 1.0] {
+            assert_eq!(e(pos), 0.0, "position {pos}");
+        }
+        // Full within f32 rounding of the defaults (0.4 + 0.2, 1 - 0.13).
+        assert!((e(0.6) - 1.0).abs() < 1e-9 && (e(0.87) - 1.0).abs() < 1e-9);
+        assert!(e(0.5) > 0.0 && e(0.5) < 1.0);
+        assert!(e(0.95) > 0.0 && e(0.95) < 1.0);
+        assert!((0..=100).all(|k| (0.0..=1.0).contains(&e(f64::from(k) / 100.0))));
     }
 
     /// D-10: fabric is 0 off orogens, in 0..=1, and grows with |strain|.

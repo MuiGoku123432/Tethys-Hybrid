@@ -23,7 +23,8 @@
 //!   enters height scaled by a fold amplitude that decays with age to a faint
 //!   residual, so young belts carry parallel ridges and valleys without a
 //!   second range height on top of the isostatic elevation. The uplift rate
-//!   stays out of height.
+//!   stays out of height. Collision folds enter with a gain of 1, since uplift
+//!   shapes them by belt position and fill rather than strain (KTD17).
 //! - **Detail noise.** The shared `crate::noise` gradient noise, its amplitude
 //!   reduced on old orogenic cells.
 //!
@@ -192,7 +193,7 @@ impl Stage for Relief {
     }
 
     fn code_version(&self) -> u32 {
-        8
+        9
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -266,7 +267,13 @@ impl Stage for Relief {
                 let (e, s) = (elevation[i], surface[i]);
                 let old = orogenic(orogeny[i]).then(|| f64::from(age[i]));
                 let fold = if p.fold_amplitude_m > 0.0 && fold_relief[i] != 0.0 {
-                    fold_metres(&p, old.unwrap_or(0.0), fold_relief[i], strain[i])
+                    fold_metres(
+                        &p,
+                        old.unwrap_or(0.0),
+                        fold_relief[i],
+                        strain[i],
+                        orogeny[i] == COLLISION_CODE,
+                    )
                 } else {
                     0.0
                 };
@@ -329,6 +336,8 @@ pub(crate) fn orogenic(code: u8) -> bool {
     matches!(code, 1 | 2 | 5 | 6)
 }
 
+/// `tectonics/orogeny_type` code of a collision orogen.
+const COLLISION_CODE: u8 = 1;
 /// `tectonics/orogeny_type` code of a volcanic arc.
 const ARC_CODE: u8 = 2;
 
@@ -385,9 +394,17 @@ fn fold_factor(p: &ReliefParams, age: f64) -> f64 {
 /// so strongly coupled retro-arc belts, whose strain stays well below
 /// `FULL_STRAIN`, still carry distinct ridges. `layout * gain` stays within
 /// -0.5..=0.5, so crest to trough never exceeds the fold amplitude.
-fn fold_metres(p: &ReliefParams, age: f64, layout: f32, strain: f32) -> f64 {
+///
+/// Collision cells take a gain of 1 (KTD17): their layout is shaped by belt
+/// position and fill, not strain, since collision strain saturates and no
+/// longer measures shortening.
+fn fold_metres(p: &ReliefParams, age: f64, layout: f32, strain: f32, collision: bool) -> f64 {
     let full = f64::from(p.fold_full_strain);
-    let gain = FULL_STRAIN / f64::from(strain).clamp(full, FULL_STRAIN);
+    let gain = if collision {
+        1.0
+    } else {
+        FULL_STRAIN / f64::from(strain).clamp(full, FULL_STRAIN)
+    };
     f64::from(p.fold_amplitude_m) * fold_factor(p, age) * f64::from(layout) * gain
 }
 
@@ -976,14 +993,33 @@ mod tests {
         let amp = f64::from(p.fold_amplitude_m);
         let layout = |strain: f32, centred: f32| centred * (strain / 0.5).min(1.0);
         for strain in [0.1, 0.25, 0.5, 2.0] {
-            let crest = fold_metres(&p, 0.0, layout(strain, 0.5), strain);
+            let crest = fold_metres(&p, 0.0, layout(strain, 0.5), strain, false);
             assert!(
                 (crest - 0.5 * amp).abs() < 1e-3,
                 "strain {strain}: {crest} m"
             );
         }
-        let weak = fold_metres(&p, 0.0, layout(0.05, 0.5), 0.05);
+        let weak = fold_metres(&p, 0.0, layout(0.05, 0.5), 0.05, false);
         assert!((weak - 0.25 * amp).abs() < 1e-3, "strain 0.05: {weak} m");
+    }
+
+    /// KTD17: a collision cell's fold layout enters height with a gain of 1
+    /// whatever its strain, since uplift shapes it by belt position and fill:
+    /// a crest of 0.25 is a quarter of the fold amplitude at strain 0.05, 0.1
+    /// and 4, where a retro-arc cell at strain 0.1 would be scaled up fivefold.
+    #[test]
+    fn collision_folds_take_a_gain_of_one() {
+        let p = ReliefParams::default();
+        let amp = f64::from(p.fold_amplitude_m);
+        for strain in [0.05, 0.1, 4.0] {
+            let crest = fold_metres(&p, 0.0, 0.25, strain, true);
+            assert!(
+                (crest - 0.25 * amp).abs() < 1e-3,
+                "strain {strain}: {crest} m"
+            );
+        }
+        let retro = fold_metres(&p, 0.0, 0.25, 0.1, false);
+        assert!((retro - 1.25 * amp).abs() < 1e-3, "{retro} m");
     }
 
     /// A synthetic strip of `w` x `h` cells: orogeny code, age and event per

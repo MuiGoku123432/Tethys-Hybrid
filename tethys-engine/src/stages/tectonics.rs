@@ -174,6 +174,22 @@ const OUTPUTS: &[LayerSpec] = &[
         dtype: DType::F32,
         signed: false,
     },
+    LayerSpec {
+        name: "belt_pos",
+        units: "ratio",
+        meaning: "position across a collision belt at its last collision stamp: 0 at the suture, 1 at the outermost cell its front stamped on that plate; off collision belts the nearest collision cell's value",
+        valid: (0.0, 1.0),
+        dtype: DType::F32,
+        signed: false,
+    },
+    LayerSpec {
+        name: "belt_fill",
+        units: "ratio",
+        meaning: "collision crust excess over the local collision ceiling's excess at the last collision stamp (0 empty, 1 full); off collision belts the nearest collision cell's value",
+        valid: (0.0, 1.0),
+        dtype: DType::F32,
+        signed: false,
+    },
 ];
 
 /// Fastest valid `speed_max_mm_yr`. The history scales each step's motion so this
@@ -826,7 +842,7 @@ impl Stage for Tectonics {
     }
 
     fn code_version(&self) -> u32 {
-        27
+        28
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -917,6 +933,8 @@ impl Stage for Tectonics {
             ("wedge_position", continuous(&h.wedge_position)),
             ("deform_age", continuous(&h.deform_age)),
             ("cover_thickness", continuous(&h.cover_thickness)),
+            ("belt_pos", continuous(&h.belt_pos)),
+            ("belt_fill", continuous(&h.belt_fill)),
         ];
         Ok(layers
             .into_iter()

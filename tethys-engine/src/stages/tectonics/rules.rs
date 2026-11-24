@@ -37,6 +37,9 @@ pub(super) const ZONE_WIDEN_MAX: f64 = 1.5;
 /// worn ranges, not plains; findings section 5).
 const RESIDUAL_EXCESS_M: f64 = 6000.0;
 const SALT_PLATEAU: u64 = 0x504c_4154; // "PLAT"
+/// Plate slots per front for the stamped extent of a collision (plate ids are
+/// u8).
+const PLATE_SLOTS: usize = 256;
 /// A plateau-kind collision starts to grow its plateau once it has lasted
 /// `PLATEAU_FROM_MYR` and has a full one at `PLATEAU_FULL_MYR` (the Tibetan
 /// plateau has grown through the 45-50 Myr of the India-Asia collision).
@@ -406,6 +409,9 @@ struct Touch {
     /// Deformation that does not restamp the cell: a positive `add` records the
     /// step end in `deform_t`, so `relax` leaves the gain for this step.
     hold: bool,
+    /// Belt position and fill a collision stamp records (KTD16; `None`:
+    /// leave them).
+    belt: Option<(f64, f64)>,
 }
 
 /// Applies `touches` in (plate, raster index) order, once per local cell (the first
@@ -434,6 +440,10 @@ fn stamp(plates: &mut [Plate], mut touches: Vec<Touch>, code: u8, t: f64) {
             local.orogeny[l] = code;
             local.orogeny_t[l] = t;
             local.fold[l] = fold;
+            if let Some((pos, fill)) = tc.belt {
+                local.belt_pos[l] = pos;
+                local.belt_fill[l] = fill;
+            }
         }
     }
 }
@@ -624,6 +634,14 @@ pub(super) struct CollisionParams {
 /// older `orogeny_t`, so `relax` decays the excess it gains. The overlap rule in
 /// `plates::resolve` still consumes the loser's cells.
 ///
+/// A stamped cell also records its position across the belt and its fill
+/// (KTD16): `belt_pos` is its distance from the suture over the farthest
+/// distance its front stamped on the cell's plate this step (0 at the suture,
+/// 1 at the outermost stamped cell, so a widened belt's edge is 1 and each
+/// flank is measured on its own), and `belt_fill` is its excess over `base_m`
+/// as a share of the local ceiling's excess, clamped to 0..=1. Both are set
+/// after the cell loop and carried with the plate like `shortening_km`.
+///
 /// Returns the collision zone of the step: every composite cell the rule
 /// thickened or restored (true), so back-arc extension leaves crust that a
 /// collision is shortening alone.
@@ -714,6 +732,10 @@ pub(super) fn collision(
     // Per-front nominal and clipped thickening, summed in row-major order.
     let mut raw = vec![0.0; fronts.len()];
     let mut clipped = vec![0.0; fronts.len()];
+    // Farthest stamped distance (cells) per front and plate (KTD16), and the
+    // front of each touch, so belt positions are set after the cell loop.
+    let mut extent = vec![0.0f64; fronts.len() * PLATE_SLOTS];
+    let mut touch_front = Vec::new();
     let mut touches = Vec::new();
     for c in 0..n * n {
         let d = dist[c];
@@ -767,6 +789,20 @@ pub(super) fn collision(
             now + add >= p.base_m + WIDENED_STAMP_EXCESS_M
         };
         touched[c] = true;
+        // KTD16: a stamp records the cell's distance (turned into a position
+        // after the loop) and how full its crust is against the ceiling here.
+        let belt = stamped.then(|| {
+            let slot = f * PLATE_SLOTS + plate;
+            extent[slot] = extent[slot].max(d);
+            let cap = ceiling - p.base_m;
+            let fill = if cap > 0.0 {
+                ((now + add - p.base_m) / cap).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (d, fill)
+        });
+        touch_front.push(f);
         touches.push(Touch {
             plate,
             l,
@@ -778,7 +814,18 @@ pub(super) fn collision(
             },
             stamp: stamped.then_some((ids[f], strikes[site[c]])),
             hold: false,
+            belt,
         });
+    }
+    // Position across the belt: distance from the suture over the front's
+    // stamped extent on the cell's plate, so the outermost stamped cell of a
+    // widened belt is 1 and each flank is measured on its own.
+    for (tc, &f) in touches.iter_mut().zip(&touch_front) {
+        if let Some((d, fill)) = tc.belt {
+            let far = extent[f * PLATE_SLOTS + tc.plate];
+            let pos = if far > 0.0 { (d / far).min(1.0) } else { 0.0 };
+            tc.belt = Some((pos, fill));
+        }
     }
     for (f, front) in fronts.iter().enumerate() {
         if raw[f] > 0.0 {
@@ -1299,6 +1346,7 @@ pub(super) fn subduction(
                 strain: 0.0,
                 stamp: None,
                 hold: false,
+                belt: None,
             });
             continue;
         }
@@ -1315,6 +1363,7 @@ pub(super) fn subduction(
             strain: 0.0,
             stamp: (!active_belt).then_some((ids[f], strikes[site[c]])),
             hold: active_belt,
+            belt: None,
         });
     }
     stamp(plates, touches, EventKind::Subduction.code(), ctx.t_end());
@@ -1820,6 +1869,7 @@ fn retro_wedge(
             strain: add / now,
             stamp: stamped.then_some((tf.ids[f], tf.strike.at(c))),
             hold: held,
+            belt: None,
         });
     }
     stamp(plates, touches, RETRO_ARC_CODE, ctx.t_end());
@@ -2245,6 +2295,7 @@ pub(super) fn transform(
                 strain: 0.0,
                 stamp: Some((ids[f], strikes[site[c]])),
                 hold: false,
+                belt: None,
             });
         }
     }

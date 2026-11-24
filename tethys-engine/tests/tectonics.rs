@@ -122,7 +122,9 @@ fn every_layer_has_one_value_per_cell() {
             "shortening_km",
             "wedge_position",
             "deform_age",
-            "cover_thickness"
+            "cover_thickness",
+            "belt_pos",
+            "belt_fill"
         ]
     );
     for l in &file.layers {
@@ -664,6 +666,118 @@ fn collision_belts_taper_away_from_the_suture_at_16k() {
         checked > 0,
         "no collision belt with an active suture on seeds 1..=8"
     );
+}
+
+/// KTD16: collision cells record their position across the belt and how full
+/// their crust is, at stamp time. On seeds 1-4 at 16k every collision cell's
+/// `belt_pos` and `belt_fill` lie in 0..=1. Grouping the cells an active
+/// collision stamped in the last step (orogeny age 0) by event and plate (at
+/// least 10 cells reaching 2 cells from the suture), the position is 1 at each group's outermost stamped cell, and it rises away
+/// from the suture: the cells farther than the group's median suture distance
+/// average a higher position than the nearer ones. A widened belt (outermost
+/// stamped cell beyond `collision_zone_m`, the critical-taper widening up to
+/// 1.5x) reaches 1 at its own edge too, not 1 at the base zone width, so the
+/// fold envelope (zero at position 1) falls to zero at its stamped code edge,
+/// not inside its strong band.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn collision_cells_record_their_belt_position_at_16k() {
+    let p = TectonicsParams::default();
+    let mut groups = 0;
+    let mut widened = 0;
+    for seed in 1..=4 {
+        let h = history_at(seed, WORLD_16K, "");
+        let n = h.n;
+        let zone_cells = f64::from(p.collision_zone_m) / h.cell_m;
+        let collision = EventKind::Collision.code();
+        for c in (0..n * n).filter(|&c| h.orogeny_type[c] == collision) {
+            assert!(
+                (0.0..=1.0).contains(&h.belt_pos[c]) && (0.0..=1.0).contains(&h.belt_fill[c]),
+                "seed {seed}: cell {c} position {} fill {}",
+                h.belt_pos[c],
+                h.belt_fill[c]
+            );
+        }
+        for e in h.events.iter().filter(|e| e.kind == EventKind::Collision) {
+            let (a, b) = e.plates;
+            let suture: Vec<usize> = (0..n * n)
+                .filter(|&c| {
+                    let own = h.plate_id[c];
+                    let other = if own == a { b } else { a };
+                    (own == a || own == b)
+                        && h.crust_type[c] == CONTINENTAL
+                        && any_neighbour(n, c, |nc| {
+                            h.plate_id[nc] == other && h.crust_type[nc] == CONTINENTAL
+                        })
+                })
+                .collect();
+            if suture.is_empty() {
+                continue;
+            }
+            for plate in [a, b] {
+                let cells: Vec<usize> = (0..n * n)
+                    .filter(|&c| {
+                        h.event_id[c] == e.id
+                            && h.orogeny_type[c] == collision
+                            && h.orogeny_age[c] == 0.0
+                            && h.plate_id[c] == plate
+                    })
+                    .collect();
+                if cells.len() < 10 {
+                    continue;
+                }
+                let dist: Vec<f64> = cells
+                    .iter()
+                    .map(|&c| {
+                        suture
+                            .iter()
+                            .map(|&s| cell_dist2(n, c, s))
+                            .fold(f64::INFINITY, f64::min)
+                            .sqrt()
+                    })
+                    .collect();
+                let top = cells.iter().map(|&c| h.belt_pos[c]).fold(0.0, f64::max);
+                let far = dist.iter().copied().fold(0.0, f64::max);
+                // A flank no more than two cells across has no outer part to
+                // compare (seed 4's event 16 lies along its suture).
+                if far < 2.0 {
+                    continue;
+                }
+                let mut sorted = dist.clone();
+                sorted.sort_by(f64::total_cmp);
+                let median = sorted[sorted.len() / 2];
+                let mean = |pick: &dyn Fn(f64) -> bool| {
+                    let v: Vec<f64> = cells
+                        .iter()
+                        .zip(&dist)
+                        .filter(|&(_, &d)| pick(d))
+                        .map(|(&c, _)| h.belt_pos[c])
+                        .collect();
+                    v.iter().sum::<f64>() / v.len().max(1) as f64
+                };
+                let (near, outer) = (mean(&|d| d <= median), mean(&|d| d > median));
+                println!(
+                    "seed {seed} event {} plate {plate}: {} cells, farthest {far:.1} cells \
+                     (zone {zone_cells:.1}), top position {top}, near {near:.2}, outer {outer:.2}",
+                    e.id,
+                    cells.len()
+                );
+                assert_eq!(top, 1.0, "seed {seed} event {}: top position {top}", e.id);
+                assert!(
+                    outer > near,
+                    "seed {seed} event {}: position {near} near the suture, {outer} beyond",
+                    e.id
+                );
+                groups += 1;
+                if far > zone_cells + 1.0 {
+                    widened += 1;
+                }
+            }
+        }
+    }
+    println!("{groups} stamped flanks, {widened} widened");
+    assert!(groups >= 4, "only {groups} stamped flanks");
+    assert!(widened >= 1, "no widened flank");
 }
 
 /// Pitfall 10: the largest validated history (every half-cycle rifts, every

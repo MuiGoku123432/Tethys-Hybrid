@@ -223,6 +223,17 @@ pub struct History {
     pub deform_age: Vec<f64>,
     /// Sediment cover above a nominal detachment (m, KTD13).
     pub cover_thickness: Vec<f64>,
+    /// Position across its collision belt at the cell's last collision stamp
+    /// (KTD16): 0 at the suture, 1 at the outermost cell its front stamped on
+    /// that plate. Cells off collision belts take the value of the nearest
+    /// collision cell, so the upsampled field reaches 1 at a belt's outer
+    /// edge instead of blending toward the foreland (1 everywhere without a
+    /// collision belt).
+    pub belt_pos: Vec<f64>,
+    /// Collision crust excess over the local collision ceiling's excess at
+    /// the last collision stamp (KTD16), in 0..=1; off collision belts the
+    /// nearest collision cell's (0 everywhere without a collision belt).
+    pub belt_fill: Vec<f64>,
     /// Mean per-step kinematic compression: applied displacement over nominal
     /// displacement (1 means real speeds). The factor is fixed by the top speed
     /// `SPEED_LIMIT_MM_YR`, so it does not cancel `speed_max_mm_yr`: applied
@@ -848,6 +859,7 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         .iter()
         .map(|&t| if t > 0.0 { t_end - t } else { t_end })
         .collect();
+    let (belt_pos, belt_fill) = belt_fields(&comp, n);
     let reused_episodes = book.reused();
     History {
         n,
@@ -873,6 +885,8 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         wedge_position,
         deform_age,
         cover_thickness: comp.cover,
+        belt_pos,
+        belt_fill,
         compression: if steps == 0 {
             1.0
         } else {
@@ -881,6 +895,21 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         initial_continental_cells,
         microplate,
     }
+}
+
+/// KTD16 belt position and fill: a collision cell's own record, and off
+/// collision belts the record of the nearest collision cell (`feature_transform`
+/// ties are fixed by the transform, not visit order).
+fn belt_fields(comp: &Composite, n: usize) -> (Vec<f64>, Vec<f64>) {
+    let collision = EventKind::Collision.code();
+    let mask: Vec<bool> = comp.orogeny.iter().map(|&o| o == collision).collect();
+    if !mask.contains(&true) {
+        return (vec![1.0; n * n], vec![0.0; n * n]);
+    }
+    let (_, site) = rules::feature_transform(&mask, n);
+    site.iter()
+        .map(|&s| (comp.belt_pos[s], comp.belt_fill[s]))
+        .unzip()
 }
 
 /// Margin collapse: ramps the excess thickness of continental crust above

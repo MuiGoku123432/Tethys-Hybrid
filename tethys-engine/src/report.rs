@@ -746,9 +746,14 @@ fn moved(a: &[bool], b: &[bool]) -> usize {
 /// fold amplitude and zero age smoothing (the `zero_detail` relief settings)
 /// `relief/height` equals `crust/elevation` bit for bit; high ground stands on
 /// thickened crust with a logged event, judged on the full height (fold crests
-/// included); a plate-speed change moves the range cells and a fold-wavelength
+/// included); a plate-speed change moves the range cells and a fold-spacing
 /// change moves the belts' fast-uplift cells (`uplift_rate` >=
 /// [`BELT_RATE_M_PER_MYR`]); user gap decision 2026-11-19, 01.2-SURVEY option 3.
+/// The fold-spacing variant changes both spacings that still lay out folds:
+/// the interior `fold_wavelength_m` (terranes, retro-arc interiors) and the
+/// collision foothill trains' `collision_cover_ratio` (KTD17: collisions no
+/// longer use the interior train, which left the clause a handful of cells on
+/// some seeds).
 /// Variants are generated into `variant_dir`.
 #[expect(
     clippy::too_many_arguments,
@@ -816,7 +821,15 @@ fn criterion5(
     } else {
         7000.0
     };
-    let folded = variant(&[("uplift.fold_wavelength_m", wavelength)])?;
+    let ratio = if uplift.collision_cover_ratio == 12.0 {
+        8.0
+    } else {
+        12.0
+    };
+    let folded = variant(&[
+        ("uplift.fold_wavelength_m", wavelength),
+        ("uplift.collision_cover_ratio", ratio),
+    ])?;
     let fast = |r: &Rasters| -> Vec<bool> {
         r.uplift_rate
             .iter()
@@ -832,12 +845,13 @@ fn criterion5(
             "{ZERO_DETAIL_RULE}: {noisy} cells differ; high ground: {} cells >= \
              {HIGH_GROUND_M:.0} m, {} not on thickened crust with a logged event{stray_at}; \
              speed_max_mm_yr {} -> {speed}: {ranges_moved} cells >= {RANGE_M:.0} m change; \
-             fold_wavelength_m {} -> {wavelength}: {fast_moved} cells >= \
-             {BELT_RATE_M_PER_MYR:.0} m/Myr change",
+             fold_wavelength_m {} -> {wavelength} and collision_cover_ratio {} -> {ratio}: \
+             {fast_moved} cells >= {BELT_RATE_M_PER_MYR:.0} m/Myr change",
             high.len(),
             stray.len(),
             tectonics.speed_max_mm_yr,
             uplift.fold_wavelength_m,
+            uplift.collision_cover_ratio,
         ),
     })
 }

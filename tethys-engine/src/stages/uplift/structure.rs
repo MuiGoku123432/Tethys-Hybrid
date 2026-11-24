@@ -146,11 +146,55 @@ pub(super) fn foothill_train(
     fold_deg: f64,
     cover_m: f64,
 ) -> Fold {
+    let ratio = f64::from(p.foothill_cover_ratio);
+    trains_for_cover(p, seed, k, (x_m, z_m), fold_deg, ratio * cover_m.max(0.0))
+}
+
+/// Folds of a collision cell (KTD17): the foothill trains only, spaced at
+/// `collision_cover_ratio` times `cover_m` (the interior train no longer
+/// applies to collisions). Unshaped: `uplift.rs` scales the deviation by the
+/// collision envelope and belt fill.
+pub(super) fn collision_fold(
+    p: &UpliftParams,
+    seed: u64,
+    k: (i32, i32),
+    x_m: f64,
+    z_m: f64,
+    fold_deg: f64,
+    cover_m: f64,
+) -> Fold {
+    let ratio = f64::from(p.collision_cover_ratio);
+    trains_for_cover(p, seed, k, (x_m, z_m), fold_deg, ratio * cover_m.max(0.0))
+}
+
+/// Collision fold envelope over the low-passed belt position `pos` (KTD17):
+/// `smoothstep((pos - core) / rise) * smoothstep((1 - pos) / front)`, zero in
+/// the core (`pos` up to `collision_fold_core`), full from core + rise until
+/// the front taper, and zero again at the stamped edge (`pos` 1).
+pub(super) fn collision_envelope(p: &UpliftParams, pos: f64) -> f64 {
+    let (core, rise, front) = (
+        f64::from(p.collision_fold_core),
+        f64::from(p.collision_fold_rise),
+        f64::from(p.collision_fold_front),
+    );
+    smoothstep((pos - core) / rise) * smoothstep((1.0 - pos) / front)
+}
+
+/// The foothill trains bracketing a fold spacing of `spacing_m` (held to the
+/// trains' range), blended in log wavelength (`foothill_train`).
+fn trains_for_cover(
+    p: &UpliftParams,
+    seed: u64,
+    k: (i32, i32),
+    (x_m, z_m): (f64, f64),
+    fold_deg: f64,
+    spacing_m: f64,
+) -> Fold {
     let (lo, hi) = (
         f64::from(p.foothill_wavelength_min_m),
         f64::from(p.foothill_wavelength_max_m),
     );
-    let target = (f64::from(p.foothill_cover_ratio) * cover_m.max(0.0)).clamp(lo, hi);
+    let target = spacing_m.clamp(lo, hi);
     let last = FOOTHILL_TRAINS - 1;
     let u = libm::log(target / lo) / libm::log(hi / lo) * last as f64;
     let j = (u.floor().max(0.0) as usize).min(last - 1);
@@ -876,5 +920,109 @@ mod tests {
                 .fold((0.0f64, 0.0f64), |(l, h), &v| (l.min(v), h.max(v)));
             assert!(lo < -0.1 && hi > 0.1, "{deg} deg: {lo}..{hi}");
         }
+    }
+
+    /// AE9 / KTD18: collision fold crests are long domes broken by saddles,
+    /// not rows of cones. At the default collision spacing (cover that targets
+    /// 12 km), following each crest along strike for 150 km at bin-centre
+    /// strikes (0 and 45 degrees) and mid-bin strikes (7.5 and 52.5 degrees),
+    /// where `train_at` mixes two trains 15 degrees apart equally, every dome
+    /// between two saddles is at least 20 km long. A saddle is a local minimum
+    /// of the crest profile below half of the higher crest within 15 km on
+    /// each side, and a dome rises to at least twice both its saddles and 0.1
+    /// (80 m at the full fold amplitude) above them (a wiggle on a low shelf
+    /// inside one saddle zone is not a dome). KTD18 predicts beats about 12 km / (2 sin 7.5 deg) = 46 km
+    /// apart at mid-bin strikes.
+    #[test]
+    fn collision_fold_domes_are_at_least_20_km_long() {
+        let p = UpliftParams::default();
+        let cover = 12_000.0 / f64::from(p.collision_cover_ratio);
+        let (across_step, along_step) = (100.0, 200.0);
+        // A fifth of a median crest: 80 m at the full fold amplitude.
+        const DOME_RISE: f64 = 0.1;
+        let mut all = Vec::new();
+        for deg in [0.0f64, 7.5, 45.0, 52.5] {
+            let (c, s) = (libm::cos(deg.to_radians()), libm::sin(deg.to_radians()));
+            let at = |along: f64, across: f64| {
+                let (x, z) = (along * c - across * s, along * s + across * c);
+                collision_fold(&p, 5, (1, 2), x, z, deg, cover).centred
+            };
+            let start: Vec<f64> = (0..1200).map(|j| at(0.0, j as f64 * across_step)).collect();
+            let crests: Vec<usize> = (1..start.len() - 1)
+                .filter(|&j| start[j] > start[j - 1] && start[j] >= start[j + 1] && start[j] > 0.05)
+                .collect();
+            let mut domes = Vec::new();
+            for &j in &crests {
+                let mut across = j as f64 * across_step;
+                let profile: Vec<f64> = (0..750)
+                    .map(|i| {
+                        let along = i as f64 * along_step;
+                        let (v, t) = (-15..=15)
+                            .map(|k| {
+                                let t = across + f64::from(k) * across_step;
+                                (at(along, t), t)
+                            })
+                            .fold((f64::MIN, across), |b, v| if v.0 > b.0 { v } else { b });
+                        across = t;
+                        v
+                    })
+                    .collect();
+                let reach = (15_000.0 / along_step) as usize;
+                let saddles: Vec<usize> = (1..profile.len() - 1)
+                    .filter(|&i| {
+                        let v = profile[i];
+                        let before = profile[i.saturating_sub(reach)..i]
+                            .iter()
+                            .copied()
+                            .fold(f64::MIN, f64::max);
+                        let after = profile[i + 1..(i + 1 + reach).min(profile.len())]
+                            .iter()
+                            .copied()
+                            .fold(f64::MIN, f64::max);
+                        v < profile[i - 1] && v <= profile[i + 1] && v < 0.5 * before.min(after)
+                    })
+                    .collect();
+                // A dome stands at least twice as high as both its saddles
+                // and `DOME_RISE` above them; a wiggle on a low shelf between
+                // two saddles is one saddle zone, so the higher saddle of
+                // such a pair is dropped.
+                let mut saddles = saddles;
+                while let Some(k) = (0..saddles.len().saturating_sub(1)).find(|&k| {
+                    let (a, b) = (saddles[k], saddles[k + 1]);
+                    let top = profile[a..=b].iter().copied().fold(f64::MIN, f64::max);
+                    let saddle = profile[a].max(profile[b]);
+                    top < (2.0 * saddle).max(saddle + DOME_RISE)
+                }) {
+                    let drop = if profile[saddles[k]] >= profile[saddles[k + 1]] {
+                        k
+                    } else {
+                        k + 1
+                    };
+                    saddles.remove(drop);
+                }
+                domes.extend(
+                    saddles
+                        .windows(2)
+                        .map(|w| (w[1] - w[0]) as f64 * along_step),
+                );
+            }
+            domes.sort_by(f64::total_cmp);
+            println!(
+                "strike {deg}: {} crests, {} domes, shortest {} m, median {} m",
+                crests.len(),
+                domes.len(),
+                domes.first().copied().unwrap_or(0.0),
+                domes.get(domes.len() / 2).copied().unwrap_or(0.0)
+            );
+            all.extend(domes);
+        }
+        assert!(all.len() >= 10, "only {} domes", all.len());
+        let short = all.iter().filter(|&&d| d < 20_000.0).count();
+        assert_eq!(
+            short,
+            0,
+            "{short} of {} domes shorter than 20 km",
+            all.len()
+        );
     }
 }

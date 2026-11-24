@@ -65,6 +65,15 @@ pub(super) struct Local {
     /// Sediment cover above a nominal detachment (m, KTD13): it grows on
     /// stable platform and in basins and thins in eroding orogens.
     pub(super) cover: Vec<f64>,
+    /// Position across its collision belt at the last collision stamp
+    /// (KTD16): the distance from the suture over the stamping front's
+    /// stamped extent on the cell's plate that step, 0 at the suture and 1 at
+    /// the outermost cell the front stamped.
+    pub(super) belt_pos: Vec<f64>,
+    /// How full the cell's collision crust was at its last collision stamp
+    /// (KTD16): excess thickness over the local collision ceiling's excess,
+    /// in 0..=1.
+    pub(super) belt_fill: Vec<f64>,
 }
 
 impl Local {
@@ -87,6 +96,8 @@ impl Local {
             fold: vec![0.0; len],
             shortening_km: vec![0.0; len],
             cover: vec![0.0; len],
+            belt_pos: vec![0.0; len],
+            belt_fill: vec![0.0; len],
         }
     }
 
@@ -104,6 +115,8 @@ impl Local {
         self.fold[l] = src.fold[s];
         self.shortening_km[l] = src.shortening_km[s];
         self.cover[l] = src.cover[s];
+        self.belt_pos[l] = src.belt_pos[s];
+        self.belt_fill[l] = src.belt_fill[s];
     }
 }
 
@@ -468,6 +481,8 @@ pub(super) struct Composite {
     pub(super) fold: Vec<f64>,
     pub(super) shortening_km: Vec<f64>,
     pub(super) cover: Vec<f64>,
+    pub(super) belt_pos: Vec<f64>,
+    pub(super) belt_fill: Vec<f64>,
 }
 
 impl Composite {
@@ -492,6 +507,8 @@ impl Composite {
             self.fold[c] = plate.axial_to_global(local.fold[l]);
             self.shortening_km[c] = local.shortening_km[l];
             self.cover[c] = local.cover[l];
+            self.belt_pos[c] = local.belt_pos[l];
+            self.belt_fill[c] = local.belt_fill[l];
         }
     }
 }
@@ -533,6 +550,8 @@ pub(super) fn composite(plates: &mut [Plate], n: usize, rule: &GapRule) -> Compo
         fold: vec![0.0; n * n],
         shortening_km: vec![0.0; n * n],
         cover: vec![0.0; n * n],
+        belt_pos: vec![0.0; n * n],
+        belt_fill: vec![0.0; n * n],
     };
     let side = n as f64;
     let mut candidates: Vec<(usize, usize)> = Vec::with_capacity(plates.len());
@@ -581,6 +600,8 @@ pub(super) fn composite(plates: &mut [Plate], n: usize, rule: &GapRule) -> Compo
             out.fold[c] = plates[p].axial_to_global(local.fold[l]);
             out.shortening_km[c] = local.shortening_km[l];
             out.cover[c] = local.cover[l];
+            out.belt_pos[c] = local.belt_pos[l];
+            out.belt_fill[c] = local.belt_fill[l];
         }
     }
     heal_sutures(plates, &mut out, n, rule);
@@ -700,6 +721,8 @@ fn heal_sutures(plates: &mut [Plate], comp: &mut Composite, n: usize, rule: &Gap
                 fold: comp.fold[d],
                 shortening_km: comp.shortening_km[d],
                 cover: comp.cover[d],
+                belt_pos: comp.belt_pos[d],
+                belt_fill: comp.belt_fill[d],
             })
         })
         .collect();
@@ -713,6 +736,8 @@ fn heal_sutures(plates: &mut [Plate], comp: &mut Composite, n: usize, rule: &Gap
             fold,
             shortening_km,
             cover,
+            belt_pos,
+            belt_fill,
         } = *m;
         // Plates are stored in rank order, so a plate id indexes `plates`.
         let plate = &mut plates[usize::from(comp.plate_id[c])];
@@ -731,6 +756,8 @@ fn heal_sutures(plates: &mut [Plate], comp: &mut Composite, n: usize, rule: &Gap
         local.fold[l] = body_fold;
         local.shortening_km[l] = shortening_km;
         local.cover[l] = cover;
+        local.belt_pos[l] = belt_pos;
+        local.belt_fill[l] = belt_fill;
         comp.crust_type[c] = CONTINENTAL;
         comp.thickness[c] = thickness;
         comp.birth[c] = rule.suture_birth;
@@ -742,6 +769,8 @@ fn heal_sutures(plates: &mut [Plate], comp: &mut Composite, n: usize, rule: &Gap
         comp.fold[c] = fold;
         comp.shortening_km[c] = shortening_km;
         comp.cover[c] = cover;
+        comp.belt_pos[c] = belt_pos;
+        comp.belt_fill[c] = belt_fill;
     }
 }
 
@@ -757,6 +786,8 @@ struct Memory {
     fold: f64,
     shortening_km: f64,
     cover: f64,
+    belt_pos: f64,
+    belt_fill: f64,
 }
 
 /// Writes new oceanic crust at global (x, z) into the plate with the nearest owned
@@ -804,6 +835,8 @@ fn fill_gap(plates: &mut [Plate], x: f64, z: f64, thickness: f64, birth: f64) ->
     plate.local.fold[l] = 0.0;
     plate.local.shortening_km[l] = 0.0;
     plate.local.cover[l] = 0.0;
+    plate.local.belt_pos[l] = 0.0;
+    plate.local.belt_fill[l] = 0.0;
     (p, l)
 }
 

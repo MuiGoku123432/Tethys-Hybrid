@@ -156,73 +156,273 @@ fn ridge_maxima(v: &[f32]) -> Vec<usize> {
         .collect()
 }
 
-/// D-04: fold-thrust trains cross collision belts. Seed 1 has the largest
-/// active collision of seeds 1-8 at 16k (420 transects, 2026-11-23). On transects normal to
-/// `fold_dir` through strained young collision cells (at least 30 km of
-/// collision cells), the uplift rate over its running mean has at least 3
-/// ridge maxima, and the
-/// median spacing between maxima is a fold wavelength (3.5-7.5 km).
-// U11 restatement: seed 1, was seed 2 (plan 05). With the arc massif the
-// histories move on: seed 2 now has 336 transects, one of them with 2 maxima
-// (cell 962105), and seed 1 the most, 420, all with at least 3.
-#[test]
-#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
-fn fold_trains_cross_collision_belts_at_fold_spacing() {
-    let out = fresh_dir("fold-trains");
-    let run = generate_at(1, (0, 0), &at_32768(""), &out);
+/// Seed whose 16k continent has the largest active collision of seeds 1-8
+/// (420 transects at the U11 count, 2026-11-23).
+const COLLISION_SEED: u64 = 1;
+
+/// Inner edge of a collision flank's fold zone in `tectonics/belt_pos`: the
+/// default `uplift.collision_fold_core` (KTD17).
+const COLLISION_CORE: f32 = 0.4;
+
+/// Shortest run of outer-band cells (belt position at least
+/// `COLLISION_CORE`) a transect must cross for its fold maxima to count: room
+/// for two crests at the upper end of the 8-16 km spacing bar with their
+/// tapered ends. On 20-30 km flanks the band is usually 12-17 km across and
+/// holds one crest (the research's "a narrow flank may show just one
+/// ridge"), and maxima pairs inside it are cut to its width: on seed 1 the
+/// median spacing over runs of at least 24 km was 8.4-8.8 km and over runs of
+/// at least 32 km 9.2 km, while the layout itself spaces crests a median
+/// 11.2 km at the 12 km target (crest jitter shortens some pairs).
+const LONG_BAND_M: f64 = 32_000.0;
+
+/// Ridge maxima of `profile` (sample indices): rising from the previous
+/// sample, above `floor`, and the highest within 3.2 km either way (8 cells
+/// of 400 m), so a shelf or a flat crest top counts once.
+fn crest_maxima(profile: &[f32], floor: f32, mpc: f64) -> Vec<usize> {
+    let reach = (3200.0 / mpc) as usize;
+    (1..profile.len())
+        .filter(|&k| {
+            let window = &profile[k.saturating_sub(reach)..(k + reach + 1).min(profile.len())];
+            profile[k] > floor
+                && profile[k] > profile[k - 1]
+                && window.iter().all(|&v| v <= profile[k])
+        })
+        .collect()
+}
+
+/// Spacings, in metres, between neighbouring maxima of `field` along
+/// transects normal to `fold_dir` through young collision cells of the outer
+/// band (belt position at least `COLLISION_CORE`, orogeny age below 50 Myr),
+/// counted on the run of band cells around each start cell when that run is
+/// at least `LONG_BAND_M` long. `field` gives each cell's value; with a
+/// positive `detrend_m` the profile is taken relative to its running mean
+/// over that half-width (fold crests on a regional slope). A maximum must
+/// exceed `floor`. Returns (spacings, maxima per transect).
+fn collision_band_spacings(
+    run: &Run,
+    step: usize,
+    field: &dyn Fn(usize) -> f32,
+    detrend_m: f64,
+    floor: f32,
+) -> (Vec<f64>, Vec<usize>) {
     let (w, mpc) = (
         run.continent.width_cells as usize,
         run.continent.metres_per_cell,
     );
-    let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
-    let age = f32_layer(&run, "tectonics", "orogeny_age");
-    let fold = f32_layer(&run, "tectonics", "fold_dir");
-    let strain = f32_layer(&run, "tectonics", "strain");
-    let rate = f32_layer(&run, "uplift", "uplift_rate");
-    let in_belt = |j: usize| orogeny[j] == COLLISION || orogeny[j] == TERRANE;
-    let min_cells = (30_000.0 / mpc) as usize;
-    let mut spacings = Vec::new();
-    let mut transects = 0;
-    for i in (0..orogeny.len()).step_by(997) {
-        if !(in_belt(i) && strain[i] > 0.5 && age[i] < 50.0) {
+    let orogeny = u8_layer(run, "tectonics", "orogeny_type");
+    let age = f32_layer(run, "tectonics", "orogeny_age");
+    let fold = f32_layer(run, "tectonics", "fold_dir");
+    let position = f32_layer(run, "tectonics", "belt_pos");
+    let band = |j: usize| orogeny[j] == COLLISION && age[j] < 50.0 && position[j] >= COLLISION_CORE;
+    let min_cells = (LONG_BAND_M / mpc) as usize;
+    let half = (detrend_m / mpc) as usize;
+    let (mut spacings, mut counts) = (Vec::new(), Vec::new());
+    for i in (0..orogeny.len()).step_by(step) {
+        if !band(i) {
             continue;
         }
-        let cells = transect(i, w, f64::from(fold[i]) + 90.0, 100, in_belt);
+        let cells = transect(i, w, f64::from(fold[i]) + 90.0, 100, band);
         if cells.len() < min_cells {
             continue;
         }
-        // Ridges ride on the belt's rate envelope, which is steep across a
-        // compressed belt (2026-11-20), so they are counted on the rate relative
-        // to its running mean over about one fold wavelength.
-        let raw: Vec<f32> = cells.iter().map(|&j| rate[j]).collect();
-        let half = (2500.0 / mpc) as usize;
-        let profile: Vec<f32> = (0..raw.len())
-            .map(|k| {
-                let window = &raw[k.saturating_sub(half)..(k + half + 1).min(raw.len())];
-                let mean = window.iter().sum::<f32>() / window.len() as f32;
-                if mean > 0.0 { raw[k] / mean } else { 1.0 }
-            })
-            .collect();
-        let maxima = ridge_maxima(&profile);
-        assert!(
-            maxima.len() >= 3,
-            "transect at cell {i}: {} maxima",
-            maxima.len()
-        );
+        let raw: Vec<f32> = cells.iter().map(|&j| field(j)).collect();
+        let profile: Vec<f32> = if half == 0 {
+            raw
+        } else {
+            (0..raw.len())
+                .map(|k| {
+                    let window = &raw[k.saturating_sub(half)..(k + half + 1).min(raw.len())];
+                    raw[k] - window.iter().sum::<f32>() / window.len() as f32
+                })
+                .collect()
+        };
+        let maxima = crest_maxima(&profile, floor, mpc);
         spacings.extend(maxima.windows(2).map(|m| (m[1] - m[0]) as f64 * mpc));
-        transects += 1;
+        counts.push(maxima.len());
     }
-    spacings.sort_by(f64::total_cmp);
-    let median = spacings[spacings.len() / 2];
+    (spacings, counts)
+}
+
+/// R20 / KTD17: collision belts fold only in the outer part of each flank,
+/// at foothill spacing. Across the young collision belts of
+/// `COLLISION_SEED` at 32768 blocks, `uplift/fold_relief` is exactly zero on
+/// young collision cells in the core (belt position below 0.35, the 0.4 core
+/// less the 2 km low-pass) whose 5 x 5 neighbourhood is all collision crust
+/// (away from the 2 km blend with terranes, wedges and plain land); and on
+/// transects normal to the fold strike across long runs of the outer band
+/// (`collision_band_spacings`), the fold-relief maxima (above 0.05) lie a
+/// median 8-16 km apart, the research's foothill spacing.
+// U17 restatement (plan U17, R20): the test counted uplift-rate ridges on
+// every strained young collision or terrane cell at the interior fold
+// wavelength (3.5-7.5 km). Collision cores no longer fold, and the outer band
+// takes the collision foothill trains (`collision_cover_ratio` times cover),
+// so the bar moves to 8-16 km in the outer band, plus zero folds in the core.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn fold_trains_cross_collision_belts_at_fold_spacing() {
+    let out = fresh_dir("fold-trains");
+    let run = generate_at(COLLISION_SEED, (0, 0), &at_32768(""), &out);
+    let w = run.continent.width_cells as usize;
+    let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
+    let age = f32_layer(&run, "tectonics", "orogeny_age");
+    let position = f32_layer(&run, "tectonics", "belt_pos");
+    let relief = f32_layer(&run, "uplift", "fold_relief");
+    let all_collision = |i: usize| {
+        let (x, z) = (i % w, i / w);
+        x >= 2
+            && z >= 2
+            && x + 2 < w
+            && z + 2 < w
+            && (z - 2..=z + 2).all(|zz| (x - 2..=x + 2).all(|xx| orogeny[zz * w + xx] == COLLISION))
+    };
+    let core: Vec<usize> = (0..relief.len())
+        .filter(|&i| {
+            orogeny[i] == COLLISION && age[i] < 50.0 && position[i] < 0.35 && all_collision(i)
+        })
+        .collect();
+    let folded = core.iter().filter(|&&i| relief[i] != 0.0).count();
+    let (spacings, counts) = collision_band_spacings(&run, 199, &|j| relief[j], 0.0, 0.05);
+    let (n, transects) = (spacings.len(), counts.len());
+    let median = median_of(spacings);
     println!(
-        "seed 1: {transects} transects, {} spacings, median {median} m",
-        spacings.len()
+        "seed {COLLISION_SEED}: {} core cells, {folded} folded; {transects} outer-band transects, \
+         {n} spacings, median {median} m",
+        core.len()
     );
-    assert!(transects >= 100, "only {transects} transects");
+    assert!(core.len() >= 10_000, "only {} core cells", core.len());
+    assert_eq!(folded, 0, "{folded} core cells carry fold relief");
+    assert!(transects >= 50, "only {transects} outer-band transects");
+    assert!(n >= 100, "only {n} spacings");
     assert!(
-        (3500.0..=7500.0).contains(&median),
+        (8000.0..=16_000.0).contains(&median),
         "median spacing {median} m"
     );
+}
+
+/// KTD16 / KTD17: a collision belt's folds fall to zero at its edge, not in
+/// its strong band. On `COLLISION_SEED` at 32768 blocks, young collision
+/// cells with a 4-neighbour of land without an orogeny (a widened belt's
+/// stamped front, its ends along strike) carry |fold relief| at most 0.02 on
+/// 99 percent of them. Before U17 the 20 km edge taper did this; position 1
+/// at the stamped edge and the 2 km fade at other belt ends do it now.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn collision_folds_fall_to_zero_at_the_belt_edge() {
+    let out = fresh_dir("collision-edge");
+    let run = generate_at(COLLISION_SEED, (0, 0), &at_32768(""), &out);
+    let w = run.continent.width_cells as usize;
+    let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
+    let age = f32_layer(&run, "tectonics", "orogeny_age");
+    let crust_type = u8_layer(&run, "tectonics", "crust_type");
+    let relief = f32_layer(&run, "uplift", "fold_relief");
+    let plain = |j: usize| orogeny[j] == 0 && crust_type[j] == 2;
+    let mut edge: Vec<f32> = (0..relief.len())
+        .filter(|&i| {
+            let (x, z) = (i % w, i / w);
+            orogeny[i] == COLLISION
+                && age[i] < 50.0
+                && ((x > 0 && plain(i - 1))
+                    || (x + 1 < w && plain(i + 1))
+                    || (z > 0 && plain(i - w))
+                    || (z + 1 < w && plain(i + w)))
+        })
+        .map(|i| relief[i].abs())
+        .collect();
+    edge.sort_by(f32::total_cmp);
+    let p99 = edge[edge.len() * 99 / 100];
+    println!(
+        "{} edge cells, |fold relief| 99th percentile {p99}",
+        edge.len()
+    );
+    assert!(edge.len() >= 1000, "only {} edge cells", edge.len());
+    assert!(p99 <= 0.02, "99th percentile {p99}");
+}
+
+/// KTD17: only the fold deviation is zoned, so collision cores keep their
+/// uplift. On `COLLISION_SEED` at 32768 blocks the mean `uplift_rate` over
+/// young collision cells with belt position below 0.4 is within 5 percent of
+/// its value before U17 (`PRE_U17_CORE_RATE`).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn collision_cores_keep_their_uplift() {
+    // Mean uplift rate (m/Myr) over the same cells at 8b8b627, before U17
+    // zoned the folds: 249 569 young collision cells; U17 leaves the other
+    // tectonics layers bit for bit.
+    const PRE_U17_CORE_RATE: f64 = 1038.63;
+    let out = fresh_dir("collision-core");
+    let run = generate_at(COLLISION_SEED, (0, 0), &at_32768(""), &out);
+    let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
+    let age = f32_layer(&run, "tectonics", "orogeny_age");
+    let position = f32_layer(&run, "tectonics", "belt_pos");
+    let rate = f32_layer(&run, "uplift", "uplift_rate");
+    let core: Vec<usize> = (0..rate.len())
+        .filter(|&i| orogeny[i] == COLLISION && age[i] < 50.0 && position[i] < COLLISION_CORE)
+        .collect();
+    let mean = core.iter().map(|&i| f64::from(rate[i])).sum::<f64>() / core.len() as f64;
+    println!(
+        "{} core cells, mean uplift rate {mean} m/Myr (before U17 {PRE_U17_CORE_RATE})",
+        core.len()
+    );
+    assert!(core.len() >= 100_000, "only {} core cells", core.len());
+    assert!(
+        (mean / PRE_U17_CORE_RATE - 1.0).abs() <= 0.05,
+        "core rate {mean} vs {PRE_U17_CORE_RATE}"
+    );
+}
+
+/// KTD17: collision folds hand over to terrane and retro-arc folds without a
+/// seam. On `COLLISION_SEED` at 32768 blocks, for each pair of neighbouring
+/// cells across a code 1/5 or 1/6 boundary (along rows and columns), the
+/// step in `uplift/fold_relief` is compared with the larger step beside it
+/// on the same line; the share of boundary pairs whose step exceeds that by
+/// more than 0.02 is no larger than at 8b8b627, when both codes shared one
+/// fold rule and so could have no seam (1/5: 0.038, 1/6: 0.138). Without the
+/// 2 km blend the collision rule switching on at the boundary gives 0.40 and
+/// 0.41.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
+fn collision_folds_blend_into_terrane_and_retro_arc_folds() {
+    let out = fresh_dir("collision-blend");
+    let run = generate_at(COLLISION_SEED, (0, 0), &at_32768(""), &out);
+    let w = run.continent.width_cells as usize;
+    let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
+    let relief = f32_layer(&run, "uplift", "fold_relief");
+    for (code, bar) in [(TERRANE, 0.038), (RETRO_ARC, 0.138)] {
+        let (mut pairs, mut seams) = (0usize, 0usize);
+        // Along rows (stride 1) and columns (stride w): cells a = i, b = i +
+        // stride, with one more cell on each side.
+        for stride in [1, w] {
+            for z in 0..w {
+                for x in 0..w {
+                    let i = z * w + x;
+                    let fits = if stride == 1 {
+                        x >= 1 && x + 2 < w
+                    } else {
+                        z >= 1 && z + 2 < w
+                    };
+                    if !fits {
+                        continue;
+                    }
+                    let (a, b) = (orogeny[i], orogeny[i + stride]);
+                    if !((a == COLLISION && b == code) || (a == code && b == COLLISION)) {
+                        continue;
+                    }
+                    let f = |j: usize| relief[j];
+                    let step = (f(i + stride) - f(i)).abs();
+                    let before = (f(i) - f(i - stride)).abs();
+                    let after = (f(i + 2 * stride) - f(i + stride)).abs();
+                    pairs += 1;
+                    if step - before.max(after) > 0.02 {
+                        seams += 1;
+                    }
+                }
+            }
+        }
+        let share = seams as f64 / pairs as f64;
+        println!("1/{code}: {pairs} boundary pairs, {seams} seams ({share:.3}, bar {bar})");
+        assert!(pairs >= 500, "1/{code}: only {pairs} boundary pairs");
+        assert!(share <= bar, "1/{code}: seam share {share}");
+    }
 }
 
 /// Fold zones of an orogen by `tectonics/wedge_position` (KTD13). The uplift
@@ -411,9 +611,15 @@ fn median_of(mut v: Vec<f64>) -> f64 {
 // U16: foothill_cover_ratio 3, 4 and 6 give foothill medians 6800, 6800 and
 // 6400 m (interior 4800 m), so the cover ratio is not the lever; the default
 // stays 2.
+// U17: re-measured after collision fold zoning (collision cells inside a
+// wedge now carry zoned collision folds, so fewer of them count): 374
+// transects, interior median 5200 m over 349 spacings, foothill 6800 m over
+// 305 (1.31x, bar 1.5x). Both medians stay in their zone ranges. The
+// collision probe found the same mechanism in collision foothills: maxima of
+// a crest train cut by a narrow zone are spaced closer than its wavelength.
 #[test]
-#[ignore = "U14: foothill median 6800 m vs interior 4800 m on seed 1 (1.42x, bar 1.5x), \
-            unchanged after trough steps were removed"]
+#[ignore = "U17: foothill median 6800 m vs interior 5200 m on seed 1 (1.31x, bar 1.5x; \
+            374 transects, 305 foothill and 349 interior spacings)"]
 fn foothill_folds_are_spaced_wider_than_interior_folds() {
     let out = fresh_dir("foothill-spacing");
     let run = generate_at(WEDGE_SEED, (0, 0), &at_32768(""), &out);
@@ -598,11 +804,20 @@ fn fold_wavelength_moves_the_uplift_belts() {
     assert_ne!(base, wide, "fold_wavelength_m moves the belts");
 }
 
-/// Each fold parameter moves only its own trains (KTD13). On `WEDGE_SEED`,
-/// narrowing the foothill trains' range (shortest wavelength 8000 -> 11 000 m)
-/// changes `uplift/fold_relief` on foothill-zone cells and leaves every
-/// interior-zone cell bit for bit; widening the interior wavelength (5000 ->
-/// 7000 m) does the opposite.
+/// Each fold parameter moves only its own trains (KTD13, KTD17). On
+/// `WEDGE_SEED`, over cells off collision belts and their 2 km blend (no
+/// collision cell in the 5 x 5 box), narrowing the foothill trains' range
+/// (shortest wavelength 8000 -> 11 000 m) changes `uplift/fold_relief` on
+/// foothill-zone cells and leaves every interior-zone cell bit for bit;
+/// widening the interior wavelength (5000 -> 7000 m) does the opposite.
+/// Changing `collision_cover_ratio` (8 -> 12) changes the folds of collision
+/// cells and leaves every cell off collision belts and their blend bit for
+/// bit.
+// U17 restatement (plan U17): collision cells take the foothill trains now
+// (KTD17), so the foothill range moved 253 730 interior-zone cells, all on
+// collision belts (wedge position 0) or in their blend. The zone checks now
+// leave collision belts out, and the collision spacing ratio gets its own
+// check.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn foothill_wavelength_moves_only_the_foothill_folds() {
@@ -610,24 +825,54 @@ fn foothill_wavelength_moves_only_the_foothill_folds() {
     let relief = |extra: &str| {
         let run = generate_at(WEDGE_SEED, (0, 0), &at_32768(extra), &out);
         let position = f32_layer(&run, "tectonics", "wedge_position");
-        (f32_layer(&run, "uplift", "fold_relief"), position)
+        let orogeny = u8_layer(&run, "tectonics", "orogeny_type");
+        let w = run.continent.width_cells as usize;
+        (
+            f32_layer(&run, "uplift", "fold_relief"),
+            position,
+            orogeny,
+            w,
+        )
     };
-    let (base, position) = relief("");
-    let (foothill, _) = relief(r#""uplift":{"foothill_wavelength_min_m":11000}"#);
-    let (interior, _) = relief(r#""uplift":{"fold_wavelength_m":7000}"#);
-    let changed = |other: &[f32], zone: Zone| {
+    let (base, position, orogeny, w) = relief("");
+    let (foothill, ..) = relief(r#""uplift":{"foothill_wavelength_min_m":11000}"#);
+    let (interior, ..) = relief(r#""uplift":{"fold_wavelength_m":7000}"#);
+    let (collision, ..) = relief(r#""uplift":{"collision_cover_ratio":12}"#);
+    let near_collision: Vec<bool> = (0..base.len())
+        .map(|i| {
+            let (x, z) = ((i % w) as i64, (i / w) as i64);
+            (-2..=2).any(|dz| {
+                (-2..=2).any(|dx| {
+                    let (xx, zz) = (x + dx, z + dz);
+                    xx >= 0
+                        && zz >= 0
+                        && xx < w as i64
+                        && zz < w as i64
+                        && orogeny[zz as usize * w + xx as usize] == COLLISION
+                })
+            })
+        })
+        .collect();
+    let changed = |other: &[f32], pick: &dyn Fn(usize) -> bool| {
         (0..base.len())
-            .filter(|&i| zone.holds(position[i]) && base[i].to_bits() != other[i].to_bits())
+            .filter(|&i| pick(i) && base[i].to_bits() != other[i].to_bits())
             .count()
     };
+    let (near, at) = (&near_collision, &position);
+    let in_zone = |zone: Zone| move |i: usize| !near[i] && zone.holds(at[i]);
     let moved = (
-        changed(&foothill, Zone::Foothill),
-        changed(&foothill, Zone::Interior),
-        changed(&interior, Zone::Interior),
-        changed(&interior, Zone::Foothill),
+        changed(&foothill, &in_zone(Zone::Foothill)),
+        changed(&foothill, &in_zone(Zone::Interior)),
+        changed(&interior, &in_zone(Zone::Interior)),
+        changed(&interior, &in_zone(Zone::Foothill)),
+    );
+    let collision_moved = (
+        changed(&collision, &|i| orogeny[i] == COLLISION),
+        changed(&collision, &|i| !near_collision[i]),
     );
     println!(
-        "cells changed (foothill param: foothill, interior; interior param: interior, foothill) {moved:?}"
+        "cells changed (foothill param: foothill, interior; interior param: interior, foothill) \
+         {moved:?}; collision ratio: collision, off collision {collision_moved:?}"
     );
     assert!(
         moved.0 > 1000,
@@ -641,6 +886,15 @@ fn foothill_wavelength_moves_only_the_foothill_folds() {
         moved.2
     );
     assert_eq!(moved.3, 0, "fold_wavelength_m moved foothill cells");
+    assert!(
+        collision_moved.0 > 1000,
+        "collision_cover_ratio moved {} collision cells",
+        collision_moved.0
+    );
+    assert_eq!(
+        collision_moved.1, 0,
+        "collision_cover_ratio moved cells off collision belts"
+    );
 }
 
 /// D-04: arcs draw a volcanic front along the band. Seed 4 has the most active
@@ -1295,26 +1549,44 @@ fn assert_fold_ridges(label: &str, zone: Zone, transects: &[(usize, Vec<usize>)]
 }
 
 /// Young strongly compressed belts show several parallel ridges in the height
-/// the game builds, not only in the uplift rate: across young collision belts
-/// (seed 2, strain above 0.5) transects normal to the fold strike cross at
-/// least 3 ridges at fold spacing. Noise is off so the ridges counted are the
-/// fold structure, not detail noise.
+/// the game builds, not only in the uplift rate. Collision belts fold only in
+/// the outer band of each flank (R20), so across seed 2's young collision
+/// belts at 32768 blocks, transects normal to the fold strike over long runs
+/// of the outer band (`collision_band_spacings`) cross at least 2 ridges in
+/// height (above its running mean over 6 km by at least 20 m) on most
+/// transects, and the ridges lie a median 8-16 km apart. Noise is off so the
+/// ridges counted are the fold structure, not detail noise.
 // U12: the retro-arc half of this test moved unchanged into
 // `young_retro_arc_belts_show_fold_ridges_in_height`, which is ignored.
+// U17 restatement (plan U17, R20): the transects crossed every strained young
+// collision or terrane cell (at least 3 ridges each at 3.5-7.5 km). Collision
+// cores no longer fold, so the ridges are counted in the outer band only, at
+// the collision foothill spacing; a band run long enough to measure holds two
+// or three crests, not three or more.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn young_compressed_belts_show_fold_ridges_in_height() {
     let out = fresh_dir("height-ridges");
     let quiet = at_32768(r#""relief":{"noise_amplitude_m":0}"#);
-    let collisions = generate_at(2, (0, 0), &quiet, &out);
-    let transects = young_height_maxima(&collisions, 997, Zone::Interior, |code, strain| {
-        (code == COLLISION || code == TERRANE) && strain > 0.5
-    });
-    assert_fold_ridges(
-        "seed 2 collisions",
-        Zone::Interior,
-        &transects,
-        collisions.continent.metres_per_cell,
+    let run = generate_at(2, (0, 0), &quiet, &out);
+    let height = f32_layer(&run, "relief", "height");
+    let (spacings, counts) = collision_band_spacings(&run, 61, &|j| height[j], 6000.0, 20.0);
+    let ridged = counts.iter().filter(|&&c| c >= 2).count();
+    let n = spacings.len();
+    let median = median_of(spacings);
+    println!(
+        "seed 2: {} outer-band transects, {ridged} with 2+ ridges, {n} spacings, median {median} m",
+        counts.len()
+    );
+    assert!(counts.len() >= 50, "only {} transects", counts.len());
+    assert!(
+        ridged * 2 >= counts.len(),
+        "only {ridged} of {} with 2+ ridges",
+        counts.len()
+    );
+    assert!(
+        (8000.0..=16_000.0).contains(&median),
+        "median spacing {median} m"
     );
 }
 
