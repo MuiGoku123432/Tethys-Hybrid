@@ -62,7 +62,7 @@ const INTERIOR_MARGIN_CELLS: f64 = 1.5;
 /// Reach of the cubic B-spline upsampler, in coarse cells: oceanic crust this far
 /// inside the edge band is reported no younger than `EDGE_INFLOW_AGE_MYR`, so the
 /// upsampled band holds only old ocean.
-const UPSAMPLE_REACH_CELLS: f64 = 2.5;
+pub(crate) const UPSAMPLE_REACH_CELLS: f64 = 2.5;
 /// Nominal rates are clamped to the `closing_rate`/`shear_rate` valid range.
 const RATE_LIMIT_MM_YR: f64 = 200.0;
 /// `plate_edge_dist` ceiling, its `valid` maximum (only reached with no boundary).

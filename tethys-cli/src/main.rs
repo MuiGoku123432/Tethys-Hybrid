@@ -647,7 +647,9 @@ fn print_stats(stats: &Statistics) {
         "stat shortening_interior: crust p10 {:.1} km, median {:.1} km, p90 {:.1} km; surface \
          median {:.2} km, p90 {:.2} km above sea level, over {} cells; continental cells with \
          wedge position above 0 and at most {:.1}, nearest subduction front shortening, orogeny \
-         code 2, 5 or 6 at orogeny or deformation age 0, accumulated shortening at least {:.0} km",
+         code 2, 5 or 6 at orogeny or deformation age 0, accumulated shortening at least {:.0} km, \
+         at least tectonics.margin_taper_m plus the 2.5-cell upsampling reach from oceanic crust \
+         or crust thinner than normal (Euclidean)",
         si.thickness_m.p10 / 1000.0,
         si.thickness_m.p50 / 1000.0,
         si.thickness_m.p90 / 1000.0,

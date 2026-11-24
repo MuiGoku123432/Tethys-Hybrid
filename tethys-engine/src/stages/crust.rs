@@ -1587,7 +1587,8 @@ mod tests {
     // crust) and seed 7 peaks at y 953, and at 25 km criterion 5 fails on all
     // five survey seeds and seed 7 peaks at y 1007. Both stay ignored.
     #[test]
-    #[ignore = "U15 measured 2.96x at the defaults (moat 239.2 km beside 40 km old interior \
+    // U20: re-measured after U17-U19, unchanged (239.2 km vs 80.8 km).
+    #[ignore = "U15 and U20 measured 2.96x at the defaults (moat 239.2 km beside 40 km old interior \
                 vs 80.8 km beside 6 km young crust): the 40 km flow_length_m low-pass widens \
                 the young moat to 81 km (line-load oracle 48 km), and te_old_m 40 km is the \
                 most the 0.35 forebulge cap allows even on the largest continent (45 km); \
@@ -1669,7 +1670,8 @@ mod tests {
     // U16 survey: passes at flow_length_m 25 km, which breaks criterion 5 on
     // every survey seed (see the 3x bar above).
     #[test]
-    #[ignore = "U15 measured: the moat ends 95.2 km and the forebulge crest lies 118.4 km east \
+    // U20: re-measured after U17-U19, unchanged.
+    #[ignore = "U15 and U20 measured: the moat ends 95.2 km and the forebulge crest lies 118.4 km east \
                 of the wedge, past the 84.8 km of land (HEAD's uniform 6 km plate: 91.2 km and \
                 113.6 km). The cap holds te at 7.06 km (forebulge distance 71.7 km), but the \
                 40 km flow_length_m low-pass, not the stiffness, sets the moat width here"]

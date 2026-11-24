@@ -1682,8 +1682,10 @@ fn subduction_margins_mix_strong_and_weak_shortening_at_16k() {
 // extending now.
 // U16: unchanged at the defaults (81 km); no tectonics default was changed.
 #[test]
-#[ignore = "U12: longest unshortened active arc segment on seeds 1..=4 is 81 km under the \
-            plate-motion regime (bar 100 km); older belts from earlier regimes back the rest"]
+// U20: re-measured after U17-U19, unchanged (81 km).
+#[ignore = "U20 re-measured: longest unshortened active arc segment on seeds 1..=4 is 81 km \
+            under the plate-motion regime (bar 100 km); older belts from earlier regimes back \
+            the rest"]
 fn subduction_margins_have_a_100_km_unshortened_segment_at_16k() {
     let longest_weak_km = (1..=4)
         .map(|seed| margin_mix(&history_at(seed, WORLD_16K, "")).longest_weak_km)
@@ -1911,7 +1913,8 @@ fn retro_arc_folds_follow_their_belt_at_16k() {
 // in the default run (`NO_SHORTENING`); the comparison is unchanged.
 // U16: unchanged at the defaults (1 cell, 8853); no tectonics default changed.
 #[test]
-#[ignore = "U11: seed 1 has 1 cell (8853) of a collision belt 124 Myr old in the run without \
+// U20: re-measured after U17-U19, unchanged (1 cell, 8853).
+#[ignore = "U20 re-measured (as at U11): seed 1 has 1 cell (8853) of a collision belt 124 Myr old in the run without \
             shortening (event (0, 4) from 256 Myr) that is active retro-arc crust (wedge position \
             0.58) in the default run; with the arc massif the two runs' histories part and the \
             collision's extent differs between them. The wedge holding older arc and terrane crust \
@@ -2372,9 +2375,11 @@ fn wedge_segments(h: &History) -> Vec<(f64, f64)> {
 // Once the wedge keeps the crust it absorbs: still 5 segments, now with mean
 // width 17.7 km below the median shortening (1606 km) and 26.1 km above, so
 // only the segment-count bar fails.
-#[ignore = "the review seed ends with 5 active shortening trench cells (the bar needs 10 \
-            segments); mean wedges 17.7 km below and 26.1 km above the median shortening \
-            (1606 km), so width does rise with shortening across those 5"]
+// U20 re-measure after U17-U19: still 5 segments, mean width 17.7 km below
+// the median shortening (1629 km) and 11.8 km above, so both bars fail again.
+#[ignore = "U20 re-measured: the review seed ends with 5 active shortening trench cells (the \
+            bar needs 10 segments); mean wedges 17.7 km below and 11.8 km above the median \
+            shortening (1629 km), so width does not rise with shortening across those 5"]
 fn wedge_width_rises_with_accumulated_shortening_at_16k() {
     let h = history_at(REVIEW_SEED, WORLD_DEFAULT, "");
     let mut segments = wedge_segments(&h);

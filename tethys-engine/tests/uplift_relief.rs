@@ -618,8 +618,9 @@ fn median_of(mut v: Vec<f64>) -> f64 {
 // collision probe found the same mechanism in collision foothills: maxima of
 // a crest train cut by a narrow zone are spaced closer than its wavelength.
 #[test]
-#[ignore = "U17: foothill median 6800 m vs interior 5200 m on seed 1 (1.31x, bar 1.5x; \
-            374 transects, 305 foothill and 349 interior spacings)"]
+// U20: re-measured at the U20 defaults, unchanged.
+#[ignore = "U20 re-measured: foothill median 6800 m vs interior 5200 m on seed 1 (1.31x, bar \
+            1.5x; 374 transects, 305 foothill and 349 interior spacings)"]
 fn foothill_folds_are_spaced_wider_than_interior_folds() {
     let out = fresh_dir("foothill-spacing");
     let run = generate_at(WEDGE_SEED, (0, 0), &at_32768(""), &out);
@@ -1619,9 +1620,12 @@ fn young_compressed_belts_show_fold_ridges_in_height() {
 // only 40 transects reach 30 km (100 needed) and 9 of them cross fewer than 3
 // ridges (counts 0, 1 x6 and 2 x2).
 #[test]
-#[ignore = "seed 3 has 40 interior-zone retro-arc transects of 30 km or more (bar 100), 9 of \
-            them with fewer than 3 ridge maxima (bar 3); 10 424 strained young interior-zone \
-            cells above 200 m, longest transect 39.2 km"]
+// U20 re-measure after U17-U19: 45 transects of 30 km or more, 5 of them
+// with fewer than 3 ridges (counts 1, 2, 1, 2, 1), median spacing 4800 m
+// (inside the interior zone's range).
+#[ignore = "U20 re-measured: seed 3 has 45 interior-zone retro-arc transects of 30 km or more \
+            (bar 100), 5 of them with fewer than 3 ridge maxima (bar 3); median ridge spacing \
+            4800 m"]
 fn young_retro_arc_belts_show_fold_ridges_in_height() {
     let out = fresh_dir("height-ridges-retro");
     let quiet = at_32768(r#""relief":{"noise_amplitude_m":0}"#);

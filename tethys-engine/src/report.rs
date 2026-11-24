@@ -20,7 +20,7 @@ use crate::stages::relief::{
 };
 use crate::stages::tectonics::history::{
     CONTINENTAL, CONVERGENT, Event, History, OCEANIC, REGIME_EXTENDING, REGIME_NEUTRAL,
-    REGIME_SHORTENING,
+    REGIME_SHORTENING, UPSAMPLE_REACH_CELLS,
 };
 use crate::stages::tectonics::rules::{distance_transform, feature_transform};
 use crate::stages::tectonics::{Tectonics, TectonicsParams, history_for, wedge_band_m_for};
@@ -466,6 +466,11 @@ fn continent_report(
         &wedge_reach,
         &relief,
         uplift.collision_fold_core,
+        &InteriorReach {
+            base_m: tectonics.continental_thickness_m,
+            margin_m: f64::from(tectonics.margin_taper_m)
+                + UPSAMPLE_REACH_CELLS * f64::from(tectonics.coarse_cell_m),
+        },
     );
     Ok(ContinentReport {
         k,
@@ -1114,6 +1119,7 @@ fn statistics(
     reach: &WedgeReach,
     relief: &ReliefParams,
     fold_core: f32,
+    interior: &InteriorReach,
 ) -> Statistics {
     let (w, h, sea, mpc) = (base.w, base.h, base.sea, base.metres_per_cell);
     let b = basics(
@@ -1214,7 +1220,7 @@ fn statistics(
             h,
             sea,
         ),
-        interiors: interiors(base),
+        interiors: interiors(base, interior),
     }
 }
 
@@ -1614,16 +1620,32 @@ fn boundary_jump(
     }
 }
 
+/// Normal crust thickness and the reach of tectonics' margin taper (thickened
+/// crust ramps up over `margin_taper_m` beyond the upsampling reach from
+/// oceanic or thinned crust), which interiors keep clear of.
+struct InteriorReach {
+    base_m: f32,
+    margin_m: f64,
+}
+
 /// Sustained-shortening wedge interiors (R22): continental cells in the inner
 /// part of an active wedge (wedge position above 0 and at most
 /// [`INTERIOR_WEDGE_MAX`]) whose nearest subduction front is shortening, with
 /// an arc, terrane or retro-arc code (2, 5, 6; collisions thicken by their
 /// own rule) that is active (orogeny or deformation age 0), and at least
-/// [`SUSTAINED_SHORTENING_KM`] of accumulated shortening.
-fn interiors(r: &Rasters) -> Interiors {
+/// [`SUSTAINED_SHORTENING_KM`] of accumulated shortening, at least the
+/// margin taper's reach (Euclidean) from oceanic crust or crust thinner than
+/// normal, where tectonics collapses thickened crust by design.
+fn interiors(r: &Rasters, reach: &InteriorReach) -> Interiors {
+    let margin: Vec<bool> = (0..r.w * r.h)
+        .map(|i| r.crust_type[i] == OCEANIC || r.thickness[i] < reach.base_m)
+        .collect();
+    let to_margin = distance_transform(&margin, r.w);
+    let clear = reach.margin_m / r.metres_per_cell;
     let (mut thickness, mut surface) = (Vec::new(), Vec::new());
     for i in 0..r.w * r.h {
         if r.crust_type[i] == CONTINENTAL
+            && to_margin[i] >= clear
             && r.regime[i] == REGIME_SHORTENING
             && r.wedge_position[i] > 0.0
             && r.wedge_position[i] <= INTERIOR_WEDGE_MAX
@@ -2191,7 +2213,19 @@ mod tests {
             cap_m: 32_000.0,
             base_m: MARGIN_BASE_M,
         };
-        let s = statistics(&r, &p, &grid(&m), &reach, &ReliefParams::default(), 0.4);
+        let interior = InteriorReach {
+            base_m: 35_000.0,
+            margin_m: 34_000.0,
+        };
+        let s = statistics(
+            &r,
+            &p,
+            &grid(&m),
+            &reach,
+            &ReliefParams::default(),
+            0.4,
+            &interior,
+        );
         assert_eq!(s.back_arc.cells, 3, "{:?}", s.back_arc);
         assert!((s.back_arc.below_sea_km2 - 0.16).abs() < 1e-9);
 
@@ -2454,7 +2488,11 @@ mod tests {
             r.thickness[i] = t;
             r.height[i] = 100.0 + (t - 52_000.0) / 2.0;
         }
-        let s = interiors(&r);
+        let reach = |margin_m: f64| InteriorReach {
+            base_m: 35_000.0,
+            margin_m,
+        };
+        let s = interiors(&r, &reach(0.0));
         assert_eq!(s.thickness_m.count, 5, "{s:?}");
         assert_eq!(
             (s.thickness_m.p10, s.thickness_m.p50, s.thickness_m.max),
@@ -2467,6 +2505,22 @@ mod tests {
             (1500.0, 9000.0),
             "{s:?}"
         );
+        // Two cells (800 m) clear of oceanic cells 5 (1, 1) and 15 (3, 3):
+        // of the passing cells only cell 3 (3, 0), sqrt 5 cells away.
+        let s = interiors(&r, &reach(800.0));
+        assert_eq!(
+            (s.thickness_m.count, s.thickness_m.max),
+            (1, 61_000.0),
+            "{s:?}"
+        );
+        // Crust thinner than normal is a margin too: cell 5 now fails no
+        // clause and stands 2.83 cells from the thin cell 15, cells 0-4
+        // stand 3-4.2 cells from it, and cell 15 is a margin itself.
+        r.crust_type[5] = CONTINENTAL;
+        r.crust_type[15] = CONTINENTAL;
+        r.thickness[15] = 30_000.0;
+        let s = interiors(&r, &reach(800.0));
+        assert_eq!(s.thickness_m.count, 6, "{s:?}");
     }
 
     #[test]
