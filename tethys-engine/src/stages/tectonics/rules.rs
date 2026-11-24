@@ -104,6 +104,18 @@ const RETRO_STRIKE_SMOOTH_M: f64 = 32_000.0;
 /// note): zone widths are about a quarter of real ones, so W from KTD9's law
 /// in real kilometres is scaled by this.
 const WEDGE_WIDTH_COMPRESSION: f64 = 0.25;
+/// Distance over which a wedge's thickening fades sideways, toward crust that
+/// no shortening front pushes (`wedge_side_ceiling`): a neutral or extending
+/// segment, the region of a front that does not shorten this plate, or land
+/// with no front. Thrust belts die out along strike over lateral ramps and
+/// transfer zones tens of kilometres long rather than at one fault, and the
+/// Moho under an orogen's flank dips at tens of degrees, not as a step. Over
+/// 40 km the full 35 km excess of a 70 km wedge falls at about 0.9 km of crust
+/// per km, no steeper than the wedge's own fall toward its front over its
+/// outer half (35 km over 20-60 km at the width caps), and at most about 4.4
+/// km across one coarse cell (4 km at the default size), so upsampling leaves
+/// no wedge-thick crust on the unthickened cells beside it.
+const WEDGE_SIDE_TAPER_M: f64 = 40_000.0;
 /// Most upper-plate shortening a cell records (km); the wedge width reaches
 /// its cap long before.
 pub(super) const SHORTENING_MAX_KM: f64 = 10_000.0;
@@ -1511,6 +1523,51 @@ fn wedge_geometry(
     Wedge { reach, ramp }
 }
 
+/// The side ceiling of every cell (KTD20, `WEDGE_SIDE_TAPER_M`): crust
+/// outside the wedge that no shortening front pushes is continental crust out
+/// of reach whose nearest front cell (if any) does not shorten its plate as
+/// the overriding plate: a neutral or extending segment, the region of
+/// another front where the plate goes down or is not involved, or land with
+/// no front. A cell at distance e from the nearest such crust, of thickness
+/// T there, may stand no higher than max(T, `base_m`) + (`max_m` - `base_m`) x
+/// min(1, e / `WEDGE_SIDE_TAPER_M`), so a wedge fades sideways toward its
+/// lateral end instead of stepping down at one cell. The fore-arc and the land
+/// beyond the width cap lie along a shortening strip and do not count: the
+/// wedge tapers toward its front through its own ramp, and on the arc side it
+/// meets the arc. Infinite everywhere when no such crust exists.
+fn wedge_side_ceiling(
+    comp: &Composite,
+    tf: &TrenchFronts,
+    short: &[f64],
+    reach: &[bool],
+    (base_m, max_m): (f64, f64),
+    (n, cell_m): (usize, f64),
+) -> Vec<f64> {
+    let outside: Vec<bool> = (0..n * n)
+        .map(|c| {
+            if reach[c] || comp.local[c] == NO_CELL || comp.crust_type[c] != CONTINENTAL {
+                return false;
+            }
+            let s = tf.site[c];
+            s == usize::MAX
+                || short[s] <= 0.0
+                || tf.fr.list[tf.fr.front_at[s]].plates.1 != comp.plate_id[c]
+        })
+        .collect();
+    let (dist, near) = feature_transform(&outside, n);
+    let taper = WEDGE_SIDE_TAPER_M / cell_m;
+    dist.iter()
+        .zip(&near)
+        .map(|(&d, &o)| {
+            if o == usize::MAX {
+                f64::INFINITY
+            } else {
+                comp.thickness[o].max(base_m) + (max_m - base_m) * (d / taper).min(1.0)
+            }
+        })
+        .collect()
+}
+
 /// Passes of the water-fill that hands a wedge's clipped crust to cells still
 /// below their ceilings, first within the strip and then within the front.
 const FILL_PASSES: usize = 3;
@@ -1666,6 +1723,14 @@ fn retro_wedge(
         return vec![false; n * n];
     }
     let geo = wedge_geometry(comp, tf, short, r, (n, ctx.cell_m));
+    let side = wedge_side_ceiling(
+        comp,
+        tf,
+        short,
+        &geo.reach,
+        (p.base_m, r.max_m),
+        (n, ctx.cell_m),
+    );
     let fronts = tf.fr.list.len();
     // Compact strip index of every front cell with a cell in reach.
     let mut strip_of = vec![usize::MAX; n * n];
@@ -1697,7 +1762,7 @@ fn retro_wedge(
         if code != 0 && code != RETRO_ARC_CODE && !matches!(code, 1 | 2 | 5) {
             continue;
         }
-        let ceiling = p.base_m + (r.max_m - p.base_m) * (2.0 * ramp).min(1.0);
+        let ceiling = (p.base_m + (r.max_m - p.base_m) * (2.0 * ramp).min(1.0)).min(side[c]);
         candidates.push((
             plate,
             l,
@@ -3377,15 +3442,21 @@ mod tests {
     }
 
     /// Crust follows each strip's own shortening and wedge width: on a slow
-    /// margin whose coupling texture varies along strike and whose southern
-    /// half carries a narrow young wedge (100 km of shortening: 22 km wide)
-    /// beside the northern half's full one, no cell reaches its ceiling and
-    /// every row gains the base thickness times its own delivered shortening
-    /// within 1 %.
+    /// margin whose coupling texture varies along strike and whose middle
+    /// rows carry a narrow young wedge (100 km of shortening: 22 km wide)
+    /// between full ones, no cell reaches its ceiling and every row gains the
+    /// base thickness times its own delivered shortening within 1 %.
+    // The grid-edge rows 0 and 39 see a trench bent by the edge and fall in
+    // the neutral band (they deliver nothing), so they are crust no front
+    // pushes and the wedge tapers sideways toward them over
+    // `WEDGE_SIDE_TAPER_M` (8 rows). The narrow wedge used to run to row 39,
+    // where its few cells hold a strip's whole deposit and now clip under the
+    // side ceiling, so it sits in rows 10-29, more than 8 rows from either
+    // end. No cell clips, which is this test's premise.
     #[test]
     fn each_strip_keeps_its_own_shortening() {
         let (mut plates, comp, bounds) = margin_with(-12.0, 0.0, MATURE_KM);
-        for row in 20..N {
+        for row in 10..30 {
             for col in TRENCH_COL + 1..N {
                 let l = comp.local[row * N + col];
                 plates[1].local.shortening_km[l] = 100.0;
@@ -3490,6 +3561,59 @@ mod tests {
         for col in 18..24 {
             let t = comp.thickness[20 * N + col];
             assert!((55_000.0..=70_000.0).contains(&t), "column {col}: {t} m");
+        }
+    }
+
+    /// A wedge tapers sideways toward crust no shortening front pushes: the
+    /// continent rotates (vx -20 mm/yr at row 20, omega -20/97.5 mm/yr per km
+    /// about row 20), so R falls along the trench from 40 mm/yr at row 0 to 0
+    /// at row 39, and rows 30-39 lie in the neutral band, out of every wedge's
+    /// reach. Over 30 Myr the shortening rows fill toward the ceiling (the
+    /// front-wide water-fill also tops up the weakly shortening rows next to
+    /// the neutral segment), yet behind the arc-side edge (columns 17 on) no
+    /// cell stands more than 5 km above or below its neighbour along strike:
+    /// at most 1 km of crust per km, the steepness of the wedge's own taper
+    /// toward its front. Crust the side taper turns away still goes to the
+    /// front's other cells or to widening, so the strongly shortening rows
+    /// keep a high interior.
+    #[test]
+    fn a_wedge_tapers_toward_unshortened_crust_along_strike() {
+        let (mut plates, mut comp, bounds) = margin_with(-20.0, 0.0, MATURE_KM);
+        plates[1].omega = -20.0 / 97.5;
+        run_steps_from(
+            &mut plates,
+            &mut comp,
+            &bounds,
+            (0, 6),
+            &wedge_only_params(),
+        );
+        for row in [0, 10, 20, 26, 28, 29, 30, 31, 32, 34] {
+            let t: Vec<f64> = (17..N)
+                .map(|col| (comp.thickness[row * N + col] / 100.0).round() / 10.0)
+                .collect();
+            println!("row {row}: {t:?}");
+        }
+        assert!(
+            comp.thickness[5 * N + 20] > 60_000.0,
+            "interior {}",
+            comp.thickness[5 * N + 20]
+        );
+        assert!(
+            (17..N).all(|col| comp.thickness[35 * N + col] == BASE_M),
+            "the neutral segment gained crust"
+        );
+        for row in 0..N - 1 {
+            for col in 17..N {
+                let (a, b) = (
+                    comp.thickness[row * N + col],
+                    comp.thickness[(row + 1) * N + col],
+                );
+                assert!(
+                    (a - b).abs() <= 5000.0,
+                    "rows {row}-{}, column {col}: {a} m beside {b} m",
+                    row + 1
+                );
+            }
         }
     }
 }
