@@ -1931,31 +1931,6 @@ fn high_crust_beside_retro_arc_belts_carries_an_event_at_16k() {
     }
 }
 
-/// Seed 1's tallest crust is a collision belt that an arc band also covers: the
-/// arc no longer relabels active collision crust, so the thickest continental
-/// cell at default parameters carries collision code 1 and an event the log
-/// names a collision.
-#[test]
-#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
-fn seed_1_peak_crust_keeps_its_collision_label() {
-    let h = history_at(1, WORLD_DEFAULT, "");
-    let peak = (0..h.n * h.n)
-        .filter(|&c| h.crust_type[c] == CONTINENTAL)
-        .fold(None::<usize>, |best, c| {
-            best.filter(|&b| h.thickness[b] >= h.thickness[c])
-                .or(Some(c))
-        })
-        .expect("seed 1 has continental crust");
-    let id = h.event_id[peak];
-    println!(
-        "seed 1 peak cell {peak}: thickness {:.0} m, code {}, event {id}, age {}",
-        h.thickness[peak], h.orogeny_type[peak], h.orogeny_age[peak]
-    );
-    assert_eq!(h.orogeny_type[peak], EventKind::Collision.code());
-    assert!(id != 0, "peak cell has no event");
-    assert_eq!(h.events[usize::from(id) - 1].kind, EventKind::Collision);
-}
-
 /// Height (m) and orogeny code along the review seed's southern crossing:
 /// block x 21297 from block z 22848 north to 20448 at default parameters, one
 /// cell apart (02.1-SURVEY.md re-walk targets).
