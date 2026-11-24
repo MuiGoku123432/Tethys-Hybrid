@@ -16,6 +16,7 @@ use super::history::{
 use super::plates::{Composite, Local, MAX_THICKNESS_M, NO_CELL, Plate, transfer, wrap_axial};
 use crate::hash::{hash, splitmix64, unit_f32};
 use crate::noise::{fbm, smoothstep};
+use crate::torus;
 
 /// The `event_id` layer is u8 and 0 means none, so the log holds at most 255
 /// events (Pitfall 10). Once full, a new episode reuses the newest event with the
@@ -382,15 +383,17 @@ impl Fronts {
     }
 }
 
-/// The in-grid 4-neighbours of cell `c`, in the fixed order E, S, W, N.
-fn neighbours(n: usize, c: usize) -> impl Iterator<Item = usize> {
+/// The 4-neighbours of cell `c`, in the fixed order E, S, W, N: in-grid only
+/// per tile, and across the seam too on the `wrapped` world.
+fn neighbours(n: usize, c: usize, wrapped: bool) -> impl Iterator<Item = usize> {
     let (i, j) = ((c % n) as i64, (c / n) as i64);
+    let [w, e, north, south] = torus::neighbours4(c, n);
     [(1i64, 0i64), (0, 1), (-1, 0), (0, -1)]
         .into_iter()
-        .filter_map(move |(di, dj)| {
+        .zip([e, south, w, north])
+        .filter_map(move |((di, dj), nc)| {
             let (ni, nj) = (i + di, j + dj);
-            (ni >= 0 && nj >= 0 && ni < n as i64 && nj < n as i64)
-                .then(|| nj as usize * n + ni as usize)
+            (wrapped || (ni >= 0 && nj >= 0 && ni < n as i64 && nj < n as i64)).then_some(nc)
         })
 }
 
@@ -888,7 +891,7 @@ pub(super) fn accretion(
             continue;
         }
         let own = comp.plate_id[c];
-        for nc in neighbours(n, c) {
+        for nc in neighbours(n, c, comp.wrapped) {
             let other = comp.plate_id[nc];
             let converging = bounds.kind[c] == CONVERGENT || bounds.kind[nc] == CONVERGENT;
             if other != own && terrane[nc] && converging && !fr.mask[nc] {
@@ -925,10 +928,17 @@ pub(super) fn accretion(
                 seen[c] = true;
             }
             while let Some(c) = stack.pop() {
-                if comp.local[c] != NO_CELL {
-                    take[comp.local[c]] = true;
+                // On the world path an earlier docking may have grown this
+                // plate's raster, so the cell is found again by position.
+                let l = if comp.wrapped {
+                    plates[from].owned_at(c, n)
+                } else {
+                    comp.local[c]
+                };
+                if l != NO_CELL {
+                    take[l] = true;
                 }
-                for nc in neighbours(n, c) {
+                for nc in neighbours(n, c, comp.wrapped) {
                     let near = dist[nc] <= zone && fr.front_at[site[nc]] == f && inside(nc);
                     if !seen[nc] && terrane[nc] && usize::from(comp.plate_id[nc]) == from && near {
                         seen[nc] = true;
@@ -975,7 +985,7 @@ fn trench_fronts(n: usize, comp: &Composite, bounds: &Boundaries, book: &Episode
             continue;
         }
         let (own, other) = (comp.plate_id[c], bounds.other[c]);
-        let mut across = neighbours(n, c).filter(|&nc| comp.plate_id[nc] == other);
+        let mut across = neighbours(n, c, comp.wrapped).filter(|&nc| comp.plate_id[nc] == other);
         let Some(first) = across.next() else {
             continue;
         };
@@ -2492,6 +2502,14 @@ mod tests {
     use super::*;
     use crate::stages::tectonics::history::INTERIOR;
     use crate::stages::tectonics::plates::{Cell, GapRule, composite};
+
+    #[test]
+    fn world_neighbours_wrap_in_the_same_order() {
+        assert_eq!(neighbours(4, 5, false).collect::<Vec<_>>(), [6, 9, 4, 1]);
+        assert_eq!(neighbours(4, 5, true).collect::<Vec<_>>(), [6, 9, 4, 1]);
+        assert_eq!(neighbours(4, 0, false).collect::<Vec<_>>(), [1, 4]);
+        assert_eq!(neighbours(4, 0, true).collect::<Vec<_>>(), [1, 4, 3, 12]);
+    }
 
     /// Brute-force distance and nearest site (ties to the lower index).
     fn brute(mask: &[bool], n: usize) -> Vec<f64> {

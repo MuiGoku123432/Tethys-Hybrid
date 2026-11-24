@@ -15,7 +15,9 @@
 //! at subduction margins (KTD11) reads plate velocities in a separate
 //! no-net-rotation frame (`nnr_frame`), recomputed every step.
 
-use super::plates::{Cell, Composite, GapRule, Plate, composite};
+use super::plates::{
+    Cell, Composite, GapRule, Plate, composite, composite_wrapped, suture_hole_cap_cells,
+};
 use super::rules::{
     self, AccretionParams, ArcParams, Boundaries, CollisionParams, CouplingParams, CoverParams,
     Episodes, RegimeParams, RetroArcParams, RiftZone, StepCtx, TrenchParams,
@@ -534,65 +536,14 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
     let mut compression = 0.0;
     let mut last: Option<Composite> = None;
     let mut book = Episodes::default();
-    let collision = CollisionParams {
-        zone_m: f64::from(p.collision_zone_m),
-        thickening: f64::from(p.collision_thickening),
-        base_m: f64::from(p.continental_thickness_m),
-        // User decision A1 (01.2-CRITICAL-TAPER-RESEARCH.md): the widened
-        // half-width stops at the domain diagonal, never below the base zone.
-        zone_max_m: {
-            let zone_m = f64::from(p.collision_zone_m);
-            zone_m.max((rules::ZONE_WIDEN_MAX * zone_m).min(std::f64::consts::SQRT_2 * side_m))
-        },
-        plateau_chance: f64::from(p.plateau_chance),
-        key: (spec.seed, spec.k),
-    };
-    let (arc_distance_m, arc_width_m) = arc_band_m_for(side_m, p);
-    let (retro_inner_m, wedge_cap_m) = wedge_band_m_for(side_m, p);
-    let (arc_edge_m, backarc_width_m) = backarc_band_m_for(side_m, p);
-    let massif_m = massif_reach_m_for(side_m, p);
-    // The basin opens at the arc massif's inland edge (KTD12), and never
-    // closer than one margin-collapse reach behind the arc band
-    // (`taper_margins` ramps excess up from thinned crust over the upsampling
-    // reach plus `margin_taper_m`), so collapse toward the basin leaves the
-    // volcanic front its height on a small domain too (KTD12 risk check).
-    let backarc_inner_m = (arc_distance_m + massif_m)
-        .max(arc_edge_m + f64::from(p.margin_taper_m) + UPSAMPLE_REACH_CELLS * cell_m);
-    let arc = ArcParams {
-        distance_m: arc_distance_m,
-        width_m: arc_width_m,
-        base_m: f64::from(p.continental_thickness_m),
-        massif_m,
-        addition_m_per_myr: f64::from(p.arc_addition_km_per_myr) * 1000.0,
-        cap_m: f64::from(p.arc_massif_cap_m),
-        retro: RetroArcParams {
-            coupling: CouplingParams {
-                mean: f64::from(p.coupling_mean),
-                contrast: f64::from(p.coupling_contrast),
-                wavelength_cells: f64::from(p.coupling_wavelength_m) / cell_m,
-                key: (spec.seed, spec.k),
-            },
-            inner_m: retro_inner_m,
-            cap_m: wedge_cap_m,
-            tan_taper: libm::tan(f64::from(p.wedge_taper_deg).to_radians()),
-            gain: f64::from(p.shortening_gain),
-            max_m: f64::from(p.retro_arc_max_thickness_m),
-        },
-        regime: RegimeParams {
-            offset_mm_yr: f64::from(p.regime_offset_mm_yr),
-            neutral_mm_yr: f64::from(p.regime_neutral_mm_yr),
-            extension_per_mm_yr: f64::from(p.backarc_extension_per_mm_yr),
-            backarc_inner_m,
-            backarc_width_m,
-            floor_m: f64::from(p.backarc_min_thickness_m),
-        },
-    };
-    let cover = CoverParams {
-        max_m: f64::from(p.cover_max_m),
-        growth_myr: f64::from(p.cover_growth_myr),
-        erosion_myr: f64::from(p.cover_erosion_myr),
-        base_m: f64::from(p.continental_thickness_m),
-    };
+    let StepRules {
+        collision,
+        arc,
+        cover,
+        accrete,
+        transform_zone_m,
+        relax_factor,
+    } = step_rules(p, (side_m, cell_m), (spec.seed, spec.k), interior_band);
     // The initial continents are old crust (`CONTINENTAL_AGE_MYR`): their
     // platforms start with full cover.
     for plate in &mut plates {
@@ -603,15 +554,8 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
             }
         }
     }
-    let accrete = AccretionParams {
-        thickness_m: f64::from(p.accrete_thickness_m),
-        zone_m: f64::from(p.collision_zone_m),
-        band: interior_band,
-    };
-    let transform_zone_m = f64::from(p.transform_zone_m);
-    let relax_factor = libm::exp(-dt / f64::from(p.relax_myr));
     let bounds_of = |plates: &[Plate], comp: &Composite| {
-        classify(n, &comp.plate_id, p, |id, x, z| {
+        classify(n, &comp.plate_id, p, false, |id, x, z| {
             plates[usize::from(id)].velocity_at(x, z, km_per_cell)
         })
     };
@@ -897,6 +841,103 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
     }
 }
 
+/// The tectonic rules' parameters for a `side_m` domain of `cell_m` cells,
+/// shared by the per-tile history and the world step. `key` keys the rules'
+/// noise; `band` is the accretion flood's edge band in cells (0 on the world,
+/// which has no edges).
+fn step_rules(
+    p: &TectonicsParams,
+    (side_m, cell_m): (f64, f64),
+    key: (u64, (i32, i32)),
+    band: f64,
+) -> StepRules {
+    let dt = f64::from(p.step_myr);
+    let collision = CollisionParams {
+        zone_m: f64::from(p.collision_zone_m),
+        thickening: f64::from(p.collision_thickening),
+        base_m: f64::from(p.continental_thickness_m),
+        // User decision A1 (01.2-CRITICAL-TAPER-RESEARCH.md): the widened
+        // half-width stops at the domain diagonal, never below the base zone.
+        zone_max_m: {
+            let zone_m = f64::from(p.collision_zone_m);
+            zone_m.max((rules::ZONE_WIDEN_MAX * zone_m).min(std::f64::consts::SQRT_2 * side_m))
+        },
+        plateau_chance: f64::from(p.plateau_chance),
+        key,
+    };
+    let (arc_distance_m, arc_width_m) = arc_band_m_for(side_m, p);
+    let (retro_inner_m, wedge_cap_m) = wedge_band_m_for(side_m, p);
+    let (arc_edge_m, backarc_width_m) = backarc_band_m_for(side_m, p);
+    let massif_m = massif_reach_m_for(side_m, p);
+    // The basin opens at the arc massif's inland edge (KTD12), and never
+    // closer than one margin-collapse reach behind the arc band
+    // (`taper_margins` ramps excess up from thinned crust over the upsampling
+    // reach plus `margin_taper_m`), so collapse toward the basin leaves the
+    // volcanic front its height on a small domain too (KTD12 risk check).
+    let backarc_inner_m = (arc_distance_m + massif_m)
+        .max(arc_edge_m + f64::from(p.margin_taper_m) + UPSAMPLE_REACH_CELLS * cell_m);
+    let arc = ArcParams {
+        distance_m: arc_distance_m,
+        width_m: arc_width_m,
+        base_m: f64::from(p.continental_thickness_m),
+        massif_m,
+        addition_m_per_myr: f64::from(p.arc_addition_km_per_myr) * 1000.0,
+        cap_m: f64::from(p.arc_massif_cap_m),
+        retro: RetroArcParams {
+            coupling: CouplingParams {
+                mean: f64::from(p.coupling_mean),
+                contrast: f64::from(p.coupling_contrast),
+                wavelength_cells: f64::from(p.coupling_wavelength_m) / cell_m,
+                key,
+            },
+            inner_m: retro_inner_m,
+            cap_m: wedge_cap_m,
+            tan_taper: libm::tan(f64::from(p.wedge_taper_deg).to_radians()),
+            gain: f64::from(p.shortening_gain),
+            max_m: f64::from(p.retro_arc_max_thickness_m),
+        },
+        regime: RegimeParams {
+            offset_mm_yr: f64::from(p.regime_offset_mm_yr),
+            neutral_mm_yr: f64::from(p.regime_neutral_mm_yr),
+            extension_per_mm_yr: f64::from(p.backarc_extension_per_mm_yr),
+            backarc_inner_m,
+            backarc_width_m,
+            floor_m: f64::from(p.backarc_min_thickness_m),
+        },
+    };
+    let cover = CoverParams {
+        max_m: f64::from(p.cover_max_m),
+        growth_myr: f64::from(p.cover_growth_myr),
+        erosion_myr: f64::from(p.cover_erosion_myr),
+        base_m: f64::from(p.continental_thickness_m),
+    };
+    let accrete = AccretionParams {
+        thickness_m: f64::from(p.accrete_thickness_m),
+        zone_m: f64::from(p.collision_zone_m),
+        band,
+    };
+    let transform_zone_m = f64::from(p.transform_zone_m);
+    let relax_factor = libm::exp(-dt / f64::from(p.relax_myr));
+    StepRules {
+        collision,
+        arc,
+        cover,
+        accrete,
+        transform_zone_m,
+        relax_factor,
+    }
+}
+
+/// Rule parameters of one history (`step_rules`).
+struct StepRules {
+    collision: CollisionParams,
+    arc: ArcParams,
+    cover: CoverParams,
+    accrete: AccretionParams,
+    transform_zone_m: f64,
+    relax_factor: f64,
+}
+
 /// KTD16 belt position and fill: a collision cell's own record, and off
 /// collision belts the record of the nearest collision cell (`feature_transform`
 /// ties are fixed by the transform, not visit order).
@@ -1005,6 +1046,150 @@ fn open_to(crust_root: Option<&[usize]>, n: usize, root: usize, x: f64, z: f64) 
     }
     let owner = owners[z as usize * n + x as usize];
     owner == usize::MAX || owner == root
+}
+
+/// `open_to` on the n x n torus, for points given unwrapped.
+fn open_to_wrapped(crust_root: Option<&[usize]>, n: usize, root: usize, x: f64, z: f64) -> bool {
+    let Some(owners) = crust_root else {
+        return true;
+    };
+    let cell = |v: f64| (v.rem_euclid(n as f64) as usize).min(n - 1);
+    let owner = owners[cell(z) * n + cell(x)];
+    owner == usize::MAX || owner == root
+}
+
+/// The no-net-rotation frame on the torus: a flat torus has no rotation to
+/// take out, so the frame is the plates' mean velocity, each plate's velocity
+/// at its owned-cell centroid weighted by its owned cells and summed in plate
+/// order. With no owned cell the frame is at rest.
+fn wrapped_frame(plates: &[Plate], km_per_cell: f64) -> Frame {
+    let (mut cells, mut svx, mut svz) = (0.0, 0.0, 0.0);
+    for plate in plates.iter().filter(|pl| !pl.removed) {
+        let (mut count, mut bx, mut bz) = (0.0, 0.0, 0.0);
+        for l in (0..plate.local.owned.len()).filter(|&l| plate.local.owned[l]) {
+            let (x, z) = plate.cell_centre(l);
+            count += 1.0;
+            bx += x;
+            bz += z;
+        }
+        if count == 0.0 {
+            continue;
+        }
+        let (x, z) = plate.to_global(bx / count, bz / count);
+        let (vx, vz) = plate.velocity_at(x, z, km_per_cell);
+        cells += count;
+        svx += count * vx;
+        svz += count * vz;
+    }
+    if cells == 0.0 {
+        return Frame::default();
+    }
+    Frame {
+        vx: svx / cells,
+        vz: svz / cells,
+        ..Frame::default()
+    }
+}
+
+/// One step of the world history on the `ctx.n`-cell torus, from `ctx.t` Myr,
+/// with plates in rank order (a plate id indexes `plates`) and `last` the
+/// previous step's composite. Plates move by wrapped translation and spin
+/// about their own centroids, scaled as in `run` so no point moves more than
+/// `MAX_STEP_CELLS`; there are no walls, and a continent still stops on
+/// another (`Plate::wall_scale`). The composite gathers with wrapped indexing,
+/// boundaries are classified on wrapped neighbours, and the rules run in
+/// `run`'s order. Rifting is not part of this step. Returns the refreshed
+/// composite and the step's kinematic compression factor.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the world tectonics entry point is not built yet")
+)]
+fn world_step(
+    plates: &mut [Plate],
+    set: &StepRules,
+    ctx: &StepCtx,
+    p: &TectonicsParams,
+    last: Option<&Composite>,
+    book: &mut Episodes,
+) -> (Composite, f64) {
+    let (n, t, dt) = (ctx.n, ctx.t, ctx.dt);
+    let side = n as f64;
+    let km_per_cell = ctx.cell_m / 1000.0;
+    let reach = plates
+        .iter()
+        .map(|pl| pl.max_displacement(dt, side, km_per_cell))
+        .fold(0.0, f64::max);
+    let top_reach = reach * (f64::from(SPEED_LIMIT_MM_YR) / f64::from(p.speed_max_mm_yr));
+    let f = if top_reach > MAX_STEP_CELLS {
+        MAX_STEP_CELLS / top_reach
+    } else {
+        1.0
+    };
+    let crust_root: Option<Vec<usize>> = last.map(|comp| {
+        comp.plate_id
+            .iter()
+            .zip(&comp.crust_type)
+            .map(|(&id, &t)| {
+                if t == CONTINENTAL {
+                    usize::from(id)
+                } else {
+                    usize::MAX
+                }
+            })
+            .collect()
+    });
+    let moves: Vec<(f64, f64, f64)> = plates
+        .iter()
+        .enumerate()
+        .map(|(i, pl)| {
+            let m = (
+                pl.omega * dt * f,
+                pl.vx * dt * f / km_per_cell,
+                pl.vz * dt * f / km_per_cell,
+            );
+            let s = if pl.continental {
+                let free = |x, z| open_to_wrapped(crust_root.as_deref(), n, i, x, z);
+                pl.wall_scale(m, side, 0.0, free)
+            } else {
+                1.0
+            };
+            (m.0 * s, m.1 * s, m.2 * s)
+        })
+        .collect();
+    for (plate, m) in plates.iter_mut().zip(moves) {
+        plate.advance(m.0, m.1, m.2);
+    }
+    let rule = GapRule {
+        edge_band: 0.0,
+        thickness: f64::from(p.oceanic_thickness_m),
+        birth_new: t + dt,
+        birth_edge: t + dt,
+        suture_thickness: set.collision.base_m,
+        suture_birth: -CONTINENTAL_AGE_MYR,
+    };
+    let cap = suture_hole_cap_cells(ctx.cell_m);
+    let bounds_of = |plates: &[Plate], comp: &Composite| {
+        classify(n, &comp.plate_id, p, true, |id, x, z| {
+            plates[usize::from(id)].velocity_at(x, z, km_per_cell)
+        })
+    };
+    let mut comp = composite_wrapped(plates, n, &rule, cap);
+    let mut bounds = bounds_of(plates, &comp);
+    if rules::accretion(plates, &comp, &bounds, ctx, &set.accrete, book) {
+        comp = composite_wrapped(plates, n, &rule, cap);
+        bounds = bounds_of(plates, &comp);
+    }
+    rules::transform(plates, &comp, &bounds, ctx, set.transform_zone_m, book);
+    let collided = rules::collision(plates, &comp, &bounds, ctx, &set.collision, book);
+    let frame = wrapped_frame(plates, km_per_cell);
+    let foreland = rules::subduction(
+        plates, &comp, &bounds, ctx, &set.arc, &frame, &collided, book,
+    );
+    rules::cover(plates, &comp, &foreland, ctx, &set.cover);
+    rules::relax(plates, set.relax_factor, set.collision.base_m, t + dt);
+    book.end_step(t + dt);
+    comp.refresh(plates);
+    (comp, f)
 }
 
 /// The initial plates: seeds, Voronoi ownership (ties to the lower rank), and
@@ -1439,11 +1624,13 @@ fn fragment_scale(
 /// offsets to all differing neighbours (fixed order E, S, W, N). With relative
 /// velocity dv = v_other - v_self, closing = -(dv . n) and shear = dv x n, classed
 /// by the Phase 1 rule (`crust::edges`). `velocity(plate, x, z)` gives a plate's
-/// nominal velocity in mm/yr at a cell centre.
+/// nominal velocity in mm/yr at a cell centre. On the `wrapped` world the
+/// neighbours across the seam count like any other.
 fn classify(
     n: usize,
     plate_id: &[u8],
     p: &TectonicsParams,
+    wrapped: bool,
     velocity: impl Fn(u8, f64, f64) -> (f64, f64),
 ) -> Boundaries {
     let mut kind = vec![INTERIOR; n * n];
@@ -1459,8 +1646,10 @@ fn classify(
             let (mut nx, mut nz) = (0.0, 0.0);
             let mut first: Option<(f64, f64)> = None;
             for (di, dj) in [(1i64, 0i64), (0, 1), (-1, 0), (0, -1)] {
-                let (ni, nj) = (i as i64 + di, j as i64 + dj);
-                if ni < 0 || nj < 0 || ni >= n as i64 || nj >= n as i64 {
+                let (mut ni, mut nj) = (i as i64 + di, j as i64 + dj);
+                if wrapped {
+                    (ni, nj) = (ni.rem_euclid(n as i64), nj.rem_euclid(n as i64));
+                } else if ni < 0 || nj < 0 || ni >= n as i64 || nj >= n as i64 {
                     continue;
                 }
                 let id = plate_id[nj as usize * n + ni as usize];
@@ -1833,6 +2022,120 @@ mod tests {
                 b > a,
                 "seed {seed}: warped outline {b:.3} not rougher than plain {a:.3}"
             );
+        }
+    }
+
+    /// Plates meeting only across the seam: plate 0 on columns 0..8 moving
+    /// east, plate 1 on columns 8..16 at rest.
+    fn seam_bounds(wrapped: bool) -> Boundaries {
+        let n = 16;
+        let plate_id: Vec<u8> = (0..n * n).map(|c| u8::from(c % n >= 8)).collect();
+        let velocity = |id: u8, _: f64, _: f64| if id == 0 { (50.0, 0.0) } else { (0.0, 0.0) };
+        classify(n, &plate_id, &TectonicsParams::default(), wrapped, velocity)
+    }
+
+    #[test]
+    fn world_boundaries_are_classified_across_the_seam() {
+        let n = 16;
+        let (boxed, wrapped) = (seam_bounds(false), seam_bounds(true));
+        for j in 0..n {
+            let (west, east) = (j * n, j * n + n - 1);
+            assert_eq!(boxed.kind[west], INTERIOR, "row {j}");
+            assert_eq!(boxed.kind[east], INTERIOR, "row {j}");
+            // Plate 0 pulls away from the seam and runs into plate 1 at column 8.
+            assert_eq!(wrapped.kind[west], DIVERGENT, "row {j}");
+            assert_eq!(wrapped.kind[east], DIVERGENT, "row {j}");
+            assert_eq!(wrapped.other[west], 1, "row {j}");
+            assert_eq!(wrapped.other[east], 0, "row {j}");
+            assert_eq!(wrapped.kind[j * n + 8], CONVERGENT, "row {j}");
+            assert_eq!(boxed.kind[j * n + 8], CONVERGENT, "row {j}");
+        }
+    }
+
+    /// 20 world plates on the default 1,280-cell domain: wrapped Voronoi cells
+    /// around hashed seeds (ties to the lower index), the first six carrying a
+    /// continent of radius 90 cells around their seed, moving at 20-60 mm/yr
+    /// with a slow spin.
+    fn world_plates(n: usize) -> Vec<Plate> {
+        const PLATES: usize = 20;
+        let unit = |salt: u64, k: usize| f64::from(unit_f32(hash(7, salt, 0, 0, k as u64)));
+        let seeds: Vec<(f64, f64)> = (0..PLATES)
+            .map(|k| (unit(1, k) * n as f64, unit(2, k) * n as f64))
+            .collect();
+        let w = n as f64;
+        let mut cells: Vec<Vec<Cell>> = (0..PLATES).map(|_| Vec::new()).collect();
+        for c in 0..n * n {
+            let (x, z) = ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5);
+            let (mut best, mut d_best) = (0, f64::INFINITY);
+            for (k, &(sx, sz)) in seeds.iter().enumerate() {
+                let (dx, dz) = (
+                    crate::torus::wrap_offset(sx, x, w),
+                    crate::torus::wrap_offset(sz, z, w),
+                );
+                let d = dx * dx + dz * dz;
+                if d < d_best {
+                    (best, d_best) = (k, d);
+                }
+            }
+            let land = best < 6 && d_best < 90.0 * 90.0;
+            cells[best].push(Cell {
+                i: c % n,
+                j: c / n,
+                crust_type: if land { CONTINENTAL } else { OCEANIC },
+                thickness: if land { 35_000.0 } else { 7000.0 },
+                birth: if land { -CONTINENTAL_AGE_MYR } else { -60.0 },
+            });
+        }
+        cells
+            .iter()
+            .enumerate()
+            .map(|(k, cells)| {
+                let mut plate = Plate::new_wrapped(k as u8, n, cells);
+                let speed = 20.0 + 40.0 * unit(3, k);
+                let angle = std::f64::consts::TAU * unit(4, k);
+                plate.vx = speed * libm::cos(angle);
+                plate.vz = speed * libm::sin(angle);
+                plate.omega = 0.002 * (unit(5, k) - 0.5);
+                plate
+            })
+            .collect()
+    }
+
+    /// The baseline for the world tectonics speed budget: one world history
+    /// step on the default 1,280-cell domain with 20 plates, timed. Run with
+    /// `--ignored --nocapture` to see the time.
+    #[test]
+    #[ignore = "timing baseline; run explicitly"]
+    // Wall-clock for the printed timing only; never read by the history.
+    #[allow(clippy::disallowed_methods)]
+    fn one_world_step_at_the_default_domain_is_timed() {
+        let n = 1280;
+        let cell_m = 4800.0;
+        let p = TectonicsParams::default();
+        let mut plates = world_plates(n);
+        let set = step_rules(&p, (n as f64 * cell_m, cell_m), (7, (0, 0)), 0.0);
+        let mut book = Episodes::default();
+        let mut last = None;
+        for step in 0..3 {
+            let ctx = StepCtx {
+                n,
+                cell_m,
+                t: f64::from(step) * f64::from(p.step_myr),
+                dt: f64::from(p.step_myr),
+            };
+            let started = std::time::Instant::now();
+            let (comp, f) = world_step(&mut plates, &set, &ctx, &p, last.as_ref(), &mut book);
+            let elapsed = started.elapsed();
+            eprintln!(
+                "world step {step} at {n}^2 with 20 plates: {elapsed:.2?} (compression {f:.3})"
+            );
+            assert!(
+                comp.local
+                    .iter()
+                    .all(|&l| l != super::super::plates::NO_CELL)
+            );
+            assert!(comp.crust_type.contains(&CONTINENTAL));
+            last = Some(comp);
         }
     }
 }
