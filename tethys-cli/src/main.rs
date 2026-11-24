@@ -514,6 +514,99 @@ fn print_stats(stats: &Statistics) {
         stats.old_slope.mean,
         stats.old_slope.cells
     );
+    println!(
+        "stat peak_orogeny: orogeny code {} at the tallest peak",
+        stats.peak_orogeny
+    );
+    let s = &stats.slope_classes;
+    for (name, class, filter) in [
+        (
+            "foothill",
+            s.foothill,
+            format!("below {:.0} m", report::FOOTHILL_MAX_M),
+        ),
+        (
+            "flank",
+            s.flank,
+            format!(
+                "from {:.0} m, more than {:.0} m below the highest height within {:.0} m",
+                report::FOOTHILL_MAX_M,
+                report::CREST_DROP_M,
+                report::CREST_RADIUS_M
+            ),
+        ),
+        (
+            "crest",
+            s.crest,
+            format!(
+                "from {:.0} m, within {:.0} m of the highest height within {:.0} m",
+                report::FOOTHILL_MAX_M,
+                report::CREST_DROP_M,
+                report::CREST_RADIUS_M
+            ),
+        ),
+    ] {
+        println!(
+            "stat slope_{name}: median {:.1} deg physical, {:.1} deg in blocks (x{:.2}) over {} \
+             cells; young orogenic land (orogeny or deformation age 0, four land neighbours) \
+             {filter} above sea level, Euclidean radius",
+            class.median_deg, class.median_block_deg, s.exaggeration, class.cells
+        );
+    }
+    for (level, width) in report::BELT_WIDTH_LEVELS_M.iter().zip(&stats.belt_widths) {
+        println!(
+            "stat young_belt_width_{:.0}m: median {:.1} km, widest {:.1} km at ({}, {}) ({} \
+             medial of {} cells); young orogenic land at least {level:.0} m above sea level; width twice the \
+             Euclidean distance to its edge less one cell at the medial cells, median over all \
+             cells by their nearest medial cell",
+            level,
+            width.median_m / 1000.0,
+            width.max_m / 1000.0,
+            width.widest_cell.0,
+            width.widest_cell.1,
+            width.medial_cells,
+            width.cells
+        );
+    }
+    let r = &stats.regimes;
+    let all = r.cells.iter().sum::<usize>().max(1) as f64;
+    println!(
+        "stat regime_share: shortening {:.2}, neutral {:.2}, extending {:.2} of {} active trench \
+         cells ({:.1} km cells, a proxy for margin length) in the coarse plate history",
+        r.cells[0] as f64 / all,
+        r.cells[1] as f64 / all,
+        r.cells[2] as f64 / all,
+        r.cells.iter().sum::<usize>(),
+        r.cell_m / 1000.0
+    );
+    println!(
+        "stat back_arc: {:.0} km2, {:.0} km2 below sea level; continental rift cells (orogeny \
+         code 3) whose nearest subduction front is extending",
+        stats.back_arc.km2, stats.back_arc.below_sea_km2
+    );
+    println!(
+        "stat foreland: {:.0} km2, {:.0} km2 below sea level, median width {:.1} km, widest \
+         {:.1} km at ({}, {}); continental cells whose flexural correction is below -{:.0} m, Euclidean width",
+        stats.foreland.km2,
+        stats.foreland.below_sea_km2,
+        stats.foreland_width.median_m / 1000.0,
+        stats.foreland_width.max_m / 1000.0,
+        stats.foreland_width.widest_cell.0,
+        stats.foreland_width.widest_cell.1,
+        tethys_engine::stages::crust::FORELAND_MIN_M
+    );
+    let wd = &stats.wedges;
+    println!(
+        "stat wedge_vs_shortening: {} shortening trench cells ({} with a wedge), mean wedge width \
+         {:.1} km below the median shortening {:.0} km, {:.1} km above; width to the farthest \
+         active wedge cell with crust {:.0} m above normal, Euclidean from the arc-side edge",
+        wd.segments,
+        wd.with_wedge,
+        wd.low_width_km,
+        wd.median_shortening_km,
+        wd.high_width_km,
+        report::WEDGE_EXCESS_M
+    );
 }
 
 fn run_report(args: &ReportArgs) -> ExitCode {

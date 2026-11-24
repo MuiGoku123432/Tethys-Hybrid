@@ -2060,7 +2060,7 @@ pub(crate) fn distance_transform(mask: &[bool], n: usize) -> Vec<f64> {
 /// cell at the end). Returns the distance in cells and the index of the nearest
 /// mask cell (`usize::MAX` when the mask is empty). Ties between equally near mask
 /// cells are broken by the envelope's fixed scan order.
-fn feature_transform(mask: &[bool], n: usize) -> (Vec<f64>, Vec<usize>) {
+pub(crate) fn feature_transform(mask: &[bool], n: usize) -> (Vec<f64>, Vec<usize>) {
     let mut col_sq = vec![f64::INFINITY; n * n];
     let mut col_row = vec![usize::MAX; n * n];
     let mut f = vec![f64::INFINITY; n];

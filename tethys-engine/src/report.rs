@@ -14,9 +14,14 @@ use crate::grid::max_adjacent_step;
 use crate::mapfile::{self, LayerData, MapFile};
 use crate::params::Overrides;
 use crate::pipeline::{EngineError, Request, Run, Stage, generate};
+use crate::stages::crust::{Crust, CrustParams, FORELAND_MIN_M, FlexureInputs, flexure_of};
 use crate::stages::relief::orogenic;
-use crate::stages::tectonics::history::{Event, History};
-use crate::stages::tectonics::{Tectonics, TectonicsParams, history_for};
+use crate::stages::tectonics::history::{
+    CONTINENTAL, CONVERGENT, Event, History, OCEANIC, REGIME_EXTENDING, REGIME_NEUTRAL,
+    REGIME_SHORTENING,
+};
+use crate::stages::tectonics::rules::{distance_transform, feature_transform};
+use crate::stages::tectonics::{Tectonics, TectonicsParams, history_for, wedge_band_m_for};
 use crate::stages::uplift::{Uplift, UpliftParams};
 
 /// D-09 coastal-step limit per 400 m cell on `relief/height` within
@@ -56,6 +61,28 @@ pub const OLD_BELT_MYR: f32 = 300.0;
 
 /// `tectonics/orogeny_type` code of a retro-arc fold-thrust belt.
 const RETRO_ARC: u8 = 6;
+
+/// `tectonics/orogeny_type` code of a rift (back-arc extension stamps it too).
+const RIFT: u8 = 3;
+
+/// Young orogenic land below this height above sea level is foothill in the
+/// slope classes (U16).
+pub const FOOTHILL_MAX_M: f32 = 1000.0;
+
+/// Young orogenic land at or above [`FOOTHILL_MAX_M`] is crest where it stands
+/// within [`CREST_DROP_M`] of the highest height within this Euclidean radius,
+/// and flank otherwise.
+pub const CREST_RADIUS_M: f64 = 2000.0;
+
+/// See [`CREST_RADIUS_M`].
+pub const CREST_DROP_M: f32 = 150.0;
+
+/// Heights above sea level at which young belt width is measured.
+pub const BELT_WIDTH_LEVELS_M: [f32; 2] = [1000.0, 2000.0];
+
+/// A wedge cell counts toward a margin segment's realised width when its crust
+/// is at least this much thicker than `tectonics.continental_thickness_m`.
+pub const WEDGE_EXCESS_M: f64 = 1000.0;
 
 /// Failing components named in a check's detail; the count is always given in full.
 const NAMED_FAILURES: usize = 5;
@@ -116,6 +143,103 @@ pub struct Statistics {
     pub young_slope: MeanSlope,
     /// Mean slope of orogenic land older than [`OLD_BELT_MYR`].
     pub old_slope: MeanSlope,
+    /// `tectonics/orogeny_type` at the tallest peak.
+    pub peak_orogeny: u8,
+    /// Slopes of young orogenic land by class (U16).
+    pub slope_classes: SlopeClasses,
+    /// Width of young orogenic land above each of [`BELT_WIDTH_LEVELS_M`].
+    pub belt_widths: Vec<BandWidth>,
+    /// Upper-plate regime share of the active trench (U16, KTD11).
+    pub regimes: RegimeShare,
+    /// Back-arc basins: continental rift cells behind an extending margin.
+    pub back_arc: Area,
+    /// Foreland moats: continental cells whose flexural correction is below
+    /// `-crust::FORELAND_MIN_M`.
+    pub foreland: Area,
+    /// Width of the foreland moats.
+    pub foreland_width: BandWidth,
+    /// Realised wedge width against accumulated shortening (R15).
+    pub wedges: WedgeShortening,
+}
+
+/// Slope of one class of cells: the median gradient as a physical angle and as
+/// the angle the player sees in blocks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SlopeClass {
+    pub cells: usize,
+    /// Median physical slope in degrees (gradient by central differences).
+    pub median_deg: f64,
+    /// The same slope in blocks: atan(tan(physical) x exaggeration).
+    pub median_block_deg: f64,
+}
+
+/// Slopes of young orogenic land (orogenic code with orogeny or deformation age
+/// 0), split into foothill, flank and crest ([`FOOTHILL_MAX_M`],
+/// [`CREST_RADIUS_M`], [`CREST_DROP_M`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SlopeClasses {
+    pub foothill: SlopeClass,
+    pub flank: SlopeClass,
+    pub crest: SlopeClass,
+    /// Vertical exaggeration in blocks: metres per block horizontally over
+    /// metres per block vertically.
+    pub exaggeration: f64,
+}
+
+/// Width of a set of cells, from the exact Euclidean distance to the nearest
+/// cell outside it: at each medial cell (one whose distance is at least that of
+/// its 8 neighbours) the width is twice its distance less one cell, exact for
+/// a band an odd number of cells wide and one cell short for an even one. The
+/// median is over the cells of the set, each taking the width at its nearest
+/// medial cell (Euclidean), so it is the width of the band a typical cell
+/// lies in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BandWidth {
+    /// Cells in the set.
+    pub cells: usize,
+    /// Medial cells the width is taken at.
+    pub medial_cells: usize,
+    /// Median over the set's cells of the width at the nearest medial cell,
+    /// in metres.
+    pub median_m: f64,
+    /// Widest width, in metres.
+    pub max_m: f64,
+    /// Medial cell (x, z) of the widest width (lowest row-major index on a
+    /// tie; (0, 0) when the set is empty).
+    pub widest_cell: (usize, usize),
+}
+
+/// Active trench cells of the coarse plate history by upper-plate regime: a
+/// count of 4 km cells, a proxy for margin length.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RegimeShare {
+    /// Shortening, neutral, extending.
+    pub cells: [usize; 3],
+    /// Side of one history cell, in metres.
+    pub cell_m: f64,
+}
+
+/// Area of a set of cells and the part of it below sea level.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Area {
+    pub cells: usize,
+    pub km2: f64,
+    pub below_sea_km2: f64,
+}
+
+/// Active shortening trench cells of the coarse history with continental crust
+/// of another plate in the wedge reach, split at the median of the mean
+/// accumulated shortening over that crust: the mean realised wedge width
+/// (farthest cell inside an active wedge with crust [`WEDGE_EXCESS_M`] above
+/// normal, behind the wedge's arc-side edge, Euclidean) below and above it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WedgeShortening {
+    pub segments: usize,
+    /// Segments with a realised width above zero.
+    pub with_wedge: usize,
+    pub median_shortening_km: f64,
+    pub low_width_km: f64,
+    pub high_width_km: f64,
 }
 
 /// Every continent's report plus the determinism check, when it was run.
@@ -201,11 +325,9 @@ fn continent_report(
     // The same canonical bytes generate hashed and the stage ran on (D-22).
     let tectonics_json = Tectonics.resolve_params(overrides.section("tectonics"))?;
     let tectonics: TectonicsParams = parse_params(&tectonics_json, "tectonics")?;
-    let History {
-        events,
-        reused_episodes,
-        ..
-    } = history_for(&run.continent, &tectonics_json)?;
+    let history = history_for(&run.continent, &tectonics_json)?;
+    let reused_episodes = history.reused_episodes;
+    let events = history.events.clone();
     let belt_thickness_m = tectonics.continental_thickness_m + BELT_EXCESS_M;
     let (w, h, sea) = (base.w, base.h, base.sea);
     let mut traced = belts_traced(
@@ -233,15 +355,17 @@ fn continent_report(
             &tectonics,
         )?,
     ];
-    let stats = statistics(
-        &base.height,
-        &base.orogeny_type,
-        &base.orogeny_age,
-        w,
-        h,
-        sea,
-        base.metres_per_cell,
-    );
+    let crust_json = Crust.resolve_params(overrides.section("crust"))?;
+    let crust: CrustParams = parse_params(&crust_json, "crust")?;
+    let side_m = w as f64 * base.metres_per_cell;
+    let (inner_m, cap_m) = wedge_band_m_for(side_m, &tectonics);
+    let margins = MarginGrid::of(&history);
+    let wedge_reach = WedgeReach {
+        inner_m,
+        cap_m,
+        base_m: f64::from(tectonics.continental_thickness_m),
+    };
+    let stats = statistics(&base, &crust, &margins, &wedge_reach);
     Ok(ContinentReport {
         k,
         checks,
@@ -270,7 +394,12 @@ struct Rasters {
     event_id: Vec<u8>,
     orogeny_type: Vec<u8>,
     orogeny_age: Vec<f32>,
+    crust_type: Vec<u8>,
+    crust_age: Vec<f32>,
+    deform_age: Vec<f32>,
+    regime: Vec<u8>,
     metres_per_cell: f64,
+    blocks_per_cell: i64,
 }
 
 impl Rasters {
@@ -296,7 +425,12 @@ impl Rasters {
             event_id: take_u8(&mut tectonics, "tectonics", "event_id", cells)?,
             orogeny_type: take_u8(&mut tectonics, "tectonics", "orogeny_type", cells)?,
             orogeny_age: take_f32(&mut tectonics, "tectonics", "orogeny_age", cells)?,
+            crust_type: take_u8(&mut tectonics, "tectonics", "crust_type", cells)?,
+            crust_age: take_f32(&mut tectonics, "tectonics", "crust_age", cells)?,
+            deform_age: take_f32(&mut tectonics, "tectonics", "deform_age", cells)?,
+            regime: take_u8(&mut tectonics, "tectonics", "upper_plate_regime", cells)?,
             metres_per_cell: run.continent.metres_per_cell,
+            blocks_per_cell: run.continent.blocks_per_cell,
         })
     }
 }
@@ -708,11 +842,22 @@ fn criterion5(
     })
 }
 
-/// The terrain statistics of one continent: the tallest peak and its block y,
-/// the area of retro-arc fold-thrust belts and the mean slope of active versus
-/// old orogenic land. A slope is taken on land cells away from the map edge
-/// whose four neighbours are land too.
-fn statistics(
+/// The tallest peak, retro-arc area and active-versus-old mean slopes.
+#[derive(Debug, Clone, PartialEq)]
+struct Basics {
+    peak_m: f32,
+    peak_cell: (usize, usize),
+    peak_y: i32,
+    retro_arc_cells: usize,
+    retro_arc_km2: f64,
+    young_slope: MeanSlope,
+    old_slope: MeanSlope,
+}
+
+/// The tallest peak and its block y, the area of retro-arc fold-thrust belts
+/// and the mean slope of active versus old orogenic land. A slope is taken on
+/// land cells away from the map edge whose four neighbours are land too.
+fn basics(
     height: &[f32],
     orogeny_type: &[u8],
     orogeny_age: &[f32],
@@ -720,7 +865,7 @@ fn statistics(
     h: usize,
     sea: f32,
     metres_per_cell: f64,
-) -> Statistics {
+) -> Basics {
     let mut top = 0;
     for (i, &v) in height.iter().enumerate() {
         if v > height[top] {
@@ -747,23 +892,17 @@ fn statistics(
             } else {
                 continue;
             };
-            if [i, i - 1, i + 1, i - w, i + w]
-                .iter()
-                .any(|&j| height[j] <= sea)
-            {
-                continue;
+            if let Some(slope) = gradient(height, w, h, sea, metres_per_cell, i) {
+                into.0 += slope;
+                into.1 += 1;
             }
-            let dx = f64::from(height[i + 1] - height[i - 1]) / (2.0 * metres_per_cell);
-            let dz = f64::from(height[i + w] - height[i - w]) / (2.0 * metres_per_cell);
-            into.0 += libm::sqrt(dx * dx + dz * dz);
-            into.1 += 1;
         }
     }
     let mean = |(sum, cells): (f64, usize)| MeanSlope {
         mean: if cells == 0 { 0.0 } else { sum / cells as f64 },
         cells,
     };
-    Statistics {
+    Basics {
         peak_m,
         peak_cell: (top % w, top / w),
         peak_y,
@@ -771,6 +910,353 @@ fn statistics(
         retro_arc_km2,
         young_slope: mean(young),
         old_slope: mean(old),
+    }
+}
+
+/// Gradient magnitude (m/m, central differences) at cell `i` when it is land
+/// away from the map edge and its four neighbours are land too.
+fn gradient(height: &[f32], w: usize, h: usize, sea: f32, mpc: f64, i: usize) -> Option<f64> {
+    let (x, z) = (i % w, i / w);
+    if x == 0 || z == 0 || x + 1 >= w || z + 1 >= h {
+        return None;
+    }
+    if [i, i - 1, i + 1, i - w, i + w]
+        .iter()
+        .any(|&j| height[j] <= sea)
+    {
+        return None;
+    }
+    let dx = f64::from(height[i + 1] - height[i - 1]) / (2.0 * mpc);
+    let dz = f64::from(height[i + w] - height[i - w]) / (2.0 * mpc);
+    Some(libm::sqrt(dx * dx + dz * dz))
+}
+
+/// The plate-history layers the margin statistics read (the coarse grid).
+struct MarginGrid<'a> {
+    n: usize,
+    cell_m: f64,
+    crust_type: &'a [u8],
+    plate_id: &'a [u8],
+    boundary_type: &'a [u8],
+    trench_depth: &'a [f64],
+    regime: &'a [u8],
+    shortening_km: &'a [f64],
+    wedge_position: &'a [f64],
+    thickness: &'a [f64],
+}
+
+impl<'a> MarginGrid<'a> {
+    fn of(h: &'a History) -> MarginGrid<'a> {
+        MarginGrid {
+            n: h.n,
+            cell_m: h.cell_m,
+            crust_type: &h.crust_type,
+            plate_id: &h.plate_id,
+            boundary_type: &h.boundary_type,
+            trench_depth: &h.trench_depth,
+            regime: &h.upper_plate_regime,
+            shortening_km: &h.shortening_km,
+            wedge_position: &h.wedge_position,
+            thickness: &h.thickness,
+        }
+    }
+
+    /// Active trench cells: convergent oceanic cells with a trench.
+    fn trench(&self) -> Vec<bool> {
+        (0..self.n * self.n)
+            .map(|c| {
+                self.boundary_type[c] == CONVERGENT
+                    && self.crust_type[c] == OCEANIC
+                    && self.trench_depth[c] > 0.0
+            })
+            .collect()
+    }
+}
+
+/// Where the realised wedge width is measured: the wedge's arc-side edge and
+/// width cap from the trench (`wedge_band_m_for`) and normal crust thickness.
+struct WedgeReach {
+    inner_m: f64,
+    cap_m: f64,
+    base_m: f64,
+}
+
+/// Every statistic of one continent.
+fn statistics(
+    base: &Rasters,
+    crust: &CrustParams,
+    margins: &MarginGrid,
+    reach: &WedgeReach,
+) -> Statistics {
+    let (w, h, sea, mpc) = (base.w, base.h, base.sea, base.metres_per_cell);
+    let b = basics(
+        &base.height,
+        &base.orogeny_type,
+        &base.orogeny_age,
+        w,
+        h,
+        sea,
+        mpc,
+    );
+    let young = young_orogenic(&base.orogeny_type, &base.orogeny_age, &base.deform_age);
+    let column = ColumnSettings::default();
+    let exaggeration = mpc / base.blocks_per_cell as f64 / column.vertical_m_per_block;
+    let slope_classes = slope_classes(&base.height, &young, w, h, sea, mpc, exaggeration);
+    let belt_widths = BELT_WIDTH_LEVELS_M
+        .iter()
+        .map(|&level| {
+            let above: Vec<bool> = (0..w * h)
+                .map(|i| young[i] && base.height[i] - sea >= level)
+                .collect();
+            band_width(&above, w, mpc)
+        })
+        .collect();
+    let back_arc: Vec<bool> = (0..w * h)
+        .map(|i| {
+            base.crust_type[i] == CONTINENTAL
+                && base.orogeny_type[i] == RIFT
+                && base.regime[i] == REGIME_EXTENDING
+        })
+        .collect();
+    let flex = flexure_of(
+        &FlexureInputs {
+            crust_type: &base.crust_type,
+            thickness: &base.thickness,
+            crust_age: &base.crust_age,
+            orogeny_type: &base.orogeny_type,
+            orogeny_age: &base.orogeny_age,
+            deform_age: &base.deform_age,
+            upper_plate_regime: &base.regime,
+        },
+        w,
+        mpc,
+        crust,
+    );
+    let moat: Vec<bool> = (0..w * h)
+        .map(|i| base.crust_type[i] == CONTINENTAL && flex.correction[i] < -FORELAND_MIN_M)
+        .collect();
+    Statistics {
+        peak_m: b.peak_m,
+        peak_cell: b.peak_cell,
+        peak_y: b.peak_y,
+        retro_arc_cells: b.retro_arc_cells,
+        retro_arc_km2: b.retro_arc_km2,
+        young_slope: b.young_slope,
+        old_slope: b.old_slope,
+        peak_orogeny: base.orogeny_type[b.peak_cell.1 * w + b.peak_cell.0],
+        slope_classes,
+        belt_widths,
+        regimes: regime_share(margins),
+        back_arc: area(&back_arc, &base.height, sea, mpc),
+        foreland: area(&moat, &base.height, sea, mpc),
+        foreland_width: band_width(&moat, w, mpc),
+        wedges: wedge_shortening(margins, reach),
+    }
+}
+
+/// Young orogenic cells: an orogenic code (`relief::orogenic`) whose orogeny
+/// age or deformation age is 0, so old crust reactivated inside an active
+/// wedge or massif counts as young, as relief treats it.
+fn young_orogenic(orogeny_type: &[u8], orogeny_age: &[f32], deform_age: &[f32]) -> Vec<bool> {
+    (0..orogeny_type.len())
+        .map(|i| orogenic(orogeny_type[i]) && orogeny_age[i].min(deform_age[i]) == 0.0)
+        .collect()
+}
+
+/// Median of `values` (the mean of the two middle values for an even count; 0
+/// when empty), sorted in place.
+fn median(values: &mut [f64]) -> f64 {
+    values.sort_by(f64::total_cmp);
+    match values.len() {
+        0 => 0.0,
+        n if n % 2 == 1 => values[n / 2],
+        n => 0.5 * (values[n / 2 - 1] + values[n / 2]),
+    }
+}
+
+/// Slopes of the `young` land cells by class: foothill below
+/// [`FOOTHILL_MAX_M`] above `sea`; above it, crest within [`CREST_DROP_M`] of
+/// the highest height within [`CREST_RADIUS_M`] (a Euclidean disk), flank
+/// otherwise. Cells without a gradient (`gradient`) are left out.
+fn slope_classes(
+    height: &[f32],
+    young: &[bool],
+    w: usize,
+    h: usize,
+    sea: f32,
+    mpc: f64,
+    exaggeration: f64,
+) -> SlopeClasses {
+    let r = CREST_RADIUS_M / mpc;
+    let reach = r.floor() as isize;
+    let disk: Vec<(isize, isize)> = (-reach..=reach)
+        .flat_map(|dz| (-reach..=reach).map(move |dx| (dx, dz)))
+        .filter(|&(dx, dz)| ((dx * dx + dz * dz) as f64) <= r * r)
+        .collect();
+    let (mut foothill, mut flank, mut crest) = (Vec::new(), Vec::new(), Vec::new());
+    for i in 0..w * h {
+        if !young[i] {
+            continue;
+        }
+        let Some(slope) = gradient(height, w, h, sea, mpc, i) else {
+            continue;
+        };
+        let deg = libm::atan(slope).to_degrees();
+        if height[i] - sea < FOOTHILL_MAX_M {
+            foothill.push(deg);
+            continue;
+        }
+        let (x, z) = ((i % w) as isize, (i / w) as isize);
+        let top = disk
+            .iter()
+            .map(|&(dx, dz)| (x + dx, z + dz))
+            .filter(|&(a, b)| a >= 0 && b >= 0 && a < w as isize && b < h as isize)
+            .map(|(a, b)| height[b as usize * w + a as usize])
+            .fold(f32::NEG_INFINITY, f32::max);
+        if height[i] >= top - CREST_DROP_M {
+            crest.push(deg);
+        } else {
+            flank.push(deg);
+        }
+    }
+    let class = |values: &mut Vec<f64>| {
+        let deg = median(values);
+        SlopeClass {
+            cells: values.len(),
+            median_deg: deg,
+            median_block_deg: libm::atan(libm::tan(deg.to_radians()) * exaggeration).to_degrees(),
+        }
+    };
+    SlopeClasses {
+        foothill: class(&mut foothill),
+        flank: class(&mut flank),
+        crest: class(&mut crest),
+        exaggeration,
+    }
+}
+
+/// Width of the cells in `mask` on an n x n grid of `mpc`-metre cells (see
+/// [`BandWidth`]; the grid border is not an edge, so a band running off the map
+/// keeps its width).
+fn band_width(mask: &[bool], n: usize, mpc: f64) -> BandWidth {
+    let outside: Vec<bool> = mask.iter().map(|&m| !m).collect();
+    let d = distance_transform(&outside, n);
+    let medial: Vec<bool> = (0..n * n)
+        .map(|i| {
+            if !mask[i] || !d[i].is_finite() {
+                return false;
+            }
+            let (x, z) = ((i % n) as isize, (i / n) as isize);
+            (-1..=1)
+                .flat_map(|dz| (-1..=1).map(move |dx| (x + dx, z + dz)))
+                .filter(|&(a, b)| a >= 0 && b >= 0 && a < n as isize && b < n as isize)
+                .all(|(a, b)| d[b as usize * n + a as usize] <= d[i])
+        })
+        .collect();
+    let width_at = |i: usize| (2.0 * d[i] - 1.0) * mpc;
+    let widest = (0..n * n)
+        .filter(|&i| medial[i])
+        .fold(None::<usize>, |best, i| match best {
+            Some(b) if width_at(b) >= width_at(i) => Some(b),
+            _ => Some(i),
+        });
+    let max_m = widest.map_or(0.0, width_at);
+    // Every cell takes the width at its nearest medial cell, so a small spur
+    // weighs by its own few cells, not as much as a whole belt.
+    let (_, nearest) = feature_transform(&medial, n);
+    let mut widths: Vec<f64> = (0..n * n)
+        .filter(|&i| mask[i] && nearest[i] != usize::MAX)
+        .map(|i| width_at(nearest[i]))
+        .collect();
+    BandWidth {
+        cells: mask.iter().filter(|&&m| m).count(),
+        medial_cells: medial.iter().filter(|&&m| m).count(),
+        median_m: median(&mut widths),
+        max_m,
+        widest_cell: widest.map_or((0, 0), |i| (i % n, i / n)),
+    }
+}
+
+/// Area of the cells in `mask` and of those below `sea`.
+fn area(mask: &[bool], height: &[f32], sea: f32, mpc: f64) -> Area {
+    let km2 = mpc * mpc / 1e6;
+    let cells = mask.iter().filter(|&&m| m).count();
+    let below = (0..mask.len())
+        .filter(|&i| mask[i] && height[i] < sea)
+        .count();
+    Area {
+        cells,
+        km2: cells as f64 * km2,
+        below_sea_km2: below as f64 * km2,
+    }
+}
+
+/// Active trench cells by their own upper-plate regime.
+fn regime_share(g: &MarginGrid) -> RegimeShare {
+    let mut cells = [0; 3];
+    for (c, trench) in g.trench().into_iter().enumerate() {
+        if !trench {
+            continue;
+        }
+        match g.regime[c] {
+            REGIME_SHORTENING => cells[0] += 1,
+            REGIME_NEUTRAL => cells[1] += 1,
+            REGIME_EXTENDING => cells[2] += 1,
+            _ => {}
+        }
+    }
+    RegimeShare {
+        cells,
+        cell_m: g.cell_m,
+    }
+}
+
+/// Realised wedge width against accumulated shortening (see
+/// [`WedgeShortening`]). Every continental cell of another plate between the
+/// wedge's arc-side edge and its width cap from the trench backs its nearest
+/// active trench cell (exact Euclidean distance); a shortening trench cell is
+/// a segment when any cell backs it.
+fn wedge_shortening(g: &MarginGrid, reach: &WedgeReach) -> WedgeShortening {
+    let n = g.n;
+    let (inner, cap) = (reach.inner_m / g.cell_m, reach.cap_m / g.cell_m);
+    let (dist, site) = feature_transform(&g.trench(), n);
+    let (mut sum, mut count, mut width) = (vec![0.0; n * n], vec![0usize; n * n], vec![0.0; n * n]);
+    for c in 0..n * n {
+        let (d, t) = (dist[c], site[c]);
+        if t == usize::MAX
+            || g.regime[t] != REGIME_SHORTENING
+            || g.crust_type[c] != CONTINENTAL
+            || g.plate_id[c] == g.plate_id[t]
+            || d < inner
+            || d >= inner + cap
+        {
+            continue;
+        }
+        sum[t] += g.shortening_km[c];
+        count[t] += 1;
+        if g.wedge_position[c] > 0.0 && g.thickness[c] >= reach.base_m + WEDGE_EXCESS_M {
+            width[t] = f64::max(width[t], (d - inner) * g.cell_m / 1000.0);
+        }
+    }
+    let mut segments: Vec<(f64, f64)> = (0..n * n)
+        .filter(|&t| count[t] > 0)
+        .map(|t| (sum[t] / count[t] as f64, width[t]))
+        .collect();
+    segments.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let half = segments.len() / 2;
+    let mean = |s: &[(f64, f64)]| {
+        if s.is_empty() {
+            0.0
+        } else {
+            s.iter().map(|v| v.1).sum::<f64>() / s.len() as f64
+        }
+    };
+    WedgeShortening {
+        segments: segments.len(),
+        with_wedge: segments.iter().filter(|v| v.1 > 0.0).count(),
+        median_shortening_km: segments.get(half).map_or(0.0, |v| v.0),
+        low_width_km: mean(&segments[..half]),
+        high_width_km: mean(&segments[half..]),
     }
 }
 
@@ -1006,7 +1492,7 @@ mod tests {
             age[5 * w + x] = 400.0;
         }
         orogeny[6 * w + 3] = 6;
-        let stats = statistics(&height, &orogeny, &age, w, h, sea, 400.0);
+        let stats = basics(&height, &orogeny, &age, w, h, sea, 400.0);
         let column =
             crate::column::column_from_height(4500.0, &crate::column::ColumnSettings::default());
         assert_eq!(stats.peak_m, 4500.0);
@@ -1017,5 +1503,306 @@ mod tests {
         // Flat rows: zero slope over the cells away from the edge.
         assert_eq!(stats.young_slope.cells + stats.old_slope.cells, 13);
         assert_eq!(stats.old_slope.mean, 0.0);
+    }
+
+    // U16 statistics on hand-built grids.
+
+    /// A north-south ridge on a 41 x 41 grid of 400 m cells, sea at 0: from a
+    /// 2500 m crest at x 20 it falls 100 m per cell (slope 0.25) to 1000 m at
+    /// 15 cells out, then 25 m per cell (0.0625). Every cell is young orogenic
+    /// land except column 30, which is not orogenic.
+    fn ridge() -> (Vec<f32>, Vec<bool>) {
+        let n: usize = 41;
+        let height: Vec<f32> = (0..n * n)
+            .map(|i| {
+                let d = (i % n).abs_diff(20) as f32;
+                if d <= 15.0 {
+                    2500.0 - 100.0 * d
+                } else {
+                    1000.0 - 25.0 * (d - 15.0)
+                }
+            })
+            .collect();
+        let young = (0..n * n).map(|i| i % n != 30).collect();
+        (height, young)
+    }
+
+    #[test]
+    fn slope_classes_split_foothill_flank_and_crest_by_height_and_summit() {
+        let (height, young) = ridge();
+        let ex = 25.0 / 7.0;
+        let s = slope_classes(&height, &young, 41, 41, 0.0, 400.0, ex);
+        // Rows 1..40 have a gradient: 39 per column. Foothill: below 1000 m,
+        // columns 1-4 and 36-39. Crest: within 150 m of the highest height
+        // within 2 km, columns 19-21. Flank: columns 5-18 and 22-35 less the
+        // non-orogenic column 30.
+        assert_eq!(s.foothill.cells, 8 * 39, "{s:?}");
+        assert_eq!(s.crest.cells, 3 * 39, "{s:?}");
+        assert_eq!(s.flank.cells, 27 * 39, "{s:?}");
+        let deg = |m: f64| libm::atan(m).to_degrees();
+        assert!((s.foothill.median_deg - deg(0.0625)).abs() < 1e-9, "{s:?}");
+        assert!((s.flank.median_deg - deg(0.25)).abs() < 1e-9, "{s:?}");
+        // Crest: 0 at the crest line, 0.25 on its two sides.
+        assert!((s.crest.median_deg - deg(0.25)).abs() < 1e-9, "{s:?}");
+        // In blocks the slope is steepened by the exaggeration.
+        assert!(
+            (s.flank.median_block_deg - deg(0.25 * ex)).abs() < 1e-9,
+            "{s:?}"
+        );
+        assert_eq!(s.exaggeration, ex);
+    }
+
+    #[test]
+    fn young_orogenic_land_takes_the_younger_of_orogeny_and_deformation_age() {
+        let codes = [0, 1, 2, 3, 4, 5, 6, 2];
+        let orogeny_age = [0.0, 0.0, 300.0, 0.0, 0.0, 0.0, 0.0, 300.0];
+        let deform_age = [0.0, 50.0, 0.0, 0.0, 0.0, 9.0, 0.0, 20.0];
+        let young = young_orogenic(&codes, &orogeny_age, &deform_age);
+        // Rift (3), strike-slip (4) and no orogeny are not orogenic; the old arc
+        // reactivated at deformation age 0 is young, the one at 20 Myr is not.
+        assert_eq!(young, [false, true, true, false, false, true, true, false]);
+    }
+
+    /// A mask of the cells of an n x n grid that `inside` holds.
+    fn mask(n: usize, inside: impl Fn(usize, usize) -> bool) -> Vec<bool> {
+        (0..n * n).map(|i| inside(i % n, i / n)).collect()
+    }
+
+    #[test]
+    fn band_width_is_euclidean_across_a_band() {
+        let n = 21;
+        // 5 rows across the whole grid: exact.
+        let w = band_width(&mask(n, |_, z| (8..13).contains(&z)), n, 400.0);
+        assert_eq!((w.median_m, w.max_m), (2000.0, 2000.0), "{w:?}");
+        assert_eq!(w.cells, 5 * n);
+        assert_eq!(w.widest_cell, (0, 10), "{w:?}");
+        // 4 rows: one cell short.
+        let w = band_width(&mask(n, |_, z| (8..12).contains(&z)), n, 400.0);
+        assert_eq!(w.median_m, 1200.0, "{w:?}");
+        // A diagonal band 5 cells wide along x is 5 / sqrt(2) cells wide
+        // across: the Euclidean width is within a fifth of a cell of it, where
+        // a chessboard distance would give 3 cells and a city-block one 5.
+        let w = band_width(&mask(n, |x, z| x.abs_diff(z) <= 2), n, 400.0);
+        let across = 5.0 / std::f64::consts::SQRT_2 * 400.0;
+        assert!((w.median_m - across).abs() < 0.2 * 400.0, "{w:?}");
+        // A 9-row band with a 1-cell spur of 4 cells off it: the spur's
+        // medial cells weigh by their own cells, so the median stays the band's.
+        let w = band_width(
+            &mask(n, |x, z| {
+                (2..11).contains(&z) || (x == 10 && (11..15).contains(&z))
+            }),
+            n,
+            400.0,
+        );
+        assert_eq!((w.median_m, w.max_m), (3600.0, 3600.0), "{w:?}");
+        // No cells: zero width.
+        let w = band_width(&vec![false; n * n], n, 400.0);
+        assert_eq!((w.cells, w.medial_cells, w.median_m), (0, 0, 0.0));
+    }
+
+    #[test]
+    fn area_counts_cells_and_the_part_below_sea() {
+        let height = [10.0, -5.0, -5.0, 20.0];
+        let a = area(&[true, true, false, true], &height, 0.0, 400.0);
+        assert_eq!(a.cells, 3);
+        assert!((a.km2 - 0.48).abs() < 1e-12, "{a:?}");
+        assert!((a.below_sea_km2 - 0.16).abs() < 1e-12, "{a:?}");
+    }
+
+    /// Plate-history layers of a straight margin on a 20 x 20 grid of 4 km
+    /// cells: a trench down column 2 (rows 0-9 shortening, 10-14 neutral, 15-19
+    /// extending) on oceanic plate 0, continental plate 1 from column 3. Row z
+    /// of the shortening rows carries z x 10 km of shortening and an active
+    /// wedge with crust 2 km above normal from column 4 to 4 + z / 2.
+    struct Margin {
+        crust_type: Vec<u8>,
+        plate_id: Vec<u8>,
+        boundary_type: Vec<u8>,
+        trench_depth: Vec<f64>,
+        regime: Vec<u8>,
+        shortening_km: Vec<f64>,
+        wedge_position: Vec<f64>,
+        thickness: Vec<f64>,
+    }
+
+    const MARGIN_N: usize = 20;
+    const MARGIN_BASE_M: f64 = 35_000.0;
+
+    fn margin() -> Margin {
+        let n = MARGIN_N;
+        let at = |f: &dyn Fn(usize, usize) -> f64| -> Vec<f64> {
+            (0..n * n).map(|i| f(i % n, i / n)).collect()
+        };
+        let code = |f: &dyn Fn(usize, usize) -> u8| -> Vec<u8> {
+            (0..n * n).map(|i| f(i % n, i / n)).collect()
+        };
+        let in_wedge = |x: usize, z: usize| z < 10 && (4..=4 + z / 2).contains(&x);
+        Margin {
+            crust_type: code(&|x, _| if x >= 3 { CONTINENTAL } else { OCEANIC }),
+            plate_id: code(&|x, _| u8::from(x >= 3)),
+            boundary_type: code(&|x, _| if x == 2 { CONVERGENT } else { 0 }),
+            trench_depth: at(&|x, _| if x == 2 { 1000.0 } else { 0.0 }),
+            regime: code(&|x, z| match (x, z) {
+                (2, 0..10) => REGIME_SHORTENING,
+                (2, 10..15) => REGIME_NEUTRAL,
+                (2, _) => REGIME_EXTENDING,
+                _ => 0,
+            }),
+            shortening_km: at(&|x, z| {
+                if x >= 3 && z < 10 {
+                    z as f64 * 10.0
+                } else {
+                    0.0
+                }
+            }),
+            wedge_position: at(&|x, z| if in_wedge(x, z) { 0.5 } else { 0.0 }),
+            thickness: at(&|x, z| MARGIN_BASE_M + if in_wedge(x, z) { 2000.0 } else { 0.0 }),
+        }
+    }
+
+    fn grid(m: &Margin) -> MarginGrid<'_> {
+        MarginGrid {
+            n: MARGIN_N,
+            cell_m: 4000.0,
+            crust_type: &m.crust_type,
+            plate_id: &m.plate_id,
+            boundary_type: &m.boundary_type,
+            trench_depth: &m.trench_depth,
+            regime: &m.regime,
+            shortening_km: &m.shortening_km,
+            wedge_position: &m.wedge_position,
+            thickness: &m.thickness,
+        }
+    }
+
+    #[test]
+    fn regime_share_counts_active_trench_cells_by_regime() {
+        let mut m = margin();
+        // A convergent continental cell is not trench.
+        m.crust_type[5 * MARGIN_N + 2] = CONTINENTAL;
+        let r = regime_share(&grid(&m));
+        assert_eq!(r.cells, [9, 5, 5]);
+        assert_eq!(r.cell_m, 4000.0);
+    }
+
+    #[test]
+    fn wedge_width_is_split_at_the_median_shortening() {
+        let m = margin();
+        let reach = WedgeReach {
+            inner_m: 8000.0,
+            cap_m: 32_000.0,
+            base_m: MARGIN_BASE_M,
+        };
+        let s = wedge_shortening(&grid(&m), &reach);
+        // Ten shortening trench cells, each backed by its own row; widths
+        // (z / 2) x 4 km behind the arc-side edge 2 cells from the trench.
+        assert_eq!(s.segments, 10, "{s:?}");
+        assert_eq!(s.with_wedge, 8, "{s:?}");
+        assert_eq!(s.median_shortening_km, 50.0, "{s:?}");
+        assert!((s.low_width_km - 3.2).abs() < 1e-9, "{s:?}");
+        assert!((s.high_width_km - 12.8).abs() < 1e-9, "{s:?}");
+        // A wedge cell of the trench's own plate or beyond the cap counts for
+        // nothing.
+        let mut far = margin();
+        for z in 0..10 {
+            for x in 12..MARGIN_N {
+                far.wedge_position[z * MARGIN_N + x] = 0.5;
+                far.thickness[z * MARGIN_N + x] = MARGIN_BASE_M + 2000.0;
+            }
+        }
+        assert_eq!(wedge_shortening(&grid(&far), &reach), s);
+    }
+
+    /// A 512 x 512 continent of 400 m cells (204.8 km) with a 40 km wide belt
+    /// of +10 km crust from x 200, an oceanic strip west of x 40, and rift
+    /// cells: back-arc ones (continental, extending) and others that are not.
+    #[test]
+    fn foreland_and_back_arc_areas_follow_their_filters() {
+        let (n, mpc) = (512, 400.0);
+        let p = CrustParams::default();
+        let base_m = f64::from(p.reference_thickness_m);
+        let belt = |x: usize| (200..300).contains(&x);
+        let mut r = Rasters {
+            w: n,
+            h: n,
+            sea: 0.0,
+            height: vec![100.0; n * n],
+            elevation: vec![100.0; n * n],
+            low_cause: vec![0; n * n],
+            uplift_rate: vec![0.0; n * n],
+            thickness: (0..n * n)
+                .map(|i| (base_m + if belt(i % n) { 10_000.0 } else { 0.0 }) as f32)
+                .collect(),
+            event_id: vec![0; n * n],
+            orogeny_type: (0..n * n)
+                .map(|i| if belt(i % n) { 1 } else { 0 })
+                .collect(),
+            orogeny_age: vec![0.0; n * n],
+            crust_type: (0..n * n)
+                .map(|i| if i % n < 40 { OCEANIC } else { CONTINENTAL })
+                .collect(),
+            crust_age: vec![1000.0; n * n],
+            deform_age: vec![1000.0; n * n],
+            regime: vec![0; n * n],
+            metres_per_cell: mpc,
+            blocks_per_cell: 16,
+        };
+        // Back-arc: 3 continental extending rift cells, one of them below sea.
+        // Not back-arc: a rift cell with no regime, an extending oceanic rift
+        // cell, an extending cell that is not a rift.
+        for (x, z, code, regime) in [
+            (100, 10, RIFT, REGIME_EXTENDING),
+            (101, 10, RIFT, REGIME_EXTENDING),
+            (102, 10, RIFT, REGIME_EXTENDING),
+            (103, 10, RIFT, 0),
+            (10, 10, RIFT, REGIME_EXTENDING),
+            (104, 10, 0, REGIME_EXTENDING),
+        ] {
+            r.orogeny_type[z * n + x] = code;
+            r.regime[z * n + x] = regime;
+        }
+        r.height[10 * n + 102] = -20.0;
+        let m = margin();
+        let reach = WedgeReach {
+            inner_m: 8000.0,
+            cap_m: 32_000.0,
+            base_m: MARGIN_BASE_M,
+        };
+        let s = statistics(&r, &p, &grid(&m), &reach);
+        assert_eq!(s.back_arc.cells, 3, "{:?}", s.back_arc);
+        assert!((s.back_arc.below_sea_km2 - 0.16).abs() < 1e-9);
+
+        // The moat flanks the belt on continental crust only, and is the
+        // flexure's correction below -FORELAND_MIN_M there.
+        assert!(s.foreland.cells > 0, "{:?}", s.foreland);
+        let flex = flexure_of(
+            &FlexureInputs {
+                crust_type: &r.crust_type,
+                thickness: &r.thickness,
+                crust_age: &r.crust_age,
+                orogeny_type: &r.orogeny_type,
+                orogeny_age: &r.orogeny_age,
+                deform_age: &r.deform_age,
+                upper_plate_regime: &r.regime,
+            },
+            n,
+            mpc,
+            &p,
+        );
+        let deep = |i: usize| flex.correction[i] < -FORELAND_MIN_M;
+        let oceanic_deep = (0..n * n).filter(|&i| i % n < 40 && deep(i)).count();
+        assert_eq!(
+            s.foreland.cells,
+            (0..n * n).filter(|&i| deep(i)).count() - oceanic_deep
+        );
+        let in_belt = (0..n * n).filter(|&i| belt(i % n) && deep(i)).count();
+        assert!(
+            in_belt * 10 < s.foreland.cells,
+            "{in_belt} of {} moat cells under the belt",
+            s.foreland.cells
+        );
+        assert!(s.foreland_width.median_m > 0.0, "{:?}", s.foreland_width);
+        assert_eq!(s.peak_orogeny, 0);
+        assert_eq!(s.regimes.cells, [10, 5, 5]);
     }
 }

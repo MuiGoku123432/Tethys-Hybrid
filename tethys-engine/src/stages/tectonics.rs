@@ -522,12 +522,15 @@ impl Default for TectonicsParams {
             coupling_mean: 1.0,
             coupling_contrast: 0.6,
             coupling_wavelength_m: 400_000.0,
-            // Provisional (U12; tuned in U16). Across the five survey seeds at
-            // 16k (2026-11-23), active trench length was 71 % shortening and
-            // 18 % neutral at c = 0; at c = 20, 42 % shortening, 32 % neutral
-            // and 26 % extending; neutral peaks near a third between c = 20
-            // and 30, and from c = 30 extension dominates (about 40 %) and
-            // retro-arc belts become rare. The neutral band is the published
+            // Set in U12 and kept by the U16 survey. Across the five survey
+            // seeds at 16k (2026-11-23), active trench length was 71 %
+            // shortening and 18 % neutral at c = 0; at c = 20, 42 % shortening,
+            // 32 % neutral and 26 % extending; neutral peaks near a third
+            // between c = 20 and 30, and from c = 30 extension dominates
+            // (about 40 %) and retro-arc belts become rare. At their default
+            // sizes after U15 (U16 survey) the same seeds pool to 33 %
+            // shortening, 35 % neutral and 31 % extending, with all three
+            // regimes on every seed. The neutral band is the published
             // 10 mm/yr.
             regime_offset_mm_yr: 20.0,
             regime_neutral_mm_yr: 10.0,
@@ -560,7 +563,8 @@ impl Default for TectonicsParams {
             // degrees (2026-11-23) one seed-15 collision-belt cell at the
             // edge of a wedge stood at 1519 m on 39 988 m crust, 12 m short of
             // criterion 5's thickened-crust bar; 7 and 8 pass, 5 does not.
-            // Belt heights are retuned in U16.
+            // The U16 survey kept 7: peak heights are accepted as they are
+            // (R2 revised 2026-11-23), so belt heights were not retuned.
             wedge_taper_deg: 7.0,
             shortening_gain: 0.7,
             retro_arc_max_thickness_m: 62_000.0,

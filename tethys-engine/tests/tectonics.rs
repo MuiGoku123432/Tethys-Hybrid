@@ -1566,6 +1566,7 @@ fn subduction_margins_mix_strong_and_weak_shortening_at_16k() {
 // on seeds 1..=4 is 81 km (and 81 km over seeds 1..=8): regimes change at every
 // motion redraw, so older retro-arc belts back most margins that are neutral or
 // extending now.
+// U16: unchanged at the defaults (81 km); no tectonics default was changed.
 #[test]
 #[ignore = "U12: longest unshortened active arc segment on seeds 1..=4 is 81 km under the \
             plate-motion regime (bar 100 km); older belts from earlier regimes back the rest"]
@@ -1794,6 +1795,7 @@ fn retro_arc_folds_follow_their_belt_at_16k() {
 // scales back-arc extension (KTD11), which restamps crust as rift and moves
 // later belts, so the baseline is the run with shortening off and extension as
 // in the default run (`NO_SHORTENING`); the comparison is unchanged.
+// U16: unchanged at the defaults (1 cell, 8853); no tectonics default changed.
 #[test]
 #[ignore = "U11: seed 1 has 1 cell (8853) of a collision belt 124 Myr old in the run without \
             shortening (event (0, 4) from 256 Myr) that is active retro-arc crust (wedge position \
@@ -2019,6 +2021,13 @@ fn review_crossing() -> Vec<(f32, u8)> {
 // the lowest point between the crests; 403 m before U10).
 // U11: the review seed's history moves on with the arc massif; the saddle is
 // 989 m, again the belt crest (arc crest 2194 m).
+// U16: unchanged at the defaults (saddle 995 m, the belt crest; arc crest
+// 2193 m). The margin here extends and opens the back-arc basin north of it
+// (02.1-SURVEY.md walk target c), which is the plate-motion regime working
+// as built. The re-located AE7 crossing (block z 14928, walk target b) goes
+// from the arc crest (1903 m) straight onto the wedge (1437 m on its first
+// cell) with no saddle, but its wedge never reaches 1500 m, so this bar is
+// not moved there.
 #[test]
 #[ignore = "U11: no active wedge reaches the crossing; saddle 989 m, the belt crest, with the \
             arc crest at 2194 m (bar 1500 m)"]
@@ -2131,10 +2140,12 @@ const MIN_SEGMENT_CELLS: usize = 5;
 /// within 2 coarse cells; it is mixed when at least two regimes each hold
 /// `MIN_SEGMENT_CELLS` of its cells. (If this fails, the plan's open question
 /// on homing rotation goes to the user.)
+// U16: un-ignored. Ignored in U12 (seed 7 had no mixed margin at the default
+// offset); after the U11 massif moved the histories on, seed 7 ends with a
+// margin of 22 shortening, 6 neutral and 9 extending cells at the same
+// offset, and every survey seed has a mixed margin. No default changed.
 #[test]
-#[ignore = "U12 open question: at the default regime offset (20 mm/yr) seed 7 has no margin \
-            with two regimes of 20 km each (nearest: 7 neutral + 3 extending cells); the \
-            plan's homing-rotation question goes to the user"]
+#[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
 fn each_survey_seed_has_a_mixed_regime_margin_at_16k() {
     let mut unmixed = Vec::new();
     for seed in SURVEY_SEEDS {
@@ -2266,10 +2277,12 @@ fn wedge_segments(h: &History) -> Vec<(f64, f64)> {
 /// upper half by shortening carry wider wedges on average than those in the
 /// lower half.
 #[test]
-#[ignore = "U11: with the arc massif the review seed's history moves on and it ends with 5 active \
-            shortening trench cells, all with 0 km realised wedges (the bar needs 10 segments); \
-            before U11 it had 27, with wedges 10.8 km below and 20.5 km above the median \
-            shortening"]
+// U16: re-measured at the defaults: 5 segments, mean width 45.6 km below the
+// median shortening (935 km) and 20.8 km above, so both bars fail; no
+// tectonics default was changed in the survey.
+#[ignore = "U16: the review seed ends with 5 active shortening trench cells (the bar needs \
+            10 segments), with mean wedges 45.6 km below and 20.8 km above the median \
+            shortening; before U11 it had 27, with wedges 10.8 km below and 20.5 km above"]
 fn wedge_width_rises_with_accumulated_shortening_at_16k() {
     let h = history_at(REVIEW_SEED, WORLD_DEFAULT, "");
     let mut segments = wedge_segments(&h);

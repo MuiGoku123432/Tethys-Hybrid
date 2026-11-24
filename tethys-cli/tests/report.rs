@@ -102,7 +102,21 @@ fn report_passes_on_seed_1_with_determinism_and_lists_every_event() {
         );
     }
     assert!(stdout.lines().any(|l| l == "checks failed: 0"), "{stdout}");
-    for stat in ["tallest_peak", "retro_arc_belts", "mean_slope"] {
+    for stat in [
+        "tallest_peak",
+        "retro_arc_belts",
+        "mean_slope",
+        "peak_orogeny",
+        "slope_foothill",
+        "slope_flank",
+        "slope_crest",
+        "young_belt_width_1000m",
+        "young_belt_width_2000m",
+        "regime_share",
+        "back_arc",
+        "foreland",
+        "wedge_vs_shortening",
+    ] {
         let line = format!("stat {stat}: ");
         assert!(
             stdout.lines().any(|l| l.starts_with(&line)),

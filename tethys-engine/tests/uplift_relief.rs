@@ -408,6 +408,9 @@ fn median_of(mut v: Vec<f64>) -> f64 {
 // so the shortfall is not trough maxima. Wedge cover is thin (1.2-2 km), so
 // the foothill folds are in practice the 8 km train; maxima where it blends
 // with the interior train in the zone hand-over likely pull the median down.
+// U16: foothill_cover_ratio 3, 4 and 6 give foothill medians 6800, 6800 and
+// 6400 m (interior 4800 m), so the cover ratio is not the lever; the default
+// stays 2.
 #[test]
 #[ignore = "U14: foothill median 6800 m vs interior 4800 m on seed 1 (1.42x, bar 1.5x), \
             unchanged after trough steps were removed"]
@@ -1337,6 +1340,8 @@ fn young_compressed_belts_show_fold_ridges_in_height() {
 // leaves tectonics alone), but only 36 lie in the interior zone, and the
 // longest interior transect is 2 km (18.8 km over all zones, 30 km needed):
 // most of these cells are the outer wedge, which now carries foothill folds.
+// U16: unchanged at the defaults (no transect long enough; "no ridge
+// spacings"); no tectonics default was changed in the survey.
 #[test]
 #[ignore = "U13: seed 3 has 36 strained young interior-zone retro-arc cells above 200 m (1099 \
             over all zones); longest transect 2 km interior, 18.8 km overall (30 km needed)"]

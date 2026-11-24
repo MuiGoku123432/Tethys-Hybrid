@@ -462,9 +462,23 @@ impl Stage for Crust {
         let octaves = coast_octaves(&p, mpc);
         let fade_m = edge_fade_m_for(f64::from(spec.width_cells) * mpc, &p);
         let mask: Vec<bool> = crust_type.iter().map(|&t| t == CONTINENTAL).collect();
-        let radius = (TYPE_BLEND_M / mpc).round() as usize;
-        let continental = box_mean(&mask, w, h, radius);
         debug_assert_eq!(w, h, "continents are square");
+        let orogeny_age = inputs.f32("tectonics", "orogeny_age");
+        let flex = flexure_of(
+            &FlexureInputs {
+                crust_type,
+                thickness,
+                crust_age: age,
+                orogeny_type: orogeny,
+                orogeny_age,
+                deform_age: inputs.f32("tectonics", "deform_age"),
+                upper_plate_regime: inputs.u8("tectonics", "upper_plate_regime"),
+            },
+            w,
+            mpc,
+            &p,
+        );
+        let (continental, correction, te) = (flex.continental, flex.correction, flex.te);
         let delta_h: Vec<f64> = (0..w * h)
             .map(|i| {
                 thickness_anomaly_m(
@@ -475,30 +489,6 @@ impl Stage for Crust {
                 )
             })
             .collect();
-        let reference = f64::from(p.reference_thickness_m);
-        let load: Vec<f32> = (0..w * h)
-            .map(|i| (continental[i] * (f64::from(thickness[i]) - reference).max(0.0)) as f32)
-            .collect();
-        let orogeny_age = inputs.f32("tectonics", "orogeny_age");
-        let deform_age = inputs.f32("tectonics", "deform_age");
-        let regime = inputs.u8("tectonics", "upper_plate_regime");
-        let te: Vec<f32> = (0..w * h)
-            .map(|i| {
-                column_te_m(
-                    &p,
-                    ColumnHistory {
-                        crust_age_myr: f64::from(age[i]),
-                        orogeny_type: orogeny[i],
-                        orogeny_age_myr: f64::from(orogeny_age[i]),
-                        deform_age_myr: f64::from(deform_age[i]),
-                        regime: regime[i],
-                        thickness_m: f64::from(thickness[i]),
-                    },
-                ) as f32
-            })
-            .collect();
-        let share: Vec<f32> = continental.iter().map(|&c| c as f32).collect();
-        let (correction, te) = flexural_correction_m(&load, &te, &share, w, w as f64 * mpc, &p);
 
         // Weight of the edge fade at cell i (D-15).
         let fade_at = |i: usize| {
@@ -756,6 +746,63 @@ pub fn seafloor_depth_m(age_myr: f64) -> f64 {
     let young = 2500.0 + 350.0 * t.sqrt();
     let old = 6400.0 - 3200.0 * libm::exp(-t / 62.8);
     young.min(old)
+}
+
+/// The tectonics layers the flexural correction reads, one value per cell of a
+/// square continent.
+pub(crate) struct FlexureInputs<'a> {
+    pub crust_type: &'a [u8],
+    pub thickness: &'a [f32],
+    pub crust_age: &'a [f32],
+    pub orogeny_type: &'a [u8],
+    pub orogeny_age: &'a [f32],
+    pub deform_age: &'a [f32],
+    pub upper_plate_regime: &'a [u8],
+}
+
+/// The crust stage's flexure of one continent: the continental share of every
+/// column, the flexural correction in metres and the elastic thickness used.
+pub(crate) struct Flexure {
+    pub continental: Vec<f64>,
+    pub correction: Vec<f32>,
+    pub te: Vec<f32>,
+}
+
+/// The flexure the crust stage applies to a w x w continent of `mpc`-metre
+/// cells (D-14, KTD14): the continental thickening above
+/// `reference_thickness_m` loads a plate whose elastic thickness follows each
+/// column's history (`column_te_m`). Shared with `tethys report`, which reads
+/// the foreland moat (correction below `-FORELAND_MIN_M`) from it.
+pub(crate) fn flexure_of(t: &FlexureInputs, w: usize, mpc: f64, p: &CrustParams) -> Flexure {
+    let mask: Vec<bool> = t.crust_type.iter().map(|&c| c == CONTINENTAL).collect();
+    let radius = (TYPE_BLEND_M / mpc).round() as usize;
+    let continental = box_mean(&mask, w, w, radius);
+    let reference = f64::from(p.reference_thickness_m);
+    let load: Vec<f32> = (0..w * w)
+        .map(|i| (continental[i] * (f64::from(t.thickness[i]) - reference).max(0.0)) as f32)
+        .collect();
+    let te: Vec<f32> = (0..w * w)
+        .map(|i| {
+            column_te_m(
+                p,
+                ColumnHistory {
+                    crust_age_myr: f64::from(t.crust_age[i]),
+                    orogeny_type: t.orogeny_type[i],
+                    orogeny_age_myr: f64::from(t.orogeny_age[i]),
+                    deform_age_myr: f64::from(t.deform_age[i]),
+                    regime: t.upper_plate_regime[i],
+                    thickness_m: f64::from(t.thickness[i]),
+                },
+            ) as f32
+        })
+        .collect();
+    let share: Vec<f32> = continental.iter().map(|&c| c as f32).collect();
+    let (correction, te) = flexural_correction_m(&load, &te, &share, w, w as f64 * mpc, p);
+    Flexure {
+        continental,
+        correction,
+        te,
+    }
 }
 
 /// Isostatic thickness anomaly in metres of one crust column: its isostatic
@@ -1533,12 +1580,18 @@ mod tests {
         );
     }
 
+    // U16 survey: te_old_m 42 or 44 km leaves the old-interior moat at 239.2
+    // km (unchanged), so the stiffness range is not the lever; flow_length_m
+    // 30 km passes this bar and 25 km passes it and the 8192-block one below,
+    // but at 30 km criterion 5 fails on seed 1 (2 high cells off thickened
+    // crust) and seed 7 peaks at y 953, and at 25 km criterion 5 fails on all
+    // five survey seeds and seed 7 peaks at y 1007. Both stay ignored.
     #[test]
     #[ignore = "U15 measured 2.96x at the defaults (moat 239.2 km beside 40 km old interior \
                 vs 80.8 km beside 6 km young crust): the 40 km flow_length_m low-pass widens \
                 the young moat to 81 km (line-load oracle 48 km), and te_old_m 40 km is the \
                 most the 0.35 forebulge cap allows even on the largest continent (45 km); \
-                U16 tunes the stiffness range"]
+                the U16 survey found no default that passes it and keeps criterion 5"]
     fn old_interior_widens_the_foreland_several_times_at_the_defaults() {
         assert_several_times_wider(&CrustParams::default());
     }
@@ -1613,6 +1666,8 @@ mod tests {
         (moat, bulge, (east - edge) * side_m)
     }
 
+    // U16 survey: passes at flow_length_m 25 km, which breaks criterion 5 on
+    // every survey seed (see the 3x bar above).
     #[test]
     #[ignore = "U15 measured: the moat ends 95.2 km and the forebulge crest lies 118.4 km east \
                 of the wedge, past the 84.8 km of land (HEAD's uniform 6 km plate: 91.2 km and \
