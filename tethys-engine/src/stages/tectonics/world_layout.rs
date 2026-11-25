@@ -10,6 +10,7 @@ use super::plates::{Cell, Plate};
 use crate::hash::{hash, unit_f32};
 use crate::noise;
 use crate::torus::{self, wrap_offset};
+use crate::world::cut::planned_centre;
 
 const SALT_PLATES: u64 = 0x5750_4c54; // "WPLT"
 const SALT_SUPER: u64 = 0x5753_5550; // "WSUP"
@@ -50,14 +51,31 @@ const BOUNDARY_WARP_FRAC: f64 = 0.12;
 const DISPERSAL_FRAC: (f64, f64) = (0.3, 0.55);
 /// Most attractor points the continents converge on.
 const ATTRACTORS_MAX: u32 = 3;
+/// The planned playable window's half-side as a fraction of the domain side:
+/// the domain is about 3/2 of the playable width.
+pub(super) const WINDOW_HALF_FRAC: f64 = 1.0 / 3.0;
+/// One to `ATTRACTORS_MAX` attractors lie within `ATTRACT_SPREAD_FRAC` of the
+/// domain side of the planned window's centre on each axis, and one more
+/// within `ATTRACT_OUTSIDE_SPREAD_FRAC` of the middle of the cropped-away
+/// ocean (half the domain away on both axes). The continents nearest the
+/// planned window's centre, up to the window's share of all continental
+/// crust, converge on the window attractors and the rest on the outside one
+/// (`history::assign_attractors`), so land tends to gather inside the window
+/// or out in the cropped area and the window's border band, between the two,
+/// tends to stay open sea.
+const ATTRACT_SPREAD_FRAC: f64 = 0.15;
+const ATTRACT_OUTSIDE_SPREAD_FRAC: f64 = 0.05;
 
 /// The world at the start of its history.
 pub(super) struct WorldLayout {
     /// The plates in rank order, each holding its share of the supercontinent
     /// and its own ocean floor.
     pub(super) plates: Vec<Plate>,
-    /// The points continents converge on (coarse cells).
+    /// The points continents converge on (coarse cells): the window
+    /// attractors, then the outside attractor last.
     pub(super) attractors: Vec<(f64, f64)>,
+    /// The planned playable window's centre (coarse cells).
+    pub(super) window: (f64, f64),
     /// Each plate's speed as a fraction of `speed_max_mm_yr`, kept for the
     /// whole history: 0.3 to 1, most plates fast.
     pub(super) speed: Vec<f64>,
@@ -109,11 +127,19 @@ pub(super) fn layout(salt: u64, n: usize, p: &TectonicsParams) -> WorldLayout {
         .collect();
     let count =
         1 + ((r(SALT_ATTRACT, 0) * f64::from(ATTRACTORS_MAX)) as u32).min(ATTRACTORS_MAX - 1);
-    let attractors = (0..u64::from(count))
+    let window = planned_centre(salt, n);
+    let outside = (window.0 + 0.5 * side, window.1 + 0.5 * side);
+    let attractors = (0..=u64::from(count))
         .map(|a| {
+            let (centre, spread) = if a < u64::from(count) {
+                (window, ATTRACT_SPREAD_FRAC)
+            } else {
+                (outside, ATTRACT_OUTSIDE_SPREAD_FRAC)
+            };
+            let near = |c: f64, u: f64| (c + (2.0 * u - 1.0) * spread * side).rem_euclid(side);
             (
-                side * r(SALT_ATTRACT, 1 + 2 * a),
-                side * r(SALT_ATTRACT, 2 + 2 * a),
+                near(centre.0, r(SALT_ATTRACT, 1 + 2 * a)),
+                near(centre.1, r(SALT_ATTRACT, 2 + 2 * a)),
             )
         })
         .collect();
@@ -121,6 +147,7 @@ pub(super) fn layout(salt: u64, n: usize, p: &TectonicsParams) -> WorldLayout {
     WorldLayout {
         plates,
         attractors,
+        window,
         speed,
         dispersal_frac: lo + (hi - lo) * r(SALT_CYCLE, 0),
     }
@@ -371,12 +398,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn attractors_gather_in_the_window_and_one_in_the_cropped_ocean() {
+        let n = 160;
+        let side = n as f64;
+        let p = TectonicsParams::default();
+        for salt in 0..24u64 {
+            let (cx, cz) = planned_centre(salt, n);
+            let world = layout(salt, n, &p);
+            assert_eq!(world.window, (cx, cz));
+            let last = world.attractors.len() - 1;
+            assert!(last >= 1, "salt {salt}: no window attractor");
+            for (k, &(ax, az)) in world.attractors.iter().enumerate() {
+                let (shift, spread) = if k < last {
+                    (0.0, ATTRACT_SPREAD_FRAC)
+                } else {
+                    (0.5 * side, ATTRACT_OUTSIDE_SPREAD_FRAC)
+                };
+                for (a, c) in [(ax, cx + shift), (az, cz + shift)] {
+                    let d = wrap_offset(c, a, side).abs();
+                    assert!(d <= spread * side + 1e-9, "salt {salt} attractor {k}: {d}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_layout_seeds_plates_a_supercontinent_and_attractors() {
         let n = 160;
         let p = TectonicsParams::default();
         let world = layout(11, n, &p);
         assert!((WORLD_PLATES_MIN..=WORLD_PLATES_MAX).contains(&world.plates.len()));
-        assert!((1..=ATTRACTORS_MAX as usize).contains(&world.attractors.len()));
+        assert!((2..=ATTRACTORS_MAX as usize + 1).contains(&world.attractors.len()));
         let land: usize = world
             .plates
             .iter()

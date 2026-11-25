@@ -207,9 +207,11 @@ pub const REGION_CORE_CELLS: u32 = 768;
 pub const REGION_CORE_BLOCKS: i64 = REGION_CORE_CELLS as i64 * DETAIL_CELL_BLOCKS;
 /// Margin computed around each region core and cropped away, in detail cells.
 pub const REGION_MARGIN_CELLS: u32 = 256;
-/// The simulated wrapped domain is the playable width times 5/4, snapped.
-const DOMAIN_NUM: i64 = 5;
-const DOMAIN_DEN: i64 = 4;
+/// The simulated wrapped domain is the playable width times 3/2, snapped. The
+/// hidden half-width of ocean lets the crop window keep most land off its
+/// border band.
+const DOMAIN_NUM: i64 = 3;
+const DOMAIN_DEN: i64 = 2;
 const WIDTH_MIN_BLOCKS: i64 = 100_000;
 const WIDTH_MAX_BLOCKS: i64 = 400_000;
 /// Snapped playable widths lie between 8 and 32 region cores (98,304..=393,216).
@@ -636,8 +638,8 @@ mod tests {
         let g = map.geometry().unwrap();
         assert_eq!(g.playable_blocks, 196_608);
         assert_eq!(g.coarse_cells(), 1024);
-        assert_eq!(g.domain_blocks, 245_760);
-        assert_eq!(g.domain_coarse_cells(), 1280);
+        assert_eq!(g.domain_blocks, 294_912);
+        assert_eq!(g.domain_coarse_cells(), 1536);
         assert_eq!(g.regions_per_side(), 16);
         assert_eq!(g.broad_cell_blocks, 32);
         assert_eq!(g.broad_cells(), 6144);
@@ -647,13 +649,13 @@ mod tests {
     #[test]
     fn range_ends_snap_to_98304_and_393216() {
         let low = geometry_for(100_000);
-        assert_eq!((low.playable_blocks, low.domain_blocks), (98_304, 122_880));
+        assert_eq!((low.playable_blocks, low.domain_blocks), (98_304, 147_456));
         let high = geometry_for(400_000);
         assert_eq!(
             (high.playable_blocks, high.domain_blocks),
-            (393_216, 491_520)
+            (393_216, 589_824)
         );
-        assert_eq!(high.domain_coarse_cells(), 2560);
+        assert_eq!(high.domain_coarse_cells(), 3072);
     }
 
     #[test]
@@ -699,6 +701,10 @@ mod tests {
                 assert!(smooth(blocks / 192), "{width}");
             }
             assert!(g.domain_blocks > g.playable_blocks, "{width}");
+            assert!(
+                g.domain_coarse_cells() as u64 <= crate::stages::tectonics::MAX_WORLD_COARSE_CELLS,
+                "{width}"
+            );
             assert_eq!(g.playable_blocks % g.broad_cell_blocks, 0, "{width}");
             assert_eq!(192 % g.broad_cell_blocks, 0, "{width}");
         }

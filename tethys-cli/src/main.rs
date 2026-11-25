@@ -19,6 +19,7 @@ use tethys_engine::stages::tectonics::history::{
     CONTINENTAL, CONVERGENT, DIVERGENT, EventKind, RETRO_ARC_CODE, TRANSFORM, WorldHistory,
 };
 use tethys_engine::stages::tectonics::{TectonicsParams, world_history};
+use tethys_engine::world::cut::{BORDER_BAND_BLOCKS, Crop, band_cells, planned_offset_blocks};
 use tethys_render as render;
 use tethys_render::view::parse_k;
 
@@ -74,6 +75,11 @@ struct WorldTectonicsArgs {
     /// plumes as white crosses.
     #[arg(long)]
     seafloor_out: Option<PathBuf>,
+    /// Optional path of a crop PNG: the coarse world map with the chosen playable
+    /// window outlined in white and the inner edge of its border band in magenta;
+    /// prints the window offset and the continental crust the band drowns.
+    #[arg(long)]
+    crop_out: Option<PathBuf>,
     #[command(flatten)]
     overrides: OverrideArgs,
 }
@@ -343,6 +349,31 @@ fn run_world_tectonics(args: &WorldTectonicsArgs) -> Result<bool, String> {
         let png = render::encode_png(&seafloor_image(&h)).map_err(|e| e.to_string())?;
         std::fs::write(path, png).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     }
+    if let Some(path) = &args.crop_out {
+        let crop = Crop::from_history(&h, &spec.geometry);
+        let png = render::encode_png(&crop_image(
+            &h,
+            &crop,
+            spec.geometry.coarse_cells() as usize,
+        ))
+        .map_err(|e| e.to_string())?;
+        std::fs::write(path, png).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        let planned = planned_offset_blocks(spec.salt, &spec.geometry);
+        println!(
+            "crop offset ({}, {}) blocks (planned ({}, {})), band continental {:.0} km2 of \
+             {:.0} km2 playable (share {:.4}), playable continental share {:.3}, edge to land \
+             {:.1} km",
+            crop.offset_blocks.0,
+            crop.offset_blocks.1,
+            planned.0,
+            planned.1,
+            crop.band_continental_km2,
+            crop.playable_continental_km2,
+            crop.submerged_share(),
+            crop.playable_continental_km2 / (spec.geometry.playable_blocks as f64 * 0.025).powi(2),
+            crop.edge_to_land_km
+        );
+    }
     println!(
         "seed {} playable {} blocks, domain {} cells, {} steps ({} dispersing), {:.0} Myr",
         args.seed, spec.geometry.playable_blocks, h.n, h.steps, h.dispersal_steps, h.t_end_myr
@@ -478,6 +509,32 @@ fn world_image(h: &WorldHistory) -> render::Rgba {
         height: n as u32,
         pixels,
     }
+}
+
+/// The coarse world map with the playable window of `crop` (`m` coarse cells a
+/// side) outlined in white and the inner edge of its border band in magenta,
+/// both wrapped across the domain seam.
+fn crop_image(h: &WorldHistory, crop: &Crop, m: usize) -> render::Rgba {
+    let mut image = world_image(h);
+    let n = h.n;
+    let cell = tethys_engine::params::COARSE_CELL_BLOCKS;
+    let (ox, oz) = (
+        (crop.offset_blocks.0 / cell) as usize,
+        (crop.offset_blocks.1 / cell) as usize,
+    );
+    let band = band_cells(BORDER_BAND_BLOCKS, cell);
+    let mut ring = |inset: usize, rgb: [u8; 3]| {
+        let (lo, hi) = (inset, m - 1 - inset);
+        for k in lo..=hi {
+            for (lx, lz) in [(k, lo), (k, hi), (lo, k), (hi, k)] {
+                let c = ((oz + lz) % n) * n + (ox + lx) % n;
+                image.pixels[4 * c..4 * c + 3].copy_from_slice(&rgb);
+            }
+        }
+    };
+    ring(0, [255, 255, 255]);
+    ring(band, [255, 0, 255]);
+    image
 }
 
 /// The seafloor age map: oceanic crust from white at 0 Myr through orange

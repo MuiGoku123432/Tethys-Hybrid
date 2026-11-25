@@ -246,7 +246,7 @@ Product Contract preservation: Product Contract unchanged. R14's "without a jump
     - the broad cell is 32 blocks (800 m);
     - the detail cell stays at 16 blocks (400 m).
   - The playable width snaps to the nearest multiple of 12,288 blocks (one region core) between 98,304 and 393,216 whose coarse cell count is 2-3-5-smooth, so the periodic FFT has small factors.
-  - The default 200k becomes 196,608 blocks (4,915 km, 1,024 coarse cells). The simulated wrapped domain is the playable width times 1.25, snapped the same way: 245,760 blocks and 1,280 coarse cells at the default.
+  - The default 200k becomes 196,608 blocks (4,915 km, 1,024 coarse cells). The simulated wrapped domain is the playable width times 1.5 (1.25 before the 2026-11-25 revision in KTD9), snapped the same way: 294,912 blocks and 1,536 coarse cells at the default.
   - Unsnapped widths are corrected and reported, never refused.
   - Instantiates the width decision: Governs R1 and R16 via the Product Contract Key Decision. (session-settled: user-approved — chosen over the vanilla border and over a 100k default: big enough to explore and still playable.)
   - Conflict call-out: the user accepted "about a minute" at 400k. The performance review estimates world tectonics at 393,216 blocks at tens of minutes single-threaded, because steps grow with travel in cells. KTD16's ladder brings it down, but probably not to a minute. The 196,608 default stays inside its budget. U12 records the measured 400k time for the user.
@@ -300,6 +300,7 @@ Product Contract preservation: Product Contract unchanged. R14's "without a jump
   - The outer 150 km of the playable world is the border band. Inside it, depth tapers smoothly to abyssal.
   - Any land the band still meets is submerged along the taper, so it becomes a coast rather than a cut. That guarantees R4 even on a seed where no land-free window exists.
   - Instantiates the ocean-border decision, Governs R3 and R4. (session-settled: user-directed — chosen over an ocean border in the simulation too: realistic drift now, simple edges in the game.)
+  - Revised 2026-11-25 after U7 measured 3.0-3.7 % submerged land on the gate seeds with a 1.25× domain (stop condition). The domain becomes the playable width times 1.5 (294,912 blocks, 1,536 coarse cells at the default), the supercontinent keeps its share of the domain, and the history places convergence attractors away from a planned window's border band so land tends to stay off the border. The 2 % submerged-land figure becomes a target: close to 2 % is acceptable, up to about 2.5 % on a seed. (session-settled: user-directed — "a is fine as long as we are not sacrificing too much quality and it doesn't have to be perfect it can just be pretty close"; chosen over raising the limit to 4 %, a narrower band, and the same land amount in a bigger domain, which dropped playable land to 11-23 %.) Quality bars of the tectonics gate are unchanged; the 4-minute budget may be exceeded slightly rather than trade quality.
 - KTD10. **The broad pass covers the playable world at 800 m. It owns everything non-local.**
   - It runs:
     - crust elevation;
@@ -502,7 +503,7 @@ All engine paths are under `tethys-engine/src/` unless shown otherwise.
 **Patterns to follow:** the `WorldParams` validation table and range errors in `params.rs`. The `continent_dir` and `cache_key` shape in `pipeline.rs`.
 
 **Test scenarios:**
-- A width of 200,000 snaps to 196,608, with 1,024 coarse cells, a domain of 245,760 blocks and a 16 × 16 region grid.
+- A width of 200,000 snaps to 196,608, with 1,024 coarse cells, a domain of 294,912 blocks (245,760 before the KTD9 revision) and a 16 × 16 region grid.
 - Widths of 100,000 and 400,000 snap to 98,304 and 393,216.
 - 99,999 and 400,001 are rejected with a range error naming `world.world_width_blocks`.
 - A width whose nearest multiple has a coarse count that is not 2-3-5-smooth snaps to the nearest smooth one, and the correction is reported.
@@ -719,7 +720,7 @@ All engine paths are under `tethys-engine/src/` unless shown otherwise.
 - With land everywhere except one ocean strip, the window edges fall in the strip.
 - With a ring-shaped supercontinent that no window can avoid, the band submerges the land it meets. The playable border shows only ocean and no straight coastline at the window edge.
 - The window choice is identical on two runs, and its offset is a multiple of the coarse cell.
-- On the gate seeds, the continental area submerged by the band is at most 2 % of present-day land. If it is not, stop per the Goal Capsule (a settled decision proves unworkable).
+- On the gate seeds, the continental area submerged by the band is close to 2 % of present-day land, at most about 2.5 % on any seed (revised 2026-11-25, see KTD9). If it is far over, stop per the Goal Capsule. Measured at U7: 1.42 / 0.47 / 1.47 % on the gate seeds; seeds 5, 8, 13, 21, 34, 55 reach 2.5-10.4 % and are carried to U13.
 
 **Verification:** Every gate seed has ocean on all four borders.
 
@@ -922,6 +923,7 @@ All engine paths are under `tethys-engine/src/` unless shown otherwise.
 **Approach:**
 1. Run the world report on the review seed and 9 random seeds at the default width.
 2. Tune plate speeds, continent area, feature spacing and the border band toward R7 and R16. Record each change.
+   - Carried from U7: submerged land 2.6-10.4 % on survey seeds 5, 8, 13, 21, 34, 55 (worst 21); playable land 12-44 % across ten seeds (21 and 55 near 12 %, review seed 44 %); seed 13 travel 0.77 domain widths; world time 245-286 s at the default width, over the 240 s budget (KTD9 revision accepts a slight overrun).
 3. Render hillshade and ocean depth for the survey.
 4. Write the records.
 

@@ -17,6 +17,7 @@ pub mod pipeline;
 pub mod report;
 pub mod stages;
 pub mod torus;
+pub mod world;
 
 /// Version of every on-disk format this crate writes. Bump when output bytes change.
 pub const SCHEMA_VERSION: u32 = 1;

@@ -1167,7 +1167,7 @@ impl<'a> Ahead<'a> {
     /// The cell holding unwrapped point (x, z).
     fn cell(&self, x: f64, z: f64) -> usize {
         let side = self.n as f64;
-        let k = |v: f64| (v.rem_euclid(side) as usize).min(self.n - 1);
+        let k = |v: f64| (crate::torus::wrap_period(v, side) as usize).min(self.n - 1);
         k(z) * self.n + k(x)
     }
 
@@ -1184,7 +1184,8 @@ impl<'a> Ahead<'a> {
             return true;
         }
         let (i, j) = (c % n, c / n);
-        let mut seen: Vec<usize> = Vec::new();
+        // Plates already tested, as a bitset over plate ranks (at most 256).
+        let mut seen = [0u64; 4];
         for dj in 0..=2 * self.reach {
             for di in 0..=2 * self.reach {
                 let (ii, jj) = (
@@ -1192,10 +1193,10 @@ impl<'a> Ahead<'a> {
                     (j + n - self.reach % n + dj) % n,
                 );
                 let q = self.roots[jj * n + ii];
-                if q == usize::MAX || q == plate || seen.contains(&q) {
+                if q == usize::MAX || q == plate || seen[q / 64] & (1 << (q % 64)) != 0 {
                     continue;
                 }
-                seen.push(q);
+                seen[q / 64] |= 1 << (q % 64);
                 let (dtheta, dx, dz) = self.moves[q];
                 let s = scale[q];
                 let (px, pz) = self.pivots[q];
@@ -1504,7 +1505,12 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
             if let Some(comp) = &last {
                 (together, carried) = continents_together(comp, n);
             }
-            phase = Phase::Convergence(assign_attractors(&plates, &world.attractors, n));
+            phase = Phase::Convergence(assign_attractors(
+                &plates,
+                &world.attractors,
+                world.window,
+                n,
+            ));
         }
         for (k, _) in rift_steps.iter().enumerate().filter(|&(_, &at)| at == step) {
             let draw = MicroRiftDraw {
@@ -1537,7 +1543,6 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
         if step % steer == 0 || step == dispersal_steps {
             let motion = WorldMotion {
                 salt,
-                attractors: &world.attractors,
                 phase: &phase,
                 speed: &speed,
                 speed_max: f64::from(p.speed_max_mm_yr),
@@ -1790,8 +1795,8 @@ fn micro_rift(
 enum Phase {
     /// The continents push away from each other.
     Dispersal,
-    /// Each continental plate's attractor.
-    Convergence(Vec<Option<usize>>),
+    /// The point each continental plate converges on (coarse cells).
+    Convergence(Vec<Option<(f64, f64)>>),
 }
 
 /// Each plate's continental centroid and continental cell count, if it
@@ -1832,7 +1837,6 @@ fn repulsion(pieces: &[Option<((f64, f64), f64)>], i: usize, side: f64) -> Optio
 /// What `draw_world_motions` steers by.
 struct WorldMotion<'a> {
     salt: u64,
-    attractors: &'a [(f64, f64)],
     phase: &'a Phase,
     speed: &'a [f64],
     speed_max: f64,
@@ -1872,8 +1876,7 @@ fn draw_world_motions(plates: &mut [Plate], m: &WorldMotion, n: usize, km_per_ce
             }
             (Phase::Convergence(targets), Some(((cx, cz), _))) => {
                 spins = true;
-                if let Some(a) = targets[i] {
-                    let (ax, az) = m.attractors[a];
+                if let Some((ax, az)) = targets[i] {
                     let (dx, dz) = (wrap_offset(cx, ax, side), wrap_offset(cz, az, side));
                     let len = (dx * dx + dz * dz).sqrt();
                     speed *= (len / (ARRIVE_FRAC * side)).min(1.0);
@@ -1902,23 +1905,73 @@ fn draw_world_motions(plates: &mut [Plate], m: &WorldMotion, n: usize, km_per_ce
     }
 }
 
-/// Each plate's attractor: the one nearest its continental centroid on the
-/// torus (ties to the lower index), or `None` for a plate without continent.
-fn assign_attractors(plates: &[Plate], attractors: &[(f64, f64)], n: usize) -> Vec<Option<usize>> {
+/// The point each plate converges on (`None` for a plate without continent).
+/// The last of `attractors` lies out in the cropped-away ocean, the others in
+/// the planned playable window centred on `window`. Continental plates are
+/// ranked by how far their continental centroid lies from the window centre
+/// (the larger wrapped axis offset, so the window's square shape counts; ties
+/// to the lower rank). The nearest head for their nearest window attractor
+/// (ties to the lower index), until they hold the window's share of the
+/// domain's area of all continental crust; the rest head for the outside
+/// attractor. The window so gathers about its fair share of land, and its
+/// border band, between the two gatherings, tends to stay open sea.
+fn assign_attractors(
+    plates: &[Plate],
+    attractors: &[(f64, f64)],
+    window: (f64, f64),
+    n: usize,
+) -> Vec<Option<(f64, f64)>> {
     let side = n as f64;
-    plates
+    let half = world_layout::WINDOW_HALF_FRAC * side;
+    let window_share = (2.0 * half / side) * (2.0 * half / side);
+    let outside = attractors.len() - 1;
+    let pieces: Vec<Option<((f64, f64), f64)>> = plates
         .iter()
         .map(|plate| {
-            let (cx, cz) = continental_centroid(plate)?;
+            let centroid = continental_centroid(plate)?;
+            Some((centroid, plate.continental_cells().len() as f64))
+        })
+        .collect();
+    let total: f64 = pieces.iter().flatten().map(|&(_, area)| area).sum();
+    let mut order: Vec<(f64, usize)> = pieces
+        .iter()
+        .enumerate()
+        .filter_map(|(i, piece)| {
+            let ((cx, cz), _) = (*piece)?;
+            let d = wrap_offset(window.0, cx, side)
+                .abs()
+                .max(wrap_offset(window.1, cz, side).abs());
+            Some((d, i))
+        })
+        .collect();
+    order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut inside = vec![false; plates.len()];
+    let mut gathered = 0.0;
+    for &(_, i) in &order {
+        let area = pieces[i].map_or(0.0, |(_, area)| area);
+        if gathered + 0.5 * area > window_share * total {
+            break;
+        }
+        inside[i] = true;
+        gathered += area;
+    }
+    pieces
+        .iter()
+        .enumerate()
+        .map(|(i, piece)| {
+            let ((cx, cz), _) = (*piece)?;
+            if !inside[i] {
+                return Some(attractors[outside]);
+            }
             let mut best = (f64::INFINITY, 0);
-            for (a, &(ax, az)) in attractors.iter().enumerate() {
+            for (a, &(ax, az)) in attractors[..outside].iter().enumerate() {
                 let (dx, dz) = (wrap_offset(cx, ax, side), wrap_offset(cz, az, side));
                 let d = dx * dx + dz * dz;
                 if d < best.0 {
                     best = (d, a);
                 }
             }
-            Some(best.1)
+            Some(attractors[best.1])
         })
         .collect()
 }
@@ -2941,6 +2994,46 @@ mod tests {
         (touched.expect("the continents meet"), collisions)
     }
 
+    /// Four 100-cell continents at growing distance from the planned window
+    /// centre on a 90-cell domain (a 60-cell window, 4/9 of the domain): the
+    /// nearest two hold 200 of the 400 continental cells, as near the
+    /// window's 178-cell share as whole plates allow, and head for the window
+    /// attractor; the third, though inside the window, and the fourth, out in
+    /// the cropped area, head for the outside attractor.
+    #[test]
+    fn the_window_gathers_its_share_of_continents_nearest_its_centre() {
+        let n = 90;
+        let square = |x0: usize, z0: usize| {
+            move |i: usize, j: usize| (x0..x0 + 10).contains(&i) && (z0..z0 + 10).contains(&j)
+        };
+        let shapes = [square(40, 40), square(55, 40), square(40, 60), square(0, 0)];
+        let mut cells: Vec<Vec<Cell>> = (0..5).map(|_| Vec::new()).collect();
+        for j in 0..n {
+            for i in 0..n {
+                let owner = shapes.iter().position(|inside| inside(i, j));
+                let (k, crust_type) = owner.map_or((4, OCEANIC), |k| (k, CONTINENTAL));
+                cells[k].push(Cell {
+                    i,
+                    j,
+                    crust_type,
+                    thickness: 35_000.0,
+                    birth: -100.0,
+                });
+            }
+        }
+        let plates: Vec<Plate> = cells
+            .iter()
+            .enumerate()
+            .map(|(k, cells)| Plate::new_wrapped(k as u8, n, cells))
+            .collect();
+        let (inner, outer) = ((45.0, 45.0), (0.0, 0.0));
+        let targets = assign_attractors(&plates, &[inner, outer], inner, n);
+        assert_eq!(
+            targets,
+            vec![Some(inner), Some(inner), Some(outer), Some(outer), None]
+        );
+    }
+
     #[test]
     fn a_head_on_collision_fires_at_two_cells_a_step_as_at_one() {
         let (one, logged_one) = head_on(1.0);
@@ -2982,7 +3075,7 @@ mod tests {
         }
     }
 
-    /// 20 world plates on the default 1,280-cell domain: wrapped Voronoi cells
+    /// 20 world plates on the default 1,536-cell domain: wrapped Voronoi cells
     /// around hashed seeds (ties to the lower index), the first six carrying a
     /// continent of radius 90 cells around their seed, moving at 20-60 mm/yr
     /// with a slow spin.
@@ -3032,14 +3125,14 @@ mod tests {
     }
 
     /// The baseline for the world tectonics speed budget: one world history
-    /// step on the default 1,280-cell domain with 20 plates, timed. Run with
+    /// step on the default 1,536-cell domain with 20 plates, timed. Run with
     /// `--ignored --nocapture` to see the time.
     #[test]
     #[ignore = "timing baseline; run explicitly"]
     // Wall-clock for the printed timing only; never read by the history.
     #[allow(clippy::disallowed_methods)]
     fn one_world_step_at_the_default_domain_is_timed() {
-        let n = 1280;
+        let n = 1536;
         let cell_m = 4800.0;
         let p = TectonicsParams::default();
         let mut plates = world_plates(n);

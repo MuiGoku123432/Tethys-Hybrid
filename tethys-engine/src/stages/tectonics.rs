@@ -210,8 +210,8 @@ pub const MIN_COARSE_CELLS: u64 = 8;
 /// history's cost before any work starts.
 pub const MAX_COARSE_CELLS: u64 = 512;
 /// Most coarse cells per side of the world's wrapped domain: the widest world
-/// (393,216 blocks playable) simulates a 2,560-cell domain.
-pub const MAX_WORLD_COARSE_CELLS: u64 = 2560;
+/// (393,216 blocks playable) simulates a 3,072-cell domain.
+pub const MAX_WORLD_COARSE_CELLS: u64 = 3072;
 /// Most plates on the world path: plate ids stay u8 codes, now over their full
 /// range.
 pub const MAX_WORLD_PLATES: usize = 255;
@@ -220,7 +220,7 @@ const _: () = assert!(world_layout::WORLD_PLATES_MAX <= MAX_WORLD_PLATES);
 /// Code version of the world tectonics history, the `world_tectonics` stage
 /// of the world key. It changes when world history bytes change; the
 /// per-tile stage keeps its own `code_version`.
-pub const WORLD_CODE_VERSION: u32 = 2;
+pub const WORLD_CODE_VERSION: u32 = 3;
 
 /// The world's `event_id` layer: a world history logs more than the 255
 /// episodes a per-tile u8 layer can name, so world files store it as u16.

@@ -412,7 +412,7 @@ impl Footprint {
 /// `rem_euclid` can round a tiny negative up to exactly 180, and adding 0 turns
 /// -0 into 0.
 pub(super) fn wrap_axial(deg: f64) -> f64 {
-    let w = deg.rem_euclid(180.0) + 0.0;
+    let w = crate::torus::wrap_period(deg, 180.0) + 0.0;
     if w >= 180.0 { 0.0 } else { w }
 }
 

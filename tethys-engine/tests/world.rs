@@ -14,6 +14,7 @@ use tethys_engine::pipeline::{
 };
 use tethys_engine::report::world_gate;
 use tethys_engine::stages::tectonics::{TectonicsParams, world_history};
+use tethys_engine::world::cut::{BORDER_BAND_BLOCKS, Crop, border_taper, submerge};
 
 fn fresh_dir(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -545,4 +546,44 @@ fn world_histories_keep_distinct_event_ids_and_trace_thickened_crust() {
         );
     }
     assert!(!h.rifted.is_empty(), "no microcontinent rifted off");
+}
+
+/// The border band drowns at most 2 % of each gate seed's playable continental
+/// crust at the default width, the window choice repeats, and every playable
+/// edge is ocean: the outermost coarse cell centres are drowned even under the
+/// highest land.
+#[test]
+#[ignore = "three default-width world histories; run with --ignored"]
+fn the_border_band_drowns_little_land_on_the_gate_seeds() {
+    all_threads();
+    let p = TectonicsParams::default();
+    for seed in GATE_SEEDS {
+        let spec = world_at(seed, 200_000);
+        let h = world_history(&spec, &p).expect("world history runs");
+        let crop = Crop::from_history(&h, &spec.geometry);
+        let side_km = spec.geometry.playable_blocks as f64 * 0.025;
+        let playable_km2 = side_km * side_km;
+        eprintln!(
+            "seed {seed}: {crop:?}, submerged share {:.4}, playable continental share {:.3}",
+            crop.submerged_share(),
+            crop.playable_continental_km2 / playable_km2
+        );
+        assert_eq!(crop, Crop::from_history(&h, &spec.geometry), "seed {seed}");
+        assert_eq!(crop.band_blocks, BORDER_BAND_BLOCKS);
+        assert!(crop.submerged_share() <= 0.02, "seed {seed}: {crop:?}");
+        let w = spec.geometry.playable_blocks;
+        let half = 96.0;
+        for k in 0..spec.geometry.coarse_cells() {
+            let along = (k as f64 + 0.5) * 192.0;
+            for (x, z) in [
+                (half, along),
+                (w as f64 - half, along),
+                (along, half),
+                (along, w as f64 - half),
+            ] {
+                let e = submerge(9000.0, border_taper(w, x, z), -5000.0);
+                assert!(e < 0.0, "seed {seed}: edge ({x}, {z}) at {e} m");
+            }
+        }
+    }
 }

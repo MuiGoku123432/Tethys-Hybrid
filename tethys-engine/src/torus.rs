@@ -9,21 +9,39 @@ use crate::grid::{bspline_weights, clamped_blend};
 use crate::stages::tectonics::rules;
 
 /// The 4-neighbours of cell `c` on the torus, in west, east, north, south order.
+#[inline]
 pub fn neighbours4(c: usize, n: usize) -> [usize; 4] {
     let (x, z) = (c % n, c / n);
-    let row = z * n;
     [
-        row + (x + n - 1) % n,
-        row + (x + 1) % n,
-        ((z + n - 1) % n) * n + x,
-        ((z + 1) % n) * n + x,
+        if x == 0 { c + n - 1 } else { c - 1 },
+        if x + 1 == n { c + 1 - n } else { c + 1 },
+        if z == 0 { c + n * n - n } else { c - n },
+        if z + 1 == n { x } else { c + n },
     ]
+}
+
+/// `v.rem_euclid(period)` for a positive `period`, bit for bit, without the
+/// float remainder call when `v` lies within one period of `0..period`: there
+/// the remainder is `v`, `v + period` or `v - period`, each of which the
+/// remainder would produce exactly (the subtraction is exact for
+/// `period <= v < 2 period`).
+#[inline]
+pub fn wrap_period(v: f64, period: f64) -> f64 {
+    if (0.0..period).contains(&v) {
+        v
+    } else if v < 0.0 && v > -period {
+        v + period
+    } else if v >= period && v < 2.0 * period {
+        v - period
+    } else {
+        v.rem_euclid(period)
+    }
 }
 
 /// The shortest signed offset from `from` to `to` on a circle of length
 /// `period`: in `-period / 2..=period / 2`.
 pub fn wrap_offset(from: f64, to: f64, period: f64) -> f64 {
-    let d = (to - from).rem_euclid(period);
+    let d = wrap_period(to - from, period);
     if d > 0.5 * period { d - period } else { d }
 }
 
@@ -119,11 +137,59 @@ mod tests {
     }
 
     #[test]
+    fn wrap_period_equals_rem_euclid_bit_for_bit() {
+        let mut values = vec![
+            0.0,
+            -0.0,
+            1e-300,
+            -1e-300,
+            -1e-17,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ];
+        for period in [180.0, 1536.0, 0.1, 7.3] {
+            for k in -3..=3 {
+                let edge = f64::from(k) * period;
+                for d in [0.0, 1e-12, -1e-12, f64::EPSILON, -f64::EPSILON] {
+                    values.push(edge + d);
+                }
+                values.push(edge.next_up());
+                values.push(edge.next_down());
+            }
+        }
+        for c in 0..20_000u64 {
+            values.push((f64::from(unit_f32(hash(2, 0x5750, 0, 0, c))) - 0.4) * 9000.0);
+        }
+        for period in [180.0, 1536.0, 0.1, 7.3] {
+            for &v in &values {
+                let (a, b) = (wrap_period(v, period), v.rem_euclid(period));
+                assert!(
+                    a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()),
+                    "{v} mod {period}: {a} vs {b}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn neighbours_wrap_at_every_edge() {
         let n = 5;
         assert_eq!(neighbours4(0, n), [4, 1, 20, 5]);
         assert_eq!(neighbours4(24, n), [23, 20, 19, 4]);
         assert_eq!(neighbours4(12, n), [11, 13, 7, 17]);
+        for n in [1, 2, 3, 7] {
+            for c in 0..n * n {
+                let (x, z) = (c % n, c / n);
+                let want = [
+                    z * n + (x + n - 1) % n,
+                    z * n + (x + 1) % n,
+                    ((z + n - 1) % n) * n + x,
+                    ((z + 1) % n) * n + x,
+                ];
+                assert_eq!(neighbours4(c, n), want, "n {n} cell {c}");
+            }
+        }
     }
 
     #[test]
