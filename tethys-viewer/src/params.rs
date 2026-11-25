@@ -1,13 +1,19 @@
 //! The parameter override form (D-09): one section for `world` and one per PIPELINE
-//! stage, each listing the fields of its resolved defaults. Nothing here names a
-//! field, so the form follows whatever parameters the engine declares.
+//! stage, each listing the fields of its resolved defaults; or, for a finite world,
+//! one section per section its world key reads. Nothing here names a field, so the
+//! form follows whatever parameters the engine declares.
 
 use std::collections::BTreeMap;
 
 use eframe::egui;
 use serde_json::{Map, Value};
-use tethys_engine::params::{Overrides, ParamError, WorldParams, resolve_section};
-use tethys_engine::stages::PIPELINE;
+use tethys_engine::params::{Overrides, ParamError, WorldMapParams, WorldParams, resolve_section};
+use tethys_engine::stages::tectonics::TectonicsParams;
+use tethys_engine::stages::{self, PIPELINE};
+
+/// The stages whose sections a finite world's broad pass and regions read, after
+/// `world_map` and `tectonics`.
+const WORLD_STAGES: [&str; 3] = ["crust", "uplift", "relief"];
 
 /// Sections with their default field values, the edited fields (`section.field` ->
 /// raw text) and errors placed under a field or at the top.
@@ -28,6 +34,30 @@ impl ParamForm {
         for stage in PIPELINE {
             let bytes = stage.resolve_params(None).map_err(|e| e.to_string())?;
             sections.push((stage.name().to_owned(), fields_of(&bytes)?));
+        }
+        Ok(ParamForm {
+            sections,
+            edits: BTreeMap::new(),
+            errors: BTreeMap::new(),
+            top_error: None,
+        })
+    }
+
+    /// The sections a finite world reads: `world_map` (its width among them),
+    /// `tectonics`, then the broad pass's stages, each from its resolved defaults.
+    pub fn for_world() -> Result<ParamForm, String> {
+        let (_, map): (WorldMapParams, Vec<u8>) =
+            resolve_section(None, "world_map").map_err(|e| e.to_string())?;
+        let (_, tectonics): (TectonicsParams, Vec<u8>) =
+            resolve_section(None, "tectonics").map_err(|e| e.to_string())?;
+        let mut sections = vec![
+            ("world_map".to_owned(), fields_of(&map)?),
+            ("tectonics".to_owned(), fields_of(&tectonics)?),
+        ];
+        for name in WORLD_STAGES {
+            let stage = stages::find(name).ok_or_else(|| format!("no stage {name}"))?;
+            let bytes = stage.resolve_params(None).map_err(|e| e.to_string())?;
+            sections.push((name.to_owned(), fields_of(&bytes)?));
         }
         Ok(ParamForm {
             sections,

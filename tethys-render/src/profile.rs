@@ -11,6 +11,7 @@ use tethys_engine::column::{
 use tethys_engine::mapfile::LayerData;
 use tethys_engine::pipeline::{EngineError, Run};
 
+use crate::world::DetailSource;
 use crate::{RenderError, load_layer};
 
 /// Upper bound on the samples of one profile (T-01.2-05): a longer line is sampled
@@ -179,6 +180,52 @@ pub fn read_profile(
         profile.length_m = blocks * metres_per_block;
     }
     Ok(profile)
+}
+
+/// The profile of a finite world from playable block `a` to block `b`
+/// (clamped to the world), over the heights the viewer draws (`src`): each
+/// block's height is bilinear between the detail cells around its centre.
+/// Sampled at every block along the longer axis up to `PROFILE_SAMPLES_MAX`
+/// samples, and at that many evenly spaced blocks beyond it. World heights are
+/// relative to sea level, so surface y comes from them directly.
+pub fn read_world_profile(
+    src: &DetailSource,
+    a: (i64, i64),
+    b: (i64, i64),
+    s: &ColumnSettings,
+) -> Profile {
+    let detail_blocks = tethys_engine::params::DETAIL_CELL_BLOCKS;
+    let last = i64::from(src.layout().detail_cells) * detail_blocks - 1;
+    let clamp = |p: (i64, i64)| (p.0.clamp(0, last), p.1.clamp(0, last));
+    let (a, b) = (clamp(a), clamp(b));
+    // Detail-cell-centre coordinate of a block's centre.
+    #[allow(clippy::cast_precision_loss)]
+    let centre = |v: i64| (v as f64 + 0.5) / detail_blocks as f64 - 0.5;
+    let blocks = line_blocks(a, b);
+    let mut profile = Profile {
+        heights: Vec::with_capacity(blocks.len()),
+        surface_y: Vec::with_capacity(blocks.len()),
+        blocks: Vec::with_capacity(blocks.len()),
+        length_m: 0.0,
+        metres_per_cell: src.layout().detail_metres,
+        #[allow(clippy::cast_possible_truncation)]
+        a: (centre(a.0) as f32, centre(a.1) as f32),
+        #[allow(clippy::cast_possible_truncation)]
+        b: (centre(b.0) as f32, centre(b.1) as f32),
+    };
+    for (x, z) in blocks {
+        let height = src.height_at(centre(x), centre(z));
+        profile.heights.push(height);
+        profile
+            .surface_y
+            .push(column_from_height(f64::from(height), s).surface_y);
+        profile.blocks.push((x, z));
+    }
+    // World spans are at most 393,216 blocks, exact in f64.
+    #[allow(clippy::cast_precision_loss)]
+    let span = ((b.0 - a.0) as f64).hypot((b.1 - a.1) as f64);
+    profile.length_m = span * tethys_engine::params::WORLD_METRES_PER_BLOCK;
+    profile
 }
 
 #[cfg(test)]

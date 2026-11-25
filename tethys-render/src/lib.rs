@@ -7,6 +7,7 @@ pub mod cell;
 pub mod profile;
 mod tables;
 pub mod view;
+pub mod world;
 
 use std::fmt;
 
