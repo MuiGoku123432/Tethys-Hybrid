@@ -2055,7 +2055,7 @@ fn self_touching(land: &[bool], label: &[u32], count: usize, n: usize) -> usize 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stages::tectonics::history::EventKind;
+    use crate::stages::tectonics::history::{EventKind, PresentFields};
 
     /// A world history of n x n 4.8 km cells holding `land` as continental
     /// crust with a sharp coast, one plate that travelled `travel` widths and
@@ -2088,6 +2088,7 @@ mod tests {
             orogeny_type: vec![0; n * n],
             features: Vec::new(),
             plumes: Vec::new(),
+            present: PresentFields::quiet(n * n),
         }
     }
 

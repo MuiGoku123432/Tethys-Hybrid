@@ -125,6 +125,12 @@ const SHELF_WAVELENGTH_M: f64 = 120_000.0;
 const LOW_CAUSE_THIN_CRUST: u8 = 1;
 const LOW_CAUSE_FORELAND: u8 = 2;
 const LOW_CAUSE_RIFT: u8 = 3;
+/// `low_cause` code of an inland sea on the world path: an enclosed below-sea
+/// patch of at least `INLAND_SEA_MIN_KM2`, kept at its depth.
+pub const LOW_CAUSE_INLAND_SEA: u8 = 4;
+/// Enclosed water at least this large is an inland sea on the world path, in
+/// km² (a remnant ocean basin, as the Black Sea is), not a basin to fill.
+pub const INLAND_SEA_MIN_KM2: f64 = 10_000.0;
 /// A cell whose flexural correction is below minus this lies in a foreland
 /// moat (`low_cause` foreland basin).
 pub const FORELAND_MIN_M: f32 = 50.0;
@@ -595,6 +601,21 @@ fn explain_enclosed_water(
     h: usize,
     sea: f32,
 ) -> (Vec<u8>, Vec<bool>) {
+    explain_enclosed_water_with(elevation, causes, age_myr, (w, h), sea, usize::MAX)
+}
+
+/// `explain_enclosed_water`, except that an enclosed patch of at least
+/// `sea_cells` cells is an inland sea: every cell is labelled
+/// `LOW_CAUSE_INLAND_SEA` and keeps its depth, neither filled nor turned into
+/// a lake (the world path; the per-tile stage passes `usize::MAX`).
+fn explain_enclosed_water_with(
+    elevation: &mut [f32],
+    causes: &[(&[bool], u8)],
+    age_myr: &[f32],
+    (w, h): (usize, usize),
+    sea: f32,
+    sea_cells: usize,
+) -> (Vec<u8>, Vec<bool>) {
     let mut low_cause = vec![0u8; elevation.len()];
     let mut open_sea = vec![false; elevation.len()];
     let mut seen = vec![false; elevation.len()];
@@ -627,6 +648,12 @@ fn explain_enclosed_water(
         if touches_edge {
             for &i in &cells {
                 open_sea[i] = true;
+            }
+            continue;
+        }
+        if cells.len() >= sea_cells {
+            for &i in &cells {
+                low_cause[i] = LOW_CAUSE_INLAND_SEA;
             }
             continue;
         }
@@ -1129,6 +1156,343 @@ fn coast_roughness_m(seed: u64, p: &CrustParams, octaves: u32, x_m: f64, z_m: f6
         z_m * scale,
     );
     f64::from(p.coast_roughness_m) * n * taper
+}
+
+/// A square grid of the world path: the broad grid or a region's window.
+/// Cell (i, j) has its centre at world metres (`origin_m` + (i + 0.5)
+/// `metres_per_cell`, `origin_m` + (j + 0.5) `metres_per_cell`), measured
+/// from the playable world's north-west corner, and every noise site is keyed
+/// by `salt` at those world metres.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WorldGrid {
+    pub salt: u64,
+    pub cells: usize,
+    pub metres_per_cell: f64,
+    pub origin_m: f64,
+}
+
+impl WorldGrid {
+    /// World metres of the centre of cell `k` along either axis.
+    pub fn centre_m(&self, k: usize) -> f64 {
+        self.origin_m + (k as f64 + 0.5) * self.metres_per_cell
+    }
+}
+
+/// The coarse fields the world flexure reads, row-major n x n on the wrapped
+/// domain.
+pub(crate) struct WorldFlexureInputs<'a> {
+    /// Continental fraction 0..=1.
+    pub continental: &'a [f64],
+    pub thickness: &'a [f64],
+    pub crust_age: &'a [f64],
+    pub orogeny_type: &'a [u8],
+    pub orogeny_age: &'a [f64],
+    pub deform_age: &'a [f64],
+    pub upper_plate_regime: &'a [u8],
+}
+
+/// Flexural correction in metres of every cell of the wrapped n x n domain of
+/// `cell_m`-metre cells (the world form of `flexural_correction_m`): the
+/// continental thickening above `reference_thickness_m` loads a plate whose
+/// elastic thickness follows each column's history (`column_te_m`), spread
+/// inland from the weak ocean and smoothed over `flow_length_m` across the
+/// seam (`smooth_te_wrapped`), and is filtered by the periodic blended solve,
+/// which needs no padding: the world wraps, so the transform's periodic image
+/// is the world itself. `None` when n has a prime factor other than 2, 3 and
+/// 5. Oceanic depth is thermally compensated, so only the continental
+/// thickening flexes.
+pub(crate) fn world_flexural_correction(
+    t: &WorldFlexureInputs,
+    n: usize,
+    cell_m: f64,
+    p: &CrustParams,
+) -> Option<Vec<f64>> {
+    let reference = f64::from(p.reference_thickness_m);
+    let load: Vec<f64> = (0..n * n)
+        .map(|i| t.continental[i] * (t.thickness[i] - reference).max(0.0))
+        .collect();
+    let te: Vec<f64> = (0..n * n)
+        .map(|i| {
+            column_te_m(
+                p,
+                ColumnHistory {
+                    crust_age_myr: t.crust_age[i],
+                    orogeny_type: t.orogeny_type[i],
+                    orogeny_age_myr: t.orogeny_age[i],
+                    deform_age_myr: t.deform_age[i],
+                    regime: t.upper_plate_regime[i],
+                    thickness_m: t.thickness[i],
+                },
+            )
+        })
+        .collect();
+    let ocean: Vec<bool> = t.continental.iter().map(|&c| c < 0.5).collect();
+    let te = smooth_te_wrapped(&te, &ocean, n, f64::from(p.flow_length_m) / cell_m);
+    let flexed = flexure::blended_periodic_flexural_elevation(
+        &load,
+        &te,
+        n,
+        cell_m,
+        f64::from(p.flow_length_m),
+        p.te_solutions as usize,
+    )?;
+    Some(
+        flexed
+            .iter()
+            .zip(&load)
+            .map(|(&e, &dh)| e - AIRY * dh)
+            .collect(),
+    )
+}
+
+/// `smooth_te` on the wrapped n x n domain: each cell first takes the least
+/// of its own thickness and that of any `ocean` cell within `TE_MARGIN_FLOWS`
+/// flow lengths (a square window across the seam), then a separable Gaussian
+/// of standard deviation `sigma_cells` truncated at 3 sigma, every window
+/// wrapping, clamped to the range of `te`. There is no border to renormalise
+/// at and no forebulge cap: the world has no box to fit.
+fn smooth_te_wrapped(te: &[f64], ocean: &[bool], n: usize, sigma_cells: f64) -> Vec<f64> {
+    let lo = te.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = te.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let footprint = ((TE_MARGIN_FLOWS * sigma_cells).ceil() as usize).min(n / 2);
+    let wrap = |k: usize, d: isize| (k as isize + d).rem_euclid(n as isize) as usize;
+    let least = |src: &[f64], at: &dyn Fn(usize, usize) -> usize| {
+        let mut out = vec![0.0; n * n];
+        for line in 0..n {
+            for k in 0..n {
+                out[at(line, k)] = (-(footprint as isize)..=footprint as isize)
+                    .map(|d| src[at(line, wrap(k, d))])
+                    .fold(f64::INFINITY, f64::min);
+            }
+        }
+        out
+    };
+    let under_ocean: Vec<f64> = te
+        .iter()
+        .zip(ocean)
+        .map(|(&t, &l)| if l { t } else { f64::INFINITY })
+        .collect();
+    let near = least(&least(&under_ocean, &|z, x| z * n + x), &|x, z| z * n + x);
+    let te: Vec<f64> = te.iter().zip(&near).map(|(&t, &u)| t.min(u)).collect();
+    let reach = ((3.0 * sigma_cells).ceil() as usize).min(n / 2);
+    let taps: Vec<f64> = (0..=reach)
+        .map(|d| {
+            let u = d as f64 / sigma_cells;
+            libm::exp(-0.5 * u * u)
+        })
+        .collect();
+    let pass = |src: &[f64], at: &dyn Fn(usize, usize) -> usize| {
+        let mut out = vec![0.0; n * n];
+        for line in 0..n {
+            for k in 0..n {
+                let (mut sum, mut weight) = (0.0, 0.0);
+                for d in -(reach as isize)..=reach as isize {
+                    let tap = taps[d.unsigned_abs()];
+                    sum += tap * src[at(line, wrap(k, d))];
+                    weight += tap;
+                }
+                out[at(line, k)] = sum / weight;
+            }
+        }
+        out
+    };
+    let rows = pass(&te, &|z, x| z * n + x);
+    pass(&rows, &|x, z| z * n + x)
+        .into_iter()
+        .map(|v| v.clamp(lo, hi))
+        .collect()
+}
+
+/// The fields the broad crust reads, one value per cell of its `WorldGrid`,
+/// sampled from the world history (`correction` from the world flexure) and
+/// the border band (`taper`, `world::cut::border_band`).
+pub(crate) struct BroadCrustInputs<'a> {
+    pub crust_type: &'a [u8],
+    pub thickness: &'a [f32],
+    pub crust_age: &'a [f32],
+    pub orogeny_type: &'a [u8],
+    pub orogeny_age: &'a [f32],
+    pub trench_depth: &'a [f32],
+    pub boundary_type: &'a [u8],
+    pub correction: &'a [f32],
+    pub taper: &'a [f32],
+}
+
+/// The crust stage's rules over the whole broad grid `g` (sea level at the
+/// datum, 0 m): isostasy on the sampled thickness and seafloor age, the world
+/// flexure, trenches, interior swell and coast roughness keyed by the world
+/// salt at world metres, and the border band in place of the edge fade: the
+/// field is pulled toward `ABYSS_DEPTH_M` by the band's taper, so land the
+/// band meets becomes a coast. Open sea is the water connected to the grid's
+/// edge, which lies in the band's abyss beyond the playable world; enclosed
+/// patches take a cause or are filled as on the per-tile path, except that one
+/// of at least `INLAND_SEA_MIN_KM2` stays an inland sea
+/// (`LOW_CAUSE_INLAND_SEA`). The open sea below each coast is filled to a
+/// shelf and slope, faded by the taper. Returns elevation and `low_cause`.
+pub(crate) fn broad_crust(
+    t: &BroadCrustInputs,
+    g: &WorldGrid,
+    p: &CrustParams,
+) -> (Vec<f32>, Vec<u8>) {
+    let w = g.cells;
+    let mpc = g.metres_per_cell;
+    let mask: Vec<bool> = t.crust_type.iter().map(|&c| c == CONTINENTAL).collect();
+    let radius = (TYPE_BLEND_M / mpc).round() as usize;
+    let continental = box_mean(&mask, w, w, radius);
+    // Structural elevation: isostasy, flexure and trenches.
+    let structural: Vec<f64> = (0..w * w)
+        .map(|i| {
+            let dh = thickness_anomaly_m(
+                continental[i],
+                f64::from(t.thickness[i]),
+                f64::from(t.crust_age[i]),
+                p,
+            );
+            let e = water_loaded(AIRY * dh + f64::from(t.correction[i]));
+            e - f64::from(t.trench_depth[i]) * (1.0 - continental[i])
+        })
+        .collect();
+    drop(continental);
+    let water: Vec<bool> = structural.iter().map(|&e| e <= 0.0).collect();
+    let shore = distance_transform(&water, w);
+    drop(water);
+    let octaves = coast_octaves(p, mpc);
+    let swell_wavelength = f64::from(p.swell_wavelength_m);
+    let mut elevation: Vec<f32> = crate::par::map_ranges(w, |rows| {
+        let mut out = Vec::with_capacity(rows.len() * w);
+        for z in rows {
+            let z_m = g.centre_m(z);
+            for x in 0..w {
+                let i = z * w + x;
+                let x_m = g.centre_m(x);
+                let mut e = structural[i];
+                e += swell_at(g.salt, p, swell_wavelength, (x_m, z_m), shore[i] * mpc, e);
+                e += coast_roughness_m(g.salt, p, octaves, x_m, z_m, e);
+                e += (-ABYSS_DEPTH_M - e) * f64::from(t.taper[i]);
+                out.push(e as f32);
+            }
+        }
+        out
+    });
+    drop(shore);
+    drop(structural);
+    let rift: Vec<bool> = t.orogeny_type.iter().map(|&o| o == OROGENY_RIFT).collect();
+    let foreland: Vec<bool> = t.correction.iter().map(|&c| c < -FORELAND_MIN_M).collect();
+    let thin: Vec<bool> = mask
+        .iter()
+        .zip(t.thickness)
+        .map(|(&continental, &h)| continental && h < p.thin_crust_m)
+        .collect();
+    drop(mask);
+    let causes: [(&[bool], u8); 3] = [
+        (&rift, LOW_CAUSE_RIFT),
+        (&foreland, LOW_CAUSE_FORELAND),
+        (&thin, LOW_CAUSE_THIN_CRUST),
+    ];
+    let sea_cells = (INLAND_SEA_MIN_KM2 * 1e6 / (mpc * mpc)).ceil() as usize;
+    let (low_cause, open_sea) = explain_enclosed_water_with(
+        &mut elevation,
+        &causes,
+        t.orogeny_age,
+        (w, w),
+        0.0,
+        sea_cells,
+    );
+    drop((rift, foreland, thin));
+    let convergent: Vec<bool> = t
+        .boundary_type
+        .iter()
+        .map(|&b| b == BOUNDARY_CONVERGENT)
+        .collect();
+    let active_dist = distance_transform(&convergent, w);
+    drop(convergent);
+    let shelf_width = |i: usize| {
+        let (x_m, z_m) = (g.centre_m(i % w), g.centre_m(i / w));
+        shelf_width_at(g.salt, p, active_dist[i] * mpc, x_m, z_m)
+    };
+    fill_margins(
+        &mut elevation,
+        &open_sea,
+        w,
+        mpc,
+        p,
+        0.0,
+        |i| f64::from(t.taper[i]),
+        shelf_width,
+    );
+    (elevation, low_cause)
+}
+
+/// Summit of a young volcano above sea level is this plus `EDIFICE_SUMMIT_PER_KM_M`
+/// per km of its diameter (a 5 km arc cone about 800 m, a 50 km hotspot shield
+/// about 3.5 km).
+const EDIFICE_SUMMIT_BASE_M: f64 = 500.0;
+const EDIFICE_SUMMIT_PER_KM_M: f64 = 60.0;
+/// A volcano's summit sinks through sea level this many Myr after its birth,
+/// as the plate under it cools and the edifice erodes (a hotspot island
+/// drowns after about 30 Myr).
+pub const EDIFICE_DROWN_MYR: f64 = 25.0;
+/// The summit sinks no deeper than this below sea level: a drowned guyot.
+const EDIFICE_GUYOT_M: f64 = 1500.0;
+
+/// Summit elevation in metres relative to sea level of a volcano `size_km`
+/// across and `age_myr` old: `EDIFICE_SUMMIT_BASE_M` plus
+/// `EDIFICE_SUMMIT_PER_KM_M` per km when young, sinking linearly to sea level
+/// at `EDIFICE_DROWN_MYR`, and on to at most `EDIFICE_GUYOT_M` below it.
+pub fn edifice_summit_m(size_km: f64, age_myr: f64) -> f64 {
+    let young = EDIFICE_SUMMIT_BASE_M + EDIFICE_SUMMIT_PER_KM_M * size_km;
+    (young * (1.0 - age_myr.max(0.0) / EDIFICE_DROWN_MYR)).max(-EDIFICE_GUYOT_M)
+}
+
+/// One volcano to draw into a world grid: its centre in world metres, its
+/// basal radius in metres and its summit elevation in metres relative to sea
+/// level (`edifice_summit_m`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Edifice {
+    pub x_m: f64,
+    pub z_m: f64,
+    pub radius_m: f64,
+    pub summit_m: f64,
+}
+
+/// Draws `edifices` into `elevation` on grid `g`, in list order: within its
+/// basal radius each raises the surface toward its summit by a bell,
+/// smoothstep(1 - d / radius), so the summit sits on the centre and the flank
+/// meets the ground at the base without a step. A volcano never lowers the
+/// ground (a summit below the surface leaves it), and the border band's
+/// `taper` pulls an edifice toward the abyss like the rest of the field, so
+/// no island stands in the band.
+pub(crate) fn draw_edifices(
+    elevation: &mut [f32],
+    g: &WorldGrid,
+    edifices: &[Edifice],
+    taper: &[f32],
+) {
+    let w = g.cells;
+    let mpc = g.metres_per_cell;
+    let index = |m: f64| ((m - g.origin_m) / mpc - 0.5).floor();
+    for v in edifices {
+        let (lo_x, hi_x) = (index(v.x_m - v.radius_m), index(v.x_m + v.radius_m) + 1.0);
+        let (lo_z, hi_z) = (index(v.z_m - v.radius_m), index(v.z_m + v.radius_m) + 1.0);
+        let clip = |k: f64| k.clamp(0.0, w as f64) as usize;
+        for z in clip(lo_z)..clip(hi_z + 1.0) {
+            let dz = g.centre_m(z) - v.z_m;
+            for x in clip(lo_x)..clip(hi_x + 1.0) {
+                let dx = g.centre_m(x) - v.x_m;
+                let d = (dx * dx + dz * dz).sqrt();
+                if d >= v.radius_m {
+                    continue;
+                }
+                let i = z * w + x;
+                let e = f64::from(elevation[i]);
+                let raised = e + (v.summit_m - e).max(0.0) * smoothstep(1.0 - d / v.radius_m);
+                let raised = raised + (-ABYSS_DEPTH_M - raised) * f64::from(taper[i]);
+                if raised > e {
+                    elevation[i] = raised as f32;
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1896,5 +2260,132 @@ mod tests {
             4,
             "24 km down to 3 km at 400 m cells"
         );
+    }
+
+    /// A `cells`-wide world grid of 800 m cells and broad crust inputs that
+    /// hold `crust_type`, `thickness` and `age` everywhere else quiet: no
+    /// orogeny, trench, boundary, flexure or border band.
+    struct Quiet {
+        crust_type: Vec<u8>,
+        thickness: Vec<f32>,
+        age: Vec<f32>,
+        zeros: Vec<f32>,
+        codes: Vec<u8>,
+    }
+
+    impl Quiet {
+        fn new(cells: usize, at: impl Fn(usize, usize) -> (u8, f32, f32)) -> Quiet {
+            let (mut crust_type, mut thickness, mut age) = (Vec::new(), Vec::new(), Vec::new());
+            for z in 0..cells {
+                for x in 0..cells {
+                    let (t, h, a) = at(x, z);
+                    crust_type.push(t);
+                    thickness.push(h);
+                    age.push(a);
+                }
+            }
+            Quiet {
+                crust_type,
+                thickness,
+                age,
+                zeros: vec![0.0; cells * cells],
+                codes: vec![0; cells * cells],
+            }
+        }
+
+        fn crust(&self, cells: usize) -> (Vec<f32>, Vec<u8>) {
+            let inputs = BroadCrustInputs {
+                crust_type: &self.crust_type,
+                thickness: &self.thickness,
+                crust_age: &self.age,
+                orogeny_type: &self.codes,
+                orogeny_age: &self.zeros,
+                trench_depth: &self.zeros,
+                boundary_type: &self.codes,
+                correction: &self.zeros,
+                taper: &self.zeros,
+            };
+            broad_crust(&inputs, &grid(cells), &CrustParams::default())
+        }
+    }
+
+    fn grid(cells: usize) -> WorldGrid {
+        WorldGrid {
+            salt: 11,
+            cells,
+            metres_per_cell: 800.0,
+            origin_m: -102_400.0,
+        }
+    }
+
+    /// Ocean depth follows seafloor age on the world path: 2.6 +- 0.2 km at
+    /// a ridge, 4.4 +- 0.3 km at 25 Myr, and flattening by 80 Myr (the depth
+    /// gained from 80 to 160 Myr is under half that of the first 25 Myr).
+    #[test]
+    fn broad_seafloor_depth_follows_age() {
+        let cells = 24;
+        let depth = |age: f32| {
+            let quiet = Quiet::new(cells, |_, _| (1, 7000.0, age));
+            let (elevation, _) = quiet.crust(cells);
+            -f64::from(elevation[cells * cells / 2])
+        };
+        let (d0, d25, d80, d160) = (depth(0.0), depth(25.0), depth(80.0), depth(160.0));
+        assert!((d0 - 2600.0).abs() <= 200.0, "ridge {d0} m");
+        assert!((d25 - 4400.0).abs() <= 300.0, "25 Myr {d25} m");
+        assert!(d160 - d80 < 0.5 * (d25 - d0), "{d80} m to {d160} m");
+    }
+
+    /// Open sea is the water connected to the grid's edge, and its margin is
+    /// filled to a shelf; an enclosed basin of about 50,000 km² with no cause
+    /// is labelled an inland sea and kept at its depth, neither filled to land
+    /// nor given a shelf.
+    #[test]
+    fn an_enclosed_inland_sea_is_labelled_not_filled() {
+        let cells = 400;
+        // Continental land, an open ocean along the west edge, and a 280 x 280
+        // cell basin of old oceanic crust (50,176 km²) inside the land.
+        let basin = |x: usize, z: usize| (90..370).contains(&x) && (60..340).contains(&z);
+        let quiet = Quiet::new(cells, |x, z| {
+            if x < 30 || basin(x, z) {
+                (1, 7000.0, 100.0)
+            } else {
+                (CONTINENTAL, 35_000.0, 1000.0)
+            }
+        });
+        let (elevation, low_cause) = quiet.crust(cells);
+        // 25 cells (20 km) from each one's shore.
+        let (sea, ocean) = (200 * cells + 115, 200 * cells + 5);
+        assert_eq!(low_cause[sea], LOW_CAUSE_INLAND_SEA);
+        assert!(elevation[sea] < -4000.0, "inland sea {} m", elevation[sea]);
+        assert_eq!(low_cause[ocean], 0);
+        assert!(
+            (-300.0..0.0).contains(&elevation[ocean]),
+            "open sea shelf {} m",
+            elevation[ocean]
+        );
+        let land = 200 * cells + 60;
+        assert!(elevation[land] > 0.0, "{}", elevation[land]);
+    }
+
+    /// A volcano's summit stands above sea level when young and below it
+    /// after 30 Myr of subsidence, still standing above the seafloor.
+    #[test]
+    fn a_volcano_drowns_after_thirty_myr() {
+        let cells = 100;
+        let g = grid(cells);
+        let peak = |age_myr: f64| {
+            let mut elevation = vec![-4000.0f32; cells * cells];
+            let edifice = Edifice {
+                x_m: g.centre_m(50),
+                z_m: g.centre_m(50),
+                radius_m: 15_000.0,
+                summit_m: edifice_summit_m(30.0, age_myr),
+            };
+            draw_edifices(&mut elevation, &g, &[edifice], &vec![0.0; cells * cells]);
+            elevation.iter().copied().fold(f32::MIN, f32::max)
+        };
+        assert!(peak(0.0) > 0.0, "young summit {} m", peak(0.0));
+        let old = peak(30.0);
+        assert!(old < 0.0 && old > -4000.0, "summit at 30 Myr {old} m");
     }
 }

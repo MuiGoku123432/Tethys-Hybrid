@@ -81,14 +81,42 @@ pub(super) fn blended_flexural_elevation(
     flow_m: f64,
     solutions: usize,
 ) -> Vec<f64> {
+    blend_solutions(te_m, n, solutions, |te| {
+        flexural_elevation(delta_h, n, cell_m, te, flow_m)
+    })
+}
+
+/// `blended_flexural_elevation` on the wrapped world: each constant-stiffness
+/// solve is `periodic_flexural_elevation`, over exactly the n x n domain with
+/// no padding. `None` when n has a prime factor other than 2, 3 and 5.
+pub(super) fn blended_periodic_flexural_elevation(
+    delta_h: &[f64],
+    te_m: &[f64],
+    n: usize,
+    cell_m: f64,
+    flow_m: f64,
+    solutions: usize,
+) -> Option<Vec<f64>> {
+    let fft = MixedRadixFft::new(n)?;
+    Some(blend_solutions(te_m, n, solutions, |te| {
+        periodic_flexural_elevation(delta_h, n, cell_m, te, flow_m, &fft)
+    }))
+}
+
+/// The blend behind `blended_flexural_elevation`: `solve` runs once per level
+/// of `te_levels`, and each cell interpolates in log Te between the two
+/// solutions around its own thickness, never above the weakest.
+fn blend_solutions(
+    te_m: &[f64],
+    n: usize,
+    solutions: usize,
+    solve: impl Fn(f64) -> Vec<f64>,
+) -> Vec<f64> {
     debug_assert_eq!(te_m.len(), n * n);
     let lo = te_m.iter().copied().fold(f64::INFINITY, f64::min);
     let hi = te_m.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let levels = te_levels(lo, hi, solutions);
-    let solved: Vec<Vec<f64>> = levels
-        .iter()
-        .map(|&te| flexural_elevation(delta_h, n, cell_m, te, flow_m))
-        .collect();
+    let solved: Vec<Vec<f64>> = levels.iter().map(|&te| solve(te)).collect();
     if levels.len() == 1 {
         return solved.into_iter().next().expect("one level");
     }
@@ -107,6 +135,54 @@ pub(super) fn blended_flexural_elevation(
             blend.min(solved[0][i])
         })
         .collect()
+}
+
+/// The gain of the flexural filter at squared wavenumber `k2` (1/m²) for a
+/// plate of rigidity over gravity `d_over_g` and lower-crustal flow length
+/// `flow_m`.
+fn filter_gain(k2: f64, d_over_g: f64, flow_m: f64) -> f64 {
+    let r = RHO_C / ((RHO_M - RHO_C) + d_over_g * k2 * k2);
+    let flexed = libm::exp(-0.5 * k2 * flow_m * flow_m);
+    AIRY + (1.0 / (1.0 + r) - AIRY) * flexed
+}
+
+/// Elevation in metres of a thickness anomaly `delta_h` on the n x n wrapped
+/// domain (metres, row-major, `cell_m` metres per cell) on a plate of
+/// constant elastic thickness `te_m`: the same filter as `flexural_elevation`
+/// applied by the scalar mixed-radix transform `fft` of size n, with no
+/// padding, so a load beside the seam flexes the plate on the other side.
+fn periodic_flexural_elevation(
+    delta_h: &[f64],
+    n: usize,
+    cell_m: f64,
+    te_m: f64,
+    flow_m: f64,
+    fft: &MixedRadixFft,
+) -> Vec<f64> {
+    let mut re = delta_h.to_vec();
+    let mut im = vec![0.0; n * n];
+    fft.transform2(&mut re, &mut im, false);
+    let d_over_g = rigidity(te_m) / G;
+    let dk = 2.0 * std::f64::consts::PI / (n as f64 * cell_m);
+    let wavenumber = |i: usize| {
+        let f = if i <= n / 2 {
+            i as f64
+        } else {
+            i as f64 - n as f64
+        };
+        f * dk
+    };
+    for kz in 0..n {
+        let ky = wavenumber(kz);
+        for kx in 0..n {
+            let kx_m = wavenumber(kx);
+            let gain = filter_gain(kx_m * kx_m + ky * ky, d_over_g, flow_m);
+            re[kz * n + kx] *= gain;
+            im[kz * n + kx] *= gain;
+        }
+    }
+    fft.transform2(&mut re, &mut im, true);
+    re
 }
 
 /// Side of the padded transform for an n x n field: the next power of two that
@@ -160,10 +236,7 @@ pub(super) fn flexural_elevation(
         let ky = wavenumber(kz);
         for kx in 0..size {
             let kx_m = wavenumber(kx);
-            let k2 = kx_m * kx_m + ky * ky;
-            let r = RHO_C / ((RHO_M - RHO_C) + d_over_g * k2 * k2);
-            let flexed = libm::exp(-0.5 * k2 * flow_m * flow_m);
-            let gain = AIRY + (1.0 / (1.0 + r) - AIRY) * flexed;
+            let gain = filter_gain(kx_m * kx_m + ky * ky, d_over_g, flow_m);
             re[kz * size + kx] *= gain;
             im[kz * size + kx] *= gain;
         }
@@ -262,10 +335,6 @@ fn fft2(re: &mut [f64], im: &mut [f64], size: usize, inverse: bool) {
 /// bit-identical on every target. The forward transform uses e^(-i 2 pi jk/n);
 /// the inverse uses e^(+i ...) and scales by 1/n. The radix-2 padded path
 /// above stays for the per-tile grid.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the world crust path is not built yet")
-)]
 pub(super) struct MixedRadixFft {
     n: usize,
     /// Radices in the order the passes apply them.
@@ -274,10 +343,6 @@ pub(super) struct MixedRadixFft {
     tw: Vec<(f64, f64)>,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the world crust path is not built yet")
-)]
 impl MixedRadixFft {
     /// The transform of size `n`, or `None` when `n` is zero or has a prime
     /// factor other than 2, 3 and 5.

@@ -13,6 +13,11 @@ use tethys_engine::pipeline::{
     encode_sidecar, generate, read_sidecar, region_key, world_key, write_sidecar,
 };
 use tethys_engine::report::world_gate;
+use tethys_engine::stages::broad::{
+    BAND_WIDTHS_SIDECAR, BroadParams, broad_pass, broad_pass_tiled, broad_world_key,
+    table_from_sidecar, write_broad,
+};
+use tethys_engine::stages::tectonics::history::WorldHistory;
 use tethys_engine::stages::tectonics::{TectonicsParams, world_history};
 use tethys_engine::world::cut::{BORDER_BAND_BLOCKS, Crop, border_taper, submerge};
 
@@ -586,4 +591,114 @@ fn the_border_band_drowns_little_land_on_the_gate_seeds() {
             }
         }
     }
+}
+
+/// The 98,304-block world of seed 1, its history and its crop, computed once
+/// for the broad-pass tests.
+fn small_world() -> &'static (WorldSpec, WorldHistory, Crop) {
+    static WORLD: std::sync::OnceLock<(WorldSpec, WorldHistory, Crop)> = std::sync::OnceLock::new();
+    WORLD.get_or_init(|| {
+        all_threads();
+        let spec = world_at(1, 100_000);
+        let h = world_history(&spec, &TectonicsParams::default()).expect("world history runs");
+        let crop = Crop::from_history(&h, &spec.geometry);
+        (spec, h, crop)
+    })
+}
+
+fn same_bits(a: &[f32], b: &[f32]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(u, v)| u.to_bits() == v.to_bits())
+}
+
+/// The broad pass at 98,304 blocks is bit-identical on two runs; its uplift
+/// and relief computed tile by tile equal the same computed over the whole
+/// broad grid at once, bit for bit; and its tiles and tables round-trip
+/// through the files it writes.
+#[test]
+#[ignore = "a 98,304-block world history and three broad passes; run with --ignored"]
+fn broad_pass_repeats_and_its_tiles_match_the_whole_grid() {
+    let (spec, h, crop) = small_world();
+    let p = BroadParams::default();
+    let a = broad_pass(spec, h, crop, &p).expect("broad pass runs");
+    let b = broad_pass(spec, h, crop, &p).expect("broad pass runs");
+    assert!(same_bits(&a.elevation, &b.elevation));
+    assert_eq!(a.low_cause, b.low_cause);
+    assert!(same_bits(&a.zone_depth_m, &b.zone_depth_m));
+    assert!(same_bits(&a.height, &b.height));
+    assert_eq!(a.band_widths_m, b.band_widths_m);
+    assert_eq!(a.oldest_widths_m, b.oldest_widths_m);
+    assert_eq!(a.spec.cells, 3328);
+    assert_eq!(a.spec.tiles_per_side(), 4);
+
+    let whole = broad_pass_tiled(spec, h, crop, &p, usize::MAX).expect("broad pass runs");
+    let differ = a
+        .height
+        .iter()
+        .zip(&whole.height)
+        .filter(|(u, v)| u.to_bits() != v.to_bits())
+        .count();
+    assert_eq!(
+        differ, 0,
+        "{differ} cells differ between tiles and the whole grid"
+    );
+    let moved = a
+        .height
+        .iter()
+        .zip(&a.elevation)
+        .filter(|(u, v)| u != v)
+        .count();
+    assert!(moved > 0, "uplift and relief changed nothing");
+
+    let dir = fresh_dir("broad-pass");
+    let key = broad_world_key(spec, b"{}", b"{}", &p);
+    let dirs = WorldDirs::new(&dir, spec.seed, &key);
+    let files = write_broad(&dirs, &key, spec, crop, &a, &p).expect("writes");
+    assert_eq!(files.tiles.len(), 16);
+    let cells = a.spec.cells;
+    let mut layers = vec![Layer {
+        name: "height".to_owned(),
+        data: LayerData::F32(vec![0.0; (cells * cells) as usize]),
+    }];
+    for (index, path, file_hash) in &files.tiles {
+        let bytes = std::fs::read(path).expect("reads");
+        assert_eq!(*file_hash, *blake3::hash(&bytes).as_bytes());
+        let file = mapfile::decode(&bytes).expect("decodes");
+        assert_eq!(file.header.world, Some(WorldTile { index: *index }));
+        let height: Vec<Layer> = file
+            .layers
+            .into_iter()
+            .filter(|l| l.name == "height")
+            .collect();
+        mapfile::paste_tile(&mut layers, cells, cells, *index, &height);
+    }
+    assert_eq!(layers[0].data, LayerData::F32(a.height.clone()));
+    let band = files
+        .sidecars
+        .iter()
+        .find(|(name, _, _)| name == BAND_WIDTHS_SIDECAR)
+        .expect("band widths written");
+    let back = table_from_sidecar(&read_sidecar(&band.1).expect("reads")).expect("decodes");
+    assert_eq!(back, a.band_widths_m);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With zero detail noise, zero fold amplitude and zero smoothing width, the
+/// broad height is the broad crust elevation bit for bit.
+#[test]
+#[ignore = "a 98,304-block world history and a broad pass; run with --ignored"]
+fn zero_noise_and_folds_leave_the_broad_height_at_the_crust_elevation() {
+    let (spec, h, crop) = small_world();
+    let mut overrides = Overrides::default();
+    for field in [
+        "noise_amplitude_m",
+        "fold_amplitude_m",
+        "smooth_width_old_m",
+    ] {
+        overrides
+            .set(&format!("relief.{field}"), "0")
+            .expect("valid override");
+    }
+    let p = BroadParams::resolve(&overrides).expect("valid parameters");
+    let broad = broad_pass(spec, h, crop, &p).expect("broad pass runs");
+    assert!(same_bits(&broad.height, &broad.elevation));
 }

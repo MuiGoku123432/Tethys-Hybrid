@@ -12,7 +12,7 @@ use crate::continent::ContinentSpec;
 use crate::grid::upsample_bspline;
 use crate::mapfile::{DType, Layer, LayerData};
 use crate::noise;
-use crate::params::{ParamError, resolve_section};
+use crate::params::{COARSE_CELL_BLOCKS, ParamError, resolve_section};
 use crate::pipeline::{EngineError, Inputs, LayerSpec, Stage, StageCtx, WorldSpec};
 
 pub mod features;
@@ -220,7 +220,7 @@ const _: () = assert!(world_layout::WORLD_PLATES_MAX <= MAX_WORLD_PLATES);
 /// Code version of the world tectonics history, the `world_tectonics` stage
 /// of the world key. It changes when world history bytes change; the
 /// per-tile stage keeps its own `code_version`.
-pub const WORLD_CODE_VERSION: u32 = 3;
+pub const WORLD_CODE_VERSION: u32 = 4;
 
 /// The world's `event_id` layer: a world history logs more than the 255
 /// episodes a per-tile u8 layer can name, so world files store it as u16.
@@ -879,6 +879,84 @@ pub fn world_history(spec: &WorldSpec, p: &TectonicsParams) -> Result<WorldHisto
             ),
         })?;
     Ok(history::run_world(spec.salt, n as usize, p))
+}
+
+/// Samples a world history's coarse fields at points of the playable world,
+/// given in playable blocks (north-west corner at (0, 0)); playable block `p`
+/// lies at domain block `(p + offset) mod domain_blocks` on each axis (the
+/// crop). Continuous fields take the wrapped cubic B-spline
+/// (`torus::sample_bspline`), axial angles the doubled-angle form of it, and
+/// codes the nearest coarse cell at a coordinate displaced by the same
+/// band-limited warp as the per-tile `code_index`, keyed by the world salt at
+/// playable coordinates. A sample depends only on its world position, so the
+/// broad grid and every region read the same tectonics where they meet.
+pub struct WorldSampler {
+    n: usize,
+    salt: u64,
+    offset: (f64, f64),
+    domain_blocks: f64,
+}
+
+impl WorldSampler {
+    pub fn new(n: usize, salt: u64, offset_blocks: (i64, i64), domain_blocks: i64) -> Self {
+        WorldSampler {
+            n,
+            salt,
+            offset: (offset_blocks.0 as f64, offset_blocks.1 as f64),
+            domain_blocks: domain_blocks as f64,
+        }
+    }
+
+    /// Domain block of playable block (`x`, `z`).
+    fn domain(&self, x: f64, z: f64) -> (f64, f64) {
+        (
+            crate::torus::wrap_period(x + self.offset.0, self.domain_blocks),
+            crate::torus::wrap_period(z + self.offset.1, self.domain_blocks),
+        )
+    }
+
+    /// A continuous coarse field at playable block (`x`, `z`).
+    pub fn continuous(&self, field: &[f64], x: f64, z: f64) -> f64 {
+        let (dx, dz) = self.domain(x, z);
+        crate::torus::sample_bspline(field, self.n, COARSE_CELL_BLOCKS as f64, dx, dz)
+    }
+
+    /// An axial angle field (degrees, [0, 180)) at playable block (`x`, `z`),
+    /// from its doubled-angle components (`axial_components`).
+    pub fn axial(&self, (cos, sin): (&[f64], &[f64]), x: f64, z: f64) -> f64 {
+        let v = axial_angle(self.continuous(cos, x, z), self.continuous(sin, x, z));
+        if v >= 180.0 { 0.0 } else { v }
+    }
+
+    /// The coarse cell whose codes playable block (`x`, `z`) takes.
+    pub fn code_cell(&self, x: f64, z: f64) -> usize {
+        let cell = COARSE_CELL_BLOCKS as f64;
+        let (u, v) = (x / cell, z / cell);
+        let warp = |salt: u64| {
+            let d = noise::fbm(
+                self.salt,
+                salt,
+                (0, 0),
+                CODE_WARP_OCTAVES,
+                2.0,
+                0.5,
+                u / CODE_WARP_WAVELENGTH_CELLS,
+                v / CODE_WARP_WAVELENGTH_CELLS,
+            );
+            (CODE_WARP_CELLS * d).clamp(-CODE_WARP_CELLS, CODE_WARP_CELLS)
+        };
+        let (dx, dz) = self.domain(x, z);
+        let n = self.n as i64;
+        let i = ((dx / cell + warp(SALT_CODE_WARP_U)).floor() as i64).rem_euclid(n);
+        let j = ((dz / cell + warp(SALT_CODE_WARP_V)).floor() as i64).rem_euclid(n);
+        j as usize * self.n + i as usize
+    }
+}
+
+/// The doubled-angle components (cos 2theta, sin 2theta) of an axial-angle
+/// field in degrees, for `WorldSampler::axial`.
+pub fn axial_components(field: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    field.iter().map(|&a| axial_vector(a)).unzip()
 }
 
 impl Stage for Tectonics {

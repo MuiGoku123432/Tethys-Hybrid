@@ -11,9 +11,12 @@ use tethys_engine::column::ColumnSettings;
 use tethys_engine::determinism::{GRID, check_determinism, hash_tree};
 use tethys_engine::hex;
 use tethys_engine::params::{Overrides, WorldMapParams, resolve_section};
-use tethys_engine::pipeline::{Request, WorldSpec, continent_dir, generate};
+use tethys_engine::pipeline::{
+    BROAD_APRON_CELLS, Request, WorldDirs, WorldSpec, continent_dir, generate,
+};
 use tethys_engine::report::{self, Check, Statistics};
 use tethys_engine::stages::PIPELINE;
+use tethys_engine::stages::broad::{Broad, BroadParams, broad_pass, broad_world_key, write_broad};
 use tethys_engine::stages::tectonics::features::FeatureKind;
 use tethys_engine::stages::tectonics::history::{
     CONTINENTAL, CONVERGENT, DIVERGENT, EventKind, RETRO_ARC_CODE, TRANSFORM, WorldHistory,
@@ -80,6 +83,15 @@ struct WorldTectonicsArgs {
     /// prints the window offset and the continental crust the band drowns.
     #[arg(long)]
     crop_out: Option<PathBuf>,
+    /// Optional path of a broad-pass PNG: after the cut, run the broad pass and draw
+    /// the playable world at one pixel per broad cell, land tinted by height and
+    /// ocean by depth, both hillshaded; prints the broad pass's time.
+    #[arg(long)]
+    broad_out: Option<PathBuf>,
+    /// Optional directory to write the broad pass into: its tiles and its crop and
+    /// table sidecars under DIR/worlds/SEED/KEY/ (needs --broad-out).
+    #[arg(long, requires = "broad_out")]
+    broad_dir: Option<PathBuf>,
     #[command(flatten)]
     overrides: OverrideArgs,
 }
@@ -324,10 +336,11 @@ fn run_generate(args: &GenerateArgs) -> ExitCode {
 /// whether the gate passed.
 fn run_world_tectonics(args: &WorldTectonicsArgs) -> Result<bool, String> {
     let overrides = build_overrides(&args.overrides)?;
-    let (map, _): (WorldMapParams, _) =
+    let (map, map_bytes): (WorldMapParams, _) =
         resolve_section(overrides.section("world_map"), "world_map").map_err(|e| e.to_string())?;
-    let (tectonics, _): (TectonicsParams, _) =
+    let (tectonics, tectonics_bytes): (TectonicsParams, _) =
         resolve_section(overrides.section("tectonics"), "tectonics").map_err(|e| e.to_string())?;
+    let broad_params = BroadParams::resolve(&overrides).map_err(|e| e.to_string())?;
     let geometry = map.geometry().map_err(|e| e.to_string())?;
     if let Some(note) = geometry.correction() {
         eprintln!("note: {note}");
@@ -468,9 +481,95 @@ fn run_world_tectonics(args: &WorldTectonicsArgs) -> Result<bool, String> {
         count(FeatureKind::Hotspot),
         h.plumes.len()
     );
+    if let Some(path) = &args.broad_out {
+        let crop = Crop::from_history(&h, &spec.geometry);
+        let started = std::time::Instant::now();
+        let broad = broad_pass(&spec, &h, &crop, &broad_params).map_err(|e| e.to_string())?;
+        let seconds = started.elapsed().as_secs_f64();
+        drop(h);
+        let png = render::encode_png(&broad_image(&broad, &spec)).map_err(|e| e.to_string())?;
+        std::fs::write(path, png).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        let land =
+            broad.height.iter().filter(|&&v| v >= 0.0).count() as f64 / broad.height.len() as f64;
+        println!(
+            "broad pass {seconds:.1} s: {} cells a side at {} m, land share of the broad grid \
+             {land:.3}, {} band slots, {} belts",
+            broad.spec.cells,
+            broad.spec.cell_blocks * 25,
+            broad.band_widths_m.len(),
+            broad.oldest_widths_m.len()
+        );
+        if let Some(dir) = &args.broad_dir {
+            let key = broad_world_key(&spec, &map_bytes, &tectonics_bytes, &broad_params);
+            let dirs = WorldDirs::new(dir, spec.seed, &key);
+            let files = write_broad(&dirs, &key, &spec, &crop, &broad, &broad_params)
+                .map_err(|e| e.to_string())?;
+            println!(
+                "broad files: {} tiles and {} sidecars under {}",
+                files.tiles.len(),
+                files.sidecars.len(),
+                dirs.root.display()
+            );
+        }
+    }
     let passed = gate.passes() && gate.self_touching == 0;
     println!("gate {}", if passed { "PASS" } else { "FAIL" });
     Ok(passed)
+}
+
+/// The playable part of the broad pass (the apron cropped away), one pixel per
+/// broad cell: land tinted from green through tan to white with height, ocean
+/// from pale cyan on the shelf to dark blue in the abyss, both hillshaded.
+fn broad_image(broad: &Broad, spec: &WorldSpec) -> render::Rgba {
+    let cells = broad.spec.cells as usize;
+    let apron = BROAD_APRON_CELLS as usize;
+    let side = spec.geometry.broad_cells() as usize;
+    let mpc = broad.spec.cell_blocks as f64 * 25.0;
+    let shade = render::hillshade(&broad.height, cells as u32, cells as u32, mpc);
+    const LAND: [(f64, [f64; 3]); 5] = [
+        (0.0, [70.0, 130.0, 70.0]),
+        (500.0, [150.0, 170.0, 90.0]),
+        (1500.0, [180.0, 150.0, 100.0]),
+        (3000.0, [150.0, 120.0, 100.0]),
+        (5000.0, [250.0, 250.0, 250.0]),
+    ];
+    const SEA: [(f64, [f64; 3]); 4] = [
+        (0.0, [150.0, 210.0, 220.0]),
+        (200.0, [90.0, 170.0, 200.0]),
+        (3000.0, [30.0, 80.0, 160.0]),
+        (6000.0, [10.0, 25.0, 80.0]),
+    ];
+    let ramp = |stops: &[(f64, [f64; 3])], v: f64| {
+        let k = stops.iter().rposition(|s| s.0 <= v).unwrap_or(0);
+        if k + 1 == stops.len() {
+            return stops[k].1;
+        }
+        let (a, b) = (stops[k], stops[k + 1]);
+        let f = ((v - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
+        [0, 1, 2].map(|c| a.1[c] + f * (b.1[c] - a.1[c]))
+    };
+    let mut pixels = Vec::with_capacity(side * side * 4);
+    for z in apron..apron + side {
+        for x in apron..apron + side {
+            let i = z * cells + x;
+            let v = f64::from(broad.height[i]);
+            let (rgb, light) = if v >= 0.0 {
+                (ramp(&LAND, v), f64::from(shade[i]))
+            } else {
+                // Shade the sea floor more softly than the land.
+                (ramp(&SEA, -v), 0.6 + 0.4 * f64::from(shade[i]))
+            };
+            for c in rgb {
+                pixels.push((c * light).round().clamp(0.0, 255.0) as u8);
+            }
+            pixels.push(255);
+        }
+    }
+    render::Rgba {
+        width: side as u32,
+        height: side as u32,
+        pixels,
+    }
 }
 
 /// The coarse world map: ocean blue, deeper with age; continental crust from

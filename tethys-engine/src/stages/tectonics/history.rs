@@ -962,7 +962,11 @@ fn belt_fields(comp: &Composite, n: usize) -> (Vec<f64>, Vec<f64>) {
     if !mask.contains(&true) {
         return (vec![1.0; n * n], vec![0.0; n * n]);
     }
-    let (_, site) = rules::feature_transform(&mask, n);
+    let (_, site) = if comp.wrapped {
+        torus::feature_transform(&mask, n)
+    } else {
+        rules::feature_transform(&mask, n)
+    };
     site.iter()
         .map(|&s| (comp.belt_pos[s], comp.belt_fill[s]))
         .unzip()
@@ -985,7 +989,11 @@ fn taper_margins(comp: &mut Composite, n: usize, base_m: f64, taper: f64) {
         .zip(&comp.thickness)
         .map(|(&t, &h)| t == OCEANIC || h < base_m)
         .collect();
-    let dist = rules::distance_transform(&margin, n);
+    let dist = if comp.wrapped {
+        torus::distance_transform(&margin, n)
+    } else {
+        rules::distance_transform(&margin, n)
+    };
     for (c, thickness) in comp.thickness.iter_mut().enumerate() {
         if comp.crust_type[c] == CONTINENTAL && *thickness > base_m {
             let ramp = noise::smoothstep((dist[c] - UPSAMPLE_REACH_CELLS) / taper);
@@ -1014,9 +1022,13 @@ fn extend_belt_memory(comp: &mut Composite, n: usize, base_m: f64) {
             let (i, j) = ((c % n) as i64, (c / n) as i64);
             let mut donor: Option<usize> = None;
             for (ni, nj) in (-1..=1).flat_map(|dj| (-1..=1).map(move |di| (i + di, j + dj))) {
-                if ni < 0 || nj < 0 || ni >= side || nj >= side {
+                let (ni, nj) = if comp.wrapped {
+                    (ni.rem_euclid(side), nj.rem_euclid(side))
+                } else if ni < 0 || nj < 0 || ni >= side || nj >= side {
                     continue;
-                }
+                } else {
+                    (ni, nj)
+                };
                 let nc = nj as usize * n + ni as usize;
                 let belt = [EventKind::Collision.code(), RETRO_ARC_CODE];
                 if comp.event[nc] != 0
@@ -1441,6 +1453,72 @@ pub struct WorldHistory {
     pub features: Vec<Feature>,
     /// World-fixed hotspot plumes (coarse cells).
     pub plumes: Vec<(f64, f64)>,
+    /// The present-day fields the broad and regional passes sample.
+    pub present: PresentFields,
+}
+
+/// Present-day coarse fields of a world history in the form the per-tile
+/// history hands its stages (`History`), row-major n x n on the wrapped
+/// domain: thickness after the margin collapse, belt memory carried one cell
+/// out, and every distance measured across the seam. They are what the broad
+/// and regional passes sample; the history's own fields above stay as the
+/// plates left them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PresentFields {
+    /// Metres, after the margin collapse (`taper_margins`).
+    pub thickness: Vec<f64>,
+    /// The episode id of each cell, with belt memory carried to its
+    /// neighbours (`extend_belt_memory`).
+    pub event_id: Vec<u16>,
+    pub orogeny_type: Vec<u8>,
+    /// Myr since that episode last touched the cell (0 where none did).
+    pub orogeny_age: Vec<f64>,
+    /// Axial strike of the last orogeny in degrees [0, 180) (0 where none).
+    pub fold_dir: Vec<f64>,
+    /// mm/yr, positive converges.
+    pub closing_rate: Vec<f64>,
+    /// mm/yr, positive left-lateral.
+    pub shear_rate: Vec<f64>,
+    /// Metres to the nearest active plate boundary cell, across the seam.
+    pub plate_edge_dist: Vec<f64>,
+    /// Extra seafloor depth of an active trench on the downgoing plate (m).
+    pub trench_depth: Vec<f64>,
+    pub strain: Vec<f64>,
+    pub upper_plate_regime: Vec<u8>,
+    pub wedge_position: Vec<f64>,
+    /// Myr since a rule last thickened the cell without restamping it.
+    pub deform_age: Vec<f64>,
+    /// Metres of sediment cover.
+    pub cover_thickness: Vec<f64>,
+    pub belt_pos: Vec<f64>,
+    pub belt_fill: Vec<f64>,
+}
+
+impl PresentFields {
+    /// The fields of `cells` cells of quiet ground: no episode, boundary,
+    /// trench, strain or cover, and the belt position of ground without a
+    /// collision belt (1).
+    pub fn quiet(cells: usize) -> PresentFields {
+        let zero = vec![0.0; cells];
+        PresentFields {
+            thickness: zero.clone(),
+            event_id: vec![0; cells],
+            orogeny_type: vec![0; cells],
+            orogeny_age: zero.clone(),
+            fold_dir: zero.clone(),
+            closing_rate: zero.clone(),
+            shear_rate: zero.clone(),
+            plate_edge_dist: zero.clone(),
+            trench_depth: zero.clone(),
+            strain: zero.clone(),
+            upper_plate_regime: vec![0; cells],
+            wedge_position: zero.clone(),
+            deform_age: zero.clone(),
+            cover_thickness: zero.clone(),
+            belt_pos: vec![1.0; cells],
+            belt_fill: zero,
+        }
+    }
 }
 
 /// Steps of a world history on an n-cell domain (`WORLD_TRAVEL_WIDTHS`).
@@ -1582,6 +1660,9 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
         plates[usize::from(id)].velocity_at(x, z, km_per_cell)
     });
     let continental_fraction = continental_fraction(&plates, &comp, n);
+    let present = present_fields(&plates, &comp, bounds, (n, cell_m), (p, &set), &book, t_end);
+    let bounds_kind = present.1;
+    let present = present.0;
     // A plate rifted off after dispersal ended was not apart from anything
     // then, so its contacts are not collisions of parted continents.
     let was_carried = |plate: u8| carried.get(usize::from(plate)).copied().unwrap_or(false);
@@ -1603,7 +1684,7 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
         crust_type: comp.crust_type,
         thickness: comp.thickness,
         plate_id: comp.plate_id,
-        boundary_type: bounds.kind,
+        boundary_type: bounds_kind,
         continental_fraction,
         plate_travel: travel.iter().map(|&d| d / n as f64).collect(),
         plate_continental,
@@ -1621,7 +1702,102 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
         orogeny_type: comp.orogeny,
         features,
         plumes: plumes.iter().map(|p| p.at).collect(),
+        present,
     }
+}
+
+/// The present-day fields of a finished world history (`PresentFields`), by
+/// the per-tile history's own rules on the wrapped composite. Also hands back
+/// the boundary kinds, which the history keeps as its own field.
+fn present_fields(
+    plates: &[Plate],
+    comp: &Composite,
+    bounds: Boundaries,
+    (n, cell_m): (usize, f64),
+    (p, set): (&TectonicsParams, &StepRules),
+    book: &Episodes,
+    t_end: f64,
+) -> (PresentFields, Vec<u8>) {
+    let km_per_cell = cell_m / 1000.0;
+    let frame = wrapped_frame(plates, km_per_cell);
+    let upper_plate_regime =
+        rules::upper_plate_regime(plates, comp, &bounds, (n, cell_m), &set.arc, &frame, book);
+    let wedge_position =
+        rules::wedge_position(plates, comp, &bounds, (n, cell_m), &set.arc, &frame, book);
+    let trench = TrenchParams {
+        width_m: f64::from(p.trench_width_m),
+        depth_m: f64::from(p.trench_depth_m),
+    };
+    let trench_depth = rules::trench_depth(comp, &bounds, (n, cell_m), &trench, book);
+    let boundary: Vec<bool> = bounds.kind.iter().map(|&k| k != INTERIOR).collect();
+    let plate_edge_dist = torus::distance_transform(&boundary, n)
+        .into_iter()
+        .map(|d| (d * cell_m).min(MAX_EDGE_DIST_M))
+        .collect();
+    // The margin collapse and belt memory change thickness and codes, so they
+    // run on a copy of the fields they touch.
+    let mut c = Composite {
+        wrapped: true,
+        plate_id: Vec::new(),
+        local: Vec::new(),
+        crust_type: comp.crust_type.clone(),
+        thickness: comp.thickness.clone(),
+        birth: Vec::new(),
+        event: comp.event.clone(),
+        orogeny: comp.orogeny.clone(),
+        orogeny_t: comp.orogeny_t.clone(),
+        deform_t: Vec::new(),
+        strain: Vec::new(),
+        fold: comp.fold.clone(),
+        shortening_km: Vec::new(),
+        cover: Vec::new(),
+        belt_pos: comp.belt_pos.clone(),
+        belt_fill: comp.belt_fill.clone(),
+    };
+    taper_margins(
+        &mut c,
+        n,
+        set.collision.base_m,
+        f64::from(p.margin_taper_m) / cell_m,
+    );
+    extend_belt_memory(&mut c, n, set.collision.base_m);
+    let (belt_pos, belt_fill) = belt_fields(&c, n);
+    let orogeny_age = c
+        .orogeny
+        .iter()
+        .zip(&c.orogeny_t)
+        .map(|(&code, &t)| if code == 0 { 0.0 } else { t_end - t })
+        .collect();
+    let fold_dir = c
+        .orogeny
+        .iter()
+        .zip(&c.fold)
+        .map(|(&code, &fold)| if code == 0 { 0.0 } else { fold })
+        .collect();
+    let deform_age = comp
+        .deform_t
+        .iter()
+        .map(|&t| if t > 0.0 { t_end - t } else { t_end })
+        .collect();
+    let fields = PresentFields {
+        thickness: c.thickness,
+        event_id: c.event,
+        orogeny_type: c.orogeny,
+        orogeny_age,
+        fold_dir,
+        closing_rate: bounds.closing,
+        shear_rate: bounds.shear,
+        plate_edge_dist,
+        trench_depth,
+        strain: comp.strain.clone(),
+        upper_plate_regime,
+        wedge_position,
+        deform_age,
+        cover_thickness: comp.cover.clone(),
+        belt_pos,
+        belt_fill,
+    };
+    (fields, bounds.kind)
 }
 
 const SALT_WORLD_RIFT: u64 = 0x5752_4654; // "WRFT"

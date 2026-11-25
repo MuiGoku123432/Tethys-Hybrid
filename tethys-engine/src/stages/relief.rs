@@ -35,11 +35,12 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::grid::{WindowSums, exact_box_sum};
 use crate::mapfile::{DType, Layer, LayerData};
 use crate::noise::{fbm, smoothstep};
 use crate::params::{ParamError, resolve_section};
 use crate::pipeline::{EngineError, Inputs, LayerSpec, Stage, StageCtx};
-use crate::stages::uplift::FULL_STRAIN;
+use crate::stages::uplift::{CellFrame, FULL_STRAIN};
 
 const SALT_RELIEF: u64 = 0x5245_4c49; // "RELI"
 
@@ -230,102 +231,151 @@ impl Stage for Relief {
                 stage: "relief",
                 message: format!("bad resolved parameters: {e}"),
             })?;
-        let elevation = inputs.f32("crust", "elevation");
-        let orogeny = inputs.u8("tectonics", "orogeny_type");
-        let (orogeny_age, deform_age, wedge) = (
-            inputs.f32("tectonics", "orogeny_age"),
-            inputs.f32("tectonics", "deform_age"),
-            inputs.f32("tectonics", "wedge_position"),
-        );
-        let age = effective_age(orogeny, orogeny_age, deform_age, wedge, |c| c == ARC_CODE);
-        let smooth_age = effective_age(orogeny, orogeny_age, deform_age, wedge, held);
-        let strain = inputs.f32("tectonics", "strain");
-        let fold_relief = inputs.f32("uplift", "fold_relief");
-        let spec = ctx.spec;
-        let (w, h) = (spec.width_cells as usize, spec.height_cells as usize);
-        let amplitude = f64::from(p.noise_amplitude_m);
-        let taper_m = f64::from(p.noise_taper_m);
-        let (lacunarity, gain) = (f64::from(p.lacunarity), f64::from(p.gain));
-        let scale = spec.metres_per_cell / f64::from(p.noise_wavelength_m);
-        let sea = spec.sea_level_m;
-
         // Event ids are u8 per tile; the belt tables take the wider world form.
         let event: Vec<u16> = inputs
             .u8("tectonics", "event_id")
             .iter()
             .map(|&e| u16::from(e))
             .collect();
-        let belts = Belts {
-            elevation,
-            orogeny,
-            age: &smooth_age,
+        let t = ReliefInputs {
+            elevation: inputs.f32("crust", "elevation"),
+            orogeny: inputs.u8("tectonics", "orogeny_type"),
+            orogeny_age: inputs.f32("tectonics", "orogeny_age"),
+            deform_age: inputs.f32("tectonics", "deform_age"),
+            wedge_position: inputs.f32("tectonics", "wedge_position"),
+            strain: inputs.f32("tectonics", "strain"),
+            fold_relief: inputs.f32("uplift", "fold_relief"),
             event: &event,
-            w,
-            h,
-            sea,
         };
-        let surface = age_smoothed(&belts, &p, spec.metres_per_cell);
-
-        let mut height = Vec::with_capacity(w * h);
-        for z in 0..h {
-            for x in 0..w {
-                let i = z * w + x;
-                let (e, s) = (elevation[i], surface[i]);
-                let old = orogenic(orogeny[i]).then(|| f64::from(age[i]));
-                let fold = if p.fold_amplitude_m > 0.0 && fold_relief[i] != 0.0 {
-                    fold_metres(
-                        &p,
-                        old.unwrap_or(0.0),
-                        fold_relief[i],
-                        strain[i],
-                        orogeny[i] == COLLISION_CODE,
-                    )
-                } else {
-                    0.0
-                };
-                // Zero amplitude skips the noise term.
-                let noise = if p.noise_amplitude_m > 0.0 {
-                    let n = fbm(
-                        spec.seed,
-                        SALT_RELIEF,
-                        spec.k,
-                        p.octaves,
-                        lacunarity,
-                        gain,
-                        (x as f64 + 0.5) * scale,
-                        (z as f64 + 0.5) * scale,
-                    );
-                    amplitude * old.map_or(1.0, |a| noise_factor(&p, a)) * n
-                } else {
-                    0.0
-                };
-                // Nothing to add or move: the height is the crust elevation,
-                // bit for bit.
-                if fold == 0.0 && noise == 0.0 && s.to_bits() == e.to_bits() {
-                    height.push(e);
-                    continue;
-                }
-                // A zero taper distance means no taper (and no 0 / 0).
-                let taper = if taper_m > 0.0 {
-                    smoothstep(f64::from((s - sea).abs()) / taper_m)
-                } else {
-                    1.0
-                };
-                let v = s + (taper * (fold + noise)) as f32;
-                // No term moves a cell across sea level: land stops at sea level,
-                // and water that would surface keeps its crust elevation.
-                height.push(match (e >= sea, v >= sea) {
-                    (true, false) => sea,
-                    (false, true) => e,
-                    _ => v,
-                });
-            }
-        }
+        let spec = ctx.spec;
+        let frame = CellFrame {
+            w: spec.width_cells as usize,
+            h: spec.height_cells as usize,
+            mpc: spec.metres_per_cell,
+            sea: spec.sea_level_m,
+            seed: spec.seed,
+            k: spec.k,
+            origin: (0, 0),
+            sums: WindowSums::Prefix,
+        };
+        let height = relief_height(&t, &frame, None, &p);
         Ok(vec![Layer {
             name: "height".to_owned(),
             data: LayerData::F32(height),
         }])
     }
+}
+
+/// The crust, tectonics and uplift layers the relief rules read, one value
+/// per cell of their `CellFrame`.
+#[derive(Clone, Copy)]
+pub(crate) struct ReliefInputs<'a> {
+    pub elevation: &'a [f32],
+    pub orogeny: &'a [u8],
+    pub orogeny_age: &'a [f32],
+    pub deform_age: &'a [f32],
+    pub wedge_position: &'a [f32],
+    pub strain: &'a [f32],
+    pub fold_relief: &'a [f32],
+    pub event: &'a [u16],
+}
+
+/// The relief stage's `height` over frame `f`. `oldest` is the smoothing
+/// width of each belt's oldest land cell, one entry per event id, measured
+/// over the whole world (`oldest_widths`); `None` measures it on this grid
+/// alone, as the per-tile stage does.
+pub(crate) fn relief_height(
+    t: &ReliefInputs,
+    f: &CellFrame,
+    oldest: Option<&[f64]>,
+    p: &ReliefParams,
+) -> Vec<f32> {
+    let ReliefInputs {
+        elevation,
+        orogeny,
+        orogeny_age,
+        deform_age,
+        wedge_position: wedge,
+        strain,
+        fold_relief,
+        event,
+    } = *t;
+    let age = effective_age(orogeny, orogeny_age, deform_age, wedge, |c| c == ARC_CODE);
+    let smooth_age = effective_age(orogeny, orogeny_age, deform_age, wedge, held);
+    let (w, h) = (f.w, f.h);
+    let amplitude = f64::from(p.noise_amplitude_m);
+    let taper_m = f64::from(p.noise_taper_m);
+    let (lacunarity, gain) = (f64::from(p.lacunarity), f64::from(p.gain));
+    let scale = f.mpc / f64::from(p.noise_wavelength_m);
+    let sea = f.sea;
+
+    let belts = Belts {
+        elevation,
+        orogeny,
+        age: &smooth_age,
+        event,
+        w,
+        h,
+        sea,
+    };
+    let surface = age_smoothed_with(&belts, p, f.mpc, f.sums, oldest);
+
+    let mut height = Vec::with_capacity(w * h);
+    for z in 0..h {
+        for x in 0..w {
+            let i = z * w + x;
+            let (e, s) = (elevation[i], surface[i]);
+            let old = orogenic(orogeny[i]).then(|| f64::from(age[i]));
+            let fold = if p.fold_amplitude_m > 0.0 && fold_relief[i] != 0.0 {
+                fold_metres(
+                    p,
+                    old.unwrap_or(0.0),
+                    fold_relief[i],
+                    strain[i],
+                    orogeny[i] == COLLISION_CODE,
+                )
+            } else {
+                0.0
+            };
+            // Zero amplitude skips the noise term.
+            let noise = if p.noise_amplitude_m > 0.0 {
+                let n = fbm(
+                    f.seed,
+                    SALT_RELIEF,
+                    f.k,
+                    p.octaves,
+                    lacunarity,
+                    gain,
+                    ((f.origin.0 + x as i64) as f64 + 0.5) * scale,
+                    ((f.origin.1 + z as i64) as f64 + 0.5) * scale,
+                );
+                amplitude * old.map_or(1.0, |a| noise_factor(p, a)) * n
+            } else {
+                0.0
+            };
+            // Nothing to add or move: the height is the crust elevation,
+            // bit for bit.
+            if fold == 0.0 && noise == 0.0 && s.to_bits() == e.to_bits() {
+                height.push(e);
+                continue;
+            }
+            // A zero taper distance means no taper (and no 0 / 0).
+            let taper = if taper_m > 0.0 {
+                smoothstep(f64::from((s - sea).abs()) / taper_m)
+            } else {
+                1.0
+            };
+            let v = s + (taper * (fold + noise)) as f32;
+            // No term moves a cell across sea level: land stops at sea level,
+            // and water that would surface keeps its crust elevation.
+            height.push(match (e >= sea, v >= sea) {
+                (true, false) => sea,
+                (false, true) => e,
+                _ => v,
+            });
+        }
+    }
+    height
 }
 
 /// Weight of the next coarser scale in the regional base (see `regional_base`):
@@ -554,15 +604,14 @@ const SMOOTH_LEVELS: usize = 6;
 /// instead stepped the lift wherever that cell switched to another belt (to
 /// zero where it switched to an active belt): the lift stopped dead.
 fn age_smoothed(b: &Belts, p: &ReliefParams, mpc: f64) -> Vec<f32> {
-    let mut surface = b.elevation.to_vec();
-    if p.smooth_width_old_m <= 0.0 {
-        return surface;
-    }
+    age_smoothed_with(b, p, mpc, WindowSums::Prefix, None)
+}
+
+/// Smoothing width of each belt's oldest land cell, one slot per event id
+/// from 0 to the largest present.
+fn belt_oldest(b: &Belts, p: &ReliefParams) -> Vec<f64> {
     let n = b.w * b.h;
-    let land = |i: usize| b.elevation[i] >= b.sea;
-    let plain = |i: usize| land(i) && !orogenic(b.orogeny[i]);
-    let in_belt = |i: usize| land(i) && orogenic(b.orogeny[i]);
-    // Smoothing width of each belt's oldest land cell, one slot per event id.
+    let in_belt = |i: usize| b.elevation[i] >= b.sea && orogenic(b.orogeny[i]);
     let slots = b
         .event
         .iter()
@@ -574,11 +623,72 @@ fn age_smoothed(b: &Belts, p: &ReliefParams, mpc: f64) -> Vec<f32> {
         let slot = &mut oldest[usize::from(b.event[i])];
         *slot = slot.max(smooth_width_m(p, f64::from(b.age[i])));
     }
+    oldest
+}
+
+/// The world's table of each belt's oldest smoothing width (`belt_oldest`),
+/// in metres per event id, over a whole w x h world grid whose sea level is
+/// `sea`: a region or broad tile reads it instead of finding the oldest cell
+/// of a belt in its own window.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the grid's six layers and its size are independent"
+)]
+pub(crate) fn oldest_widths(
+    elevation: &[f32],
+    orogeny: &[u8],
+    orogeny_age: &[f32],
+    deform_age: &[f32],
+    wedge_position: &[f32],
+    event: &[u16],
+    (w, h): (usize, usize),
+    sea: f32,
+    p: &ReliefParams,
+) -> Vec<f64> {
+    let age = effective_age(orogeny, orogeny_age, deform_age, wedge_position, held);
+    let belts = Belts {
+        elevation,
+        orogeny,
+        age: &age,
+        event,
+        w,
+        h,
+        sea,
+    };
+    belt_oldest(&belts, p)
+}
+
+/// `age_smoothed` with the window sums of `sums` and, when given, the
+/// world's `oldest` table in place of the grid's own.
+fn age_smoothed_with(
+    b: &Belts,
+    p: &ReliefParams,
+    mpc: f64,
+    sums: WindowSums,
+    oldest: Option<&[f64]>,
+) -> Vec<f32> {
+    let mut surface = b.elevation.to_vec();
+    if p.smooth_width_old_m <= 0.0 {
+        return surface;
+    }
+    let n = b.w * b.h;
+    let land = |i: usize| b.elevation[i] >= b.sea;
+    let plain = |i: usize| land(i) && !orogenic(b.orogeny[i]);
+    let in_belt = |i: usize| land(i) && orogenic(b.orogeny[i]);
+    // Smoothing width of each belt's oldest land cell, one slot per event id.
+    let own;
+    let oldest = match oldest {
+        Some(table) => table,
+        None => {
+            own = belt_oldest(b, p);
+            &own
+        }
+    };
     let own_width = |i: usize| smooth_width_m(p, f64::from(b.age[i]));
     if (0..n).all(|i| !in_belt(i) || own_width(i) <= 0.0) {
         return surface;
     }
-    let base = regional_base(b, &plain, p, mpc);
+    let base = regional_base(b, &plain, p, mpc, sums);
     let excess = |i: usize| (f64::from(b.elevation[i]) - base[i]).max(0.0);
     let widest = f64::from(p.smooth_width_old_m);
     let taper_cells = SHARE_TAPER_FRAC * widest / mpc;
@@ -616,9 +726,9 @@ fn age_smoothed(b: &Belts, p: &ReliefParams, mpc: f64) -> Vec<f32> {
     let belt_width: Vec<f64> = (0..n).map(|i| belt_mask[i] * width[i]).collect();
     let belt_share: Vec<f64> = (0..n).map(|i| belt_mask[i] * share[i]).collect();
     let (mask_s, width_s, share_s) = (
-        gaussian_box(&belt_mask, whole, reach, 3),
-        gaussian_box(&belt_width, whole, reach, 3),
-        gaussian_box(&belt_share, whole, reach, 3),
+        blur(sums, &belt_mask, whole, reach, 3),
+        blur(sums, &belt_width, whole, reach, 3),
+        blur(sums, &belt_share, whole, reach, 3),
     );
     let share_cone = cone_min_field(b, &in_belt, |i| share[i], 1.0 / taper_cells);
     let mut cell_width = vec![0.0f64; n];
@@ -681,10 +791,10 @@ fn age_smoothed(b: &Belts, p: &ReliefParams, mpc: f64) -> Vec<f32> {
         }
         let r = box_radius(hi_w / 2.0 / mpc);
         let (moving_s, weight_s, held_s, members_s) = (
-            gaussian_box(&moving, whole, r, 3),
-            gaussian_box(&weight, whole, r, 3),
-            gaussian_box(&held, whole, r, 3),
-            gaussian_box(&members, whole, r, 3),
+            blur(sums, &moving, whole, r, 3),
+            blur(sums, &weight, whole, r, 3),
+            blur(sums, &held, whole, r, 3),
+            blur(sums, &members, whole, r, 3),
         );
         let spread_hi: Vec<f64> = (0..n)
             .map(|i| {
@@ -901,6 +1011,7 @@ fn regional_base(
     plain: &impl Fn(usize) -> bool,
     p: &ReliefParams,
     mpc: f64,
+    sums: WindowSums,
 ) -> Vec<f64> {
     let n = b.w * b.h;
     let whole = Region {
@@ -922,8 +1033,8 @@ fn regional_base(
     let mut base = vec![f64::from(b.sea); n];
     for (step, (r, passes)) in scales.into_iter().enumerate() {
         let (l, m) = (
-            gaussian_box(&level, whole, r, passes),
-            gaussian_box(&mask, whole, r, passes),
+            blur(sums, &level, whole, r, passes),
+            blur(sums, &mask, whole, r, passes),
         );
         let handover = if step == 0 {
             BASE_SEA_WEIGHT
@@ -943,6 +1054,30 @@ fn regional_base(
 /// Each pass sums a window by
 /// prefix differences in a fixed order, so the result does not depend on how
 /// the grid is visited, and a window over zeros is exactly zero.
+fn blur(sums: WindowSums, values: &[f64], region: Region, r: usize, passes: usize) -> Vec<f64> {
+    match sums {
+        WindowSums::Prefix => gaussian_box(values, region, r, passes),
+        WindowSums::Exact => exact_gaussian_box(values, region, r, passes),
+    }
+}
+
+/// `gaussian_box` with exact window sums (`grid::exact_box_sum`): each pass
+/// is the exact sum over the (2 r + 1)^2 box, zero outside the raster, over
+/// the box's cell count, so a cell's value depends only on the values within
+/// `passes` x `r` cells of it, never on where the raster starts.
+fn exact_gaussian_box(values: &[f64], region: Region, r: usize, passes: usize) -> Vec<f64> {
+    let (w, h) = (region.width(), region.z1 - region.z0);
+    let span = (2 * r + 1) as f64;
+    let mut field = values.to_vec();
+    for _ in 0..passes {
+        field = exact_box_sum(&field, w, h, r)
+            .into_iter()
+            .map(|v| v / (span * span))
+            .collect();
+    }
+    field
+}
+
 fn gaussian_box(values: &[f64], region: Region, r: usize, passes: usize) -> Vec<f64> {
     let (w, h) = (region.width(), region.z1 - region.z0);
     let mut field = values.to_vec();
@@ -1477,5 +1612,113 @@ mod tests {
         assert!((blurred[13 * 40 + 10] - blurred[17 * 40 + 10]).abs() < 1e-15);
         let total: f64 = blurred.iter().sum();
         assert!((total - 1.0).abs() < 1e-12, "mass {total}");
+    }
+
+    /// A window of a world grid, computed with a margin wider than relief's
+    /// reach and the world's table of oldest belt widths, gives the same
+    /// height on its core as the whole grid, bit for bit: an old belt and an
+    /// active one on varied land, with noise and folds.
+    #[test]
+    fn a_world_window_matches_the_whole_grid_on_its_core() {
+        let (w, mpc) = (160, 3200.0);
+        let noise =
+            |salt: u64, i: usize| crate::hash::unit_f32(crate::hash::hash(9, salt, 0, 0, i as u64));
+        let n = w * w;
+        let column = |i: usize| i % w;
+        // Sea west of column 20; an old collision belt (event 1) over columns
+        // 50..90 and an active arc (event 2) over 100..110.
+        let orogeny: Vec<u8> = (0..n)
+            .map(|i| match column(i) {
+                50..90 => COLLISION_CODE,
+                100..110 => ARC_CODE,
+                _ => 0,
+            })
+            .collect();
+        let event: Vec<u16> = orogeny.iter().map(|&o| u16::from(o)).collect();
+        let elevation: Vec<f32> = (0..n)
+            .map(|i| match column(i) {
+                0..20 => -3000.0,
+                50..90 => 1500.0 + 800.0 * noise(1, i),
+                100..110 => 1200.0,
+                _ => 200.0 + 300.0 * noise(2, i),
+            })
+            .collect();
+        let age: Vec<f32> = orogeny
+            .iter()
+            .map(|&o| if o == COLLISION_CODE { 300.0 } else { 0.0 })
+            .collect();
+        let zeros = vec![0.0f32; n];
+        let strain = vec![0.4f32; n];
+        let folds: Vec<f32> = (0..n).map(|i| 0.4 * noise(3, i) - 0.2).collect();
+        let p = ReliefParams::default();
+        let oldest = oldest_widths(
+            &elevation,
+            &orogeny,
+            &age,
+            &age,
+            &zeros,
+            &event,
+            (w, w),
+            0.0,
+            &p,
+        );
+        let frame = |w: usize, origin: (i64, i64)| CellFrame {
+            w,
+            h: w,
+            mpc,
+            sea: 0.0,
+            seed: 3,
+            k: (0, 0),
+            origin,
+            sums: WindowSums::Exact,
+        };
+        let cut_f = |v: &[f32], (x0, z0): (usize, usize), ww: usize| -> Vec<f32> {
+            (0..ww * ww)
+                .map(|i| v[(z0 + i / ww) * w + x0 + i % ww])
+                .collect()
+        };
+        let run = |at: (usize, usize), ww: usize| {
+            let o: Vec<u8> = (0..ww * ww)
+                .map(|i| orogeny[(at.1 + i / ww) * w + at.0 + i % ww])
+                .collect();
+            let e: Vec<u16> = o.iter().map(|&c| u16::from(c)).collect();
+            let (el, ag, ze, st, fo) = (
+                cut_f(&elevation, at, ww),
+                cut_f(&age, at, ww),
+                cut_f(&zeros, at, ww),
+                cut_f(&strain, at, ww),
+                cut_f(&folds, at, ww),
+            );
+            let t = ReliefInputs {
+                elevation: &el,
+                orogeny: &o,
+                orogeny_age: &ag,
+                deform_age: &ag,
+                wedge_position: &ze,
+                strain: &st,
+                fold_relief: &fo,
+                event: &e,
+            };
+            relief_height(
+                &t,
+                &frame(ww, (at.0 as i64, at.1 as i64)),
+                Some(&oldest),
+                &p,
+            )
+        };
+        let whole = run((0, 0), w);
+        // A 72-cell window over the old belt's eastern half: a 24-cell core
+        // with a 24-cell (77 km) margin.
+        let (at, ww) = ((60, 40), 72);
+        let part = run(at, ww);
+        let mut moved = 0;
+        for z in 24..48 {
+            for x in 24..48 {
+                let (a, b) = (part[z * ww + x], whole[(at.1 + z) * w + at.0 + x]);
+                assert_eq!(a.to_bits(), b.to_bits(), "({x}, {z})");
+                moved += usize::from(a != elevation[(at.1 + z) * w + at.0 + x]);
+            }
+        }
+        assert!(moved > 0, "relief changed the core");
     }
 }
