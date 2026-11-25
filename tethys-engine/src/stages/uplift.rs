@@ -382,10 +382,11 @@ fn fabric(setting: Setting, strain: f32, fabric_strain: f32) -> f32 {
 /// the volcanic front follows the arc of today and not the middle of
 /// everything the episode ever built. Edge cells (a 4-neighbour in another
 /// zone) are half a cell deep; one distance transform to them serves every zone.
-fn zone_depth(settings: &[Setting], event: &[u8], age: &[f32], w: usize) -> Vec<f64> {
+fn zone_depth(settings: &[Setting], event: &[u16], age: &[f32], w: usize) -> Vec<f64> {
+    let events = event_slots(event);
     let key = |i: usize| match settings[i] {
         Setting::Orogen => (Setting::Orogen, 0),
-        s => (s, zone_slot(s, event[i], age[i])),
+        s => (s, zone_slot(s, event[i], age[i], events)),
     };
     let edge: Vec<bool> = (0..w * w)
         .map(|i| {
@@ -403,32 +404,32 @@ fn zone_depth(settings: &[Setting], event: &[u8], age: &[f32], w: usize) -> Vec<
         .collect()
 }
 
-/// Slot of a cell's band among `ZONE_SLOTS`: its event id, plus 256 for the
-/// active cells of an arc (orogeny age 0).
-fn zone_slot(setting: Setting, event: u8, age_myr: f32) -> usize {
+/// Event slots of a grid: one per event id from 0 to the largest present, so
+/// the band tables are sized by the event count (at most 256 per tile, more on
+/// the world).
+fn event_slots(event: &[u16]) -> usize {
+    event.iter().map(|&e| usize::from(e) + 1).max().unwrap_or(1)
+}
+
+/// Slot of a cell's band among 2 x `events` slots (`event_slots`): its event
+/// id, plus `events` for the active cells of an arc (orogeny age 0).
+fn zone_slot(setting: Setting, event: u16, age_myr: f32, events: usize) -> usize {
     usize::from(event)
         + if setting == Setting::Arc && age_myr == 0.0 {
-            256
+            events
         } else {
             0
         }
 }
 
-/// Band slots: one per event id, and one more per event for an arc's active
-/// cells.
-const ZONE_SLOTS: usize = 512;
-
 /// Largest zone depth over each band's cells, in cells (at least 1): the
-/// half-width of the band, so depth over it is 1 on the centre line.
-fn band_half_width(
-    depth: &[f64],
-    settings: &[Setting],
-    event: &[u8],
-    age: &[f32],
-) -> [f64; ZONE_SLOTS] {
-    let mut half = [1.0f64; ZONE_SLOTS];
+/// half-width of the band, so depth over it is 1 on the centre line. Indexed
+/// by `zone_slot` with `event_slots(event)` events.
+fn band_half_width(depth: &[f64], settings: &[Setting], event: &[u16], age: &[f32]) -> Vec<f64> {
+    let events = event_slots(event);
+    let mut half = vec![1.0f64; 2 * events];
     for (i, &d) in depth.iter().enumerate() {
-        let h = &mut half[zone_slot(settings[i], event[i], age[i])];
+        let h = &mut half[zone_slot(settings[i], event[i], age[i], events)];
         *h = h.max(d);
     }
     half
@@ -632,7 +633,13 @@ impl Stage for Uplift {
         let closing = inputs.f32("tectonics", "closing_rate");
         let shear = inputs.f32("tectonics", "shear_rate");
         let edge_dist = inputs.f32("tectonics", "plate_edge_dist");
-        let event = inputs.u8("tectonics", "event_id");
+        // Event ids are u8 per tile; the band tables take the wider world form.
+        let event: Vec<u16> = inputs
+            .u8("tectonics", "event_id")
+            .iter()
+            .map(|&e| u16::from(e))
+            .collect();
+        let event = event.as_slice();
         let age = inputs.f32("tectonics", "orogeny_age");
         let fold = inputs.f32("tectonics", "fold_dir");
         let strain = inputs.f32("tectonics", "strain");
@@ -661,6 +668,7 @@ impl Stage for Uplift {
         let mpc = spec.metres_per_cell;
         let depth = zone_depth(&settings, event, age, w);
         let half = band_half_width(&depth, &settings, event, age);
+        let events = event_slots(event);
         let (fault_closing, fault_shear) = fault_kinematics(&settings, closing, shear, w, mpc);
         // KTD16/KTD17: collision folds follow the belt position low-passed
         // over about 2 km, and blend with the other orogen rules over about
@@ -703,7 +711,8 @@ impl Stage for Uplift {
             let x_m = ((i % w) as f64 + 0.5) * mpc;
             let z_m = ((i / w) as f64 + 0.5) * mpc;
             let fold_deg = f64::from(fold[i]);
-            let medial = (depth[i] / half[zone_slot(settings[i], event[i], age[i])]).min(1.0);
+            let medial =
+                (depth[i] / half[zone_slot(settings[i], event[i], age[i], events)]).min(1.0);
             let (rate, rock) = match settings[i] {
                 Setting::None => return (0.0, Rock::Plain, 0.0),
                 Setting::Orogen => {

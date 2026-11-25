@@ -16,13 +16,17 @@ use super::history::{
 use super::plates::{Composite, Local, MAX_THICKNESS_M, NO_CELL, Plate, transfer, wrap_axial};
 use crate::hash::{hash, splitmix64, unit_f32};
 use crate::noise::{fbm, smoothstep};
-use crate::torus;
+use crate::torus::{self, wrap_offset};
 
-/// The `event_id` layer is u8 and 0 means none, so the log holds at most 255
-/// events (Pitfall 10). Once full, a new episode reuses the newest event with the
-/// same kind and plate pair, else the newest of the same kind, else the newest;
-/// each reuse is counted (`Episodes::reused`, REVIEW WR-02).
+/// The per-tile `event_id` layer is u8 and 0 means none, so a per-tile log
+/// holds at most 255 events (Pitfall 10). Once full, a new episode reuses the
+/// newest event with the same kind and plate pair, else the newest of the same
+/// kind, else the newest; each reuse is counted (`Episodes::reused`, REVIEW
+/// WR-02).
 pub(super) const MAX_EVENTS: usize = 255;
+/// The world's `event_id` is u16, so a world log holds up to 65,535 events
+/// before it reuses ids.
+pub(super) const MAX_WORLD_EVENTS: usize = u16::MAX as usize;
 /// Crust thickening at the suture per km of nominal convergence. India-Asia closed
 /// about 2500 km to double the crust under Tibet (35 to 70 km; findings section 2,
 /// continent-continent collision), about 14 m per km; tuned only by the survey.
@@ -180,25 +184,45 @@ struct Open {
 
 /// The episode book: steps of contact of one kind between one plate pair, with
 /// gaps of at most `EPISODE_GAP_MYR`, are one event (RESEARCH Pattern 4).
-#[derive(Default)]
 pub(super) struct Episodes {
-    events: Vec<Event>,
+    events: Vec<Event<u16>>,
     open: Vec<Open>,
     /// Episodes that found the log full and reused an existing id.
     reused: u32,
+    /// Most events the log holds (`MAX_EVENTS` per tile, `MAX_WORLD_EVENTS`
+    /// on the world).
+    cap: usize,
+}
+
+impl Default for Episodes {
+    /// The per-tile book, capped at `MAX_EVENTS`.
+    fn default() -> Self {
+        Episodes::with_cap(MAX_EVENTS)
+    }
 }
 
 impl Episodes {
+    /// An empty book holding at most `cap` events (1..=`MAX_WORLD_EVENTS`).
+    pub(super) fn with_cap(cap: usize) -> Self {
+        debug_assert!((1..=MAX_WORLD_EVENTS).contains(&cap));
+        Episodes {
+            events: Vec::new(),
+            open: Vec::new(),
+            reused: 0,
+            cap,
+        }
+    }
+
     /// Records a contact of `kind` between `plates` during the step [t0, t1] at
     /// `rate` mm/yr and returns the id of its event: the open episode is extended,
-    /// or a new one opens with the next id (capped at `MAX_EVENTS`).
+    /// or a new one opens with the next id (capped at the book's `cap`).
     pub(super) fn contact(
         &mut self,
         kind: EventKind,
         plates: (u8, u8),
         (t0, t1): (f64, f64),
         rate: f64,
-    ) -> u8 {
+    ) -> u16 {
         let event = match self
             .open
             .iter_mut()
@@ -229,9 +253,9 @@ impl Episodes {
     /// Index of the event a new episode writes to: a new event while the log has
     /// room, else the reused one (Pitfall 10).
     fn open_event(&mut self, kind: EventKind, plates: (u8, u8), t0: f64) -> usize {
-        if self.events.len() < MAX_EVENTS {
+        if self.events.len() < self.cap {
             self.events.push(Event {
-                id: (self.events.len() + 1) as u8,
+                id: (self.events.len() + 1) as u16,
                 kind,
                 plates,
                 t_start_myr: t0,
@@ -241,10 +265,10 @@ impl Episodes {
             return self.events.len() - 1;
         }
         self.reused = self.reused.saturating_add(1);
-        let newest = |same: &dyn Fn(&Event) -> bool| self.events.iter().rposition(same);
+        let newest = |same: &dyn Fn(&Event<u16>) -> bool| self.events.iter().rposition(same);
         newest(&|e| e.kind == kind && e.plates == plates)
             .or_else(|| newest(&|e| e.kind == kind))
-            .unwrap_or(MAX_EVENTS - 1)
+            .unwrap_or(self.cap - 1)
     }
 
     /// Closes every episode whose last contact ended more than `EPISODE_GAP_MYR`
@@ -292,13 +316,29 @@ impl Episodes {
             .map(|o| o.plates.0)
     }
 
-    /// Episodes that found the log at `MAX_EVENTS` and reused an existing id; 0
+    /// Episodes that found the log at its `cap` and reused an existing id; 0
     /// means every event id names its own episode.
     pub(super) fn reused(&self) -> u32 {
         self.reused
     }
 
+    /// The per-tile log: its ids fit the per-tile u8 (`MAX_EVENTS`).
     pub(super) fn into_events(self) -> Vec<Event> {
+        self.events
+            .into_iter()
+            .map(|e| Event {
+                id: u8::try_from(e.id).expect("a per-tile log holds at most 255 events"),
+                kind: e.kind,
+                plates: e.plates,
+                t_start_myr: e.t_start_myr,
+                t_end_myr: e.t_end_myr,
+                peak_rate_mm_yr: e.peak_rate_mm_yr,
+            })
+            .collect()
+    }
+
+    /// The world log, with u16 ids.
+    pub(super) fn into_world_events(self) -> Vec<Event<u16>> {
         self.events
     }
 }
@@ -323,14 +363,18 @@ struct Fronts {
     mask: Vec<bool>,
     front_at: Vec<usize>,
     list: Vec<Front>,
+    /// The fronts lie on the wrapped world: windows around a front cell wrap
+    /// across the seam instead of stopping at the box edge.
+    wrapped: bool,
 }
 
 impl Fronts {
-    fn new(n: usize) -> Fronts {
+    fn new(n: usize, wrapped: bool) -> Fronts {
         Fronts {
             mask: vec![false; n * n],
             front_at: vec![usize::MAX; n * n],
             list: Vec::new(),
+            wrapped,
         }
     }
 
@@ -375,7 +419,7 @@ impl Fronts {
     }
 
     /// Logs every front as a contact of `kind` and returns the event ids.
-    fn contacts(&self, kind: EventKind, ctx: &StepCtx, book: &mut Episodes) -> Vec<u8> {
+    fn contacts(&self, kind: EventKind, ctx: &StepCtx, book: &mut Episodes) -> Vec<u16> {
         self.list
             .iter()
             .map(|f| book.contact(kind, f.plates, (ctx.t, ctx.t_end()), f.rate()))
@@ -397,6 +441,31 @@ fn neighbours(n: usize, c: usize, wrapped: bool) -> impl Iterator<Item = usize> 
         })
 }
 
+/// The rows (or columns) of a window of half-side `r` around row `c`, in
+/// unwrapped coordinates: clipped to the grid per tile, and running across
+/// the seam on the `wrapped` world (`wrap_index` maps them back).
+fn window(c: i64, r: i64, n: usize, wrapped: bool) -> std::ops::RangeInclusive<i64> {
+    if wrapped {
+        c - r..=c + r
+    } else {
+        (c - r).max(0)..=(c + r).min(n as i64 - 1)
+    }
+}
+
+/// The grid row (or column) of unwrapped coordinate `k` (`window`), which
+/// lies less than one grid side outside the grid.
+fn wrap_index(k: i64, n: usize) -> usize {
+    let side = n as i64;
+    debug_assert!(-side <= k && k < 2 * side, "{k} is more than a side out");
+    (if k < 0 {
+        k + side
+    } else if k >= side {
+        k - side
+    } else {
+        k
+    }) as usize
+}
+
 /// One plate-memory update.
 struct Touch {
     plate: usize,
@@ -408,7 +477,7 @@ struct Touch {
     strain: f64,
     /// The event id to stamp and the front's strike in global axial degrees
     /// (`None`: thickness and strain only).
-    stamp: Option<(u8, f64)>,
+    stamp: Option<(u16, f64)>,
     /// Deformation that does not restamp the cell: a positive `add` records the
     /// step end in `deform_t`, so `relax` leaves the gain for this step.
     hold: bool,
@@ -473,18 +542,29 @@ fn accumulate(strain: f64, inc: f64) -> f64 {
 /// folds run along the front even past the end of a short suture, where the
 /// perpendicular to the distance gradient would wrap them around it. An isolated
 /// cell has no axis and gets 0 (atan2(0, 0)).
-fn front_strikes(fr: &Fronts, n: usize) -> Vec<f64> {
+fn front_strikes(fr: &Fronts, n: usize, wanted: &[bool]) -> Vec<f64> {
+    strikes_where(fr, n, wanted, |c| front_strike(fr, n, c))
+}
+
+/// `strike` at every front cell of `fr` that `wanted` marks (0 elsewhere): a
+/// rule asks only for the front cells that are the nearest front cell of a
+/// cell it stamps. Each cell reads only shared inputs, so rows run on threads.
+fn strikes_where(
+    fr: &Fronts,
+    n: usize,
+    wanted: &[bool],
+    strike: impl Fn(usize) -> f64 + Sync,
+) -> Vec<f64> {
     let mut out = vec![0.0; n * n];
-    // Each front cell reads only the mask, so rows run on threads.
     crate::par::fill_runs(
         &mut out,
         n,
         || (),
         |(), row, strikes| {
-            for (i, strike) in strikes.iter_mut().enumerate() {
+            for (i, out) in strikes.iter_mut().enumerate() {
                 let c = row * n + i;
-                if fr.mask[c] {
-                    *strike = front_strike(fr, n, c);
+                if fr.mask[c] && wanted[c] {
+                    *out = strike(c);
                 }
             }
         },
@@ -492,25 +572,51 @@ fn front_strikes(fr: &Fronts, n: usize) -> Vec<f64> {
     out
 }
 
+/// The strike-stamping touches of a rule with each touch's nearest front cell
+/// (`usize::MAX` for a touch that stamps nothing): the strikes are filled in
+/// once the rule knows which front cells it needs (`strikes_where`).
+fn fill_strikes(touches: &mut [Touch], sites: &[usize], strikes: &[f64]) {
+    for (tc, &s) in touches.iter_mut().zip(sites) {
+        if let Some((_, strike)) = &mut tc.stamp {
+            *strike = strikes[s];
+        }
+    }
+}
+
+/// The front cells `sites` names (`usize::MAX` for none), as a mask.
+fn wanted_sites(sites: &[usize], n: usize) -> Vec<bool> {
+    let mut wanted = vec![false; n * n];
+    for &s in sites.iter().filter(|&&s| s != usize::MAX) {
+        wanted[s] = true;
+    }
+    wanted
+}
+
 /// `front_strikes` at front cell `c`.
 fn front_strike(fr: &Fronts, n: usize, c: usize) -> f64 {
     let r = FRONT_STRIKE_CELLS;
     let (ci, cj) = ((c % n) as i64, (c / n) as i64);
-    let mut cells = Vec::new();
-    for j in (cj - r).max(0)..=(cj + r).min(n as i64 - 1) {
-        for i in (ci - r).max(0)..=(ci + r).min(n as i64 - 1) {
-            let o = j as usize * n + i as usize;
-            let near = (i - ci).pow(2) + (j - cj).pow(2) <= r * r;
-            if near && fr.mask[o] && fr.front_at[o] == fr.front_at[c] {
-                cells.push((i as f64, j as f64));
-            }
-        }
+    // The same front's cells within the reach, in row-major order, in
+    // unwrapped coordinates.
+    let cells = || {
+        window(cj, r, n, fr.wrapped).flat_map(move |j| {
+            window(ci, r, n, fr.wrapped).filter_map(move |i| {
+                let o = wrap_index(j, n) * n + wrap_index(i, n);
+                let near = (i - ci).pow(2) + (j - cj).pow(2) <= r * r;
+                (near && fr.mask[o] && fr.front_at[o] == fr.front_at[c])
+                    .then_some((i as f64, j as f64))
+            })
+        })
+    };
+    let (mut count, mut sx, mut sz) = (0usize, 0.0, 0.0);
+    for (x, z) in cells() {
+        count += 1;
+        sx += x;
+        sz += z;
     }
-    let count = cells.len() as f64;
-    let mx = cells.iter().map(|p| p.0).sum::<f64>() / count;
-    let mz = cells.iter().map(|p| p.1).sum::<f64>() / count;
+    let (mx, mz) = (sx / count as f64, sz / count as f64);
     let (mut sxx, mut szz, mut sxz) = (0.0, 0.0, 0.0);
-    for (x, z) in cells {
+    for (x, z) in cells() {
         sxx += (x - mx) * (x - mx);
         szz += (z - mz) * (z - mz);
         sxz += (x - mx) * (z - mz);
@@ -538,17 +644,22 @@ const SHORT_SUTURE_CELLS: usize = 10;
 /// principal axis of a 2 x 2 block is arbitrary. There folds run across the
 /// line between the two plates' continental crust within twice the reach, the
 /// direction the two blocks meet in.
-fn suture_strikes(fr: &Fronts, comp: &Composite, n: usize) -> Vec<f64> {
+fn suture_strikes(fr: &Fronts, comp: &Composite, n: usize, wanted: &[bool]) -> Vec<f64> {
+    strikes_where(fr, n, wanted, |c| suture_strike(fr, comp, n, c))
+}
+
+/// `suture_strikes` at front cell `c`.
+fn suture_strike(fr: &Fronts, comp: &Composite, n: usize, c: usize) -> f64 {
     let side = n as i64;
+    let wrapped = fr.wrapped;
     let continental_of = |i: i64, j: i64, plate: u8| {
-        i >= 0 && j >= 0 && i < side && j < side && {
-            let o = j as usize * n + i as usize;
+        (wrapped || (i >= 0 && j >= 0 && i < side && j < side)) && {
+            let o = wrap_index(j, n) * n + wrap_index(i, n);
             comp.plate_id[o] == plate && comp.crust_type[o] == CONTINENTAL
         }
     };
-    let mut out = vec![0.0; n * n];
     let r = FRONT_STRIKE_CELLS;
-    for c in (0..n * n).filter(|&c| fr.mask[c]) {
+    {
         let (a, b) = fr.list[fr.front_at[c]].plates;
         let (ci, cj) = ((c % n) as i64, (c / n) as i64);
         // Suture cells within the reach, the count within twice the reach, and
@@ -556,8 +667,8 @@ fn suture_strikes(fr: &Fronts, comp: &Composite, n: usize) -> Vec<f64> {
         let mut cells = Vec::new();
         let mut in_wide_reach = 0usize;
         let mut crust = [(0.0, 0.0, 0.0); 2];
-        for j in (cj - 2 * r).max(0)..=(cj + 2 * r).min(side - 1) {
-            for i in (ci - 2 * r).max(0)..=(ci + 2 * r).min(side - 1) {
+        for j in window(cj, 2 * r, n, wrapped) {
+            for i in window(ci, 2 * r, n, wrapped) {
                 let d2 = (i - ci).pow(2) + (j - cj).pow(2);
                 if d2 > 4 * r * r {
                     continue;
@@ -588,8 +699,7 @@ fn suture_strikes(fr: &Fronts, comp: &Composite, n: usize) -> Vec<f64> {
             // neighbour on the other, so both plates have cells in reach.
             let [(ax, az, an), (bx, bz, bn)] = crust;
             let across = libm::atan2(bz / bn - az / an, bx / bn - ax / an);
-            out[c] = wrap_axial(across.to_degrees() + 90.0);
-            continue;
+            return wrap_axial(across.to_degrees() + 90.0);
         }
         let count = cells.len() as f64;
         let mx = cells.iter().map(|p| p.0).sum::<f64>() / count;
@@ -600,9 +710,8 @@ fn suture_strikes(fr: &Fronts, comp: &Composite, n: usize) -> Vec<f64> {
             szz += (z - mz) * (z - mz);
             sxz += (x - mx) * (z - mz);
         }
-        out[c] = wrap_axial(0.5 * libm::atan2(2.0 * sxz, sxx - szz).to_degrees());
+        wrap_axial(0.5 * libm::atan2(2.0 * sxz, sxx - szz).to_degrees())
     }
-    out
 }
 
 /// Collision parameters (`TectonicsParams` fields in f64).
@@ -674,7 +783,7 @@ pub(super) fn collision(
 ) -> Vec<bool> {
     let n = ctx.n;
     let mut touched = vec![false; n * n];
-    let mut fr = Fronts::new(n);
+    let mut fr = Fronts::new(n, comp.wrapped);
     for c in 0..n * n {
         if bounds.kind[c] != CONVERGENT || comp.crust_type[c] != CONTINENTAL {
             continue;
@@ -684,11 +793,13 @@ pub(super) fn collision(
         // meets the other continent only diagonally, and a plate steered
         // straight home would then never form a front.
         let (i, j) = ((c % n) as i64, (c / n) as i64);
-        let touching = (-1i64..=1)
-            .flat_map(|dj| (-1i64..=1).map(move |di| (i + di, j + dj)))
-            .filter(|&(ni, nj)| ni >= 0 && nj >= 0 && ni < n as i64 && nj < n as i64)
-            .map(|(ni, nj)| nj as usize * n + ni as usize)
-            .any(|nc| comp.plate_id[nc] == other && comp.crust_type[nc] == CONTINENTAL);
+        let mut touching = false;
+        for nj in window(j, 1, n, comp.wrapped) {
+            for ni in window(i, 1, n, comp.wrapped) {
+                let nc = wrap_index(nj, n) * n + wrap_index(ni, n);
+                touching |= comp.plate_id[nc] == other && comp.crust_type[nc] == CONTINENTAL;
+            }
+        }
         if !touching {
             continue;
         }
@@ -699,8 +810,6 @@ pub(super) fn collision(
         return touched;
     }
     let ids = fr.contacts(EventKind::Collision, ctx, book);
-    let (dist, site) = feature_transform(&fr.mask, n);
-    let strikes = suture_strikes(&fr, comp, n);
     let fronts = &fr.list;
     // Half-widths at the start of the step; widening is applied after the cell
     // loop so every cell sees the same zone whatever the front order.
@@ -748,6 +857,7 @@ pub(super) fn collision(
         .zip(&plateau)
         .map(|(z, (grown, _))| z * (1.0 + PLATEAU_WIDEN * grown))
         .fold(0.0, f64::max);
+    let (dist, site) = front_transform(comp, &fr.mask, n, reach);
     // Per-front nominal and clipped thickening, summed in row-major order.
     let mut raw = vec![0.0; fronts.len()];
     let mut clipped = vec![0.0; fronts.len()];
@@ -755,6 +865,7 @@ pub(super) fn collision(
     // front of each touch, so belt positions are set after the cell loop.
     let mut extent = vec![0.0f64; fronts.len() * PLATE_SLOTS];
     let mut touch_front = Vec::new();
+    let mut touch_site = Vec::new();
     let mut touches = Vec::new();
     for c in 0..n * n {
         let d = dist[c];
@@ -822,6 +933,7 @@ pub(super) fn collision(
             (d, fill)
         });
         touch_front.push(f);
+        touch_site.push(if stamped { site[c] } else { usize::MAX });
         touches.push(Touch {
             plate,
             l,
@@ -831,7 +943,7 @@ pub(super) fn collision(
             } else {
                 0.0
             },
-            stamp: stamped.then_some((ids[f], strikes[site[c]])),
+            stamp: stamped.then_some((ids[f], 0.0)),
             hold: false,
             belt,
         });
@@ -859,6 +971,8 @@ pub(super) fn collision(
             );
         }
     }
+    let strikes = suture_strikes(&fr, comp, n, &wanted_sites(&touch_site, n));
+    fill_strikes(&mut touches, &touch_site, &strikes);
     stamp(plates, touches, EventKind::Collision.code(), ctx.t_end());
     touched
 }
@@ -901,7 +1015,7 @@ pub(super) fn accretion(
             _ => comp.thickness[c] > p.thickness_m,
         })
         .collect();
-    let mut fr = Fronts::new(n);
+    let mut fr = Fronts::new(n, comp.wrapped);
     for c in 0..n * n {
         if comp.crust_type[c] != CONTINENTAL || terrane[c] {
             continue;
@@ -921,8 +1035,8 @@ pub(super) fn accretion(
         return false;
     }
     let ids = fr.contacts(EventKind::Accretion, ctx, book);
-    let (dist, site) = feature_transform(&fr.mask, n);
     let zone = p.zone_m / ctx.cell_m;
+    let (dist, site) = front_transform(comp, &fr.mask, n, zone);
     let side = n as f64;
     let inside = |c: usize| {
         let (x, z) = ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5);
@@ -1026,7 +1140,7 @@ fn trench_fronts(n: usize, comp: &Composite, bounds: &Boundaries, book: &Episode
             if score > 0 { pair.0 } else { pair.1 }
         })
     };
-    let mut fr = Fronts::new(n);
+    let mut fr = Fronts::new(n, comp.wrapped);
     for (c, own, other) in cells {
         if downgoing(own, other) == own {
             fr.add(c, (own, other), bounds.closing[c]);
@@ -1156,14 +1270,14 @@ fn front_rs(
         let (down, over) = fr.list[fr.front_at[c]].plates;
         let (ci, cj) = ((c % n) as i64, (c / n) as i64);
         let (mut sx, mut sz) = (0.0, 0.0);
-        for j in (cj - r).max(0)..=(cj + r).min(n as i64 - 1) {
-            for i in (ci - r).max(0)..=(ci + r).min(n as i64 - 1) {
+        for j in window(cj, r, n, fr.wrapped) {
+            for i in window(ci, r, n, fr.wrapped) {
                 let (di, dj) = ((i - ci) as f64, (j - cj) as f64);
                 let d2 = di * di + dj * dj;
                 if d2 == 0.0 || d2 > (r * r) as f64 {
                     continue;
                 }
-                if comp.plate_id[j as usize * n + i as usize] == over {
+                if comp.plate_id[wrap_index(j, n) * n + wrap_index(i, n)] == over {
                     let d = d2.sqrt();
                     sx += di / d;
                     sz += dj / d;
@@ -1290,8 +1404,7 @@ pub(super) fn subduction(
         return vec![false; n * n];
     }
     let ids = fr.contacts(EventKind::Subduction, ctx, book);
-    let (dist, site) = feature_transform(&fr.mask, n);
-    let strikes = front_strikes(&fr, n);
+    let (dist, site) = front_transform(comp, &fr.mask, n, arc_reach_cells(p, ctx.cell_m));
     let r = front_rs(
         plates,
         comp,
@@ -1306,7 +1419,13 @@ pub(super) fn subduction(
         ids: &ids,
         dist: &dist,
         site: &site,
-        strike: BandStrike::new(&site, n, ctx.cell_m),
+        strike: BandStrike::new(
+            (&site, &dist),
+            n,
+            ctx.cell_m,
+            comp.wrapped,
+            arc_reach_cells(p, ctx.cell_m),
+        ),
     };
     back_arc(
         plates,
@@ -1320,6 +1439,7 @@ pub(super) fn subduction(
     let (centre, half) = (p.distance_m / ctx.cell_m, p.width_m / ctx.cell_m);
     let inland = p.massif_m / ctx.cell_m;
     let mut touches = Vec::new();
+    let mut touch_site = Vec::new();
     for c in 0..n * n {
         // Signed distance from the volcanic front, positive inland.
         let off = dist[c] - centre;
@@ -1365,6 +1485,7 @@ pub(super) fn subduction(
         let add = budget.min((goal - local.thickness[l]).max(0.0));
         if off.abs() > half {
             // Massif beyond the volcanic front: crust only.
+            touch_site.push(usize::MAX);
             touches.push(Touch {
                 plate,
                 l,
@@ -1382,16 +1503,19 @@ pub(super) fn subduction(
             RETRO_ARC_CODE,
         ];
         let active_belt = belts.contains(&local.orogeny[l]) && local.orogeny_t[l] >= ctx.t_end();
+        touch_site.push(if active_belt { usize::MAX } else { site[c] });
         touches.push(Touch {
             plate,
             l,
             add,
             strain: 0.0,
-            stamp: (!active_belt).then_some((ids[f], strikes[site[c]])),
+            stamp: (!active_belt).then_some((ids[f], 0.0)),
             hold: active_belt,
             belt: None,
         });
     }
+    let strikes = front_strikes(&fr, n, &wanted_sites(&touch_site, n));
+    fill_strikes(&mut touches, &touch_site, &strikes);
     stamp(plates, touches, EventKind::Subduction.code(), ctx.t_end());
     retro_wedge(plates, comp, &fronts, ctx, p, &short)
 }
@@ -1438,7 +1562,7 @@ pub(super) fn upper_plate_regime(
     if fr.list.is_empty() {
         return out;
     }
-    let (dist, site) = feature_transform(&fr.mask, n);
+    let (dist, site) = front_transform(comp, &fr.mask, n, arc_reach_cells(p, cell_m));
     let r = front_rs(plates, comp, &fr, frame, (n, cell_m), p.regime.offset_mm_yr);
     let reach = (p.retro.inner_m + p.retro.cap_m)
         .max(p.regime.backarc_inner_m + p.regime.backarc_width_m)
@@ -1454,12 +1578,23 @@ pub(super) fn upper_plate_regime(
     out
 }
 
+/// Farthest a trench's rules reach from the trench, in cells: the arc and its
+/// massif, the back-arc band and the retro-arc wedge's width cap, plus the
+/// band-strike smoothing window around the farthest of them (`BandStrike`).
+fn arc_reach_cells(p: &ArcParams, cell_m: f64) -> f64 {
+    let arc = p.distance_m + p.massif_m.max(p.width_m);
+    let back_arc = p.regime.backarc_inner_m + p.regime.backarc_width_m;
+    let wedge = p.retro.inner_m + p.retro.cap_m;
+    arc.max(back_arc).max(wedge) / cell_m
+        + std::f64::consts::SQRT_2 * band_strike_reach(cell_m) as f64
+}
+
 /// One step's trench fronts with their event ids, the distance (cells) from
 /// every cell to the nearest front cell, that cell, and the strike of the bands
 /// behind the arc.
 struct TrenchFronts<'a> {
     fr: &'a Fronts,
-    ids: &'a [u8],
+    ids: &'a [u16],
     dist: &'a [f64],
     site: &'a [usize],
     strike: BandStrike,
@@ -1477,13 +1612,25 @@ struct TrenchFronts<'a> {
 struct BandStrike {
     n: usize,
     reach: usize,
+    /// The smoothing window wraps across the seam (the world).
+    wrapped: bool,
     /// Per cell, the doubled-angle unit vector of the local band strike (zero
     /// where no front cell exists or the cell is a front cell).
     band: Vec<(f64, f64)>,
 }
 
 impl BandStrike {
-    fn new(site: &[usize], n: usize, cell_m: f64) -> BandStrike {
+    /// The band strike from each cell's nearest front cell `site`, the
+    /// direction measured across the seam on the `wrapped` world, on every
+    /// cell within `reach` cells of the fronts (`dist`; zero beyond, where no
+    /// band or smoothing window reaches: `arc_reach_cells`).
+    fn new(
+        (site, dist): (&[usize], &[f64]),
+        n: usize,
+        cell_m: f64,
+        wrapped: bool,
+        reach: f64,
+    ) -> BandStrike {
         let mut band = vec![(0.0, 0.0); n * n];
         crate::par::fill_runs(
             &mut band,
@@ -1493,13 +1640,21 @@ impl BandStrike {
                 for (i, out) in row.iter_mut().enumerate() {
                     let c = j * n + i;
                     let s = site[c];
-                    if s == usize::MAX || s == c {
+                    if s == usize::MAX || s == c || dist[c] > reach {
                         continue;
                     }
-                    let (dx, dz) = (
-                        (c % n) as f64 - (s % n) as f64,
-                        (c / n) as f64 - (s / n) as f64,
-                    );
+                    let (dx, dz) = if wrapped {
+                        let side = n as f64;
+                        (
+                            wrap_offset((s % n) as f64, (c % n) as f64, side),
+                            wrap_offset((s / n) as f64, (c / n) as f64, side),
+                        )
+                    } else {
+                        (
+                            (c % n) as f64 - (s % n) as f64,
+                            (c / n) as f64 - (s / n) as f64,
+                        )
+                    };
                     let a = 2.0 * (libm::atan2(dz, dx) + 0.5 * std::f64::consts::PI);
                     *out = (libm::cos(a), libm::sin(a));
                 }
@@ -1507,25 +1662,32 @@ impl BandStrike {
         );
         BandStrike {
             n,
-            reach: (RETRO_STRIKE_SMOOTH_M / cell_m).round().max(1.0) as usize,
+            reach: band_strike_reach(cell_m),
+            wrapped,
             band,
         }
     }
 
     /// The smoothed band strike at cell `c`.
     fn at(&self, c: usize) -> f64 {
-        let (n, reach) = (self.n, self.reach);
-        let (i, j) = (c % n, c / n);
+        let (n, reach) = (self.n, self.reach as i64);
+        let (i, j) = ((c % n) as i64, (c / n) as i64);
         let (mut sx, mut sz) = (0.0, 0.0);
-        for jj in j.saturating_sub(reach)..=(j + reach).min(n - 1) {
-            for ii in i.saturating_sub(reach)..=(i + reach).min(n - 1) {
-                let (x, z) = self.band[jj * n + ii];
+        for jj in window(j, reach, n, self.wrapped) {
+            for ii in window(i, reach, n, self.wrapped) {
+                let (x, z) = self.band[wrap_index(jj, n) * n + wrap_index(ii, n)];
                 sx += x;
                 sz += z;
             }
         }
         wrap_axial(0.5 * libm::atan2(sz, sx).to_degrees())
     }
+}
+
+/// Half-side, in cells, of the band-strike smoothing window
+/// (`RETRO_STRIKE_SMOOTH_M`).
+fn band_strike_reach(cell_m: f64) -> usize {
+    (RETRO_STRIKE_SMOOTH_M / cell_m).round().max(1.0) as usize
 }
 
 /// Width (m) of a critical-taper wedge grown by `shortening_km` of shortening
@@ -1636,8 +1798,10 @@ fn wedge_side_ceiling(
                 || tf.fr.list[tf.fr.front_at[s]].plates.1 != comp.plate_id[c]
         })
         .collect();
-    let (dist, near) = feature_transform(&outside, n);
+    // Beyond the taper the ceiling is at least `max_m`, above any wedge
+    // ceiling, so only distances within it need to be exact.
     let taper = WEDGE_SIDE_TAPER_M / cell_m;
+    let (dist, near) = front_transform(comp, &outside, n, taper);
     dist.iter()
         .zip(&near)
         .map(|(&d, &o)| {
@@ -1948,7 +2112,7 @@ pub(super) fn wedge_position(
     if fr.list.is_empty() || p.retro.gain <= 0.0 {
         return vec![0.0; n * n];
     }
-    let (dist, site) = feature_transform(&fr.mask, n);
+    let (dist, site) = front_transform(comp, &fr.mask, n, arc_reach_cells(p, cell_m));
     let r = front_rs(plates, comp, &fr, frame, (n, cell_m), p.regime.offset_mm_yr);
     let (short, _) = regime_rates(plates, &fr, &r, n, p);
     let tf = TrenchFronts {
@@ -1956,7 +2120,13 @@ pub(super) fn wedge_position(
         ids: &[],
         dist: &dist,
         site: &site,
-        strike: BandStrike::new(&site, n, cell_m),
+        strike: BandStrike::new(
+            (&site, &dist),
+            n,
+            cell_m,
+            comp.wrapped,
+            arc_reach_cells(p, cell_m),
+        ),
     };
     wedge_geometry(comp, &tf, &short, &p.retro, (n, cell_m))
         .ramp
@@ -2092,7 +2262,7 @@ fn back_arc(
         rates[f].0 += rate;
         rates[f].1 += 1;
     }
-    let ids: Vec<Option<u8>> = tf
+    let ids: Vec<Option<u16>> = tf
         .fr
         .list
         .iter()
@@ -2144,8 +2314,8 @@ pub(super) fn trench_depth(
     if fr.list.is_empty() {
         return out;
     }
-    let (dist, site) = feature_transform(&fr.mask, n);
     let width = p.width_m / cell_m;
+    let (dist, site) = front_transform(comp, &fr.mask, n, width);
     for c in 0..n * n {
         if dist[c] >= width || comp.crust_type[c] != OCEANIC {
             continue;
@@ -2216,7 +2386,7 @@ impl RiftZone {
 /// one body frame), so no global field is involved. Returns the thinnest crust
 /// within one cell of the axis (infinite if none), which the history compares with
 /// `floor_m` for breakup.
-pub(super) fn rift(plates: &mut [Plate], z: &RiftZone, ctx: &StepCtx, id: u8) -> f64 {
+pub(super) fn rift(plates: &mut [Plate], z: &RiftZone, ctx: &StepCtx, id: u16) -> f64 {
     let mut axis = f64::INFINITY;
     // The rift line in the shared body frame runs along (-normal.z, normal.x).
     let fold = wrap_axial(libm::atan2(z.normal.0, -z.normal.1).to_degrees());
@@ -2254,7 +2424,7 @@ pub(super) fn rift(plates: &mut [Plate], z: &RiftZone, ctx: &StepCtx, id: u8) ->
 /// to its strain after releasing any earlier shortening (`accumulate`); the cell
 /// then takes the event id, orogeny code 3, time `t` and the fold angle (body
 /// frame) of `stamp`. Returns the thickness after thinning.
-fn thin(local: &mut Local, l: usize, stretch: f64, floor_m: f64, stamp: (u8, f64), t: f64) -> f64 {
+fn thin(local: &mut Local, l: usize, stretch: f64, floor_m: f64, stamp: (u16, f64), t: f64) -> f64 {
     if local.thickness[l] > floor_m {
         let before = local.thickness[l];
         let thinned = (before * libm::exp(-stretch)).max(floor_m);
@@ -2287,7 +2457,7 @@ pub(super) fn transform(
     book: &mut Episodes,
 ) {
     let n = ctx.n;
-    let mut fr = Fronts::new(n);
+    let mut fr = Fronts::new(n, comp.wrapped);
     for c in 0..n * n {
         if bounds.kind[c] == TRANSFORM {
             let (own, other) = (comp.plate_id[c], bounds.other[c]);
@@ -2299,10 +2469,10 @@ pub(super) fn transform(
         return;
     }
     let ids = fr.contacts(EventKind::Transform, ctx, book);
-    let (dist, site) = feature_transform(&fr.mask, n);
-    let strikes = front_strikes(&fr, n);
     let zone = zone_m / ctx.cell_m;
+    let (dist, site) = front_transform(comp, &fr.mask, n, zone);
     let mut touches = Vec::new();
+    let mut touch_site = Vec::new();
     let strike_slip = EventKind::Transform.code();
     for c in 0..n * n {
         if dist[c] >= zone || comp.local[c] == NO_CELL {
@@ -2321,17 +2491,20 @@ pub(super) fn transform(
         let (a, b) = fr.list[f].plates;
         let own = comp.plate_id[c];
         if own == a || own == b {
+            touch_site.push(site[c]);
             touches.push(Touch {
                 plate: usize::from(own),
                 l: comp.local[c],
                 add: 0.0,
                 strain: 0.0,
-                stamp: Some((ids[f], strikes[site[c]])),
+                stamp: Some((ids[f], 0.0)),
                 hold: false,
                 belt: None,
             });
         }
     }
+    let strikes = front_strikes(&fr, n, &wanted_sites(&touch_site, n));
+    fill_strikes(&mut touches, &touch_site, &strikes);
     stamp(plates, touches, strike_slip, ctx.t_end());
 }
 
@@ -2376,7 +2549,7 @@ pub(crate) fn distance_transform(mask: &[bool], n: usize) -> Vec<f64> {
 /// mask cell (`usize::MAX` when the mask is empty). Ties between equally near mask
 /// cells are broken by the envelope's fixed scan order.
 pub(crate) fn feature_transform(mask: &[bool], n: usize) -> (Vec<f64>, Vec<usize>) {
-    envelope_transform(mask, n, 1)
+    envelope_transform(mask, n, 0)
 }
 
 /// The wrapped (toroidal) form of [`feature_transform`]: distance is measured
@@ -2387,50 +2560,85 @@ pub(crate) fn feature_transform(mask: &[bool], n: usize) -> (Vec<f64>, Vec<usize
 /// always lies inside the tripled line. Squared distances stay exact integers
 /// in f64, as in the box form.
 pub(crate) fn feature_transform_periodic(mask: &[bool], n: usize) -> (Vec<f64>, Vec<usize>) {
-    envelope_transform(mask, n, 3)
+    envelope_transform(mask, n, n)
 }
 
-/// The two envelope passes of the feature transforms, each line laid out
-/// `copies` times (1 for the box form, 3 for the wrapped one) and the middle
-/// copy read back. Lines are independent, so they are split across threads
+/// The wrapped feature transform for callers that only read cells within
+/// `reach` cells of the mask: each line is extended by `reach` (plus one)
+/// cells of its wrapped continuation on both sides instead of two whole
+/// copies. A mask cell within `reach` of a cell lies within `reach` of it
+/// along both axes, so wherever the nearest mask cell is within `reach` the
+/// distance is exactly the wrapped one; farther away it is the distance to
+/// some mask cell, not necessarily the nearest. Line work grows by 2 `reach`
+/// / n over the box form rather than tripling.
+pub(crate) fn feature_transform_wrapped_within(
+    mask: &[bool],
+    n: usize,
+    reach: f64,
+) -> (Vec<f64>, Vec<usize>) {
+    let pad = if reach.is_finite() {
+        (reach.max(0.0).ceil() as usize + 1).min(n)
+    } else {
+        n
+    };
+    envelope_transform(mask, n, pad)
+}
+
+/// The feature transform a rule on `comp` uses: the box form per tile, and on
+/// the wrapped world the wrapped form, exact within `reach` cells
+/// (`feature_transform_wrapped_within`).
+fn front_transform(
+    comp: &Composite,
+    mask: &[bool],
+    n: usize,
+    reach: f64,
+) -> (Vec<f64>, Vec<usize>) {
+    if comp.wrapped {
+        feature_transform_wrapped_within(mask, n, reach)
+    } else {
+        feature_transform(mask, n)
+    }
+}
+
+/// The two envelope passes of the feature transforms. Each line is laid out
+/// with `pad` cells of its wrapped continuation before and after it (0 for the
+/// box form, n for the fully wrapped one) and its own n cells read back from
+/// the middle. Lines are independent, so they are split across threads
 /// (`par::map_ranges`) with identical results for any thread count.
-fn envelope_transform(mask: &[bool], n: usize, copies: usize) -> (Vec<f64>, Vec<usize>) {
-    let mid = (copies / 2) * n;
+fn envelope_transform(mask: &[bool], n: usize, pad: usize) -> (Vec<f64>, Vec<usize>) {
+    let len = n + 2 * pad;
+    // Line position q holds cell (q + n - pad mod n) mod n.
+    let shift = n - pad % n;
     let scratch = || {
         (
-            vec![f64::INFINITY; copies * n],
-            vec![0.0; copies * n],
-            vec![0usize; copies * n],
-            Envelope::new(copies * n),
+            vec![f64::INFINITY; len],
+            vec![0.0; len],
+            vec![0usize; len],
+            Envelope::new(len),
         )
     };
     // Run i holds column i: its squared distances and nearest rows.
     let mut columns = vec![(f64::INFINITY, usize::MAX); n * n];
     crate::par::fill_runs(&mut columns, n, scratch, |(f, d, arg, env), i, out| {
-        for j in 0..n {
-            let v = if mask[j * n + i] { 0.0 } else { f64::INFINITY };
-            for copy in 0..copies {
-                f[copy * n + j] = v;
-            }
+        for (q, v) in f.iter_mut().enumerate() {
+            let j = (q + shift) % n;
+            *v = if mask[j * n + i] { 0.0 } else { f64::INFINITY };
         }
         if env.transform(f, d, arg) {
             for (j, o) in out.iter_mut().enumerate() {
-                *o = (d[mid + j], arg[mid + j] % n);
+                *o = (d[pad + j], (arg[pad + j] + shift) % n);
             }
         }
     });
     let mut rows = vec![(f64::INFINITY, usize::MAX); n * n];
     crate::par::fill_runs(&mut rows, n, scratch, |(f, d, arg, env), j, out| {
-        for i in 0..n {
-            let v = columns[i * n + j].0;
-            for copy in 0..copies {
-                f[copy * n + i] = v;
-            }
+        for (q, v) in f.iter_mut().enumerate() {
+            *v = columns[((q + shift) % n) * n + j].0;
         }
         if env.transform(f, d, arg) {
             for (i, o) in out.iter_mut().enumerate() {
-                let col = arg[mid + i] % n;
-                *o = (d[mid + i].sqrt(), columns[col * n + j].1 * n + col);
+                let col = (arg[pad + i] + shift) % n;
+                *o = (d[pad + i].sqrt(), columns[col * n + j].1 * n + col);
             }
         }
     });
@@ -2507,7 +2715,9 @@ impl Envelope {
 mod tests {
     use super::*;
     use crate::stages::tectonics::history::INTERIOR;
-    use crate::stages::tectonics::plates::{Cell, GapRule, composite};
+    use crate::stages::tectonics::plates::{
+        Cell, GapRule, composite, composite_wrapped, suture_hole_cap_cells,
+    };
 
     #[test]
     fn world_neighbours_wrap_in_the_same_order() {
@@ -2690,6 +2900,34 @@ mod tests {
         }
     }
 
+    /// The world's book keeps going past 255 episodes: 1,000 separate
+    /// episodes of 300 plate pairs and four kinds take ids 1..=1000, one each,
+    /// with no reuse.
+    #[test]
+    fn the_world_event_log_keeps_distinct_ids_past_255() {
+        let mut book = Episodes::with_cap(MAX_WORLD_EVENTS);
+        let kinds = [
+            EventKind::Collision,
+            EventKind::Subduction,
+            EventKind::Rift,
+            EventKind::Transform,
+        ];
+        for k in 0..1000u32 {
+            let pair = ((k % 20) as u8, (k / 20 % 15) as u8);
+            let t = f64::from(k) * 20.0;
+            let kind = kinds[(k / 300) as usize];
+            let id = book.contact(kind, pair, (t, t + 1.0), 1.0);
+            assert_eq!(u32::from(id), k + 1, "episode {k}");
+            book.end_step(t + 1.0 + 2.0 * EPISODE_GAP_MYR);
+        }
+        assert_eq!(book.reused(), 0);
+        let events = book.into_world_events();
+        assert_eq!(events.len(), 1000);
+        for (k, e) in events.iter().enumerate() {
+            assert_eq!(usize::from(e.id), k + 1);
+        }
+    }
+
     // A straight subduction margin: oceanic plate 0 west of column
     // `TRENCH_COL + 1` goes down under continental plate 1 at 50 mm/yr, on
     // 5 km cells. The arc band (50 +/- 10 km) covers columns 17-21; the
@@ -2843,7 +3081,7 @@ mod tests {
         comp: &Composite,
         col: usize,
         rows: std::ops::Range<usize>,
-        (thickness, event, orogeny, orogeny_t): (f64, u8, u8, f64),
+        (thickness, event, orogeny, orogeny_t): (f64, u16, u8, f64),
     ) {
         for j in rows {
             let l = comp.local[j * N + col];
@@ -2856,7 +3094,7 @@ mod tests {
     }
 
     /// Plate-1 (thickness, event, orogeny, orogeny_t, deform_t) at a cell.
-    fn memory(plates: &[Plate], comp: &Composite, c: usize) -> (f64, u8, u8, f64, f64) {
+    fn memory(plates: &[Plate], comp: &Composite, c: usize) -> (f64, u16, u8, f64, f64) {
         let (l, local) = (comp.local[c], &plates[1].local);
         (
             local.thickness[l],
@@ -3735,6 +3973,145 @@ mod tests {
                     row + 1
                 );
             }
+        }
+    }
+
+    /// Side of the wrapped test world, and the columns of its trench (the
+    /// ocean's last column) in the margin that sits clear of the seam.
+    const WN: usize = 96;
+    const WORLD_TRENCH_COL: usize = 47;
+
+    /// A straight mature margin on the WN-cell torus, as `margin`: an ocean
+    /// strip 40 columns wide whose last column is the trench, shifted `shift`
+    /// columns east (wrapping), and continent on every other column. Only the
+    /// trench and the land beside it are convergent.
+    fn world_margin(shift: usize) -> (Vec<Plate>, Composite, Boundaries) {
+        let first_ocean = WORLD_TRENCH_COL + 1 - 40;
+        let ocean_col = |i: usize| (i + WN - shift) % WN;
+        let (mut ocean, mut land) = (Vec::new(), Vec::new());
+        for j in 0..WN {
+            for i in 0..WN {
+                let col = ocean_col(i);
+                let is_ocean = (first_ocean..=WORLD_TRENCH_COL).contains(&col);
+                let (crust_type, thickness, birth) = if is_ocean {
+                    (OCEANIC, 7000.0, 50.0)
+                } else {
+                    (CONTINENTAL, BASE_M, -500.0)
+                };
+                let cell = Cell {
+                    i,
+                    j,
+                    crust_type,
+                    thickness,
+                    birth,
+                };
+                if is_ocean {
+                    ocean.push(cell);
+                } else {
+                    land.push(cell);
+                }
+            }
+        }
+        let mut plates = vec![
+            Plate::new_wrapped(0, WN, &ocean),
+            Plate::new_wrapped(1, WN, &land),
+        ];
+        plates[0].vx = 40.0;
+        plates[1].vx = -30.0;
+        let local = &mut plates[1].local;
+        for l in (0..local.owned.len()).filter(|&l| local.owned[l]) {
+            local.cover[l] = COVER_M;
+            local.shortening_km[l] = MATURE_KM;
+        }
+        let rule = GapRule {
+            edge_band: 0.0,
+            thickness: 7000.0,
+            birth_new: T_END,
+            birth_edge: T_END,
+            suture_thickness: BASE_M,
+            suture_birth: -500.0,
+        };
+        let comp = composite_wrapped(&mut plates, WN, &rule, suture_hole_cap_cells(STEP.cell_m));
+        let mut bounds = Boundaries {
+            kind: vec![INTERIOR; WN * WN],
+            closing: vec![0.0; WN * WN],
+            shear: vec![0.0; WN * WN],
+            other: vec![0; WN * WN],
+        };
+        for j in 0..WN {
+            for (col, other) in [(WORLD_TRENCH_COL, 1), (WORLD_TRENCH_COL + 1, 0)] {
+                let c = j * WN + (col + shift) % WN;
+                bounds.kind[c] = CONVERGENT;
+                bounds.closing[c] = 50.0;
+                bounds.other[c] = other;
+            }
+        }
+        (plates, comp, bounds)
+    }
+
+    /// Runs `steps` subduction steps on a wrapped margin and returns the
+    /// composite after the last.
+    fn run_world_margin(shift: usize, steps: usize) -> Composite {
+        let (mut plates, mut comp, bounds) = world_margin(shift);
+        let mut book = Episodes::default();
+        for k in 0..steps {
+            let ctx = StepCtx {
+                n: WN,
+                t: STEP.t + k as f64 * STEP.dt,
+                ..STEP
+            };
+            subduction(
+                &mut plates,
+                &comp,
+                &bounds,
+                &ctx,
+                &arc_params(),
+                &Frame::default(),
+                &vec![false; WN * WN],
+                &mut book,
+            );
+            book.end_step(ctx.t_end());
+            comp.refresh(&plates);
+        }
+        comp
+    }
+
+    /// The seam is invisible to the margin rules on the world: a convergent
+    /// margin whose arc and retro-arc wedge straddle the seam builds, cell
+    /// for cell, the same arc and wedge (thickness, code, event and strain)
+    /// as the same margin placed clear of the seam.
+    #[test]
+    fn a_margin_straddling_the_seam_builds_the_same_wedge_as_when_centred() {
+        // The wedge stands 13-19 cells inland of the trench, so this shift
+        // puts the trench on column WN - 16 and the wedge across the seam.
+        let shift = WN - 16 - WORLD_TRENCH_COL;
+        let centred = run_world_margin(0, 6);
+        let seam = run_world_margin(shift, 6);
+        let wedge_cols: Vec<usize> = (0..WN)
+            .filter(|&i| seam.orogeny[20 * WN + i] == RETRO_ARC_CODE)
+            .collect();
+        assert!(
+            wedge_cols.contains(&(WN - 1)) && wedge_cols.contains(&1),
+            "the seam case's wedge does not straddle the seam: {wedge_cols:?}"
+        );
+        for c in 0..WN * WN {
+            let (i, j) = (c % WN, c / WN);
+            let s = j * WN + (i + shift) % WN;
+            assert_eq!(
+                (
+                    centred.thickness[c].to_bits(),
+                    centred.orogeny[c],
+                    centred.event[c],
+                    centred.strain[c].to_bits()
+                ),
+                (
+                    seam.thickness[s].to_bits(),
+                    seam.orogeny[s],
+                    seam.event[s],
+                    seam.strain[s].to_bits()
+                ),
+                "cell ({i}, {j})"
+            );
         }
     }
 }

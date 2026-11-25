@@ -500,3 +500,49 @@ fn world_history_is_bit_identical_on_two_runs() {
     }
     assert_eq!(a.collisions, b.collisions);
 }
+
+/// At the smallest width a world history logs more than the per-tile 255
+/// episodes, each under its own id with none reused; every cell of thickened
+/// continental crust (5 km above the reference thickness, the report's belt
+/// bar) carries a logged event; and the history holds collision belts, arcs,
+/// retro-arc wedges, rifts and at least one microcontinent torn off by a
+/// rift.
+#[test]
+#[ignore = "one 98,304-block world history; run with --ignored"]
+fn world_histories_keep_distinct_event_ids_and_trace_thickened_crust() {
+    use tethys_engine::stages::tectonics::history::{CONTINENTAL, EventKind, RETRO_ARC_CODE};
+    all_threads();
+    let p = TectonicsParams::default();
+    let h = world_history(&world_at(1, 100_000), &p).expect("world history runs");
+    let n = h.n;
+    eprintln!(
+        "{} events, {} reused, rifted plates {:?}",
+        h.events.len(),
+        h.reused_episodes,
+        h.rifted
+    );
+    assert!(h.events.len() > 255, "{} events", h.events.len());
+    assert_eq!(h.reused_episodes, 0);
+    for (k, e) in h.events.iter().enumerate() {
+        assert_eq!(usize::from(e.id), k + 1);
+    }
+    let belt_m = f64::from(p.continental_thickness_m) + 5000.0;
+    let logged = |id: u16| id != 0 && usize::from(id) <= h.events.len();
+    let stray: Vec<usize> = (0..n * n)
+        .filter(|&c| h.crust_type[c] == CONTINENTAL && h.thickness[c] >= belt_m)
+        .filter(|&c| !logged(h.event_id[c]))
+        .collect();
+    assert!(stray.is_empty(), "{} thickened cells untraced", stray.len());
+    for code in [
+        EventKind::Collision.code(),
+        EventKind::Subduction.code(),
+        RETRO_ARC_CODE,
+        EventKind::Rift.code(),
+    ] {
+        assert!(
+            h.orogeny_type.contains(&code),
+            "no cell carries code {code}"
+        );
+    }
+    assert!(!h.rifted.is_empty(), "no microcontinent rifted off");
+}

@@ -21,7 +21,7 @@ use super::plates::{
 };
 use super::rules::{
     self, AccretionParams, ArcParams, Boundaries, CollisionParams, CouplingParams, CoverParams,
-    Episodes, RegimeParams, RetroArcParams, RiftZone, StepCtx, TrenchParams,
+    Episodes, MAX_WORLD_EVENTS, RegimeParams, RetroArcParams, RiftZone, StepCtx, TrenchParams,
 };
 use super::world_layout;
 use super::{
@@ -163,10 +163,11 @@ impl EventKind {
 
 /// One logged episode: consecutive steps of one kind of contact between one plate
 /// pair (RESEARCH Pattern 4). `id` is its index in `History::events` plus one, the
-/// value cells carry in `event_id`.
+/// value cells carry in `event_id`: a u8 per tile, a u16 on the world
+/// (`WorldHistory::events`), whose log runs past 255 episodes.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Event {
-    pub id: u8,
+pub struct Event<Id = u8> {
+    pub id: Id,
     pub kind: EventKind,
     pub plates: (u8, u8),
     pub t_start_myr: f64,
@@ -387,7 +388,11 @@ fn try_split(
 /// motion exactly (same pivot, so the same velocity field), and a drifting half
 /// moves with its parent's velocity at its own pivot plus the drift away from the
 /// split line.
-fn apply_rift_motions(plates: &mut [Plate], rifts: &[Rift], km_per_cell: f64) {
+fn apply_rift_motions<'a>(
+    plates: &mut [Plate],
+    rifts: impl IntoIterator<Item = &'a Rift>,
+    km_per_cell: f64,
+) {
     for r in rifts {
         let (vx, vz, omega) = match r.state {
             RiftState::Rifting | RiftState::Failed => {
@@ -821,7 +826,12 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         shear_rate: bounds.shear,
         reused_episodes,
         events: book.into_events(),
-        event_id: comp.event,
+        // The per-tile book is capped at `MAX_EVENTS`, so every id fits.
+        event_id: comp
+            .event
+            .iter()
+            .map(|&e| u8::try_from(e).expect("per-tile event ids stay within 255"))
+            .collect(),
         orogeny_type: comp.orogeny,
         orogeny_age,
         plate_edge_dist,
@@ -1019,7 +1029,7 @@ fn extend_belt_memory(comp: &mut Composite, n: usize, base_m: f64) {
             donor.map(|d| (c, d))
         })
         .collect();
-    let memory: Vec<(u8, u8, f64, f64)> = fills
+    let memory: Vec<(u16, u8, f64, f64)> = fills
         .iter()
         .map(|&(_, d)| {
             (
@@ -1208,16 +1218,17 @@ impl<'a> Ahead<'a> {
 /// continent still stops on another (`Plate::wall_scale`). Each plate's
 /// applied translation, in cells, is added to its `travel`. The composite
 /// gathers with wrapped indexing, boundaries are classified on wrapped
-/// neighbours, and the rules run in `run`'s order. Rifting is not part of
-/// this step. Returns the refreshed composite and the step's kinematic
-/// compression factor.
+/// neighbours, and the rules run in `run`'s order, with the thinning of every
+/// microcontinent rift in `rifts` after subduction; welded rift halves move
+/// by the smaller of their two scales. Returns the refreshed composite and
+/// the step's kinematic compression factor.
 fn world_step(
     plates: &mut [Plate],
     set: &StepRules,
     ctx: &StepCtx,
     p: &TectonicsParams,
     last: Option<&Composite>,
-    (book, travel): (&mut Episodes, &mut [f64]),
+    (book, travel, rifts): (&mut Episodes, &mut [f64], &mut [WorldRift]),
     step_cells: f64,
 ) -> (Composite, f64) {
     let (n, t, dt) = (ctx.n, ctx.t, ctx.dt);
@@ -1281,7 +1292,13 @@ fn world_step(
         })
     };
     let first = scales(&vec![1.0; plates.len()]);
-    let second = scales(&first);
+    let mut second = scales(&first);
+    // Welded rift halves share one transform, so they share the smaller scale.
+    for w in rifts.iter().filter(|w| w.rift.welded()) {
+        let (a, b) = (w.rift.parent, w.rift.child);
+        let s = second[a].min(second[b]);
+        (second[a], second[b]) = (s, s);
+    }
     let moves: Vec<(f64, f64, f64)> = nominal
         .iter()
         .zip(&second)
@@ -1317,6 +1334,20 @@ fn world_step(
     let foreland = rules::subduction(
         plates, &comp, &bounds, ctx, &set.arc, &frame, &collided, book,
     );
+    for w in rifts
+        .iter_mut()
+        .filter(|w| w.rift.state == RiftState::Rifting)
+    {
+        let r = &mut w.rift;
+        let pair = (plates[r.parent].rank, plates[r.child].rank);
+        let id = book.contact(EventKind::Rift, pair, (t, t + dt), r.rate);
+        if rules::rift(plates, &r.zone, ctx, id) <= r.zone.floor_m {
+            r.state = RiftState::Drifting;
+            let (nx, nz) = r.zone.normal;
+            r.drift_dir = plates[r.parent].dir_to_global(nx, nz);
+            w.until_myr = t + dt + MICRO_DRIFT_MYR;
+        }
+    }
     rules::cover(plates, &comp, &foreland, ctx, &set.cover);
     rules::relax(plates, set.relax_factor, set.collision.base_m, t + dt);
     book.end_step(t + dt);
@@ -1381,6 +1412,20 @@ pub struct WorldHistory {
     pub attractors: Vec<(f64, f64)>,
     /// Mean per-step kinematic compression (`History::compression`).
     pub compression: f64,
+    /// Ranks of the plates microcontinent rifts tore off, in rift order.
+    pub rifted: Vec<u8>,
+    /// The episode log in creation order; ids are 1..=events.len(), up to
+    /// `u16::MAX` on the world.
+    pub events: Vec<Event<u16>>,
+    /// Episodes that found the world's log full and reused an existing id; 0
+    /// means every event id names its own episode.
+    pub reused_episodes: u32,
+    /// Id of the episode that last thickened, created or thinned the cell (0
+    /// none), wide enough for every world episode.
+    pub event_id: Vec<u16>,
+    /// `EventKind::code` of that episode, or `RETRO_ARC_CODE` for a retro-arc
+    /// belt (0 none).
+    pub orogeny_type: Vec<u8>,
 }
 
 /// Steps of a world history on an n-cell domain (`WORLD_TRAVEL_WIDTHS`).
@@ -1399,7 +1444,6 @@ pub fn world_steps(n: usize) -> usize {
 /// no-net-rotation frame with no reference plate.
 pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
     let cell_m = COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK;
-    let side_m = n as f64 * cell_m;
     let km_per_cell = cell_m / 1000.0;
     let world = world_layout::layout(salt, n, p);
     let mut plates = world.plates;
@@ -1412,7 +1456,10 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
         step_myr: dt as f32,
         ..p.clone()
     };
-    let set = step_rules(&wp, (side_m, cell_m), (salt, (0, 0)), 0.0);
+    // The side-fraction bounds on band widths keep a small per-tile domain's
+    // belts inside it; the world has no box to fit, so its bands take their
+    // absolute widths whatever its size.
+    let set = step_rules(&wp, (f64::INFINITY, cell_m), (salt, (0, 0)), 0.0);
     for plate in &mut plates {
         let local = &mut plate.local;
         for l in 0..local.owned.len() {
@@ -1421,9 +1468,12 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
             }
         }
     }
-    let plate_continental: Vec<bool> = plates.iter().map(|pl| pl.continental).collect();
+    let mut plate_continental: Vec<bool> = plates.iter().map(|pl| pl.continental).collect();
+    let mut speed = world.speed;
     let mut travel = vec![0.0; plates.len()];
-    let mut book = Episodes::default();
+    let mut rifts: Vec<WorldRift> = Vec::new();
+    let rift_steps = micro_rift_steps(salt, dispersal_steps);
+    let mut book = Episodes::with_cap(MAX_WORLD_EVENTS);
     let mut last: Option<Composite> = None;
     let mut compression = 0.0;
     let steer = ((STEER_FRAC * n as f64 / WORLD_STEP_CELLS).ceil() as usize).max(1);
@@ -1440,16 +1490,43 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
             }
             phase = Phase::Convergence(assign_attractors(&plates, &world.attractors, n));
         }
+        for (k, _) in rift_steps.iter().enumerate().filter(|&(_, &at)| at == step) {
+            let draw = MicroRiftDraw {
+                salt,
+                index: k as u64,
+                t,
+            };
+            if let Some(w) = micro_rift(&mut plates, &draw, &wp, n, cell_m) {
+                let parent = w.rift.parent;
+                speed.push(speed[parent]);
+                travel.push(0.0);
+                plate_continental.push(true);
+                if let Phase::Convergence(targets) = &mut phase {
+                    targets.push(targets[parent]);
+                }
+                rifts.push(w);
+            }
+        }
+        for w in &mut rifts {
+            if t >= w.until_myr {
+                w.rift.state = match w.rift.state {
+                    RiftState::Rifting => RiftState::Failed,
+                    RiftState::Drifting => RiftState::Done,
+                    s => s,
+                };
+            }
+        }
         if step % steer == 0 || step == dispersal_steps {
             let motion = WorldMotion {
                 salt,
                 attractors: &world.attractors,
                 phase: &phase,
-                speed: &world.speed,
+                speed: &speed,
                 speed_max: f64::from(p.speed_max_mm_yr),
             };
             draw_world_motions(&mut plates, &motion, n, km_per_cell);
         }
+        apply_rift_motions(&mut plates, rifts.iter().map(|w| &w.rift), km_per_cell);
         let ctx = StepCtx { n, cell_m, t, dt };
         let (comp, f) = world_step(
             &mut plates,
@@ -1457,7 +1534,7 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
             &ctx,
             &wp,
             last.as_ref(),
-            (&mut book, &mut travel),
+            (&mut book, &mut travel, &mut rifts),
             WORLD_STEP_CELLS,
         );
         compression += f;
@@ -1482,14 +1559,16 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
         plates[usize::from(id)].velocity_at(x, z, km_per_cell)
     });
     let continental_fraction = continental_fraction(&plates, &comp, n);
+    // A plate rifted off after dispersal ended was not apart from anything
+    // then, so its contacts are not collisions of parted continents.
+    let was_carried = |plate: u8| carried.get(usize::from(plate)).copied().unwrap_or(false);
     let collisions = contacts
         .into_iter()
         .filter(|pair| {
-            carried[usize::from(pair.0)]
-                && carried[usize::from(pair.1)]
-                && together.binary_search(pair).is_err()
+            was_carried(pair.0) && was_carried(pair.1) && together.binary_search(pair).is_err()
         })
         .collect();
+    let rifted = rifts.iter().map(|w| plates[w.rift.child].rank).collect();
     WorldHistory {
         n,
         cell_m,
@@ -1511,7 +1590,179 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
         } else {
             compression / steps as f64
         },
+        rifted,
+        reused_episodes: book.reused(),
+        events: book.into_world_events(),
+        event_id: comp.event,
+        orogeny_type: comp.orogeny,
     }
+}
+
+const SALT_WORLD_RIFT: u64 = 0x5752_4654; // "WRFT"
+/// Fewest and most microcontinent rifts a world history tries, at hashed
+/// steps within `MICRO_RIFT_WINDOW` of its dispersal phase. Slivers tear off
+/// while the supercontinent breaks up, as rifting goes with dispersal in the
+/// cycle, and have broken up and drifted before convergence begins, so each
+/// joins convergence with an attractor of its own. Rifting during
+/// convergence left welded pairs stalled against converging continents: a
+/// blocked sliver held its parent back for the whole weld.
+const MICRO_RIFTS: (u64, u64) = (2, 4);
+const MICRO_RIFT_WINDOW: (f64, f64) = (0.05, 0.6);
+/// A rift tears a sliver off a continent at least this large (km²).
+const MICRO_PARENT_MIN_KM2: f64 = 400_000.0;
+/// The sliver's continental area is drawn in this range (km²), the size of
+/// the Seychelles bank to Sri Lanka and twice over, and a rift whose warped
+/// line leaves the sliver outside `MICRO_KEEP_KM2` does not happen.
+const MICRO_AREA_KM2: (f64, f64) = (20_000.0, 150_000.0);
+const MICRO_KEEP_KM2: (f64, f64) = (10_000.0, 200_000.0);
+/// Myr from the start of rifting to breakup, hashed in this range; a rift
+/// that has not broken up by twice its time fails and the halves stay welded.
+const MICRO_BREAKUP_MYR: (f64, f64) = (15.0, 40.0);
+/// After breakup the sliver drifts away from its parent for this long, then
+/// moves on its own.
+const MICRO_DRIFT_MYR: f64 = 40.0;
+/// Drift speed away from the parent, as a fraction of `speed_max_mm_yr`.
+const MICRO_DRIFT_SPEED: (f64, f64) = (0.2, 0.5);
+/// The rift line wanders by this fraction of the sliver's extent (the square
+/// root of its cell count), over this fraction of it along strike.
+const MICRO_WARP_FRAC: f64 = 0.1;
+const MICRO_WARP_WAVELENGTH_FRAC: f64 = 0.6;
+
+/// One microcontinent rift of the world history and the time (Myr) its
+/// current state ends: a rifting pair fails then, a drifting sliver moves on
+/// its own.
+struct WorldRift {
+    rift: Rift,
+    until_myr: f64,
+}
+
+/// The steps at which a world history keyed by `salt`, dispersing for
+/// `steps` steps, tries its microcontinent rifts, in rift order.
+fn micro_rift_steps(salt: u64, steps: usize) -> Vec<usize> {
+    let r = |j: u64| f64::from(unit_f32(hash(salt, SALT_WORLD_RIFT, 0, 0, j)));
+    let span = MICRO_RIFTS.1 - MICRO_RIFTS.0 + 1;
+    let count = MICRO_RIFTS.0 + ((r(0) * span as f64) as u64).min(span - 1);
+    let (lo, hi) = MICRO_RIFT_WINDOW;
+    (0..count)
+        .map(|k| ((lo + (hi - lo) * r(1 + k)) * steps as f64) as usize)
+        .collect()
+}
+
+/// The draws of one microcontinent rift: the world salt, the rift's index
+/// and the history time it starts at.
+struct MicroRiftDraw {
+    salt: u64,
+    index: u64,
+    t: f64,
+}
+
+/// Tears a microcontinent sliver off a large continent (R8 rifted pieces;
+/// findings section 2, continental rift). The parent is hashed among the
+/// plates whose continental crust covers at least `MICRO_PARENT_MIN_KM2`
+/// (rank order). A hashed direction picks the margin: the rift line runs
+/// across it, its normal along the direction, placed so the continental
+/// cells beyond it cover a hashed area in `MICRO_AREA_KM2`, and wanders as a
+/// tile rift's line does (`RiftZone::offset`). The continental cells beyond
+/// the warped line move to a new plate (`Plate::split_off`) with the next
+/// rank; the ocean floor stays with the parent, and the gap that opens
+/// behind the sliver fills with new seafloor. Both halves thin across the
+/// line until breakup, hashed in `MICRO_BREAKUP_MYR`, and the sliver then
+/// drifts away (`apply_rift_motions`). Nothing happens, and `None` is
+/// returned, when no plate is large enough, the world holds
+/// `MAX_WORLD_PLATES`, or the sliver would fall outside `MICRO_KEEP_KM2`.
+fn micro_rift(
+    plates: &mut Vec<Plate>,
+    draw: &MicroRiftDraw,
+    p: &TectonicsParams,
+    n: usize,
+    cell_m: f64,
+) -> Option<WorldRift> {
+    let r = |j: u64| {
+        f64::from(unit_f32(hash(
+            draw.salt,
+            SALT_WORLD_RIFT,
+            1,
+            0,
+            draw.index * 8 + j,
+        )))
+    };
+    if plates.len() >= super::MAX_WORLD_PLATES {
+        return None;
+    }
+    let cell_km2 = (cell_m / 1000.0) * (cell_m / 1000.0);
+    let large: Vec<usize> = (0..plates.len())
+        .filter(|&i| {
+            let pl = &plates[i];
+            !pl.removed && pl.continental_cells().len() as f64 * cell_km2 >= MICRO_PARENT_MIN_KM2
+        })
+        .collect();
+    if large.is_empty() {
+        return None;
+    }
+    let parent = large[((r(0) * large.len() as f64) as usize).min(large.len() - 1)];
+    let cells = plates[parent].continental_cells();
+    let count = cells.len() as f64;
+    let centroid = (
+        cells.iter().map(|c| c.0).sum::<f64>() / count,
+        cells.iter().map(|c| c.1).sum::<f64>() / count,
+    );
+    let angle = std::f64::consts::TAU * r(1);
+    let normal = (libm::cos(angle), libm::sin(angle));
+    let (lo, hi) = MICRO_AREA_KM2;
+    let want = (((lo + (hi - lo) * r(2)) / cell_km2).round() as usize).clamp(1, cells.len() - 1);
+    // The line lies between the `want`-th and the next cell along the normal.
+    let mut along: Vec<f64> = cells
+        .iter()
+        .map(|&(x, z)| (x - centroid.0) * normal.0 + (z - centroid.1) * normal.1)
+        .collect();
+    along.sort_by(|a, b| b.total_cmp(a));
+    let at = 0.5 * (along[want - 1] + along[want]);
+    let extent = (want as f64).sqrt();
+    let (b_lo, b_hi) = MICRO_BREAKUP_MYR;
+    let breakup_myr = b_lo + (b_hi - b_lo) * r(3);
+    let stretch = f64::from(p.continental_thickness_m) / f64::from(p.breakup_thickness_m);
+    let strain = libm::log(stretch) / breakup_myr;
+    let zone_m = f64::from(p.rift_zone_m);
+    let child = plates.len();
+    let zone = RiftZone {
+        plates: (parent, child),
+        point: (centroid.0 + at * normal.0, centroid.1 + at * normal.1),
+        normal,
+        warp: MICRO_WARP_FRAC * extent,
+        warp_wavelength: MICRO_WARP_WAVELENGTH_FRAC * extent,
+        warp_key: (draw.salt, (0, 0), draw.index),
+        zone: zone_m / cell_m,
+        strain,
+        floor_m: f64::from(p.breakup_thickness_m),
+    };
+    let pl = &plates[parent];
+    let take: Vec<bool> = (0..pl.local.owned.len())
+        .map(|l| {
+            pl.local.owned[l] && pl.local.crust_type[l] == CONTINENTAL && {
+                let (bx, bz) = pl.cell_centre(l);
+                zone.offset(bx, bz) > 0.0
+            }
+        })
+        .collect();
+    let area = take.iter().filter(|&&t| t).count() as f64 * cell_km2;
+    if !(MICRO_KEEP_KM2.0..=MICRO_KEEP_KM2.1).contains(&area) {
+        return None;
+    }
+    let half = plates[parent].split_off(child as u8, &take, n);
+    plates.push(half);
+    let (d_lo, d_hi) = MICRO_DRIFT_SPEED;
+    Some(WorldRift {
+        rift: Rift {
+            parent,
+            child,
+            zone,
+            drift_speed: (d_lo + (d_hi - d_lo) * r(4)) * f64::from(p.speed_max_mm_yr),
+            drift_dir: (0.0, 0.0),
+            rate: strain * 2.0 * zone_m * 1e-3,
+            state: RiftState::Rifting,
+        },
+        until_myr: draw.t + 2.0 * breakup_myr,
+    })
 }
 
 /// The part of the cycle the world is in.
@@ -2635,7 +2886,7 @@ mod tests {
                 &ctx,
                 &p,
                 last.as_ref(),
-                (&mut book, &mut travel),
+                (&mut book, &mut travel, &mut []),
                 step_cells,
             );
             let mut pairs = std::collections::BTreeSet::new();
@@ -2773,7 +3024,7 @@ mod tests {
                 &ctx,
                 &p,
                 last.as_ref(),
-                (&mut book, &mut travel),
+                (&mut book, &mut travel, &mut []),
                 WORLD_STEP_CELLS,
             );
             let elapsed = started.elapsed();
@@ -2788,5 +3039,108 @@ mod tests {
             assert!(comp.crust_type.contains(&CONTINENTAL));
             last = Some(comp);
         }
+    }
+
+    /// A world of one square continent of about 1.1 million km² in an ocean
+    /// on a 320-cell torus, both plates at rest.
+    fn continent_world() -> (usize, Vec<Plate>) {
+        let n = 320;
+        let land = |i: usize, j: usize| (50..270).contains(&i) && (50..270).contains(&j);
+        let mut cells: Vec<Vec<Cell>> = vec![Vec::new(), Vec::new()];
+        for c in 0..n * n {
+            let (i, j) = (c % n, c / n);
+            let (k, crust_type, thickness) = if land(i, j) {
+                (1, CONTINENTAL, 35_000.0)
+            } else {
+                (0, OCEANIC, 7000.0)
+            };
+            cells[k].push(Cell {
+                i,
+                j,
+                crust_type,
+                thickness,
+                birth: -100.0,
+            });
+        }
+        let plates = cells
+            .iter()
+            .enumerate()
+            .map(|(k, cells)| Plate::new_wrapped(k as u8, n, cells))
+            .collect();
+        (n, plates)
+    }
+
+    /// R8 rifted pieces: a microcontinent rift on a large continent thins
+    /// its line to breakup, and the sliver it tears off drifts away as a
+    /// microcontinent of its own, 10,000-200,000 km², with no continental
+    /// contact left with its parent.
+    #[test]
+    fn a_rift_tears_a_microcontinent_off_a_large_continent() {
+        let (n, mut plates) = continent_world();
+        let p = TectonicsParams {
+            step_myr: 1.0,
+            ..TectonicsParams::default()
+        };
+        let cell_m = 4800.0;
+        let cell_km2 = 4.8 * 4.8;
+        let draw = MicroRiftDraw {
+            salt: 7,
+            index: 0,
+            t: 0.0,
+        };
+        let w = micro_rift(&mut plates, &draw, &p, n, cell_m).expect("the continent rifts");
+        assert_eq!((w.rift.parent, w.rift.child), (1, 2));
+        let sliver_km2 = plates[2].continental_cells().len() as f64 * cell_km2;
+        assert!(
+            (10_000.0..=200_000.0).contains(&sliver_km2),
+            "sliver {sliver_km2:.0} km2"
+        );
+        let set = step_rules(&p, (f64::INFINITY, cell_m), (7, (0, 0)), 0.0);
+        let mut book = Episodes::with_cap(MAX_WORLD_EVENTS);
+        let mut travel = vec![0.0; plates.len()];
+        let mut rifts = vec![w];
+        let mut last = None;
+        // Breakup comes before step 20 on this seed; the sliver then drifts 2 cells
+        // a step, and stops well short of the far side of the 100-cell ocean.
+        for step in 0..50 {
+            apply_rift_motions(&mut plates, rifts.iter().map(|w| &w.rift), cell_m / 1000.0);
+            let ctx = StepCtx {
+                n,
+                cell_m,
+                t: f64::from(step),
+                dt: 1.0,
+            };
+            let (comp, _) = world_step(
+                &mut plates,
+                &set,
+                &ctx,
+                &p,
+                last.as_ref(),
+                (&mut book, &mut travel, &mut rifts),
+                WORLD_STEP_CELLS,
+            );
+            last = Some(comp);
+        }
+        assert_eq!(rifts[0].rift.state, RiftState::Drifting, "no breakup");
+        let comp = last.expect("steps ran");
+        let continental =
+            |c: usize, plate: u8| comp.plate_id[c] == plate && comp.crust_type[c] == CONTINENTAL;
+        let sliver = (0..n * n).filter(|&c| continental(c, 2)).count() as f64 * cell_km2;
+        assert!(
+            (10_000.0..=200_000.0).contains(&sliver),
+            "present sliver {sliver:.0} km2"
+        );
+        let mut pairs = std::collections::BTreeSet::new();
+        continental_contacts(&comp, n, &mut pairs);
+        assert!(
+            !pairs.contains(&(1, 2)),
+            "the sliver still touches its parent"
+        );
+        assert!(
+            book.into_world_events()
+                .iter()
+                .any(|e| e.kind == EventKind::Rift && e.plates == (1, 2)),
+            "no rift episode logged"
+        );
     }
 }

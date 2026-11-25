@@ -249,11 +249,17 @@ impl Stage for Relief {
         let scale = spec.metres_per_cell / f64::from(p.noise_wavelength_m);
         let sea = spec.sea_level_m;
 
+        // Event ids are u8 per tile; the belt tables take the wider world form.
+        let event: Vec<u16> = inputs
+            .u8("tectonics", "event_id")
+            .iter()
+            .map(|&e| u16::from(e))
+            .collect();
         let belts = Belts {
             elevation,
             orogeny,
             age: &smooth_age,
-            event: inputs.u8("tectonics", "event_id"),
+            event: &event,
             w,
             h,
             sea,
@@ -421,7 +427,7 @@ pub(crate) struct SmoothingInputs<'a> {
     pub orogeny_age: &'a [f32],
     pub deform_age: &'a [f32],
     pub wedge_position: &'a [f32],
-    pub event: &'a [u8],
+    pub event: &'a [u16],
     pub w: usize,
     pub h: usize,
     pub sea: f32,
@@ -473,7 +479,7 @@ struct Belts<'a> {
     elevation: &'a [f32],
     orogeny: &'a [u8],
     age: &'a [f32],
-    event: &'a [u8],
+    event: &'a [u16],
     w: usize,
     h: usize,
     sea: f32,
@@ -556,8 +562,14 @@ fn age_smoothed(b: &Belts, p: &ReliefParams, mpc: f64) -> Vec<f32> {
     let land = |i: usize| b.elevation[i] >= b.sea;
     let plain = |i: usize| land(i) && !orogenic(b.orogeny[i]);
     let in_belt = |i: usize| land(i) && orogenic(b.orogeny[i]);
-    // Smoothing width of each belt's oldest land cell.
-    let mut oldest = [0.0f64; 256];
+    // Smoothing width of each belt's oldest land cell, one slot per event id.
+    let slots = b
+        .event
+        .iter()
+        .map(|&e| usize::from(e) + 1)
+        .max()
+        .unwrap_or(1);
+    let mut oldest = vec![0.0f64; slots];
     for i in (0..n).filter(|&i| in_belt(i)) {
         let slot = &mut oldest[usize::from(b.event[i])];
         *slot = slot.max(smooth_width_m(p, f64::from(b.age[i])));
@@ -1070,11 +1082,11 @@ mod tests {
     fn smoothed_strip(
         (w, h): (usize, usize),
         elevation: impl Fn(usize) -> f32,
-        column: impl Fn(usize) -> (u8, f32, u8),
+        column: impl Fn(usize) -> (u8, f32, u16),
     ) -> (Vec<f32>, Vec<f32>) {
         let n = w * h;
         let (mut elev, mut orogeny, mut age, mut event) =
-            (vec![0.0; n], vec![0u8; n], vec![0.0f32; n], vec![0u8; n]);
+            (vec![0.0; n], vec![0u8; n], vec![0.0f32; n], vec![0u16; n]);
         for i in 0..n {
             let x = i % w;
             elev[i] = elevation(x);
@@ -1226,7 +1238,7 @@ mod tests {
         let (w, h) = (160, 80);
         let n = w * h;
         let mut elev = vec![0.0f32; n];
-        let (mut orogeny, mut age, mut event) = (vec![0u8; n], vec![0.0f32; n], vec![0u8; n]);
+        let (mut orogeny, mut age, mut event) = (vec![0u8; n], vec![0.0f32; n], vec![0u16; n]);
         for i in 0..n {
             let (x, z) = (i % w, i / w);
             elev[i] = broad_crest(x);
@@ -1309,7 +1321,7 @@ mod tests {
         };
         let mut elev = vec![0.0f32; n];
         let (mut orogeny, mut orogeny_age, mut event) =
-            (vec![0u8; n], vec![0.0f32; n], vec![0u8; n]);
+            (vec![0u8; n], vec![0.0f32; n], vec![0u16; n]);
         let (mut deform_age, mut wedge) = (vec![500.0f32; n], vec![0.0f32; n]);
         for i in 0..n {
             let x = i % w;

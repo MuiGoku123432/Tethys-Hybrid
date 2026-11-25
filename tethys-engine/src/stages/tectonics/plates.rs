@@ -56,10 +56,11 @@ pub(super) struct Local {
     /// Formation time in history Myr (negative for crust older than the history),
     /// so a cell's age is `t - birth` and needs no per-step update.
     pub(super) birth: Vec<f64>,
-    /// Geological memory (D-02): the event id (1..=255, 0 none) that last
-    /// thickened, created or thinned the cell, its orogeny code (`EventKind::code`)
-    /// and the history time of that touch in Myr. New crust has zeros.
-    pub(super) event: Vec<u8>,
+    /// Geological memory (D-02): the event id (0 none; at most 255 per tile,
+    /// wider on the world) that last thickened, created or thinned the cell,
+    /// its orogeny code (`EventKind::code`) and the history time of that touch
+    /// in Myr. New crust has zeros.
+    pub(super) event: Vec<u16>,
     pub(super) orogeny: Vec<u8>,
     pub(super) orogeny_t: Vec<f64>,
     /// History time in Myr of the last step in which a rule that records
@@ -625,6 +626,43 @@ impl Plate {
         })
     }
 
+    /// Moves the owned cells marked in `take` (raster indices) of this world
+    /// plate to a new world plate of rank `rank` with the same rigid transform
+    /// and motion, a lossless copy of their local cells and memory, its raster
+    /// fitted to them on the n x n torus. A rift that tears off a sliver uses
+    /// this rather than `split`, which hands over the whole far side of the
+    /// line, ocean floor included.
+    pub(super) fn split_off(&mut self, rank: u8, take: &[bool], n: usize) -> Plate {
+        let mut local = Local::empty(self.local.w, self.local.h, self.local.ox, self.local.oz);
+        let mut continental = false;
+        for l in 0..self.local.owned.len() {
+            if self.local.owned[l] && take[l] {
+                local.copy_cell(l, &self.local, l);
+                continental |= self.local.crust_type[l] == CONTINENTAL;
+                self.local.owned[l] = false;
+            }
+        }
+        let mut child = Plate {
+            rank,
+            continental,
+            micro: false,
+            removed: false,
+            theta: self.theta,
+            cos_t: self.cos_t,
+            sin_t: self.sin_t,
+            tx: self.tx,
+            tz: self.tz,
+            pivot: self.pivot,
+            omega: self.omega,
+            vx: self.vx,
+            vz: self.vz,
+            local,
+            period: self.period,
+        };
+        child.fit_raster(n);
+        child
+    }
+
     /// Raster index of the local cell containing body point (bx, bz), if inside.
     fn cell_at(&self, bx: f64, bz: f64) -> Option<usize> {
         let li = bx.floor() as i64 - self.local.ox;
@@ -977,7 +1015,7 @@ pub(super) struct Composite {
     pub(super) crust_type: Vec<u8>,
     pub(super) thickness: Vec<f64>,
     pub(super) birth: Vec<f64>,
-    pub(super) event: Vec<u8>,
+    pub(super) event: Vec<u16>,
     pub(super) orogeny: Vec<u8>,
     pub(super) orogeny_t: Vec<f64>,
     pub(super) deform_t: Vec<f64>,
@@ -1029,7 +1067,7 @@ struct Fields<'a> {
     crust_type: &'a mut [u8],
     thickness: &'a mut [f64],
     birth: &'a mut [f64],
-    event: &'a mut [u8],
+    event: &'a mut [u16],
     orogeny: &'a mut [u8],
     orogeny_t: &'a mut [f64],
     deform_t: &'a mut [f64],
@@ -1540,7 +1578,7 @@ fn close_holes(
 /// angle); all zero without a donor.
 #[derive(Clone, Copy, Default)]
 struct Memory {
-    event: u8,
+    event: u16,
     orogeny: u8,
     orogeny_t: f64,
     deform_t: f64,

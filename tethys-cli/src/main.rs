@@ -15,7 +15,7 @@ use tethys_engine::pipeline::{Request, WorldSpec, continent_dir, generate};
 use tethys_engine::report::{self, Check, Statistics};
 use tethys_engine::stages::PIPELINE;
 use tethys_engine::stages::tectonics::history::{
-    CONTINENTAL, CONVERGENT, DIVERGENT, TRANSFORM, WorldHistory,
+    CONTINENTAL, CONVERGENT, DIVERGENT, EventKind, RETRO_ARC_CODE, TRANSFORM, WorldHistory,
 };
 use tethys_engine::stages::tectonics::{TectonicsParams, world_history};
 use tethys_render as render;
@@ -371,6 +371,40 @@ fn run_world_tectonics(args: &WorldTectonicsArgs) -> Result<bool, String> {
         .map(|(d, &c)| format!("{d:.2}{}", if c { "c" } else { "" }))
         .collect();
     println!("travel by plate (c: continental): {}", travel.join(" "));
+    let cell_km2 = (h.cell_m / 1000.0) * (h.cell_m / 1000.0);
+    let km2 = |inside: &dyn Fn(usize) -> bool| {
+        (0..h.n * h.n).filter(|&c| inside(c)).count() as f64 * cell_km2
+    };
+    let rifted: Vec<String> = h
+        .rifted
+        .iter()
+        .map(|&rank| {
+            let area = km2(&|c| h.plate_id[c] == rank && h.crust_type[c] == CONTINENTAL);
+            format!("plate {rank} {area:.0} km2")
+        })
+        .collect();
+    println!(
+        "events {}, rifted microcontinents: {}",
+        h.events.len(),
+        if rifted.is_empty() {
+            "none".to_owned()
+        } else {
+            rifted.join(", ")
+        }
+    );
+    let settings: Vec<String> = [
+        EventKind::Collision,
+        EventKind::Subduction,
+        EventKind::Rift,
+        EventKind::Transform,
+        EventKind::Accretion,
+    ]
+    .iter()
+    .map(|kind| (kind.as_str(), kind.code()))
+    .chain([("retro-arc", RETRO_ARC_CODE)])
+    .map(|(name, code)| format!("{name} {:.0}", km2(&|c| h.orogeny_type[c] == code)))
+    .collect();
+    println!("km2 by last setting: {}", settings.join(", "));
     let passed = gate.passes() && gate.self_touching == 0;
     println!("gate {}", if passed { "PASS" } else { "FAIL" });
     Ok(passed)

@@ -216,6 +216,22 @@ pub const MAX_WORLD_COARSE_CELLS: u64 = 2560;
 pub const MAX_WORLD_PLATES: usize = 255;
 const _: () = assert!(world_layout::WORLD_PLATES_MAX <= MAX_WORLD_PLATES);
 
+/// Code version of the world tectonics history, the `world_tectonics` stage
+/// of the world key. It changes when world history bytes change; the
+/// per-tile stage keeps its own `code_version`.
+pub const WORLD_CODE_VERSION: u32 = 1;
+
+/// The world's `event_id` layer: a world history logs more than the 255
+/// episodes a per-tile u8 layer can name, so world files store it as u16.
+pub const WORLD_EVENT_ID: LayerSpec = LayerSpec {
+    name: "event_id",
+    units: "code: 0 none, 1-65535 event id in the world event table",
+    meaning: "plate-history episode that last thickened, created or thinned the cell",
+    valid: (0.0, 65535.0),
+    dtype: DType::U16,
+    signed: false,
+};
+
 /// Largest edge band as a fraction of the domain side (IN-05): two bands of a fifth
 /// still leave three fifths of the side for continents.
 pub const MAX_EDGE_BAND_FRAC: f64 = 0.2;

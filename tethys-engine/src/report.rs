@@ -498,7 +498,7 @@ struct Rasters {
     low_cause: Vec<u8>,
     uplift_rate: Vec<f32>,
     thickness: Vec<f32>,
-    event_id: Vec<u8>,
+    event_id: Vec<u16>,
     orogeny_type: Vec<u8>,
     orogeny_age: Vec<f32>,
     crust_type: Vec<u8>,
@@ -534,7 +534,7 @@ impl Rasters {
             low_cause: take_u8(&mut crust, "crust", "low_cause", cells)?,
             uplift_rate: take_f32(&mut uplift, "uplift", "uplift_rate", cells)?,
             thickness: take_f32(&mut tectonics, "tectonics", "thickness", cells)?,
-            event_id: take_u8(&mut tectonics, "tectonics", "event_id", cells)?,
+            event_id: take_event_ids(&mut tectonics, cells)?,
             orogeny_type: take_u8(&mut tectonics, "tectonics", "orogeny_type", cells)?,
             orogeny_age: take_f32(&mut tectonics, "tectonics", "orogeny_age", cells)?,
             crust_type: take_u8(&mut tectonics, "tectonics", "crust_type", cells)?,
@@ -602,6 +602,19 @@ fn take_f32(
         LayerData::U8(_) | LayerData::U16(_) => Err(EngineError::Stage {
             stage,
             message: format!("layer {name} is not f32"),
+        }),
+    }
+}
+
+/// The `tectonics/event_id` layer widened to u16: u8 in a per-tile file, u16
+/// in a world file.
+fn take_event_ids(file: &mut MapFile, cells: usize) -> Result<Vec<u16>, EngineError> {
+    match take(file, "tectonics", "event_id", cells)? {
+        LayerData::U8(v) => Ok(v.into_iter().map(u16::from).collect()),
+        LayerData::U16(v) => Ok(v),
+        LayerData::F32(_) => Err(EngineError::Stage {
+            stage: "tectonics",
+            message: "layer event_id is not an id code".to_owned(),
         }),
     }
 }
@@ -744,6 +757,30 @@ fn majority(counts: &[usize; 256]) -> u8 {
         .unwrap_or(0)
 }
 
+/// Cells of `component` per event id, indexed by id (as long as the largest
+/// id present plus one).
+fn event_counts(component: &Component, ids: &[u16]) -> Vec<usize> {
+    let len = component
+        .cells
+        .iter()
+        .map(|&i| usize::from(ids[i]) + 1)
+        .max()
+        .unwrap_or(1);
+    let mut counts = vec![0usize; len];
+    for &i in &component.cells {
+        counts[usize::from(ids[i])] += 1;
+    }
+    counts
+}
+
+/// The most frequent event id in `counts` (`event_counts`), the lowest on a
+/// tie.
+fn majority_event(counts: &[usize]) -> usize {
+    (0..counts.len())
+        .max_by_key(|&id| (counts[id], Reverse(id)))
+        .unwrap_or(0)
+}
+
 /// D-09 enclosed water: every below-sea patch that does not touch the domain edge
 /// has at least half its cells tagged with a `crust/low_cause`.
 fn enclosed_water(height: &[f32], low_cause: &[u8], w: usize, h: usize, sea: f32) -> Check {
@@ -792,8 +829,8 @@ fn belt_mask(uplift_rate: &[f32], thickness: &[f32], belt_thickness_m: f32) -> V
         .collect()
 }
 
-fn logged(id: u8, events: &[Event]) -> bool {
-    id != 0 && events.iter().any(|e| e.id == id)
+fn logged(id: u16, events: &[Event]) -> bool {
+    id != 0 && events.iter().any(|e| u16::from(e.id) == id)
 }
 
 /// D-09 belts traced to events: every belt (4-connected component of
@@ -802,7 +839,7 @@ fn logged(id: u8, events: &[Event]) -> bool {
 fn belts_traced(
     uplift_rate: &[f32],
     thickness: &[f32],
-    event_id: &[u8],
+    event_id: &[u16],
     w: usize,
     h: usize,
     belt_thickness_m: f32,
@@ -812,10 +849,11 @@ fn belts_traced(
     let cells: usize = belts.iter().map(|b| b.cells.len()).sum();
     let mut failures = Vec::new();
     for belt in &belts {
-        let counts = belt.histogram(event_id);
-        let main = majority(&counts);
-        let missing: Vec<String> = (1..=u8::MAX)
-            .filter(|&id| counts[usize::from(id)] > 0 && !logged(id, events))
+        let counts = event_counts(belt, event_id);
+        let main = majority_event(&counts);
+        let missing: Vec<String> = (1..counts.len())
+            .filter(|&id| counts[id] > 0)
+            .filter(|&id| u16::try_from(id).is_ok_and(|id| !logged(id, events)))
             .map(|id| id.to_string())
             .collect();
         let why = match (main, missing.is_empty()) {
@@ -2043,6 +2081,11 @@ mod tests {
             collisions: vec![(0, 1); collisions],
             attractors: Vec::new(),
             compression: 1.0,
+            rifted: Vec::new(),
+            events: Vec::new(),
+            reused_episodes: 0,
+            event_id: vec![0; n * n],
+            orogeny_type: vec![0; n * n],
         }
     }
 
@@ -2191,13 +2234,13 @@ mod tests {
     }
 
     /// A 4 x 10 belt at 500 m/Myr whose cells carry `id`, on a 16 x 16 field.
-    fn belt_field(id: u8) -> (Vec<f32>, Vec<f32>, Vec<u8>) {
+    fn belt_field(id: u8) -> (Vec<f32>, Vec<f32>, Vec<u16>) {
         let mut uplift = vec![0.0f32; 16 * 16];
-        let mut event_id = vec![0u8; 16 * 16];
+        let mut event_id = vec![0u16; 16 * 16];
         for z in 2..12 {
             for x in 4..8 {
                 uplift[z * 16 + x] = 500.0;
-                event_id[z * 16 + x] = id;
+                event_id[z * 16 + x] = u16::from(id);
             }
         }
         (uplift, vec![35_000.0; 16 * 16], event_id)
