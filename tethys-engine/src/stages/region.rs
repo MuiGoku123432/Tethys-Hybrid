@@ -43,7 +43,7 @@ use crate::{ENGINE_VERSION, grid::WindowSums};
 
 /// Code version of the region pass, its stage entry in the world key. It
 /// changes when region files change for the same inputs.
-pub const REGION_CODE_VERSION: u32 = 1;
+pub const REGION_CODE_VERSION: u32 = 2;
 /// Name of the region pass in the world key and in its files' headers.
 pub const REGION_STAGE: &str = "region";
 /// A region whose core holds broad height at or above this (metres) is not
@@ -248,7 +248,7 @@ impl<'a> RegionWorld<'a> {
             zone_depth_m: broad_at(&self.broad.zone_depth_m),
             event: code.iter().map(|&c| pf.event_id[c as usize]).collect(),
             orogeny: codes(&pf.orogeny_type),
-            orogeny_age: sample(s, &at, win, &pf.orogeny_age),
+            orogeny_age: non_negative(sample(s, &at, win, &pf.orogeny_age)),
             wedge: sample(s, &at, win, &pf.wedge_position),
             deform_age: sample(s, &at, win, &pf.deform_age),
             strain: sample(s, &at, win, &pf.strain),
@@ -288,6 +288,16 @@ impl<'a> RegionWorld<'a> {
             fold_relief: crop(&fold_relief),
         }
     }
+}
+
+/// An age field sampled with the smooth B-spline, with the tiny undershoot
+/// below zero next to a zero cell removed: an age is never negative, and the
+/// stored layer's range check rejects one that is.
+fn non_negative(mut ages: Vec<f32>) -> Vec<f32> {
+    for age in &mut ages {
+        *age = age.max(0.0);
+    }
+    ages
 }
 
 /// The `w` x `h` cells of a `ww`-wide row-major window from (`margin`,
@@ -435,6 +445,13 @@ pub fn write_region(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sampled_age_never_falls_below_zero() {
+        let ages = non_negative(vec![-5.7e-14, -8e-24, 0.0, 12.5, 3999.0]);
+        assert_eq!(ages, vec![0.0, 0.0, 0.0, 12.5, 3999.0]);
+        assert!(ages.iter().all(|a| a.is_sign_positive()));
+    }
 
     fn spec() -> BroadSpec {
         BroadSpec {
