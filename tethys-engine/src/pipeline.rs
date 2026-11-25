@@ -776,3 +776,24 @@ impl WorldDirs {
             .join(format!("r{}_{}-{}.tmap", index.0, index.1, &hex(key)[..16]))
     }
 }
+
+/// Removes the temp files that the temp-then-rename helper leaves behind when
+/// a process dies between write and rename (`{name}.tmp-{pid}-{n}`) from
+/// `dir`, not recursing. Returns how many it removed; a missing `dir` holds
+/// none. Run it on start, before any writer in `dir` is running.
+pub fn sweep_tmp(dir: &Path) -> std::io::Result<u64> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    let mut removed = 0;
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().contains(".tmp-") && entry.file_type()?.is_file() {
+            std::fs::remove_file(entry.path())?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}

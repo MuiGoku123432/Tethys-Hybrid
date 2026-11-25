@@ -7,11 +7,12 @@ use std::path::PathBuf;
 use tethys_engine::continent::continent_spec;
 use tethys_engine::hex;
 use tethys_engine::mapfile::{self, DType, Header, InputRef, Layer, LayerData, MapFile, WorldTile};
+use tethys_engine::params::REGION_CORE_BLOCKS;
 use tethys_engine::params::{COARSE_CELL_BLOCKS, DETAIL_CELL_BLOCKS, REGION_CORE_CELLS};
 use tethys_engine::params::{Overrides, WorldMapParams, WorldParams, resolve_section};
 use tethys_engine::params::{REGION_MARGIN_CELLS, WORLD_METRES_PER_BLOCK};
 use tethys_engine::pipeline::{
-    Grid, GridMode, LayerSpec, Request, Sidecar, WorldDirs, WorldSpec, WorldStageKey,
+    EngineError, Grid, GridMode, LayerSpec, Request, Sidecar, WorldDirs, WorldSpec, WorldStageKey,
     encode_sidecar, generate, read_sidecar, region_key, world_key, write_sidecar,
 };
 use tethys_engine::report::world_gate;
@@ -26,6 +27,10 @@ use tethys_engine::stages::tectonics::features::FeatureKind;
 use tethys_engine::stages::tectonics::history::{CONTINENTAL, WorldHistory};
 use tethys_engine::stages::tectonics::{TectonicsParams, WorldSampler, world_history};
 use tethys_engine::world::cut::{BORDER_BAND_BLOCKS, Crop, border_taper, submerge};
+use tethys_engine::world::{
+    BuildControl, BuildEvent, BuildOptions, RegionJobs, RegionState, WorldConfig, WorldRegions,
+    build_regions, create_world,
+};
 
 fn fresh_dir(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -1139,4 +1144,325 @@ fn region_folds_keep_to_collision_foothills() {
     let p99 = quantile(&mut edge, 0.99);
     println!("{count} collision edge cells, |fold relief| 99th percentile {p99}");
     assert!(p99 <= 0.02, "99th percentile {p99}");
+}
+
+// ---------------------------------------------------------------------------
+// The background builder: queue order, focus, resume, free space, failures.
+// ---------------------------------------------------------------------------
+
+/// An 8 x 8 grid of stand-in regions whose build writes a small file named
+/// after the region, records the build order, and fails for the indices in
+/// `fail`.
+struct FakeRegions {
+    dir: PathBuf,
+    fail: Vec<(u32, u32)>,
+    skip: Vec<(u32, u32)>,
+    order: std::sync::Mutex<Vec<(u32, u32)>>,
+}
+
+impl FakeRegions {
+    fn new(name: &str) -> FakeRegions {
+        let dir = fresh_dir(name).join("regions");
+        std::fs::create_dir_all(&dir).expect("create region dir");
+        FakeRegions {
+            dir,
+            fail: Vec::new(),
+            skip: Vec::new(),
+            order: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn path(&self, (x, z): (u32, u32)) -> PathBuf {
+        self.dir.join(format!("r{x}_{z}.tmap"))
+    }
+
+    fn order(&self) -> Vec<(u32, u32)> {
+        self.order.lock().expect("order lock").clone()
+    }
+}
+
+impl RegionJobs for FakeRegions {
+    fn side(&self) -> u32 {
+        8
+    }
+    fn dir(&self) -> &std::path::Path {
+        &self.dir
+    }
+    fn cached(&self, index: (u32, u32)) -> bool {
+        self.path(index).exists()
+    }
+    fn skipped(&self, index: (u32, u32)) -> bool {
+        self.skip.contains(&index)
+    }
+    fn build(&self, index: (u32, u32)) -> Result<PathBuf, EngineError> {
+        self.order.lock().expect("order lock").push(index);
+        if self.fail.contains(&index) {
+            return Err(EngineError::Stage {
+                stage: "region",
+                message: format!("forced failure of {index:?}"),
+            });
+        }
+        let path = self.path(index);
+        std::fs::write(&path, format!("{index:?}"))?;
+        Ok(path)
+    }
+}
+
+/// Builder options with plenty of free space required to be zero, so the
+/// space check never pauses.
+fn options(workers: usize) -> BuildOptions {
+    BuildOptions {
+        workers,
+        min_free_bytes: 0,
+        recheck: std::time::Duration::from_millis(20),
+    }
+}
+
+fn no_events(_: &BuildEvent) {}
+
+/// The playable centre of the stand-in 8 x 8 region grid, in blocks.
+const FAKE_CENTRE: (i64, i64) = (4 * REGION_CORE_BLOCKS, 4 * REGION_CORE_BLOCKS);
+
+#[test]
+fn the_first_four_regions_built_are_the_four_nearest_the_focus() {
+    let jobs = FakeRegions::new("builder-focus-centre");
+    let control = BuildControl::new(FAKE_CENTRE);
+    let summary = build_regions(&jobs, &control, &options(1), &no_events).expect("builds");
+    let order = jobs.order();
+    assert_eq!(summary.built, 64);
+    let mut first: Vec<(u32, u32)> = order[..4].to_vec();
+    first.sort_unstable();
+    assert_eq!(first, vec![(3, 3), (3, 4), (4, 3), (4, 4)]);
+    // Then the eight at the next distance.
+    let next = |&(x, z): &(u32, u32)| {
+        let d = |c: u32| (2 * i64::from(c) + 1 - 8).abs();
+        (d(x), d(z))
+    };
+    assert!(order[4..12].iter().all(|r| {
+        let (a, b) = next(r);
+        (a, b) == (1, 3) || (a, b) == (3, 1)
+    }));
+}
+
+#[test]
+fn moving_the_focus_makes_the_next_region_the_nearest_to_the_new_focus() {
+    let jobs = FakeRegions::new("builder-focus-move");
+    let control = BuildControl::new(FAKE_CENTRE);
+    let built = std::sync::atomic::AtomicUsize::new(0);
+    let events = |e: &BuildEvent| {
+        if let BuildEvent::Built { .. } = e
+            && built.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+        {
+            // The south-east corner block.
+            control.set_focus((8 * REGION_CORE_BLOCKS, 8 * REGION_CORE_BLOCKS));
+        }
+    };
+    build_regions(&jobs, &control, &options(1), &events).expect("builds");
+    let order = jobs.order();
+    assert!(
+        [(3, 3), (3, 4), (4, 3), (4, 4)].contains(&order[0]),
+        "{:?}",
+        order[0]
+    );
+    assert_eq!(order[1], (7, 7));
+}
+
+#[test]
+fn a_restart_builds_only_the_regions_not_yet_cached() {
+    let jobs = FakeRegions::new("builder-resume");
+    let control = BuildControl::new((0, 0));
+    let built = std::sync::atomic::AtomicUsize::new(0);
+    let events = |e: &BuildEvent| {
+        if let BuildEvent::Built { .. } = e
+            && built.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 == 5
+        {
+            control.cancel();
+        }
+    };
+    let first = build_regions(&jobs, &control, &options(1), &events).expect("builds");
+    assert!(first.cancelled);
+    assert_eq!(first.built, 5);
+    let done_before = jobs.order();
+
+    let restart = FakeRegions {
+        order: std::sync::Mutex::new(Vec::new()),
+        ..jobs
+    };
+    let summary = build_regions(
+        &restart,
+        &BuildControl::new((0, 0)),
+        &options(1),
+        &no_events,
+    )
+    .expect("builds");
+    assert!(!summary.cancelled);
+    assert_eq!(summary.cached, 5);
+    assert_eq!(summary.built, 59);
+    let again = restart.order();
+    assert!(again.iter().all(|r| !done_before.contains(r)));
+}
+
+#[test]
+fn a_stale_temp_file_is_removed_on_start() {
+    let jobs = FakeRegions::new("builder-sweep");
+    let stale = jobs.dir.join("r1_1-0123456789abcdef.tmap.tmp-4242-7");
+    std::fs::write(&stale, b"half a file").expect("write stale temp");
+    let control = BuildControl::new((0, 0));
+    control.cancel();
+    let summary = build_regions(&jobs, &control, &options(1), &no_events).expect("builds");
+    assert_eq!(summary.swept, 1);
+    assert!(!stale.exists());
+}
+
+#[test]
+fn the_builder_pauses_before_the_first_region_when_free_space_is_low() {
+    let jobs = FakeRegions::new("builder-pause");
+    let control = BuildControl::new((0, 0));
+    let seen = std::sync::Mutex::new(Vec::new());
+    let events = |e: &BuildEvent| {
+        if let BuildEvent::Paused { free, need } = e {
+            seen.lock()
+                .expect("lock")
+                .push(format!("paused {free} < {need}"));
+            control.cancel();
+        } else if let BuildEvent::Started { index } = e {
+            seen.lock()
+                .expect("lock")
+                .push(format!("started {index:?}"));
+        }
+    };
+    let opts = BuildOptions {
+        min_free_bytes: u64::MAX,
+        ..options(2)
+    };
+    let summary = build_regions(&jobs, &control, &opts, &events).expect("builds");
+    let seen = seen.into_inner().expect("lock");
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(seen[0].starts_with("paused "), "{seen:?}");
+    assert_eq!(summary.built, 0);
+    assert!(summary.cancelled);
+    assert!(jobs.order().is_empty());
+}
+
+#[test]
+fn a_failed_region_is_marked_failed_and_the_others_still_build() {
+    let mut jobs = FakeRegions::new("builder-failure");
+    jobs.fail = vec![(2, 5)];
+    jobs.skip = vec![(0, 0), (7, 0)];
+    let control = BuildControl::new(FAKE_CENTRE);
+    let summary = build_regions(&jobs, &control, &options(4), &no_events).expect("builds");
+    assert_eq!(summary.built, 61);
+    assert_eq!(summary.skipped, 2);
+    assert_eq!(summary.failed.len(), 1);
+    assert_eq!(summary.failed[0].0, (2, 5));
+    assert!(
+        summary.failed[0].1.contains("forced failure"),
+        "{:?}",
+        summary.failed
+    );
+    let states = control.states();
+    assert!(matches!(states[5 * 8 + 2], RegionState::Failed(_)));
+    assert_eq!(states[0], RegionState::Skipped);
+    assert_eq!(states[5 * 8 + 3], RegionState::Done);
+}
+
+/// blake3 of every file under `dir`, by path relative to `dir`, in path order.
+fn tree_hashes(dir: &std::path::Path) -> Vec<(String, String)> {
+    fn walk(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+            .expect("read dir")
+            .map(|e| e.expect("entry").path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else {
+                let rel = path.strip_prefix(root).expect("under root");
+                let bytes = std::fs::read(&path).expect("read file");
+                out.push((
+                    rel.display().to_string(),
+                    hex(blake3::hash(&bytes).as_bytes()),
+                ));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
+/// Covers building every region of a 98,304-block world in the background:
+/// one worker from the north-west corner and four workers from the
+/// south-east corner, the second build killed after five regions (a stale
+/// temp file left behind) and restarted with the world created again, give
+/// identical files; the restart builds only the regions not yet cached.
+#[test]
+#[ignore = "three 98,304-block world creations and two builds of every region; run with --ignored"]
+fn every_region_builds_alike_with_one_or_four_workers_and_after_a_restart() {
+    all_threads();
+    let config = || {
+        let mut overrides = Overrides::default();
+        overrides
+            .set("world_map.world_width_blocks", "100000")
+            .expect("valid override");
+        WorldConfig::resolve(1, &overrides).expect("valid config")
+    };
+    let west = fresh_dir("builder-west");
+    let east = fresh_dir("builder-east");
+
+    let world = create_world(&west, config()).expect("creates the world");
+    let jobs = WorldRegions::new(&world);
+    let one =
+        build_regions(&jobs, &BuildControl::new((0, 0)), &options(1), &no_events).expect("builds");
+    assert!(one.failed.is_empty(), "{:?}", one.failed);
+    assert_eq!(one.built + one.skipped, 64);
+    let want = tree_hashes(&world.dirs.root);
+    let world_dir = world
+        .dirs
+        .root
+        .strip_prefix(&west)
+        .expect("under root")
+        .to_owned();
+    drop(jobs);
+    drop(world);
+
+    let corner = (8 * REGION_CORE_BLOCKS, 8 * REGION_CORE_BLOCKS);
+    let world = create_world(&east, config()).expect("creates the world");
+    assert_eq!(
+        world.dirs.root.strip_prefix(&east).expect("under root"),
+        world_dir
+    );
+    let jobs = WorldRegions::new(&world);
+    let control = BuildControl::new(corner);
+    let built = std::sync::atomic::AtomicUsize::new(0);
+    let events = |e: &BuildEvent| {
+        if let BuildEvent::Built { .. } = e
+            && built.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 == 5
+        {
+            control.cancel();
+        }
+    };
+    let killed = build_regions(&jobs, &control, &options(4), &events).expect("builds");
+    assert!(killed.cancelled);
+    assert!(killed.built >= 5, "{}", killed.built);
+    let regions_dir = world.dirs.regions.clone();
+    drop(jobs);
+    drop(world);
+    let stale = regions_dir.join("r0_0-0123456789abcdef.tmap.tmp-4242-7");
+    std::fs::write(&stale, b"half a file").expect("write stale temp");
+
+    let world = create_world(&east, config()).expect("creates the world again");
+    let jobs = WorldRegions::new(&world);
+    let resumed =
+        build_regions(&jobs, &BuildControl::new(corner), &options(4), &no_events).expect("builds");
+    assert!(!stale.exists());
+    assert_eq!(resumed.swept, 1);
+    assert_eq!(resumed.cached, killed.built);
+    assert_eq!(resumed.built, one.built - killed.built);
+    assert_eq!(tree_hashes(&world.dirs.root), want);
+    drop(jobs);
+    drop(world);
+    let _ = std::fs::remove_dir_all(&west);
+    let _ = std::fs::remove_dir_all(&east);
 }

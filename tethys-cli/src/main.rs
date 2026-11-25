@@ -26,6 +26,7 @@ use tethys_engine::stages::tectonics::history::{
     CONTINENTAL, CONVERGENT, DIVERGENT, EventKind, RETRO_ARC_CODE, TRANSFORM, WorldHistory,
 };
 use tethys_engine::stages::tectonics::{TectonicsParams, world_history};
+use tethys_engine::world;
 use tethys_engine::world::cut::{BORDER_BAND_BLOCKS, Crop, band_cells, planned_offset_blocks};
 use tethys_render as render;
 use tethys_render::view::parse_k;
@@ -63,6 +64,82 @@ enum Cmd {
     /// Run the whole-world plate history for SEED on the wrapped domain, write a coarse
     /// world PNG and print the outline, travel and collision gate statistics.
     WorldTectonics(WorldTectonicsArgs),
+    /// Create a finite world and build its regions in the background.
+    #[command(subcommand)]
+    World(WorldCmd),
+    /// Inspect and prune the world cache.
+    #[command(subcommand)]
+    Cache(CacheCmd),
+}
+
+#[derive(Subcommand)]
+enum WorldCmd {
+    /// Create the world of SEED (world history, cut and broad pass) and write its broad
+    /// files under OUT/worlds/SEED/KEY/.
+    Generate(WorldGenerateArgs),
+    /// Create the world of SEED, then build every region nearest the focus first into
+    /// OUT/worlds/SEED/KEY/regions/. Regions already cached are kept, so a killed build
+    /// resumes where it stopped; the builder pauses while the disk has less free space
+    /// than --min-free-gb.
+    Regions(WorldRegionsArgs),
+}
+
+#[derive(Subcommand)]
+enum CacheCmd {
+    /// Remove every cached world but the newest of each seed and print the bytes freed.
+    Prune(CacheArgs),
+    /// Print each cached world's size and region count, and the total.
+    Size(CacheArgs),
+}
+
+#[derive(Args)]
+struct CacheArgs {
+    /// Cache root holding worlds/.
+    #[arg(long, default_value = "tethys-cache")]
+    out: PathBuf,
+}
+
+#[derive(Args)]
+struct WorldGenerateArgs {
+    /// World seed (decimal u64).
+    #[arg(long)]
+    seed: u64,
+    /// Cache root: the world goes under OUT/worlds/SEED/KEY/.
+    #[arg(long, default_value = "tethys-cache")]
+    out: PathBuf,
+    /// Threads for the row-parallel work (0: all available). Output does not depend on it.
+    #[arg(long, default_value_t = 0)]
+    threads: usize,
+    #[command(flatten)]
+    overrides: OverrideArgs,
+}
+
+#[derive(Args)]
+struct WorldRegionsArgs {
+    #[command(flatten)]
+    world: WorldGenerateArgs,
+    /// Regions built at once. Output does not depend on it.
+    #[arg(long, default_value_t = 1)]
+    workers: usize,
+    /// Focus in playable blocks `X,Z` (default: the world centre); nearest regions
+    /// build first.
+    #[arg(long, value_parser = parse_focus, allow_hyphen_values = true)]
+    focus: Option<(i64, i64)>,
+    /// Pause before a region while the cache's disk has less free space than this (GiB).
+    #[arg(long, default_value_t = 10)]
+    min_free_gb: u64,
+}
+
+fn parse_focus(s: &str) -> Result<(i64, i64), String> {
+    let (x, z) = s
+        .split_once(',')
+        .ok_or_else(|| format!("expected X,Z, got {s:?}"))?;
+    let n = |v: &str| {
+        v.trim()
+            .parse::<i64>()
+            .map_err(|e| format!("bad coordinate {v:?}: {e}"))
+    };
+    Ok((n(x)?, n(z)?))
 }
 
 #[derive(Args)]
@@ -286,6 +363,27 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Cmd::World(cmd) => {
+            let result = match cmd {
+                WorldCmd::Generate(args) => run_world_generate(&args).map(|_| true),
+                WorldCmd::Regions(args) => run_world_regions(&args),
+            };
+            match result {
+                Ok(true) => ExitCode::SUCCESS,
+                Ok(false) => ExitCode::FAILURE,
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Cmd::Cache(cmd) => match run_cache(&cmd) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("error: {message}");
+                ExitCode::FAILURE
+            }
+        },
         Cmd::Render(args) => match run_render(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
@@ -349,6 +447,119 @@ fn run_generate(args: &GenerateArgs) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Sets the engine's row-parallel threads: `threads`, or with 0 the available
+/// cores shared among `workers`.
+fn set_threads(threads: usize, workers: usize) {
+    let threads = match threads {
+        0 => {
+            std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+                / workers.max(1)
+        }
+        k => k,
+    };
+    tethys_engine::par::set_threads(threads.max(1));
+}
+
+/// Creates the world of `args` and prints its directory, time and region counts.
+fn run_world_generate(args: &WorldGenerateArgs) -> Result<world::World, String> {
+    set_threads(args.threads, 1);
+    let overrides = build_overrides(&args.overrides)?;
+    let config = world::WorldConfig::resolve(args.seed, &overrides).map_err(|e| e.to_string())?;
+    if let Some(note) = config.spec.geometry.correction() {
+        eprintln!("note: {note}");
+    }
+    let started = std::time::Instant::now();
+    let world = world::create_world(&args.out, config).map_err(|e| e.to_string())?;
+    println!(
+        "world created in {:.1} s: {}",
+        started.elapsed().as_secs_f64(),
+        world.dirs.root.display()
+    );
+    Ok(world)
+}
+
+/// Creates the world of `args`, then builds its regions, printing each event;
+/// returns whether no region failed.
+fn run_world_regions(args: &WorldRegionsArgs) -> Result<bool, String> {
+    let world = run_world_generate(&args.world)?;
+    set_threads(args.world.threads, args.workers);
+    let side = world.config.spec.geometry.regions_per_side();
+    let centre = world.config.spec.geometry.playable_blocks / 2;
+    let control = world::BuildControl::new(args.focus.unwrap_or((centre, centre)));
+    let opts = world::BuildOptions {
+        workers: args.workers,
+        min_free_bytes: args.min_free_gb.saturating_mul(1 << 30),
+        ..world::BuildOptions::default()
+    };
+    let started = std::time::Instant::now();
+    let events = |e: &world::BuildEvent| match e {
+        world::BuildEvent::Paused { free, need } => println!(
+            "paused: {:.1} GiB free on the cache's disk, below {:.1} GiB; waiting for space",
+            *free as f64 / (1u64 << 30) as f64,
+            *need as f64 / (1u64 << 30) as f64
+        ),
+        world::BuildEvent::Resumed { free } => println!(
+            "resumed: {:.1} GiB free",
+            *free as f64 / (1u64 << 30) as f64
+        ),
+        world::BuildEvent::SpaceUnknown { reason } => {
+            println!("free space not checked: {reason}");
+        }
+        world::BuildEvent::Started { .. } => {}
+        world::BuildEvent::Built { index, .. } => println!(
+            "region ({}, {}) built at {:.1} s",
+            index.0,
+            index.1,
+            started.elapsed().as_secs_f64()
+        ),
+        world::BuildEvent::Failed { index, error } => {
+            println!("region ({}, {}) failed: {error}", index.0, index.1);
+        }
+    };
+    let summary = world::build_regions(&world::WorldRegions::new(&world), &control, &opts, &events)
+        .map_err(|e| e.to_string())?;
+    println!(
+        "regions: {} ({side} a side): {} built in {:.1} s, {} cached, {} ocean-only, {} failed; \
+         swept {} stale temp files",
+        side * side,
+        summary.built,
+        started.elapsed().as_secs_f64(),
+        summary.cached,
+        summary.skipped,
+        summary.failed.len(),
+        summary.swept
+    );
+    Ok(summary.failed.is_empty())
+}
+
+fn run_cache(cmd: &CacheCmd) -> Result<(), String> {
+    match cmd {
+        CacheCmd::Size(args) => {
+            let worlds = world::cache_size(&args.out).map_err(|e| e.to_string())?;
+            for w in &worlds {
+                println!(
+                    "seed {} world {}: {} bytes, {} regions",
+                    w.seed, w.key16, w.bytes, w.regions
+                );
+            }
+            let total: u64 = worlds.iter().map(|w| w.bytes).sum();
+            println!("{} worlds, {total} bytes", worlds.len());
+        }
+        CacheCmd::Prune(args) => {
+            let removed = world::prune_worlds(&args.out).map_err(|e| e.to_string())?;
+            for w in &removed {
+                println!(
+                    "removed seed {} world {}: {} bytes",
+                    w.seed, w.key16, w.bytes
+                );
+            }
+            let freed: u64 = removed.iter().map(|w| w.bytes).sum();
+            println!("removed {} worlds, freed {freed} bytes", removed.len());
+        }
+    }
+    Ok(())
 }
 
 /// Runs the world history, writes its PNG and prints the gate statistics; returns
