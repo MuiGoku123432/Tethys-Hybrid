@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 
 use tethys_engine::continent::continent_spec;
+use tethys_engine::determinism::{DiffKind, check_world_determinism, compare_tree_set};
 use tethys_engine::hex;
 use tethys_engine::mapfile::{self, DType, Header, InputRef, Layer, LayerData, MapFile, WorldTile};
 use tethys_engine::params::REGION_CORE_BLOCKS;
@@ -28,8 +29,8 @@ use tethys_engine::stages::tectonics::history::{CONTINENTAL, WorldHistory};
 use tethys_engine::stages::tectonics::{TectonicsParams, WorldSampler, world_history};
 use tethys_engine::world::cut::{BORDER_BAND_BLOCKS, Crop, border_taper, submerge};
 use tethys_engine::world::{
-    BuildControl, BuildEvent, BuildOptions, RegionJobs, RegionState, WorldConfig, WorldRegions,
-    build_regions, create_world,
+    BuildControl, BuildEvent, BuildOptions, OnlyRegions, RegionJobs, RegionState, WorldConfig,
+    WorldRegions, build_regions, create_world,
 };
 
 fn fresh_dir(name: &str) -> PathBuf {
@@ -1364,6 +1365,70 @@ fn a_failed_region_is_marked_failed_and_the_others_still_build() {
     assert!(matches!(states[5 * 8 + 2], RegionState::Failed(_)));
     assert_eq!(states[0], RegionState::Skipped);
     assert_eq!(states[5 * 8 + 3], RegionState::Done);
+}
+
+#[test]
+fn a_build_of_only_some_regions_builds_just_those() {
+    let mut jobs = FakeRegions::new("builder-only");
+    jobs.skip = vec![(1, 1)];
+    let only = OnlyRegions::new(&jobs, &[(6, 2), (1, 1), (0, 7)]);
+    let summary = build_regions(
+        &only,
+        &BuildControl::new(FAKE_CENTRE),
+        &options(2),
+        &no_events,
+    )
+    .expect("builds");
+    assert_eq!(summary.built, 2);
+    assert_eq!(summary.skipped, 62);
+    let mut order = jobs.order();
+    order.sort_unstable();
+    assert_eq!(order, vec![(0, 7), (6, 2)]);
+}
+
+/// The world determinism check on the world comparison set (seed 1 at
+/// 98,304 blocks, three fixed regions): the world built twice, regions from
+/// the north-west on one worker and from the south-east on four, gives
+/// identical trees; one byte changed in one region file of the second tree
+/// is reported as that file differing. Building every region in both orders
+/// and after a restart is covered by the builder test below.
+#[test]
+#[ignore = "two 98,304-block world creations and three regions each; run with --ignored"]
+fn the_world_determinism_check_passes_and_catches_an_altered_region_file() {
+    all_threads();
+    let mut overrides = Overrides::default();
+    overrides
+        .set("world_map.world_width_blocks", "100000")
+        .expect("valid override");
+    let work = fresh_dir("world-determinism");
+    let only = [(3, 3), (4, 3), (3, 4)];
+    let report = check_world_determinism(1, &overrides, &work, 4, Some(&only), &no_events)
+        .expect("runs the check");
+    assert!(report.differences.is_empty(), "{:?}", report.differences);
+    assert_eq!(report.trees.len(), 2);
+    assert_eq!(report.regions_built, 3);
+    assert!(report.files_per_tree > 3, "{}", report.files_per_tree);
+
+    let regions = std::fs::read_dir(report.trees[1].1.join("worlds/1"))
+        .expect("seed dir")
+        .map(|e| e.expect("entry").path().join("regions"))
+        .next()
+        .expect("one world");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&regions)
+        .expect("region dir")
+        .map(|e| e.expect("entry").path())
+        .collect();
+    files.sort();
+    let mut bytes = std::fs::read(&files[0]).expect("read region");
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0x01;
+    std::fs::write(&files[0], &bytes).expect("alter region");
+    let (_, differences) = compare_tree_set(&report.trees).expect("compares");
+    let _ = std::fs::remove_dir_all(&work);
+    assert_eq!(differences.len(), 1, "{differences:?}");
+    assert_eq!(differences[0].kind, DiffKind::ContentDiffers);
+    let name = files[0].file_name().expect("name").to_string_lossy();
+    assert!(differences[0].path.ends_with(&*name), "{differences:?}");
 }
 
 /// blake3 of every file under `dir`, by path relative to `dir`, in path order.

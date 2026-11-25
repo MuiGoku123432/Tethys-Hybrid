@@ -3,6 +3,8 @@
 //! images and river checks. Nothing is written into a continent directory beyond
 //! what `generate` itself writes.
 
+pub mod world;
+
 use std::cmp::Reverse;
 use std::path::Path;
 

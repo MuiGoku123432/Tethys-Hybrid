@@ -1,6 +1,11 @@
 //! Visit-order determinism check (ENG-05, D-07): generate the 3x3 continent grid in
 //! several hash-derived shuffled orders, each into its own fresh directory, and
 //! compare the blake3 of every file across the trees. Single-threaded by design.
+//!
+//! The world form creates one finite world twice and builds its regions in two
+//! orders with different worker counts, then compares the two trees the same
+//! way: a region's bytes must not depend on build order or on which regions
+//! were built before it.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -9,6 +14,10 @@ use std::path::{Path, PathBuf};
 use crate::hash::hash;
 use crate::params::Overrides;
 use crate::pipeline::{EngineError, Request, generate};
+use crate::world::{
+    BuildControl, BuildEvent, BuildOptions, OnlyRegions, RegionJobs, WorldConfig, WorldRegions,
+    build_regions, create_world,
+};
 
 /// Salt for visit-order shuffles. Never used by any stage, so orders cannot
 /// correlate with generated content.
@@ -185,16 +194,101 @@ pub fn check_determinism(
     }
     trees.extend(extra_trees.iter().cloned());
 
-    let reference = hash_tree(&trees[0].1)?;
-    let mut differences = Vec::new();
-    for (label, dir) in &trees[1..] {
-        differences.extend(compare_trees(&reference, &hash_tree(dir)?, label));
-    }
+    let (files_per_tree, differences) = compare_tree_set(&trees)?;
     Ok(DeterminismReport {
         seed,
         orders: visit,
         trees_compared: trees.len(),
-        files_per_tree: reference.len(),
+        files_per_tree,
+        differences,
+    })
+}
+
+/// Compares every tree in `trees` against the first, returning the number of
+/// files in the first and every difference.
+pub fn compare_tree_set(trees: &[(String, PathBuf)]) -> std::io::Result<(usize, Vec<Difference>)> {
+    let Some((_, first)) = trees.first() else {
+        return Ok((0, Vec::new()));
+    };
+    let reference = hash_tree(first)?;
+    let mut differences = Vec::new();
+    for (label, dir) in &trees[1..] {
+        differences.extend(compare_trees(&reference, &hash_tree(dir)?, label));
+    }
+    Ok((reference.len(), differences))
+}
+
+#[derive(Debug)]
+pub struct WorldDeterminismReport {
+    pub seed: u64,
+    /// Each tree's label and directory; the first is the reference.
+    pub trees: Vec<(String, PathBuf)>,
+    /// Files in the reference tree: world sidecars, broad tiles and regions.
+    pub files_per_tree: usize,
+    /// Regions built in each tree.
+    pub regions_built: usize,
+    pub differences: Vec<Difference>,
+}
+
+/// Creates the world of `seed` twice, each into its own fresh directory under
+/// `work_dir` (`order-0` and `order-1`, removed and recreated; nothing else
+/// there is deleted), and builds its regions (only those in `only`, when
+/// given) once from the north-west corner on one worker and once from the
+/// south-east corner on `workers`, then compares the two trees file by file.
+/// Build events (pauses for low disk space among them) go to `events`. A
+/// region that fails to build is an error.
+pub fn check_world_determinism(
+    seed: u64,
+    overrides: &Overrides,
+    work_dir: &Path,
+    workers: usize,
+    only: Option<&[(u32, u32)]>,
+    events: &(dyn Fn(&BuildEvent) + Sync),
+) -> Result<WorldDeterminismReport, EngineError> {
+    let config = WorldConfig::resolve(seed, overrides)?;
+    let corner = config.spec.geometry.playable_blocks;
+    let runs = [
+        ("order-0", "north-west", (0, 0), 1),
+        ("order-1", "south-east", (corner, corner), workers.max(1)),
+    ];
+    let mut trees = Vec::with_capacity(runs.len());
+    let mut regions_built = 0;
+    for (label, from, focus, workers) in runs {
+        let dir = work_dir.join(label);
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir)?;
+        }
+        std::fs::create_dir_all(&dir)?;
+        let world = create_world(&dir, config.clone())?;
+        let all = WorldRegions::new(&world);
+        let selected;
+        let jobs: &dyn RegionJobs = match only {
+            Some(only) => {
+                selected = OnlyRegions::new(&all, only);
+                &selected
+            }
+            None => &all,
+        };
+        let opts = BuildOptions {
+            workers,
+            ..BuildOptions::default()
+        };
+        let summary = build_regions(jobs, &BuildControl::new(focus), &opts, events)?;
+        if let Some((index, error)) = summary.failed.first() {
+            return Err(EngineError::Stage {
+                stage: "determinism",
+                message: format!("{label}: region ({}, {}) failed: {error}", index.0, index.1),
+            });
+        }
+        regions_built = summary.built + summary.cached;
+        trees.push((format!("{label} (from the {from}, {workers} workers)"), dir));
+    }
+    let (files_per_tree, differences) = compare_tree_set(&trees)?;
+    Ok(WorldDeterminismReport {
+        seed,
+        trees,
+        files_per_tree,
+        regions_built,
         differences,
     })
 }

@@ -252,3 +252,81 @@ fn library_report_passes_on_seeds_2_and_3() {
         );
     }
 }
+
+/// Width and height of the PNG at `path`, from its header.
+fn png_size(path: &Path) -> (u32, u32) {
+    let bytes = std::fs::read(path).expect("read png");
+    let be = |i: usize| u32::from_be_bytes(bytes[i..i + 4].try_into().expect("4 bytes"));
+    (be(16), be(20))
+}
+
+/// `tethys report --world` on seed 1 at 98,304 blocks with two neighbouring
+/// regions prints every world number, each followed by its filter in
+/// brackets: land share, continents, islands by type, hypsometry, the seam
+/// statistic over their one shared edge, the swap statistic over their 8 km
+/// windows, and creation time, memory and disk. `tethys render --world` then
+/// draws the whole world, one broad chunk and one region from that cache.
+#[test]
+#[ignore = "a 98,304-block world creation and two regions; run with --ignored"]
+fn the_world_report_prints_every_number_with_its_filter_and_the_world_renders() {
+    let out = fresh_dir("report-world");
+    let width = "world_map.world_width_blocks=100000";
+    let output = Command::new(env!("CARGO_BIN_EXE_tethys"))
+        .args(["report", "--world", "--seed", "1", "--set", width])
+        .args(["--only", "3,3", "--only", "4,3", "--workers", "2", "--out"])
+        .arg(&out)
+        .output()
+        .expect("spawn tethys report --world");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let line = |prefix: &str| {
+        stdout
+            .lines()
+            .find(|l| l.starts_with(prefix))
+            .unwrap_or_else(|| panic!("no {prefix:?} line in:\n{stdout}"))
+            .to_owned()
+    };
+    assert!(line("creation: ").contains(" s "), "{stdout}");
+    assert!(
+        line("regions: 64 (2 selected): 2 built").contains("ocean-only"),
+        "{stdout}"
+    );
+    for prefix in ["land share: ", "continents: ", "islands: ", "hypsometry: "] {
+        assert!(line(prefix).ends_with(']'), "{prefix}: {stdout}");
+    }
+    assert!(line("seams: 1 shared edges").ends_with(']'), "{stdout}");
+    // 38 x 38 windows of 20 detail cells in each 768-cell core.
+    assert!(line("swap: 2888 windows").contains("tolerance"), "{stdout}");
+    assert!(line("disk: ").contains("2 region files"), "{stdout}");
+
+    let images = out.join("images");
+    for (extra, size) in [
+        // 3,072 broad cells a side, two to an overview pixel.
+        (&[][..], (1536, 1536)),
+        (&["--tile", "1,0"][..], (1024, 1024)),
+        (&["--region", "4,3"][..], (768, 768)),
+    ] {
+        let render = Command::new(env!("CARGO_BIN_EXE_tethys"))
+            .args([
+                "render", "--world", "--seed", "1", "--set", width, "--cache",
+            ])
+            .arg(&out)
+            .arg("--out")
+            .arg(&images)
+            .args(extra)
+            .output()
+            .expect("spawn tethys render --world");
+        let printed = String::from_utf8_lossy(&render.stdout);
+        assert!(
+            render.status.success(),
+            "{extra:?}: {}",
+            String::from_utf8_lossy(&render.stderr)
+        );
+        assert_eq!(png_size(Path::new(printed.trim())), size, "{extra:?}");
+    }
+    let _ = std::fs::remove_dir_all(&out);
+}

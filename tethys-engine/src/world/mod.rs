@@ -153,6 +153,11 @@ impl<'a> WorldRegions<'a> {
     fn key(&self, (x, z): (u32, u32)) -> &[u8; 32] {
         &self.keys[(z * self.side() + x) as usize]
     }
+
+    /// The keyed path of region `index`'s file.
+    pub fn path(&self, index: (u32, u32)) -> PathBuf {
+        self.world.dirs.region_path(index, self.key(index))
+    }
 }
 
 impl RegionJobs for WorldRegions<'_> {
@@ -163,7 +168,7 @@ impl RegionJobs for WorldRegions<'_> {
         &self.world.dirs.regions
     }
     fn cached(&self, index: (u32, u32)) -> bool {
-        self.world.dirs.region_path(index, self.key(index)).exists()
+        self.path(index).exists()
     }
     fn skipped(&self, index: (u32, u32)) -> bool {
         self.regions.ocean_only(index)
@@ -180,6 +185,41 @@ impl RegionJobs for WorldRegions<'_> {
             &w.config.broad,
         )?;
         Ok(path)
+    }
+}
+
+/// Only the listed regions of another set of jobs: every other region counts
+/// as skipped, so a build fills in just these (a fixed comparison set, a
+/// sample of a large world).
+pub struct OnlyRegions<'a> {
+    inner: &'a dyn RegionJobs,
+    only: Vec<(u32, u32)>,
+}
+
+impl<'a> OnlyRegions<'a> {
+    pub fn new(inner: &'a dyn RegionJobs, only: &[(u32, u32)]) -> OnlyRegions<'a> {
+        OnlyRegions {
+            inner,
+            only: only.to_vec(),
+        }
+    }
+}
+
+impl RegionJobs for OnlyRegions<'_> {
+    fn side(&self) -> u32 {
+        self.inner.side()
+    }
+    fn dir(&self) -> &Path {
+        self.inner.dir()
+    }
+    fn cached(&self, index: (u32, u32)) -> bool {
+        self.inner.cached(index)
+    }
+    fn skipped(&self, index: (u32, u32)) -> bool {
+        !self.only.contains(&index) || self.inner.skipped(index)
+    }
+    fn build(&self, index: (u32, u32)) -> Result<PathBuf, EngineError> {
+        self.inner.build(index)
     }
 }
 
@@ -363,6 +403,31 @@ fn free_bytes_impl(path: &Path) -> std::io::Result<Option<u64>> {
 #[cfg(not(unix))]
 fn free_bytes_impl(_path: &Path) -> std::io::Result<Option<u64>> {
     Ok(None)
+}
+
+/// This process's peak resident memory so far in bytes, or `None` where this
+/// platform has no way to ask; world reports record it per world width.
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+pub fn peak_memory_bytes() -> Option<u64> {
+    // SAFETY: `usage` is a valid, writable rusage that getrusage fills on
+    // success.
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } != 0 {
+        return None;
+    }
+    let max = usage.ru_maxrss as u64;
+    // macOS reports bytes, other unix systems kilobytes.
+    Some(if cfg!(target_os = "macos") {
+        max
+    } else {
+        max.saturating_mul(1024)
+    })
+}
+
+#[cfg(not(unix))]
+pub fn peak_memory_bytes() -> Option<u64> {
+    None
 }
 
 /// Builds every queued region of `jobs` on `opts.workers` threads, nearest

@@ -1,6 +1,7 @@
 //! `tethys`: command-line front door to the Tethys engine.
 
 mod serve;
+mod world_report;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -128,6 +129,22 @@ struct WorldRegionsArgs {
     /// Pause before a region while the cache's disk has less free space than this (GiB).
     #[arg(long, default_value_t = 10)]
     min_free_gb: u64,
+    /// Build only this region `X,Z` (repeatable); the others are left unbuilt.
+    #[arg(long = "only", value_parser = parse_index)]
+    only: Vec<(u32, u32)>,
+}
+
+/// A region index `X,Z`.
+fn parse_index(s: &str) -> Result<(u32, u32), String> {
+    let (x, z) = s
+        .split_once(',')
+        .ok_or_else(|| format!("expected X,Z, got {s:?}"))?;
+    let n = |v: &str| {
+        v.trim()
+            .parse::<u32>()
+            .map_err(|e| format!("bad region index {v:?}: {e}"))
+    };
+    Ok((n(x)?, n(z)?))
 }
 
 fn parse_focus(s: &str) -> Result<(i64, i64), String> {
@@ -261,6 +278,18 @@ struct CheckArgs {
     /// Number of shuffled visit orders.
     #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(2..=8))]
     orders: u8,
+    /// Check a finite world instead: create it twice and build its regions from
+    /// the north-west on one worker and from the south-east on --workers, then
+    /// compare every file (the world's width comes from --set
+    /// world_map.world_width_blocks=N).
+    #[arg(long)]
+    world: bool,
+    /// With --world: workers of the second build.
+    #[arg(long, default_value_t = 4, requires = "world")]
+    workers: usize,
+    /// With --world: build only this region `X,Z` (repeatable).
+    #[arg(long = "only", value_parser = parse_index, requires = "world")]
+    only: Vec<(u32, u32)>,
     #[command(flatten)]
     overrides: OverrideArgs,
 }
@@ -279,6 +308,23 @@ struct ReportArgs {
     /// Shuffled visit orders for the determinism check (0 skips it).
     #[arg(long, default_value_t = 2)]
     orders: usize,
+    /// Report on a finite world instead: create it under OUT/worlds/, build its
+    /// regions nearest the centre first, and print the world numbers (land
+    /// share, continents, islands by type, hypsometry, seams, the swap
+    /// statistic, time, memory and disk), each with the filter it is measured
+    /// through. The width comes from --set world_map.world_width_blocks=N.
+    #[arg(long, conflicts_with = "k")]
+    world: bool,
+    /// With --world: regions built at once.
+    #[arg(long, default_value_t = 4, requires = "world")]
+    workers: usize,
+    /// With --world: build only this region `X,Z` (repeatable).
+    #[arg(long = "only", value_parser = parse_index, requires = "world")]
+    only: Vec<(u32, u32)>,
+    /// With --world: pause before a region while the cache's disk has less free
+    /// space than this (GiB).
+    #[arg(long, default_value_t = 10, requires = "world")]
+    min_free_gb: u64,
     #[command(flatten)]
     overrides: OverrideArgs,
 }
@@ -289,14 +335,25 @@ struct RenderArgs {
     #[arg(long)]
     seed: u64,
     /// Continent grid cell as X,Z, e.g. 0,0 or -1,2.
-    #[arg(long, value_parser = parse_k, allow_hyphen_values = true)]
-    k: (i32, i32),
+    #[arg(long, value_parser = parse_k, allow_hyphen_values = true, required_unless_present = "world")]
+    k: Option<(i32, i32)>,
     /// Stage name (see `tethys layers`).
-    #[arg(long)]
-    stage: String,
+    #[arg(long, required_unless_present = "world")]
+    stage: Option<String>,
     /// Layer name within the stage.
-    #[arg(long)]
-    layer: String,
+    #[arg(long, required_unless_present = "world")]
+    layer: Option<String>,
+    /// Render the height of a finite world already in the cache (`tethys world
+    /// generate`): the whole world downsampled from the broad pass, one broad
+    /// chunk at the broad cell (--tile), or one region at 400 m (--region).
+    #[arg(long, conflicts_with_all = ["k", "stage", "layer"])]
+    world: bool,
+    /// With --world: the broad chunk `X,Z` of 1,024 broad cells a side.
+    #[arg(long, value_parser = parse_index, requires = "world", conflicts_with = "region")]
+    tile: Option<(u32, u32)>,
+    /// With --world: the region `X,Z` (built regions only).
+    #[arg(long, value_parser = parse_index, requires = "world")]
+    region: Option<(u32, u32)>,
     /// Directory for the PNG and its sidecar.
     #[arg(long)]
     out: PathBuf,
@@ -518,10 +575,18 @@ fn run_world_regions(args: &WorldRegionsArgs) -> Result<bool, String> {
             println!("region ({}, {}) failed: {error}", index.0, index.1);
         }
     };
-    let summary = world::build_regions(&world::WorldRegions::new(&world), &control, &opts, &events)
-        .map_err(|e| e.to_string())?;
+    let all = world::WorldRegions::new(&world);
+    let only = world::OnlyRegions::new(&all, &args.only);
+    let jobs: &dyn world::RegionJobs = if args.only.is_empty() { &all } else { &only };
+    let summary =
+        world::build_regions(jobs, &control, &opts, &events).map_err(|e| e.to_string())?;
+    let skipped = if args.only.is_empty() {
+        "ocean-only"
+    } else {
+        "ocean-only or not selected"
+    };
     println!(
-        "regions: {} ({side} a side): {} built in {:.1} s, {} cached, {} ocean-only, {} failed; \
+        "regions: {} ({side} a side): {} built in {:.1} s, {} cached, {} {skipped}, {} failed; \
          swept {} stale temp files",
         side * side,
         summary.built,
@@ -1140,9 +1205,15 @@ fn run_manifest(args: &ManifestArgs) -> Result<(), String> {
 }
 
 fn run_render(args: &RenderArgs) -> Result<(), String> {
+    if args.world {
+        return run_render_world(args);
+    }
+    let (Some(k), Some(stage), Some(layer)) = (args.k, &args.stage, &args.layer) else {
+        return Err("--k, --stage and --layer are required without --world".to_owned());
+    };
     // Names are validated against PIPELINE before anything is generated or written,
     // and the file names below use only integers and those validated names (T-01-12).
-    let (stage, spec) = render::find_layer(&args.stage, &args.layer).map_err(|e| e.to_string())?;
+    let (stage, spec) = render::find_layer(stage, layer).map_err(|e| e.to_string())?;
     let overrides = build_overrides(&args.overrides)?;
     let hillshade = !args.no_hillshade;
     // The hillshade source may be a different stage (relief/height for stages before
@@ -1161,7 +1232,7 @@ fn run_render(args: &RenderArgs) -> Result<(), String> {
     };
     let req = Request {
         seed: args.seed,
-        k: args.k,
+        k,
         overrides: &overrides,
         out_dir: &args.cache,
         through: Some(through),
@@ -1204,8 +1275,8 @@ fn run_render(args: &RenderArgs) -> Result<(), String> {
     let base = format!(
         "s{}_k{}_{}_{}_{}",
         args.seed,
-        args.k.0,
-        args.k.1,
+        k.0,
+        k.1,
         stage.name(),
         spec.name
     );
@@ -1223,6 +1294,88 @@ fn run_render(args: &RenderArgs) -> Result<(), String> {
         .map_err(|e| format!("cannot write {}: {e}", json_path.display()))?;
     println!("{}", png_path.display());
     println!("{}", json_path.display());
+    Ok(())
+}
+
+/// `render --world`: the height of a cached world as a hillshaded PNG in OUT,
+/// coloured on the whole world's range.
+fn run_render_world(args: &RenderArgs) -> Result<(), String> {
+    use render::world::{WorldFiles, chunk_tile, crop_apron, overview, region_tile, resolve_world};
+    let overrides = build_overrides(&args.overrides)?;
+    let config = world::WorldConfig::resolve(args.seed, &overrides).map_err(|e| e.to_string())?;
+    let files = WorldFiles::open(&args.cache, &config.spec, config.key())
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| {
+            format!(
+                "world of seed {} is not in {}: run `tethys world generate` with the same \
+                 settings first",
+                args.seed,
+                args.cache.display()
+            )
+        })?;
+    let layout = files.layout();
+    let broad = files.load_broad_heights().map_err(|e| e.to_string())?;
+    let opts = render::RenderOpts {
+        cmap: args.cmap,
+        range: args.min.zip(args.max),
+        log: args.log,
+        hillshade: !args.no_hillshade,
+    };
+    let resolved = resolve_world(&layout, &broad, &opts).map_err(|e| e.to_string())?;
+    let (img, name) = match (args.tile, args.region) {
+        (Some(c), _) => {
+            let side = layout.chunks_per_side(u32::MAX);
+            if c.0 >= side || c.1 >= side {
+                return Err(format!("--tile must be below {side},{side}"));
+            }
+            (
+                crop_apron(&chunk_tile(&layout, &broad, c, u32::MAX, &resolved)),
+                format!("s{}_world_broad_t{}_{}.png", args.seed, c.0, c.1),
+            )
+        }
+        (None, Some(index)) => {
+            let side = layout.regions_per_side;
+            if index.0 >= side || index.1 >= side {
+                return Err(format!("--region must be below {side},{side}"));
+            }
+            // The region and its built neighbours, which give its edge cells
+            // their hillshade.
+            let mut regions = std::collections::BTreeMap::new();
+            for dz in -1i64..=1 {
+                for dx in -1i64..=1 {
+                    let (x, z) = (i64::from(index.0) + dx, i64::from(index.1) + dz);
+                    if !(0..i64::from(side)).contains(&x) || !(0..i64::from(side)).contains(&z) {
+                        continue;
+                    }
+                    let at = (x as u32, z as u32);
+                    if let Some(h) = files.load_region_height(at).map_err(|e| e.to_string())? {
+                        regions.insert(at, h);
+                    }
+                }
+            }
+            if !regions.contains_key(&index) {
+                return Err(format!(
+                    "region {},{} is not built (or is ocean-only)",
+                    index.0, index.1
+                ));
+            }
+            let src = render::world::DetailSource::new(&layout, &broad, &regions);
+            (
+                crop_apron(&region_tile(&src, index, &resolved)),
+                format!("s{}_world_r{}_{}.png", args.seed, index.0, index.1),
+            )
+        }
+        (None, None) => (
+            overview(&layout, &broad, u32::MAX, &resolved),
+            format!("s{}_world_broad.png", args.seed),
+        ),
+    };
+    let png = render::encode_png(&img).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&args.out)
+        .map_err(|e| format!("cannot create {}: {e}", args.out.display()))?;
+    let path = args.out.join(name);
+    std::fs::write(&path, &png).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    println!("{}", path.display());
     Ok(())
 }
 
@@ -1260,6 +1413,15 @@ fn generate_fresh_processes(seed: u64, out: &Path, overrides: &OverrideArgs) -> 
 }
 
 fn run_check_determinism(args: &CheckArgs) -> ExitCode {
+    if args.world {
+        return world_report::check_world(
+            args.seed,
+            &args.out,
+            args.workers,
+            &args.only,
+            &args.overrides,
+        );
+    }
     let overrides = match build_overrides(&args.overrides) {
         Ok(overrides) => overrides,
         Err(message) => {
@@ -1497,6 +1659,9 @@ fn print_stats(stats: &Statistics) {
 }
 
 fn run_report(args: &ReportArgs) -> ExitCode {
+    if args.world {
+        return world_report::run(args);
+    }
     let determinism_orders = match args.orders {
         0 => None,
         1 => {

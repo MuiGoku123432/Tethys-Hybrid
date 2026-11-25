@@ -4,15 +4,26 @@
 #
 # usage: eng08-fixed-set.sh <tethys-binary> <out-dir> <manifest-file>
 #
-# Fixed set: seeds 1-4 at 8192 and 16384 blocks on k 0,0, plus seed 1 at k -1,2 at 8192
-# (negative-cell arithmetic). No --through: the last stage (erosion_preview) is hashed
-# too. Sizes below 8192 are not used: tectonics.edge_band_m needs a side of at least
-# 8192 blocks at the default 25 m/block.
+# Per-tile set: seeds 1-4 at 8192 and 16384 blocks on k 0,0, plus seed 1 at k -1,2 at
+# 8192 (negative-cell arithmetic). No --through: the last stage (erosion_preview) is
+# hashed too. Sizes below 8192 are not used: tectonics.edge_band_m needs a side of at
+# least 8192 blocks at the default 25 m/block.
+#
+# World set, under world/: seeds 1 and 2 as finite worlds at the narrowest width
+# (100000 asked, snapped to 98,304 blocks): each world's sidecars and broad tiles and
+# three regions at the fixed indices in WORLD_REGIONS. Fixed indices keep the set
+# from depending on tuning.
 set -euo pipefail
 
-# Files in the manifest: 9 generates x (1 continent JSON + 5 stage .tmap files) = 54.
-# Derived from the first real run (listing the tree), not guessed.
+# Per-tile files in the manifest: 9 generates x (1 continent JSON + 5 stage .tmap
+# files) = 54. Derived from the first real run (listing the tree), not guessed.
 EXPECTED_FILES=54
+# World files in the manifest (paths under world/): per seed 3 sidecars + 16 broad
+# tiles + 3 regions = 22, for 2 seeds. Derived from the first real run.
+EXPECTED_WORLD_FILES=44
+WORLD_WIDTH=100000
+WORLD_SEEDS="1 2"
+WORLD_REGIONS="3,3 4,4 2,5"
 
 if [ "$#" -ne 3 ]; then
     echo "usage: $0 <tethys-binary> <out-dir> <manifest-file>" >&2
@@ -46,11 +57,35 @@ for size in 8192 16384; do
 done
 generate 1 8192 -1,2 k-neg
 
+world() {
+    local seed=$1
+    local log="$out.world.log"
+    local only=()
+    for index in $WORLD_REGIONS; do
+        only+=(--only "$index")
+    done
+    # No free-space pause: CI disks hold little more than this set.
+    if ! "$tethys" world regions --seed "$seed" --out "$out/world" \
+        --set "world_map.world_width_blocks=$WORLD_WIDTH" --min-free-gb 0 "${only[@]}" \
+        >"$log" 2>&1; then
+        cat "$log" >&2
+        echo "world regions failed: seed $seed" >&2
+        exit 1
+    fi
+    rm -f "$log"
+}
+
+for seed in $WORLD_SEEDS; do
+    world "$seed"
+done
+
 "$tethys" manifest --dir "$out" >"$manifest"
 
-lines=$(wc -l <"$manifest" | tr -d '[:space:]')
-if [ "$lines" -ne "$EXPECTED_FILES" ]; then
-    echo "expected $EXPECTED_FILES lines, got $lines" >&2
+tile_lines=$(awk '$2 !~ /^world\//' "$manifest" | wc -l | tr -d '[:space:]')
+world_lines=$(awk '$2 ~ /^world\//' "$manifest" | wc -l | tr -d '[:space:]')
+if [ "$tile_lines" -ne "$EXPECTED_FILES" ] || [ "$world_lines" -ne "$EXPECTED_WORLD_FILES" ]; then
+    echo "expected $EXPECTED_FILES per-tile and $EXPECTED_WORLD_FILES world lines," \
+        "got $tile_lines and $world_lines" >&2
     exit 1
 fi
-echo "files: $lines"
+echo "files: $tile_lines per-tile, $world_lines world"
