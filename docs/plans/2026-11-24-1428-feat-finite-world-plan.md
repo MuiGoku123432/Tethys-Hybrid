@@ -924,6 +924,7 @@ All engine paths are under `tethys-engine/src/` unless shown otherwise.
 1. Run the world report on the review seed and 9 random seeds at the default width.
 2. Tune plate speeds, continent area, feature spacing and the border band toward R7 and R16. Record each change.
    - Carried from U7: submerged land 2.6-10.4 % on survey seeds 5, 8, 13, 21, 34, 55 (worst 21); playable land 12-44 % across ten seeds (21 and 55 near 12 %, review seed 44 %); seed 13 travel 0.77 domain widths; world time 245-286 s at the default width, over the 240 s budget (KTD9 revision accepts a slight overrun).
+   - Carried from U8: flooded flexural moats beside collision ranges read as pale crescents (stiff plates, te_old_m 40 km; a weak plate removes them) — tune te_old_m / flow_length_m, or decide whether world-path foreland moats fill with sediment; few mountain belts because the history leaves far more subduction than collision (seed 1: 2.14M km² vs 209k km²); a uniform ~100 km shelf-and-slope halo on every coast; arc volcanoes drown by age like hotspots.
 3. Render hillshade and ocean depth for the survey.
 4. Write the records.
 

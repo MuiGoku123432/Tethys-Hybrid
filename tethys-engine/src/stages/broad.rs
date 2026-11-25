@@ -44,7 +44,7 @@ use crate::{ENGINE_VERSION, grid::WindowSums};
 
 /// Code version of the broad pass, its stage entry in the world key. It
 /// changes when broad tiles or tables change for the same inputs.
-pub const BROAD_CODE_VERSION: u32 = 1;
+pub const BROAD_CODE_VERSION: u32 = 2;
 /// Name of the broad pass in the world key and in its tiles' headers.
 pub const BROAD_STAGE: &str = "broad";
 /// Names of the per-event table sidecars: each band's half-width (uplift) and
@@ -72,7 +72,7 @@ pub const BROAD_LAYERS: &[LayerSpec] = &[
         name: "low_cause",
         units: "code: 0 none, 1 thin crust, 2 foreland basin, 3 rift, 4 inland sea",
         meaning: "cause of an enclosed below-sea patch; an enclosed patch of at least \
-                  10,000 km2 is an inland sea kept at its depth",
+                  10,000 km2 that no other cause explains is an inland sea kept at its depth",
         valid: (0.0, 4.0),
         dtype: DType::U8,
         signed: false,

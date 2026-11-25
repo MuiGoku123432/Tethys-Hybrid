@@ -126,7 +126,8 @@ const LOW_CAUSE_THIN_CRUST: u8 = 1;
 const LOW_CAUSE_FORELAND: u8 = 2;
 const LOW_CAUSE_RIFT: u8 = 3;
 /// `low_cause` code of an inland sea on the world path: an enclosed below-sea
-/// patch of at least `INLAND_SEA_MIN_KM2`, kept at its depth.
+/// patch of at least `INLAND_SEA_MIN_KM2` that no other cause explains, kept
+/// at its depth.
 pub const LOW_CAUSE_INLAND_SEA: u8 = 4;
 /// Enclosed water at least this large is an inland sea on the world path, in
 /// km² (a remnant ocean basin, as the Black Sea is), not a basin to fill.
@@ -605,9 +606,11 @@ fn explain_enclosed_water(
 }
 
 /// `explain_enclosed_water`, except that an enclosed patch of at least
-/// `sea_cells` cells is an inland sea: every cell is labelled
-/// `LOW_CAUSE_INLAND_SEA` and keeps its depth, neither filled nor turned into
-/// a lake (the world path; the per-tile stage passes `usize::MAX`).
+/// `sea_cells` cells that no cause explains is an inland sea: every cell is
+/// labelled `LOW_CAUSE_INLAND_SEA` and keeps its depth, neither filled nor
+/// turned into a lake (the world path; the per-tile stage passes
+/// `usize::MAX`). A patch a cause explains, such as a flexural foreland moat,
+/// takes that cause's sediment-filled lake whatever its size.
 fn explain_enclosed_water_with(
     elevation: &mut [f32],
     causes: &[(&[bool], u8)],
@@ -651,15 +654,15 @@ fn explain_enclosed_water_with(
             }
             continue;
         }
-        if cells.len() >= sea_cells {
+        let cause = causes
+            .iter()
+            .find(|(holds, _)| 2 * cells.iter().filter(|&&i| holds[i]).count() >= cells.len());
+        if cause.is_none() && cells.len() >= sea_cells {
             for &i in &cells {
                 low_cause[i] = LOW_CAUSE_INLAND_SEA;
             }
             continue;
         }
-        let cause = causes
-            .iter()
-            .find(|(holds, _)| 2 * cells.iter().filter(|&&i| holds[i]).count() >= cells.len());
         // Sediment fills an enclosed basin: its water is at most `lake` metres
         // deep. A rift basin starts at `LAKE_YOUNG_M` and fills toward
         // `LAKE_OLD_M` with the mean age of its rift cells; other basins are
@@ -2387,5 +2390,50 @@ mod tests {
         assert!(peak(0.0) > 0.0, "young summit {} m", peak(0.0));
         let old = peak(30.0);
         assert!(old < 0.0 && old > -4000.0, "summit at 30 Myr {old} m");
+    }
+
+    /// A foreland moat as large as an inland sea keeps its cause: the
+    /// enclosed basin lies where the flexure dips more than
+    /// `FORELAND_MIN_M`, so it is a sediment-filled foreland lake, not a deep
+    /// inland sea.
+    #[test]
+    fn a_large_foreland_moat_is_a_foreland_lake() {
+        let cells = 400;
+        let basin = |x: usize, z: usize| (90..370).contains(&x) && (60..340).contains(&z);
+        let quiet = Quiet::new(cells, |x, z| {
+            if basin(x, z) {
+                (1, 7000.0, 100.0)
+            } else {
+                (CONTINENTAL, 35_000.0, 1000.0)
+            }
+        });
+        let correction: Vec<f32> = (0..cells * cells)
+            .map(|i| {
+                if basin(i % cells, i / cells) {
+                    -500.0
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let inputs = BroadCrustInputs {
+            crust_type: &quiet.crust_type,
+            thickness: &quiet.thickness,
+            crust_age: &quiet.age,
+            orogeny_type: &quiet.codes,
+            orogeny_age: &quiet.zeros,
+            trench_depth: &quiet.zeros,
+            boundary_type: &quiet.codes,
+            correction: &correction,
+            taper: &quiet.zeros,
+        };
+        let (elevation, low_cause) = broad_crust(&inputs, &grid(cells), &CrustParams::default());
+        let centre = 200 * cells + 230;
+        assert_eq!(low_cause[centre], LOW_CAUSE_FORELAND);
+        assert!(
+            (-f64::from(LAKE_OLD_M as f32)..0.0).contains(&f64::from(elevation[centre])),
+            "{}",
+            elevation[centre]
+        );
     }
 }
