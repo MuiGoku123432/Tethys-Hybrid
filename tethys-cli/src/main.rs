@@ -14,6 +14,7 @@ use tethys_engine::params::{Overrides, WorldMapParams, resolve_section};
 use tethys_engine::pipeline::{Request, WorldSpec, continent_dir, generate};
 use tethys_engine::report::{self, Check, Statistics};
 use tethys_engine::stages::PIPELINE;
+use tethys_engine::stages::tectonics::features::FeatureKind;
 use tethys_engine::stages::tectonics::history::{
     CONTINENTAL, CONVERGENT, DIVERGENT, EventKind, RETRO_ARC_CODE, TRANSFORM, WorldHistory,
 };
@@ -67,6 +68,12 @@ struct WorldTectonicsArgs {
     /// Threads for the row-parallel work (0: all available). Output does not depend on it.
     #[arg(long, default_value_t = 0)]
     threads: usize,
+    /// Optional path of a seafloor age PNG at the same scale: oceanic crust from
+    /// white (0 Myr) through orange and red to dark blue (200 Myr and older),
+    /// continental crust grey, arc volcanoes red, hotspot volcanoes cyan and
+    /// plumes as white crosses.
+    #[arg(long)]
+    seafloor_out: Option<PathBuf>,
     #[command(flatten)]
     overrides: OverrideArgs,
 }
@@ -332,6 +339,10 @@ fn run_world_tectonics(args: &WorldTectonicsArgs) -> Result<bool, String> {
     let png = render::encode_png(&world_image(&h)).map_err(|e| e.to_string())?;
     std::fs::write(&args.out, png)
         .map_err(|e| format!("cannot write {}: {e}", args.out.display()))?;
+    if let Some(path) = &args.seafloor_out {
+        let png = render::encode_png(&seafloor_image(&h)).map_err(|e| e.to_string())?;
+        std::fs::write(path, png).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
     println!(
         "seed {} playable {} blocks, domain {} cells, {} steps ({} dispersing), {:.0} Myr",
         args.seed, spec.geometry.playable_blocks, h.n, h.steps, h.dispersal_steps, h.t_end_myr
@@ -405,6 +416,27 @@ fn run_world_tectonics(args: &WorldTectonicsArgs) -> Result<bool, String> {
     .map(|(name, code)| format!("{name} {:.0}", km2(&|c| h.orogeny_type[c] == code)))
     .collect();
     println!("km2 by last setting: {}", settings.join(", "));
+    let mut floor: Vec<f64> = (0..h.n * h.n)
+        .filter(|&c| h.crust_type[c] != CONTINENTAL)
+        .map(|c| h.age[c])
+        .collect();
+    floor.sort_by(f64::total_cmp);
+    if !floor.is_empty() {
+        let under = |myr: f64| floor.partition_point(|&a| a < myr) as f64 / floor.len() as f64;
+        println!(
+            "seafloor age: median {:.0} Myr, share under 50 Myr {:.3}, under 200 Myr {:.3}",
+            floor[floor.len() / 2],
+            under(50.0),
+            under(200.0)
+        );
+    }
+    let count = |kind: FeatureKind| h.features.iter().filter(|f| f.kind == kind).count();
+    println!(
+        "volcanoes: {} arc, {} hotspot from {} plumes",
+        count(FeatureKind::Arc),
+        count(FeatureKind::Hotspot),
+        h.plumes.len()
+    );
     let passed = gate.passes() && gate.self_touching == 0;
     println!("gate {}", if passed { "PASS" } else { "FAIL" });
     Ok(passed)
@@ -440,6 +472,65 @@ fn world_image(h: &WorldHistory) -> render::Rgba {
             };
         }
         pixels.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+    }
+    render::Rgba {
+        width: n as u32,
+        height: n as u32,
+        pixels,
+    }
+}
+
+/// The seafloor age map: oceanic crust from white at 0 Myr through orange
+/// (25 Myr) and red (60 Myr) to dark blue at 200 Myr and older; continental
+/// crust grey; volcanoes and plumes marked over it.
+fn seafloor_image(h: &WorldHistory) -> render::Rgba {
+    const STOPS: [(f64, [f64; 3]); 5] = [
+        (0.0, [255.0, 255.0, 240.0]),
+        (25.0, [250.0, 160.0, 40.0]),
+        (60.0, [200.0, 40.0, 40.0]),
+        (120.0, [70.0, 30.0, 120.0]),
+        (200.0, [10.0, 20.0, 70.0]),
+    ];
+    let n = h.n;
+    let mut pixels = Vec::with_capacity(n * n * 4);
+    for c in 0..n * n {
+        let rgb = if h.crust_type[c] == CONTINENTAL {
+            [128.0, 128.0, 128.0]
+        } else {
+            let age = h.age[c].clamp(0.0, 200.0);
+            let k = STOPS.iter().rposition(|s| s.0 <= age).unwrap_or(0).min(3);
+            let (a, b) = (STOPS[k], STOPS[k + 1]);
+            let f = (age - a.0) / (b.0 - a.0);
+            [0, 1, 2].map(|i| a.1[i] + f * (b.1[i] - a.1[i]))
+        };
+        pixels.extend_from_slice(&[
+            rgb[0].round() as u8,
+            rgb[1].round() as u8,
+            rgb[2].round() as u8,
+            255,
+        ]);
+    }
+    // Volcanoes over the floor: arc volcanoes red, hotspot volcanoes cyan,
+    // plumes as white crosses.
+    let mut put = |x: f64, z: f64, rgb: [u8; 3]| {
+        let (i, j) = ((x as usize).min(n - 1), (z as usize).min(n - 1));
+        let k = 4 * (j * n + i);
+        pixels[k..k + 3].copy_from_slice(&rgb);
+    };
+    for f in &h.features {
+        let rgb = match f.kind {
+            FeatureKind::Arc => [255, 0, 0],
+            FeatureKind::Hotspot => [0, 255, 255],
+        };
+        put(f.at.0, f.at.1, rgb);
+    }
+    let w = n as f64;
+    for &(x, z) in &h.plumes {
+        for d in -3..=3 {
+            let d = f64::from(d);
+            put((x + d).rem_euclid(w), z, [255, 255, 255]);
+            put(x, (z + d).rem_euclid(w), [255, 255, 255]);
+        }
     }
     render::Rgba {
         width: n as u32,

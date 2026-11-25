@@ -2086,6 +2086,8 @@ mod tests {
             reused_episodes: 0,
             event_id: vec![0; n * n],
             orogeny_type: vec![0; n * n],
+            features: Vec::new(),
+            plumes: Vec::new(),
         }
     }
 

@@ -134,6 +134,40 @@ impl Local {
         self.belt_fill[l] = src.belt_fill[s];
     }
 
+    /// For an unowned cell `l` lying between two owned cells across it (W and
+    /// E, or N and S), with every owned 4-neighbour oceanic: the mean
+    /// formation time of its owned 4-neighbours (W, E, N, S order). Such a
+    /// cell is a hole in the plate's ocean floor, not its edge: a rotated
+    /// raster sampled on the world grid skips cells, along lines, and crust
+    /// written at grid points leaves them unowned inside the floor.
+    fn ocean_hole(&self, l: usize) -> Option<f64> {
+        if self.owned[l] {
+            return None;
+        }
+        let (i, j) = (l % self.w, l / self.w);
+        let neighbours = [
+            (i > 0).then(|| l - 1),
+            (i + 1 < self.w).then(|| l + 1),
+            (j > 0).then(|| l - self.w),
+            (j + 1 < self.h).then(|| l + self.w),
+        ];
+        let owned = neighbours.map(|k| k.filter(|&k| self.owned[k]));
+        let across = (owned[0].is_some() && owned[1].is_some())
+            || (owned[2].is_some() && owned[3].is_some());
+        if !across {
+            return None;
+        }
+        let (mut count, mut sum) = (0u32, 0.0);
+        for k in owned.into_iter().flatten() {
+            if self.crust_type[k] != OCEANIC {
+                return None;
+            }
+            count += 1;
+            sum += self.birth[k];
+        }
+        Some(sum / f64::from(count))
+    }
+
     /// Makes cell `l` owned new oceanic crust with no memory.
     fn make_ocean(&mut self, l: usize, thickness: f64, birth: f64) {
         self.owned[l] = true;
@@ -265,36 +299,26 @@ impl Footprint {
     }
 }
 
-/// One entry of the torus gather's listing (`world_candidates`).
-enum Listed {
-    /// Cell, plate and raster index of an owned raster cell landing on the cell.
-    Candidate(usize, usize, usize),
-    /// A cell no owned raster cell lands on, and where its new seafloor goes
-    /// (`gap_target`).
-    Gap(usize, (usize, (f64, f64))),
-}
+/// One entry of the torus gather's listing (`world_candidates`): cell, plate
+/// and raster index of an owned raster cell landing on the cell.
+struct Listed(usize, usize, usize);
 
 impl Listed {
     fn cell(&self) -> usize {
-        match *self {
-            Listed::Candidate(c, ..) | Listed::Gap(c, _) => c,
-        }
+        self.0
     }
 
     fn raster_index(&self) -> usize {
-        match *self {
-            Listed::Candidate(_, _, l) => l,
-            Listed::Gap(..) => 0,
-        }
+        self.2
     }
 }
 
 /// The torus gather's listing, cell by cell in row-major order: for each
 /// cell, the owned raster cells of every plate image landing on it, in rank
-/// order and within a plate by raster index, or, when there are none, where
-/// its new seafloor goes. Both are read from the plates as they stand at the
-/// start of the gather. Rows are listed on threads (`par::map_ranges`); the
-/// list does not depend on the thread count.
+/// order and within a plate by raster index, read from the plates as they
+/// stand at the start of the gather; a cell with none is a gap. Rows are
+/// listed on threads (`par::map_ranges`); the list does not depend on the
+/// thread count.
 fn world_candidates(plates: &[Plate], n: usize, feet: &[Footprint]) -> Vec<Listed> {
     crate::par::map_ranges(n, |rows| {
         let mut out = Vec::new();
@@ -306,8 +330,6 @@ fn world_candidates(plates: &[Plate], n: usize, feet: &[Footprint]) -> Vec<Liste
             }
             for i in 0..n {
                 let (x, c) = (i as f64 + 0.5, j * n + i);
-                let z = j as f64 + 0.5;
-                let cell_start = out.len();
                 // `row_images` lists each plate's images of this row in rank
                 // order, then in `Footprint::images` order.
                 let mut first = out.len();
@@ -328,13 +350,10 @@ fn world_candidates(plates: &[Plate], n: usize, feet: &[Footprint]) -> Vec<Liste
                     if let Some(l) = plate.cell_at(bx, bz)
                         && plate.local.owned[l]
                     {
-                        out.push(Listed::Candidate(c, image.plate, l));
+                        out.push(Listed(c, image.plate, l));
                     }
                 }
                 out[first..].sort_unstable_by_key(Listed::raster_index);
-                if out.len() == cell_start {
-                    out.push(Listed::Gap(c, gap_target(plates, feet, x, z)));
-                }
             }
         }
         out
@@ -664,7 +683,7 @@ impl Plate {
     }
 
     /// Raster index of the local cell containing body point (bx, bz), if inside.
-    fn cell_at(&self, bx: f64, bz: f64) -> Option<usize> {
+    pub(super) fn cell_at(&self, bx: f64, bz: f64) -> Option<usize> {
         let li = bx.floor() as i64 - self.local.ox;
         let lj = bz.floor() as i64 - self.local.oz;
         if li < 0 || lj < 0 || li >= self.local.w as i64 || lj >= self.local.h as i64 {
@@ -749,6 +768,16 @@ impl Plate {
             })
             .min()
             .unwrap_or(NO_CELL)
+    }
+
+    /// Body coordinates of world point (x, z) on this world plate of the n x n
+    /// torus: the first image of the point, in `Footprint::images` order, that
+    /// lands on an owned cell, or `None`.
+    pub(super) fn owned_body_at(&self, x: f64, z: f64, n: usize) -> Option<(f64, f64)> {
+        Footprint::of(self, 0.0, n as f64)
+            .images(x, z)
+            .map(|(ix, iz)| self.to_local(ix, iz))
+            .find(|&(bx, bz)| self.cell_at(bx, bz).is_some_and(|l| self.local.owned[l]))
     }
 
     /// The first of `WALL_SCALES` for which moving by (dtheta, dx, dz) times the
@@ -1200,7 +1229,7 @@ pub(super) struct GapRule {
 /// the cell; every loser's local cell is consumed. Collision thickening is not
 /// applied here: `rules::collision` spreads it over the collision zone.
 pub(super) fn composite(plates: &mut [Plate], n: usize, rule: &GapRule) -> Composite {
-    let mut out = gather(plates, n, rule, None);
+    let mut out = gather(plates, n, rule, None, None);
     heal_sutures(plates, &mut out, n, rule);
     out
 }
@@ -1210,14 +1239,17 @@ pub(super) fn composite(plates: &mut [Plate], n: usize, rule: &GapRule) -> Compo
 /// world cell gathers from every image of itself, a whole number of periods
 /// away, that lands on a plate's raster, in rank order (several images on one
 /// plate in raster order). There are no walls and no edge inflow: every gap is
-/// new seafloor. Suture holes heal on wrapped components of at most
-/// `hole_cap_cells`; only a patch reaching a cell no plate could fill is
-/// open sea short of that size.
+/// new seafloor, filled once overlaps are resolved (`fill_world_gaps`).
+/// Between oceanic crust the plate that held the cell in `last`, the previous
+/// composite's plate ids, keeps it (`resolve`). Suture holes heal on wrapped
+/// components of at most `hole_cap_cells`; only a patch reaching a cell no
+/// plate could fill is open sea short of that size.
 pub(super) fn composite_wrapped(
     plates: &mut [Plate],
     n: usize,
     rule: &GapRule,
     hole_cap_cells: usize,
+    last: Option<&[u8]>,
 ) -> Composite {
     for plate in plates.iter_mut() {
         plate.fit_raster(n);
@@ -1227,7 +1259,7 @@ pub(super) fn composite_wrapped(
         .iter()
         .map(|plate| Footprint::of(plate, pad, n as f64))
         .collect();
-    let mut out = gather(plates, n, rule, Some(&feet));
+    let mut out = gather(plates, n, rule, Some(&feet), last);
     heal_wrapped(plates, &mut out, n, rule, hole_cap_cells);
     out
 }
@@ -1241,7 +1273,13 @@ pub(super) fn suture_hole_cap_cells(cell_m: f64) -> usize {
 
 /// The gather of `composite`, before healing: per-tile with `feet` `None`,
 /// on the torus with each plate's footprint otherwise.
-fn gather(plates: &mut [Plate], n: usize, rule: &GapRule, feet: Option<&[Footprint]>) -> Composite {
+fn gather(
+    plates: &mut [Plate],
+    n: usize,
+    rule: &GapRule,
+    feet: Option<&[Footprint]>,
+    last: Option<&[u8]>,
+) -> Composite {
     let mut out = Composite {
         wrapped: feet.is_some(),
         plate_id: vec![0; n * n],
@@ -1267,11 +1305,11 @@ fn gather(plates: &mut [Plate], n: usize, rule: &GapRule, feet: Option<&[Footpri
     // earlier in the loop consumed.
     let listed = feet.map(|feet| world_candidates(plates, n, feet));
     let mut cursor = 0;
+    let mut gaps = Vec::new();
     for j in 0..n {
         for i in 0..n {
             let (x, z) = (i as f64 + 0.5, j as f64 + 0.5);
             candidates.clear();
-            let mut gap = None;
             match &listed {
                 None => {
                     for (p, plate) in plates.iter().enumerate() {
@@ -1286,13 +1324,9 @@ fn gather(plates: &mut [Plate], n: usize, rule: &GapRule, feet: Option<&[Footpri
                 Some(listed) => {
                     let c = j * n + i;
                     while cursor < listed.len() && listed[cursor].cell() == c {
-                        match listed[cursor] {
-                            Listed::Candidate(_, p, l) => {
-                                if plates[p].local.owned[l] {
-                                    candidates.push((p, l));
-                                }
-                            }
-                            Listed::Gap(_, target) => gap = Some(target),
+                        let Listed(_, p, l) = listed[cursor];
+                        if plates[p].local.owned[l] {
+                            candidates.push((p, l));
                         }
                         cursor += 1;
                     }
@@ -1300,25 +1334,20 @@ fn gather(plates: &mut [Plate], n: usize, rule: &GapRule, feet: Option<&[Footpri
             }
             let c = j * n + i;
             let (p, l) = match candidates.len() {
+                0 if listed.is_some() => {
+                    // Filled once every overlap is resolved, below; so is a
+                    // cell whose candidates were all consumed earlier.
+                    gaps.push(c);
+                    continue;
+                }
                 0 => {
-                    let (birth, (p, l)) = match feet {
-                        None => {
-                            let edge = x.min(z).min(side - x).min(side - z) < rule.edge_band;
-                            let birth = if edge {
-                                rule.birth_edge
-                            } else {
-                                rule.birth_new
-                            };
-                            (birth, fill_gap(plates, x, z, rule.thickness, birth))
-                        }
-                        Some(feet) => {
-                            let birth = rule.birth_new;
-                            // A cell whose listed candidates were all consumed
-                            // earlier in this gather finds its target now.
-                            let target = gap.unwrap_or_else(|| gap_target(plates, feet, x, z));
-                            (birth, fill_at(plates, target, rule.thickness, birth))
-                        }
+                    let edge = x.min(z).min(side - x).min(side - z) < rule.edge_band;
+                    let birth = if edge {
+                        rule.birth_edge
+                    } else {
+                        rule.birth_new
                     };
+                    let (p, l) = fill_gap(plates, x, z, rule.thickness, birth);
                     out.plate_id[c] = plates[p].rank;
                     out.local[c] = l;
                     out.thickness[c] = rule.thickness;
@@ -1326,7 +1355,7 @@ fn gather(plates: &mut [Plate], n: usize, rule: &GapRule, feet: Option<&[Footpri
                     continue;
                 }
                 1 => candidates[0],
-                _ => resolve(plates, &candidates),
+                _ => resolve(plates, &candidates, last.map(|ids| ids[c])),
             };
             out.plate_id[c] = plates[p].rank;
             out.local[c] = l;
@@ -1350,10 +1379,108 @@ fn gather(plates: &mut [Plate], n: usize, rule: &GapRule, feet: Option<&[Footpri
             out.belt_fill[c] = local.belt_fill[l];
         }
     }
-    if listed.is_some() {
+    if let Some(feet) = feet {
+        fill_world_gaps(plates, &mut out, n, rule, feet, &gaps);
         out.refresh(plates);
     }
     out
+}
+
+/// Cells around a world gap searched for the nearest gathered cell, in each
+/// direction: two steps of travel at `WORLD_STEP_CELLS` open at most four
+/// cells between diverging plates.
+const GAP_NEAREST_CELLS: i64 = 4;
+
+/// Fills the world gather's `gaps` (row-major) once every overlap is
+/// resolved. A raster hole in a plate's ocean floor (`Local::ocean_hole`)
+/// goes back to that plate. Any other gap joins the plate of the nearest
+/// gathered cell within `GAP_NEAREST_CELLS` (ties to the first in row-major
+/// order of the offsets), written at the image of the gap beside that cell,
+/// so new seafloor accretes to the edge it opened beside rather than to crust
+/// that lost its overlap this step; failing that, `gap_target`'s rule. Only
+/// winners of this gather are read, so the order gaps are filled in changes
+/// nothing but which of two gaps on one raster cell writes it.
+fn fill_world_gaps(
+    plates: &mut [Plate],
+    out: &mut Composite,
+    n: usize,
+    rule: &GapRule,
+    feet: &[Footprint],
+    gaps: &[usize],
+) {
+    let w = n as f64;
+    let wrap = |k: i64| k.rem_euclid(n as i64) as usize;
+    // Every gap is placed before any is written, so a hole is judged on the
+    // floor as gathered and new seafloor never passes for a hole's rim.
+    let mut placed = Vec::with_capacity(gaps.len());
+    for &c in gaps {
+        let (i, j) = ((c % n) as i64, (c / n) as i64);
+        let (x, z) = (i as f64 + 0.5, j as f64 + 0.5);
+        let hole = plates.iter().enumerate().find_map(|(p, plate)| {
+            feet[p]
+                .images(x, z)
+                .find(|&(ix, iz)| {
+                    let (bx, bz) = plate.to_local(ix, iz);
+                    plate
+                        .cell_at(bx, bz)
+                        .is_some_and(|l| plate.local.ocean_hole(l).is_some())
+                })
+                .map(|at| (p, at))
+        });
+        let mut nearest: Option<(i64, usize)> = None;
+        if hole.is_none() {
+            for dj in -GAP_NEAREST_CELLS..=GAP_NEAREST_CELLS {
+                for di in -GAP_NEAREST_CELLS..=GAP_NEAREST_CELLS {
+                    let s = wrap(j + dj) * n + wrap(i + di);
+                    let d = di * di + dj * dj;
+                    if out.local[s] != NO_CELL
+                        && d <= GAP_NEAREST_CELLS * GAP_NEAREST_CELLS
+                        && nearest.is_none_or(|b| d < b.0)
+                    {
+                        nearest = Some((d, s));
+                    }
+                }
+            }
+        }
+        let beside = nearest.map(|(_, s)| {
+            let p = usize::from(out.plate_id[s]);
+            let plate = &plates[p];
+            let (gx, gz) = {
+                let (bx, bz) = plate.cell_centre(out.local[s]);
+                plate.to_global(bx, bz)
+            };
+            (
+                p,
+                (
+                    gx + torus::wrap_offset(gx, x, w),
+                    gz + torus::wrap_offset(gz, z, w),
+                ),
+            )
+        });
+        let (p, at) = hole
+            .or(beside)
+            .unwrap_or_else(|| gap_target(plates, feet, x, z));
+        let plate = &plates[p];
+        let (bx, bz) = plate.to_local(at.0, at.1);
+        let l = plate.cell_at(bx, bz).unwrap_or(NO_CELL);
+        let birth = if l == NO_CELL {
+            rule.birth_new
+        } else {
+            plate.local.ocean_hole(l).unwrap_or(rule.birth_new)
+        };
+        placed.push((c, p, l, birth));
+    }
+    for (c, p, l, birth) in placed {
+        // Two gaps can land on one raster cell; the first wrote it.
+        if l != NO_CELL && !plates[p].local.owned[l] {
+            plates[p].local.make_ocean(l, rule.thickness, birth);
+        }
+        out.plate_id[c] = plates[p].rank;
+        out.local[c] = l;
+        // Read again from the plate by `refresh` unless no raster held it.
+        out.thickness[c] = rule.thickness;
+        out.birth[c] = rule.birth_new;
+    }
 }
 
 /// Closes suture holes. Where two continents meet at an angle the suture is a
@@ -1664,23 +1791,6 @@ fn gap_target(plates: &[Plate], feet: &[Footprint], x: f64, z: f64) -> (usize, (
         )
 }
 
-/// New oceanic crust in plate `p` at its image `at` of a world gap; `NO_CELL`
-/// when the image lies outside the plate's raster.
-fn fill_at(
-    plates: &mut [Plate],
-    (p, at): (usize, (f64, f64)),
-    thickness: f64,
-    birth: f64,
-) -> (usize, usize) {
-    let plate = &mut plates[p];
-    let (bx, bz) = plate.to_local(at.0, at.1);
-    let Some(l) = plate.cell_at(bx, bz) else {
-        return (p, NO_CELL);
-    };
-    plate.local.make_ocean(l, thickness, birth);
-    (p, l)
-}
-
 /// For a world gap with no owned cell within `GAP_SEARCH_CELLS`: the plate,
 /// among those with an image of (x, z) inside their raster, whose pivot is
 /// nearest that image (ties to the lower rank), with that image, so the new
@@ -1833,13 +1943,29 @@ pub(super) fn continental_fraction(plates: &[Plate], comp: &Composite, n: usize)
 }
 
 /// Overlap rule with ties to (plate rank, cell index); `candidates` is in rank
-/// order. Consumes every loser's local cell and returns the winner.
-fn resolve(plates: &mut [Plate], candidates: &[(usize, usize)]) -> (usize, usize) {
+/// order. Consumes every loser's local cell and returns the winner. On the
+/// world, `incumbent` is the plate that held the cell in the previous
+/// composite: between oceanic crust it keeps the cell, so a plate moving into
+/// another's ocean floor goes down under it whatever the ages, and a speck of
+/// young floor cannot plough through older floor of another plate.
+fn resolve(
+    plates: &mut [Plate],
+    candidates: &[(usize, usize)],
+    incumbent: Option<u8>,
+) -> (usize, usize) {
     let continental = candidates
         .iter()
         .copied()
         .find(|&(p, l)| plates[p].local.crust_type[l] == CONTINENTAL);
-    let winner = continental.unwrap_or_else(|| {
+    let held = || {
+        incumbent.and_then(|rank| {
+            candidates
+                .iter()
+                .copied()
+                .find(|&(p, _)| plates[p].rank == rank)
+        })
+    };
+    let winner = continental.or_else(held).unwrap_or_else(|| {
         let mut best = candidates[0];
         for &(p, l) in &candidates[1..] {
             if plates[p].local.birth[l] > plates[best.0].local.birth[best.1] {
@@ -1925,7 +2051,7 @@ mod tests {
     }
 
     fn compose(plates: &mut [Plate], n: usize, t: f64) -> Composite {
-        composite_wrapped(plates, n, &rule(t), suture_hole_cap_cells(CELL_M))
+        composite_wrapped(plates, n, &rule(t), suture_hole_cap_cells(CELL_M), None)
     }
 
     fn continental_cells(comp: &Composite) -> usize {
@@ -1973,6 +2099,104 @@ mod tests {
             assert_eq!(plates[1].tz.to_bits(), 0.0f64.to_bits(), "({dx},{dz})");
             assert_same(&compose(&mut plates, n, 1.0), &start);
         }
+    }
+
+    /// Covers seafloor age at a spreading ridge. Two plates of ocean floor
+    /// older than the history split along x = 30 of a 60-cell torus and
+    /// spread at one cell a step to each side, turning slightly in opposite
+    /// senses so their rasters sample the world grid obliquely. After 12
+    /// steps of 1 Myr, along every row away from the north-south seam the
+    /// floor is youngest at the ridge,
+    /// within one step of 0 Myr, and grows older with distance on both sides
+    /// out to the floor older than the history (a dip of at most one step is
+    /// allowed): no young speck sits inside older floor.
+    #[test]
+    fn seafloor_age_grows_away_from_a_spreading_ridge_on_both_sides() {
+        let n = 60;
+        let old = |cols: std::ops::Range<usize>| -> Vec<Cell> {
+            cols.flat_map(|i| (0..n).map(move |j| cell(i, j, OCEANIC, -100.0)))
+                .collect()
+        };
+        let mut plates = vec![
+            Plate::new_wrapped(0, n, &old(0..30)),
+            Plate::new_wrapped(1, n, &old(30..60)),
+        ];
+        let steps = 12;
+        let mut comp = compose(&mut plates, n, 0.0);
+        for step in 0..steps {
+            plates[0].advance(0.01, -1.0, 0.0);
+            plates[1].advance(-0.01, 1.0, 0.0);
+            comp = compose(&mut plates, n, f64::from(step + 1));
+        }
+        let t_end = f64::from(steps);
+        // Each plate is a full-height band, so turning shears it against its
+        // own image across the north-south seam and opens floor there; rows
+        // near that seam are left out.
+        for j in 10..50 {
+            let age: Vec<f64> = (0..n).map(|i| t_end - comp.birth[j * n + i]).collect();
+            // The ridge: the row's youngest cell away from the converging seam.
+            let ridge = (10..50)
+                .min_by(|&a, &b| age[a].total_cmp(&age[b]))
+                .expect("cells");
+            assert!(age[ridge] <= 1.0, "row {j}: ridge age {}", age[ridge]);
+            let young = |i: usize| age[i] < t_end;
+            for i in ridge + 1..50 {
+                if !young(i) {
+                    break;
+                }
+                assert!(age[i] + 1.0 >= age[i - 1], "row {j} east: {age:?}");
+            }
+            for i in (10..ridge).rev() {
+                if !young(i) {
+                    break;
+                }
+                assert!(age[i] + 1.0 >= age[i + 1], "row {j} west: {age:?}");
+            }
+            assert!(
+                age[ridge + 8] >= 4.0 && age[ridge - 8] >= 4.0,
+                "row {j}: {age:?}"
+            );
+        }
+    }
+
+    /// Covers coherent plate ownership on the world: a 2 x 2 speck of young
+    /// ocean floor on its own plate, moving a cell a step through another
+    /// plate's older floor, goes down under that floor within two steps
+    /// instead of ploughing a trail of new seafloor behind it.
+    #[test]
+    fn a_young_speck_does_not_plough_through_older_floor() {
+        let n = 60;
+        let speck = block(n, 20..22, 30..32);
+        let mut taken = vec![false; n * n];
+        for &(i, j) in &speck {
+            taken[j * n + i] = true;
+        }
+        let floor: Vec<Cell> = (0..n * n)
+            .filter(|&c| !taken[c])
+            .map(|c| cell(c % n, c / n, OCEANIC, -100.0))
+            .collect();
+        let young: Vec<Cell> = speck
+            .iter()
+            .map(|&(i, j)| cell(i, j, OCEANIC, 0.0))
+            .collect();
+        let mut plates = vec![
+            Plate::new_wrapped(0, n, &floor),
+            Plate::new_wrapped(1, n, &young),
+        ];
+        let mut last = composite_wrapped(&mut plates, n, &rule(0.0), 12, None);
+        for step in 1..=10 {
+            plates[1].advance(0.0, 1.0, 0.0);
+            last = composite_wrapped(
+                &mut plates,
+                n,
+                &rule(f64::from(step)),
+                12,
+                Some(&last.plate_id),
+            );
+        }
+        assert!(!last.plate_id.contains(&1), "the speck survived");
+        let formed = last.birth.iter().filter(|&&b| b > 0.0).count();
+        assert!(formed < 8, "{formed} cells of new floor");
     }
 
     #[test]

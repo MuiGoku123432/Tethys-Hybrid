@@ -15,6 +15,7 @@
 //! at subduction margins (KTD11) reads plate velocities in a separate
 //! no-net-rotation frame (`nnr_frame`), recomputed every step.
 
+use super::features::{self, Feature, Features};
 use super::plates::{
     Cell, Composite, GapRule, Plate, composite, composite_wrapped, continental_fraction,
     suture_hole_cap_cells,
@@ -1228,7 +1229,7 @@ fn world_step(
     ctx: &StepCtx,
     p: &TectonicsParams,
     last: Option<&Composite>,
-    (book, travel, rifts): (&mut Episodes, &mut [f64], &mut [WorldRift]),
+    (book, travel, rifts, features): (&mut Episodes, &mut [f64], &mut [WorldRift], &mut Features),
     step_cells: f64,
 ) -> (Composite, f64) {
     let (n, t, dt) = (ctx.n, ctx.t, ctx.dt);
@@ -1322,18 +1323,25 @@ fn world_step(
             plates[usize::from(id)].velocity_at(x, z, km_per_cell)
         })
     };
-    let mut comp = composite_wrapped(plates, n, &rule, cap);
+    let mut comp = composite_wrapped(plates, n, &rule, cap, last.map(|c| &c.plate_id[..]));
+    // The gather consumed overlapped crust: volcanoes on it went down.
+    features.prune(plates);
     let mut bounds = bounds_of(plates, &comp);
     if rules::accretion(plates, &comp, &bounds, ctx, &set.accrete, book) {
-        comp = composite_wrapped(plates, n, &rule, cap);
+        // Docked terranes carry their volcanoes to the receiving plate.
+        features.rehome(plates);
+        comp = composite_wrapped(plates, n, &rule, cap, Some(&comp.plate_id));
+        features.prune(plates);
         bounds = bounds_of(plates, &comp);
     }
     rules::transform(plates, &comp, &bounds, ctx, set.transform_zone_m, book);
     let collided = rules::collision(plates, &comp, &bounds, ctx, &set.collision, book);
     let frame = wrapped_frame(plates, km_per_cell);
-    let foreland = rules::subduction(
+    let (foreland, volcanic) = rules::subduction_with_front(
         plates, &comp, &bounds, ctx, &set.arc, &frame, &collided, book,
     );
+    features.seed_arcs(plates, &comp, &volcanic, t + dt);
+    features.drop_plumes(plates, &comp, (t, t + dt));
     for w in rifts
         .iter_mut()
         .filter(|w| w.rift.state == RiftState::Rifting)
@@ -1394,7 +1402,8 @@ pub struct WorldHistory {
     pub crust_type: Vec<u8>,
     /// Metres.
     pub thickness: Vec<f64>,
-    /// Myr.
+    /// Crust age in Myr. On oceanic crust it is the seafloor age: 0 at a
+    /// spreading ridge, growing with distance from it.
     pub age: Vec<f64>,
     pub plate_id: Vec<u8>,
     pub boundary_type: Vec<u8>,
@@ -1426,6 +1435,11 @@ pub struct WorldHistory {
     /// `EventKind::code` of that episode, or `RETRO_ARC_CODE` for a retro-arc
     /// belt (0 none).
     pub orogeny_type: Vec<u8>,
+    /// Present-day arc and hotspot volcanoes carried on the plates, in id
+    /// (creation) order.
+    pub features: Vec<Feature>,
+    /// World-fixed hotspot plumes (coarse cells).
+    pub plumes: Vec<(f64, f64)>,
 }
 
 /// Steps of a world history on an n-cell domain (`WORLD_TRAVEL_WIDTHS`).
@@ -1474,6 +1488,8 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
     let mut rifts: Vec<WorldRift> = Vec::new();
     let rift_steps = micro_rift_steps(salt, dispersal_steps);
     let mut book = Episodes::with_cap(MAX_WORLD_EVENTS);
+    let plumes = features::plumes(salt, n);
+    let mut features = Features::new(salt, n, cell_m, plumes.clone());
     let mut last: Option<Composite> = None;
     let mut compression = 0.0;
     let steer = ((STEER_FRAC * n as f64 / WORLD_STEP_CELLS).ceil() as usize).max(1);
@@ -1505,6 +1521,8 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
                     targets.push(targets[parent]);
                 }
                 rifts.push(w);
+                // The sliver carries its volcanoes off with it.
+                features.rehome(&plates);
             }
         }
         for w in &mut rifts {
@@ -1534,7 +1552,7 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
             &ctx,
             &wp,
             last.as_ref(),
-            (&mut book, &mut travel, &mut rifts),
+            (&mut book, &mut travel, &mut rifts, &mut features),
             WORLD_STEP_CELLS,
         );
         compression += f;
@@ -1553,7 +1571,7 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
             suture_thickness: set.collision.base_m,
             suture_birth: -CONTINENTAL_AGE_MYR,
         };
-        composite_wrapped(&mut plates, n, &rule, suture_hole_cap_cells(cell_m))
+        composite_wrapped(&mut plates, n, &rule, suture_hole_cap_cells(cell_m), None)
     });
     let bounds = classify(n, &comp.plate_id, p, true, |id, x, z| {
         plates[usize::from(id)].velocity_at(x, z, km_per_cell)
@@ -1569,6 +1587,7 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
         })
         .collect();
     let rifted = rifts.iter().map(|w| plates[w.rift.child].rank).collect();
+    let features = features.present(&plates);
     WorldHistory {
         n,
         cell_m,
@@ -1595,6 +1614,8 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
         events: book.into_world_events(),
         event_id: comp.event,
         orogeny_type: comp.orogeny,
+        features,
+        plumes: plumes.iter().map(|p| p.at).collect(),
     }
 }
 
@@ -2815,9 +2836,17 @@ mod tests {
                 .map(|&(a, b)| u64::from(a) << 8 | u64::from(b)),
         );
         bits.push(h.compression.to_bits());
+        for f in &h.features {
+            bits.extend([u64::from(f.id), f.kind as u64, u64::from(f.plate)]);
+            for v in [f.body.0, f.body.1, f.at.0, f.at.1, f.birth_myr, f.size_km] {
+                bits.push(v.to_bits());
+            }
+        }
         bits
     }
 
+    /// Also covers the feature list: bit-identical across runs and thread
+    /// counts, sorted by id.
     #[test]
     fn a_world_history_is_bit_identical_across_runs_and_thread_counts() {
         let p = TectonicsParams::default();
@@ -2828,6 +2857,9 @@ mod tests {
         crate::par::set_threads(1);
         assert!(one.steps > 0 && one.crust_type.contains(&CONTINENTAL));
         assert_eq!(world_bits(&one), world_bits(&eight));
+        // The feature list is sorted by its stable key, the creation id.
+        assert!(!one.features.is_empty());
+        assert!(one.features.windows(2).all(|p| p[0].id < p[1].id));
     }
 
     /// Two continents on a 96-cell torus, 20 cells apart, heading at each
@@ -2886,7 +2918,12 @@ mod tests {
                 &ctx,
                 &p,
                 last.as_ref(),
-                (&mut book, &mut travel, &mut []),
+                (
+                    &mut book,
+                    &mut travel,
+                    &mut [],
+                    &mut Features::new(0, n, cell_m, Vec::new()),
+                ),
                 step_cells,
             );
             let mut pairs = std::collections::BTreeSet::new();
@@ -3024,7 +3061,12 @@ mod tests {
                 &ctx,
                 &p,
                 last.as_ref(),
-                (&mut book, &mut travel, &mut []),
+                (
+                    &mut book,
+                    &mut travel,
+                    &mut [],
+                    &mut Features::new(0, n, cell_m, Vec::new()),
+                ),
                 WORLD_STEP_CELLS,
             );
             let elapsed = started.elapsed();
@@ -3116,7 +3158,12 @@ mod tests {
                 &ctx,
                 &p,
                 last.as_ref(),
-                (&mut book, &mut travel, &mut rifts),
+                (
+                    &mut book,
+                    &mut travel,
+                    &mut rifts,
+                    &mut Features::new(0, n, cell_m, Vec::new()),
+                ),
                 WORLD_STEP_CELLS,
             );
             last = Some(comp);

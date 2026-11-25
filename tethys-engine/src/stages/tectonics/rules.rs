@@ -1398,10 +1398,30 @@ pub(super) fn subduction(
     collided: &[bool],
     book: &mut Episodes,
 ) -> Vec<bool> {
+    subduction_with_front(plates, comp, bounds, ctx, p, frame, collided, book).0
+}
+
+/// `subduction`, also returning the volcanic front: in row-major order, every
+/// cell of the overriding plate within half a cell of `distance_m` from its
+/// trench, where arc volcanoes rise.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "plates, composite, boundaries, step, parameters, frame, collision zone and book are independent"
+)]
+pub(super) fn subduction_with_front(
+    plates: &mut [Plate],
+    comp: &Composite,
+    bounds: &Boundaries,
+    ctx: &StepCtx,
+    p: &ArcParams,
+    frame: &Frame,
+    collided: &[bool],
+    book: &mut Episodes,
+) -> (Vec<bool>, Vec<usize>) {
     let n = ctx.n;
     let fr = trench_fronts(n, comp, bounds, book);
     if fr.list.is_empty() {
-        return vec![false; n * n];
+        return (vec![false; n * n], Vec::new());
     }
     let ids = fr.contacts(EventKind::Subduction, ctx, book);
     let (dist, site) = front_transform(comp, &fr.mask, n, arc_reach_cells(p, ctx.cell_m));
@@ -1440,6 +1460,7 @@ pub(super) fn subduction(
     let inland = p.massif_m / ctx.cell_m;
     let mut touches = Vec::new();
     let mut touch_site = Vec::new();
+    let mut volcanic = Vec::new();
     for c in 0..n * n {
         // Signed distance from the volcanic front, positive inland.
         let off = dist[c] - centre;
@@ -1459,6 +1480,9 @@ pub(super) fn subduction(
         let over = fr.list[f].plates.1;
         if comp.plate_id[c] != over {
             continue;
+        }
+        if off.abs() <= 0.5 {
+            volcanic.push(c);
         }
         let plate = usize::from(over);
         let local = &plates[plate].local;
@@ -1517,7 +1541,7 @@ pub(super) fn subduction(
     let strikes = front_strikes(&fr, n, &wanted_sites(&touch_site, n));
     fill_strikes(&mut touches, &touch_site, &strikes);
     stamp(plates, touches, EventKind::Subduction.code(), ctx.t_end());
-    retro_wedge(plates, comp, &fronts, ctx, p, &short)
+    (retro_wedge(plates, comp, &fronts, ctx, p, &short), volcanic)
 }
 
 /// Shortening and extension rates (mm/yr) beyond the neutral band at every
@@ -4031,7 +4055,13 @@ mod tests {
             suture_thickness: BASE_M,
             suture_birth: -500.0,
         };
-        let comp = composite_wrapped(&mut plates, WN, &rule, suture_hole_cap_cells(STEP.cell_m));
+        let comp = composite_wrapped(
+            &mut plates,
+            WN,
+            &rule,
+            suture_hole_cap_cells(STEP.cell_m),
+            None,
+        );
         let mut bounds = Boundaries {
             kind: vec![INTERIOR; WN * WN],
             closing: vec![0.0; WN * WN],
