@@ -475,31 +475,47 @@ fn accumulate(strain: f64, inc: f64) -> f64 {
 /// cell has no axis and gets 0 (atan2(0, 0)).
 fn front_strikes(fr: &Fronts, n: usize) -> Vec<f64> {
     let mut out = vec![0.0; n * n];
-    let r = FRONT_STRIKE_CELLS;
-    for c in (0..n * n).filter(|&c| fr.mask[c]) {
-        let (ci, cj) = ((c % n) as i64, (c / n) as i64);
-        let mut cells = Vec::new();
-        for j in (cj - r).max(0)..=(cj + r).min(n as i64 - 1) {
-            for i in (ci - r).max(0)..=(ci + r).min(n as i64 - 1) {
-                let o = j as usize * n + i as usize;
-                let near = (i - ci).pow(2) + (j - cj).pow(2) <= r * r;
-                if near && fr.mask[o] && fr.front_at[o] == fr.front_at[c] {
-                    cells.push((i as f64, j as f64));
+    // Each front cell reads only the mask, so rows run on threads.
+    crate::par::fill_runs(
+        &mut out,
+        n,
+        || (),
+        |(), row, strikes| {
+            for (i, strike) in strikes.iter_mut().enumerate() {
+                let c = row * n + i;
+                if fr.mask[c] {
+                    *strike = front_strike(fr, n, c);
                 }
             }
-        }
-        let count = cells.len() as f64;
-        let mx = cells.iter().map(|p| p.0).sum::<f64>() / count;
-        let mz = cells.iter().map(|p| p.1).sum::<f64>() / count;
-        let (mut sxx, mut szz, mut sxz) = (0.0, 0.0, 0.0);
-        for (x, z) in cells {
-            sxx += (x - mx) * (x - mx);
-            szz += (z - mz) * (z - mz);
-            sxz += (x - mx) * (z - mz);
-        }
-        out[c] = wrap_axial(0.5 * libm::atan2(2.0 * sxz, sxx - szz).to_degrees());
-    }
+        },
+    );
     out
+}
+
+/// `front_strikes` at front cell `c`.
+fn front_strike(fr: &Fronts, n: usize, c: usize) -> f64 {
+    let r = FRONT_STRIKE_CELLS;
+    let (ci, cj) = ((c % n) as i64, (c / n) as i64);
+    let mut cells = Vec::new();
+    for j in (cj - r).max(0)..=(cj + r).min(n as i64 - 1) {
+        for i in (ci - r).max(0)..=(ci + r).min(n as i64 - 1) {
+            let o = j as usize * n + i as usize;
+            let near = (i - ci).pow(2) + (j - cj).pow(2) <= r * r;
+            if near && fr.mask[o] && fr.front_at[o] == fr.front_at[c] {
+                cells.push((i as f64, j as f64));
+            }
+        }
+    }
+    let count = cells.len() as f64;
+    let mx = cells.iter().map(|p| p.0).sum::<f64>() / count;
+    let mz = cells.iter().map(|p| p.1).sum::<f64>() / count;
+    let (mut sxx, mut szz, mut sxz) = (0.0, 0.0, 0.0);
+    for (x, z) in cells {
+        sxx += (x - mx) * (x - mx);
+        szz += (z - mz) * (z - mz);
+        sxz += (x - mx) * (z - mz);
+    }
+    wrap_axial(0.5 * libm::atan2(2.0 * sxz, sxx - szz).to_degrees())
 }
 
 /// A suture with fewer cells than this within twice `FRONT_STRIKE_CELLS` is a
@@ -1468,20 +1484,27 @@ struct BandStrike {
 
 impl BandStrike {
     fn new(site: &[usize], n: usize, cell_m: f64) -> BandStrike {
-        let band = (0..n * n)
-            .map(|c| {
-                let s = site[c];
-                if s == usize::MAX || s == c {
-                    return (0.0, 0.0);
+        let mut band = vec![(0.0, 0.0); n * n];
+        crate::par::fill_runs(
+            &mut band,
+            n,
+            || (),
+            |(), j, row| {
+                for (i, out) in row.iter_mut().enumerate() {
+                    let c = j * n + i;
+                    let s = site[c];
+                    if s == usize::MAX || s == c {
+                        continue;
+                    }
+                    let (dx, dz) = (
+                        (c % n) as f64 - (s % n) as f64,
+                        (c / n) as f64 - (s / n) as f64,
+                    );
+                    let a = 2.0 * (libm::atan2(dz, dx) + 0.5 * std::f64::consts::PI);
+                    *out = (libm::cos(a), libm::sin(a));
                 }
-                let (dx, dz) = (
-                    (c % n) as f64 - (s % n) as f64,
-                    (c / n) as f64 - (s / n) as f64,
-                );
-                let a = 2.0 * (libm::atan2(dz, dx) + 0.5 * std::f64::consts::PI);
-                (libm::cos(a), libm::sin(a))
-            })
-            .collect();
+            },
+        );
         BandStrike {
             n,
             reach: (RETRO_STRIKE_SMOOTH_M / cell_m).round().max(1.0) as usize,
@@ -2353,36 +2376,7 @@ pub(crate) fn distance_transform(mask: &[bool], n: usize) -> Vec<f64> {
 /// mask cell (`usize::MAX` when the mask is empty). Ties between equally near mask
 /// cells are broken by the envelope's fixed scan order.
 pub(crate) fn feature_transform(mask: &[bool], n: usize) -> (Vec<f64>, Vec<usize>) {
-    let mut col_sq = vec![f64::INFINITY; n * n];
-    let mut col_row = vec![usize::MAX; n * n];
-    let mut f = vec![f64::INFINITY; n];
-    let mut d = vec![0.0; n];
-    let mut arg = vec![0usize; n];
-    let mut env = Envelope::new(n);
-    for i in 0..n {
-        for (j, fj) in f.iter_mut().enumerate() {
-            *fj = if mask[j * n + i] { 0.0 } else { f64::INFINITY };
-        }
-        if env.transform(&f, &mut d, &mut arg) {
-            for j in 0..n {
-                col_sq[j * n + i] = d[j];
-                col_row[j * n + i] = arg[j];
-            }
-        }
-    }
-    let mut dist = vec![f64::INFINITY; n * n];
-    let mut site = vec![usize::MAX; n * n];
-    for j in 0..n {
-        f.copy_from_slice(&col_sq[j * n..(j + 1) * n]);
-        if env.transform(&f, &mut d, &mut arg) {
-            for i in 0..n {
-                let col = arg[i];
-                dist[j * n + i] = d[i].sqrt();
-                site[j * n + i] = col_row[j * n + col] * n + col;
-            }
-        }
-    }
-    (dist, site)
+    envelope_transform(mask, n, 1)
 }
 
 /// The wrapped (toroidal) form of [`feature_transform`]: distance is measured
@@ -2393,42 +2387,54 @@ pub(crate) fn feature_transform(mask: &[bool], n: usize) -> (Vec<f64>, Vec<usize
 /// always lies inside the tripled line. Squared distances stay exact integers
 /// in f64, as in the box form.
 pub(crate) fn feature_transform_periodic(mask: &[bool], n: usize) -> (Vec<f64>, Vec<usize>) {
-    let mut col_sq = vec![f64::INFINITY; n * n];
-    let mut col_row = vec![usize::MAX; n * n];
-    let mut f = vec![f64::INFINITY; 3 * n];
-    let mut d = vec![0.0; 3 * n];
-    let mut arg = vec![0usize; 3 * n];
-    let mut env = Envelope::new(3 * n);
-    for i in 0..n {
+    envelope_transform(mask, n, 3)
+}
+
+/// The two envelope passes of the feature transforms, each line laid out
+/// `copies` times (1 for the box form, 3 for the wrapped one) and the middle
+/// copy read back. Lines are independent, so they are split across threads
+/// (`par::map_ranges`) with identical results for any thread count.
+fn envelope_transform(mask: &[bool], n: usize, copies: usize) -> (Vec<f64>, Vec<usize>) {
+    let mid = (copies / 2) * n;
+    let scratch = || {
+        (
+            vec![f64::INFINITY; copies * n],
+            vec![0.0; copies * n],
+            vec![0usize; copies * n],
+            Envelope::new(copies * n),
+        )
+    };
+    // Run i holds column i: its squared distances and nearest rows.
+    let mut columns = vec![(f64::INFINITY, usize::MAX); n * n];
+    crate::par::fill_runs(&mut columns, n, scratch, |(f, d, arg, env), i, out| {
         for j in 0..n {
             let v = if mask[j * n + i] { 0.0 } else { f64::INFINITY };
-            f[j] = v;
-            f[j + n] = v;
-            f[j + 2 * n] = v;
-        }
-        if env.transform(&f, &mut d, &mut arg) {
-            for j in 0..n {
-                col_sq[j * n + i] = d[n + j];
-                col_row[j * n + i] = arg[n + j] % n;
+            for copy in 0..copies {
+                f[copy * n + j] = v;
             }
         }
-    }
-    let mut dist = vec![f64::INFINITY; n * n];
-    let mut site = vec![usize::MAX; n * n];
-    for j in 0..n {
-        let row = &col_sq[j * n..(j + 1) * n];
-        for copy in 0..3 {
-            f[copy * n..(copy + 1) * n].copy_from_slice(row);
-        }
-        if env.transform(&f, &mut d, &mut arg) {
-            for i in 0..n {
-                let col = arg[n + i] % n;
-                dist[j * n + i] = d[n + i].sqrt();
-                site[j * n + i] = col_row[j * n + col] * n + col;
+        if env.transform(f, d, arg) {
+            for (j, o) in out.iter_mut().enumerate() {
+                *o = (d[mid + j], arg[mid + j] % n);
             }
         }
-    }
-    (dist, site)
+    });
+    let mut rows = vec![(f64::INFINITY, usize::MAX); n * n];
+    crate::par::fill_runs(&mut rows, n, scratch, |(f, d, arg, env), j, out| {
+        for i in 0..n {
+            let v = columns[i * n + j].0;
+            for copy in 0..copies {
+                f[copy * n + i] = v;
+            }
+        }
+        if env.transform(f, d, arg) {
+            for (i, o) in out.iter_mut().enumerate() {
+                let col = arg[mid + i] % n;
+                *o = (d[mid + i].sqrt(), columns[col * n + j].1 * n + col);
+            }
+        }
+    });
+    rows.into_iter().unzip()
 }
 
 /// Scratch space for the 1D squared-distance transform.

@@ -13,13 +13,14 @@ use crate::grid::upsample_bspline;
 use crate::mapfile::{DType, Layer, LayerData};
 use crate::noise;
 use crate::params::{ParamError, resolve_section};
-use crate::pipeline::{EngineError, Inputs, LayerSpec, Stage, StageCtx};
+use crate::pipeline::{EngineError, Inputs, LayerSpec, Stage, StageCtx, WorldSpec};
 
 pub mod history;
 mod plates;
 pub(crate) mod rules;
+pub mod world_layout;
 
-use history::History;
+use history::{History, WorldHistory};
 
 const OUTPUTS: &[LayerSpec] = &[
     LayerSpec {
@@ -207,6 +208,14 @@ pub const MIN_COARSE_CELLS: u64 = 8;
 /// Most coarse history cells per domain side (IN-05, T-01.2-01): bounds the
 /// history's cost before any work starts.
 pub const MAX_COARSE_CELLS: u64 = 512;
+/// Most coarse cells per side of the world's wrapped domain: the widest world
+/// (393,216 blocks playable) simulates a 2,560-cell domain.
+pub const MAX_WORLD_COARSE_CELLS: u64 = 2560;
+/// Most plates on the world path: plate ids stay u8 codes, now over their full
+/// range.
+pub const MAX_WORLD_PLATES: usize = 255;
+const _: () = assert!(world_layout::WORLD_PLATES_MAX <= MAX_WORLD_PLATES);
+
 /// Largest edge band as a fraction of the domain side (IN-05): two bands of a fifth
 /// still leave three fifths of the side for continents.
 pub const MAX_EDGE_BAND_FRAC: f64 = 0.2;
@@ -834,6 +843,25 @@ pub fn history_for(spec: &ContinentSpec, params_json: &[u8]) -> Result<History, 
             message: format!("bad resolved parameters: {e}"),
         })?;
     Ok(history::run(spec, &p))
+}
+
+/// Runs the whole-world plate history of `spec` on its wrapped domain at the
+/// world's 4.8 km coarse cell (`history::run_world`). Coarse fields only: the
+/// broad and regional passes sample them later.
+pub fn world_history(spec: &WorldSpec, p: &TectonicsParams) -> Result<WorldHistory, EngineError> {
+    p.validate().map_err(EngineError::Param)?;
+    let n = spec.geometry.domain_coarse_cells();
+    let n = u64::try_from(n)
+        .ok()
+        .filter(|n| (MIN_COARSE_CELLS..=MAX_WORLD_COARSE_CELLS).contains(n))
+        .ok_or_else(|| EngineError::Stage {
+            stage: "tectonics",
+            message: format!(
+                "world domain of {n} coarse cells is outside \
+                 {MIN_COARSE_CELLS}..={MAX_WORLD_COARSE_CELLS}"
+            ),
+        })?;
+    Ok(history::run_world(spec.salt, n as usize, p))
 }
 
 impl Stage for Tectonics {

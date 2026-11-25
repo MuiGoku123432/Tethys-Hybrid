@@ -1,5 +1,6 @@
-//! The world path's parameters, specs, keys and files, and the guarantee that the
-//! per-tile path's bytes and keys did not move when the world path was added.
+//! The world path's parameters, specs, keys and files, the world tectonics
+//! gate, and the guarantee that the per-tile path's bytes and keys did not move
+//! when the world path was added.
 
 use std::path::PathBuf;
 
@@ -11,6 +12,8 @@ use tethys_engine::pipeline::{
     Grid, GridMode, LayerSpec, Request, Sidecar, WorldDirs, WorldSpec, WorldStageKey,
     encode_sidecar, generate, read_sidecar, region_key, world_key, write_sidecar,
 };
+use tethys_engine::report::world_gate;
+use tethys_engine::stages::tectonics::{TectonicsParams, world_history};
 
 fn fresh_dir(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -402,4 +405,98 @@ fn sidecars_round_trip_and_one_byte_changes_the_region_key() {
         region_key(&key, (2, 3), &[("features", hash)], &other_tiles)
     );
     let _ = std::fs::remove_dir_all(dirs.root.parent().unwrap());
+}
+
+/// The world tectonics gate's seeds: two survey seeds and the review seed.
+const GATE_SEEDS: [u64; 3] = [1, 2, 2444543505858278042];
+/// Seven more seeds for the land-share check, recorded in the survey file.
+const LAND_SEEDS: [u64; 7] = [3, 5, 8, 13, 21, 34, 55];
+/// World tectonics at the default width must finish within this many seconds.
+const GATE_SECONDS: f64 = 240.0;
+
+fn world_at(seed: u64, width: i64) -> WorldSpec {
+    let map = WorldMapParams {
+        world_width_blocks: width,
+        ..WorldMapParams::default()
+    };
+    WorldSpec::new(seed, map.geometry().expect("width is valid"))
+}
+
+fn all_threads() {
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    tethys_engine::par::set_threads(threads);
+}
+
+/// Covers the outline check from the air: at the default 196,608-block width
+/// every gate seed's continents keep sharp, ragged outlines (median coastline
+/// transition at most 2 cells; no continent over 200,000 km² above
+/// compactness 0.5 and their median at most 0.35, measured on the smoothed
+/// contour), the fastest plate crosses at least one domain width, continents
+/// that dispersal had parted collide again, no landmass meets itself around
+/// the torus, and world tectonics finishes within four minutes.
+#[test]
+#[ignore = "the world tectonics gate: several minutes per seed; run with --ignored"]
+// Wall clock for the time budget only; never read by the history.
+#[allow(clippy::disallowed_methods)]
+fn world_tectonics_gate_passes_at_the_default_width() {
+    all_threads();
+    let p = TectonicsParams::default();
+    for seed in GATE_SEEDS {
+        let spec = world_at(seed, 200_000);
+        let started = std::time::Instant::now();
+        let h = world_history(&spec, &p).expect("world history runs");
+        let seconds = started.elapsed().as_secs_f64();
+        let gate = world_gate(&h);
+        eprintln!("seed {seed}: {seconds:.1} s, {gate:?}");
+        assert!(gate.passes(), "seed {seed}: {gate:?}");
+        assert_eq!(gate.self_touching, 0, "seed {seed}");
+        assert!(seconds <= GATE_SECONDS, "seed {seed}: {seconds:.1} s");
+    }
+}
+
+/// Present-day continental share at the default width lands within 20-40 %
+/// on at least 8 of the 10 gate and land seeds.
+#[test]
+#[ignore = "ten default-width world histories; run with --ignored"]
+fn present_day_land_share_lands_in_band_on_most_seeds() {
+    all_threads();
+    let p = TectonicsParams::default();
+    let shares: Vec<(u64, f64)> = GATE_SEEDS
+        .iter()
+        .chain(&LAND_SEEDS)
+        .map(|&seed| {
+            let h = world_history(&world_at(seed, 200_000), &p).expect("world history runs");
+            (seed, world_gate(&h).land_share)
+        })
+        .collect();
+    eprintln!("land shares: {shares:?}");
+    let inside = shares
+        .iter()
+        .filter(|(_, s)| (0.2..=0.4).contains(s))
+        .count();
+    assert!(inside >= 8, "{inside} of 10 in band: {shares:?}");
+}
+
+/// The same seed and width give bit-identical coarse outputs on two runs, at
+/// the smallest width.
+#[test]
+#[ignore = "two 98,304-block world histories; run with --ignored"]
+fn world_history_is_bit_identical_on_two_runs() {
+    all_threads();
+    let p = TectonicsParams::default();
+    let spec = world_at(2, 100_000);
+    let a = world_history(&spec, &p).expect("world history runs");
+    let b = world_history(&spec, &p).expect("world history runs");
+    assert_eq!(a.crust_type, b.crust_type);
+    assert_eq!(a.plate_id, b.plate_id);
+    assert_eq!(a.boundary_type, b.boundary_type);
+    for (x, y) in [
+        (&a.thickness, &b.thickness),
+        (&a.age, &b.age),
+        (&a.continental_fraction, &b.continental_fraction),
+        (&a.plate_travel, &b.plate_travel),
+    ] {
+        assert!(x.iter().zip(y).all(|(u, v)| u.to_bits() == v.to_bits()));
+    }
+    assert_eq!(a.collisions, b.collisions);
 }

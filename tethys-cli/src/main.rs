@@ -10,10 +10,14 @@ use clap::{Args, Parser, Subcommand};
 use tethys_engine::column::ColumnSettings;
 use tethys_engine::determinism::{GRID, check_determinism, hash_tree};
 use tethys_engine::hex;
-use tethys_engine::params::Overrides;
-use tethys_engine::pipeline::{Request, continent_dir, generate};
+use tethys_engine::params::{Overrides, WorldMapParams, resolve_section};
+use tethys_engine::pipeline::{Request, WorldSpec, continent_dir, generate};
 use tethys_engine::report::{self, Check, Statistics};
 use tethys_engine::stages::PIPELINE;
+use tethys_engine::stages::tectonics::history::{
+    CONTINENTAL, CONVERGENT, DIVERGENT, TRANSFORM, WorldHistory,
+};
+use tethys_engine::stages::tectonics::{TectonicsParams, world_history};
 use tethys_render as render;
 use tethys_render::view::parse_k;
 
@@ -47,6 +51,24 @@ enum Cmd {
     /// Serve the agent twin on 127.0.0.1 only: JSON for every view and cell, PNG map and
     /// legend images (people use tethys-viewer).
     Serve(ServeArgs),
+    /// Run the whole-world plate history for SEED on the wrapped domain, write a coarse
+    /// world PNG and print the outline, travel and collision gate statistics.
+    WorldTectonics(WorldTectonicsArgs),
+}
+
+#[derive(Args)]
+struct WorldTectonicsArgs {
+    /// World seed (decimal u64).
+    #[arg(long)]
+    seed: u64,
+    /// Path of the coarse world PNG (one pixel per 4.8 km cell of the wrapped domain).
+    #[arg(long)]
+    out: PathBuf,
+    /// Threads for the row-parallel work (0: all available). Output does not depend on it.
+    #[arg(long, default_value_t = 0)]
+    threads: usize,
+    #[command(flatten)]
+    overrides: OverrideArgs,
 }
 
 #[derive(Args)]
@@ -212,6 +234,14 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Cmd::WorldTectonics(args) => match run_world_tectonics(&args) {
+            Ok(passed) if passed => ExitCode::SUCCESS,
+            Ok(_) => ExitCode::FAILURE,
+            Err(message) => {
+                eprintln!("error: {message}");
+                ExitCode::FAILURE
+            }
+        },
         Cmd::Render(args) => match run_render(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
@@ -274,6 +304,113 @@ fn run_generate(args: &GenerateArgs) -> ExitCode {
             eprintln!("error: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Runs the world history, writes its PNG and prints the gate statistics; returns
+/// whether the gate passed.
+fn run_world_tectonics(args: &WorldTectonicsArgs) -> Result<bool, String> {
+    let overrides = build_overrides(&args.overrides)?;
+    let (map, _): (WorldMapParams, _) =
+        resolve_section(overrides.section("world_map"), "world_map").map_err(|e| e.to_string())?;
+    let (tectonics, _): (TectonicsParams, _) =
+        resolve_section(overrides.section("tectonics"), "tectonics").map_err(|e| e.to_string())?;
+    let geometry = map.geometry().map_err(|e| e.to_string())?;
+    if let Some(note) = geometry.correction() {
+        eprintln!("note: {note}");
+    }
+    let spec = WorldSpec::new(args.seed, geometry);
+    let threads = match args.threads {
+        0 => std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
+        k => k,
+    };
+    tethys_engine::par::set_threads(threads);
+    let started = std::time::Instant::now();
+    let h = world_history(&spec, &tectonics).map_err(|e| e.to_string())?;
+    let elapsed = started.elapsed();
+    let gate = report::world_gate(&h);
+    let png = render::encode_png(&world_image(&h)).map_err(|e| e.to_string())?;
+    std::fs::write(&args.out, png)
+        .map_err(|e| format!("cannot write {}: {e}", args.out.display()))?;
+    println!(
+        "seed {} playable {} blocks, domain {} cells, {} steps ({} dispersing), {:.0} Myr",
+        args.seed, spec.geometry.playable_blocks, h.n, h.steps, h.dispersal_steps, h.t_end_myr
+    );
+    println!("world tectonics {:.1} s", elapsed.as_secs_f64());
+    println!(
+        "land share {:.3}, landmasses {}, self-touching {}",
+        gate.land_share, gate.landmasses, gate.self_touching
+    );
+    for (i, c) in gate.continents.iter().enumerate() {
+        println!(
+            "continent {i}: {:.0} km2, compactness {:.3}, transition {:.2} cells",
+            c.area_km2, c.compactness, c.transition_cells
+        );
+    }
+    println!(
+        "median transition {:.2} cells (<= {}), compactness max {:.3} (<= {}) median {:.3} (<= {})",
+        gate.median_transition_cells,
+        report::GATE_TRANSITION_CELLS,
+        gate.max_compactness,
+        report::GATE_COMPACTNESS_MAX,
+        gate.median_compactness,
+        report::GATE_COMPACTNESS_MEDIAN
+    );
+    println!(
+        "fastest travel {:.2} widths (continental {:.2}; >= {}), collisions {} (>= 1), compression {:.3}",
+        gate.fastest_travel_widths,
+        gate.fastest_continental_travel_widths,
+        report::GATE_TRAVEL_WIDTHS,
+        gate.collisions,
+        h.compression
+    );
+    let travel: Vec<String> = h
+        .plate_travel
+        .iter()
+        .zip(&h.plate_continental)
+        .map(|(d, &c)| format!("{d:.2}{}", if c { "c" } else { "" }))
+        .collect();
+    println!("travel by plate (c: continental): {}", travel.join(" "));
+    let passed = gate.passes() && gate.self_touching == 0;
+    println!("gate {}", if passed { "PASS" } else { "FAIL" });
+    Ok(passed)
+}
+
+/// The coarse world map: ocean blue, deeper with age; continental crust from
+/// green to brown with thickness, blended across the coast by the continental
+/// fraction; active plate boundaries over the ocean in red (convergent), yellow
+/// (divergent) and white (transform).
+fn world_image(h: &WorldHistory) -> render::Rgba {
+    let n = h.n;
+    let mut pixels = Vec::with_capacity(n * n * 4);
+    for c in 0..n * n {
+        let age = (h.age[c] / 200.0).clamp(0.0, 1.0);
+        let ocean = [30.0 - 20.0 * age, 90.0 - 50.0 * age, 170.0 - 60.0 * age];
+        let thick = ((h.thickness[c] - 30_000.0) / 30_000.0).clamp(0.0, 1.0);
+        let land = [
+            110.0 + 60.0 * thick,
+            150.0 - 40.0 * thick,
+            80.0 - 20.0 * thick,
+        ];
+        let f = h.continental_fraction[c];
+        let mut rgb = [0u8; 3];
+        for k in 0..3 {
+            rgb[k] = (ocean[k] + f * (land[k] - ocean[k])).round() as u8;
+        }
+        if h.crust_type[c] != CONTINENTAL {
+            rgb = match h.boundary_type[c] {
+                CONVERGENT => [220, 40, 40],
+                DIVERGENT => [240, 220, 60],
+                TRANSFORM => [230, 230, 230],
+                _ => rgb,
+            };
+        }
+        pixels.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+    }
+    render::Rgba {
+        width: n as u32,
+        height: n as u32,
+        pixels,
     }
 }
 

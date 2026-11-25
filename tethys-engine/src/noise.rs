@@ -78,6 +78,54 @@ pub(crate) fn fbm(
     sum / norm
 }
 
+/// `gradient_noise` on a lattice that repeats every `period` units in x and z,
+/// so the field tiles the torus: corner indices wrap before they are hashed.
+fn periodic_gradient_noise(
+    (seed, salt): (u64, u64),
+    period: i64,
+    octave: u32,
+    x: f64,
+    z: f64,
+) -> f64 {
+    let (x0, z0) = (x.floor(), z.floor());
+    let (fx, fz) = (x - x0, z - z0);
+    let (ix, iz) = (x0 as i64, z0 as i64);
+    let corner = |dx: i64, dz: i64| {
+        let packed = ((ix + dx).rem_euclid(period) as u64 & 0xff_ffff)
+            | (((iz + dz).rem_euclid(period) as u64 & 0xff_ffff) << 24)
+            | (u64::from(octave) << 48);
+        let (gx, gz) = GRADIENTS[(hash(seed, salt, 0, 0, packed) % 8) as usize];
+        gx * (fx - dx as f64) + gz * (fz - dz as f64)
+    };
+    let (u, v) = (fade(fx), fade(fz));
+    let top = corner(0, 0) + u * (corner(1, 0) - corner(0, 0));
+    let bottom = corner(0, 1) + u * (corner(1, 1) - corner(0, 1));
+    top + v * (bottom - top)
+}
+
+/// Fractal noise that tiles a square of side 1: (`u`, `v`) in that square, the
+/// coarsest octave `base_period` lattice units across it, each octave twice
+/// the frequency of the last at `gain` times its amplitude, coarsest first and
+/// normalised by the amplitude sum, so the result stays in [-1, 1].
+pub(crate) fn periodic_fbm(
+    key: (u64, u64),
+    base_period: i64,
+    octaves: u32,
+    gain: f64,
+    (u, v): (f64, f64),
+) -> f64 {
+    let (mut period, mut amplitude) = (base_period, 1.0);
+    let (mut sum, mut norm) = (0.0, 0.0);
+    for octave in 0..octaves {
+        let scale = period as f64;
+        sum += amplitude * periodic_gradient_noise(key, period, octave, u * scale, v * scale);
+        norm += amplitude;
+        period *= 2;
+        amplitude *= gain;
+    }
+    sum / norm
+}
+
 /// Quintic fade 6t^5 - 15t^4 + 10t^3.
 fn fade(t: f64) -> f64 {
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
@@ -118,6 +166,29 @@ mod tests {
         assert!(
             a.iter().zip(&other).any(|(x, y)| x != y),
             "the cell salts the hash"
+        );
+    }
+
+    #[test]
+    fn periodic_fbm_tiles_the_unit_square() {
+        let key = (7, 0x5445_5354);
+        for i in 0..32 {
+            let t = f64::from(i) / 32.0;
+            let (a, b) = (
+                periodic_fbm(key, 3, 6, 0.55, (t, 0.0)),
+                periodic_fbm(key, 3, 6, 0.55, (t, 1.0)),
+            );
+            assert_eq!(a.to_bits(), b.to_bits(), "z seam at {t}");
+            let (a, b) = (
+                periodic_fbm(key, 3, 6, 0.55, (0.0, t)),
+                periodic_fbm(key, 3, 6, 0.55, (1.0, t)),
+            );
+            assert_eq!(a.to_bits(), b.to_bits(), "x seam at {t}");
+            assert!((-1.0..=1.0).contains(&a));
+        }
+        assert_ne!(
+            periodic_fbm(key, 3, 6, 0.55, (0.3, 0.6)),
+            periodic_fbm(key, 3, 6, 0.55, (0.6, 0.3))
         );
     }
 

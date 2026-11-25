@@ -20,11 +20,12 @@ use crate::stages::relief::{
 };
 use crate::stages::tectonics::history::{
     CONTINENTAL, CONVERGENT, Event, History, OCEANIC, REGIME_EXTENDING, REGIME_NEUTRAL,
-    REGIME_SHORTENING, UPSAMPLE_REACH_CELLS,
+    REGIME_SHORTENING, UPSAMPLE_REACH_CELLS, WorldHistory,
 };
 use crate::stages::tectonics::rules::{distance_transform, feature_transform};
 use crate::stages::tectonics::{Tectonics, TectonicsParams, history_for, wedge_band_m_for};
 use crate::stages::uplift::{Uplift, UpliftParams};
+use crate::torus;
 
 /// D-09 coastal-step limit per 400 m cell on `relief/height` within
 /// [`COAST_BAND_CELLS`] of the coast. Set from the plan 11 seed survey
@@ -1733,10 +1734,384 @@ fn determinism(
     })
 }
 
+/// Continents at least this large (km²) are judged by the world outline gate.
+pub const GATE_CONTINENT_KM2: f64 = 200_000.0;
+/// The median coastline transition width over judged continents is at most
+/// this many coarse cells (9.6 km at 4.8 km cells).
+pub const GATE_TRANSITION_CELLS: f64 = 2.0;
+/// No judged continent's isoperimetric compactness exceeds this, and their
+/// median is at most `GATE_COMPACTNESS_MEDIAN`. A square scores about 0.785
+/// and a disc 1.0.
+pub const GATE_COMPACTNESS_MAX: f64 = 0.5;
+pub const GATE_COMPACTNESS_MEDIAN: f64 = 0.35;
+/// The fastest plate travels at least this many domain widths.
+pub const GATE_TRAVEL_WIDTHS: f64 = 1.0;
+
+/// One judged continent's outline.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContinentOutline {
+    pub area_km2: f64,
+    /// 4 pi A / P², with P the smoothed contour length.
+    pub compactness: f64,
+    /// Cells between 10 % and 90 % continental per cell of contour.
+    pub transition_cells: f64,
+}
+
+/// The statistics the world tectonics gate is judged on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorldGate {
+    /// Continental crust over the whole wrapped domain.
+    pub land_share: f64,
+    /// Judged continents (at least `GATE_CONTINENT_KM2`), largest first.
+    pub continents: Vec<ContinentOutline>,
+    /// Landmasses of any size, inland seas filled.
+    pub landmasses: usize,
+    pub median_transition_cells: f64,
+    pub max_compactness: f64,
+    pub median_compactness: f64,
+    pub fastest_travel_widths: f64,
+    pub fastest_continental_travel_widths: f64,
+    /// Plate pairs whose continents were apart after dispersal and collided.
+    pub collisions: usize,
+    /// Landmasses that reach around the torus and meet themselves.
+    pub self_touching: usize,
+}
+
+impl WorldGate {
+    /// Whether the outline, travel and collision measures all pass.
+    pub fn passes(&self) -> bool {
+        !self.continents.is_empty()
+            && self.median_transition_cells <= GATE_TRANSITION_CELLS
+            && self.max_compactness <= GATE_COMPACTNESS_MAX
+            && self.median_compactness <= GATE_COMPACTNESS_MEDIAN
+            && self.fastest_travel_widths >= GATE_TRAVEL_WIDTHS
+            && self.collisions >= 1
+    }
+}
+
+/// The world gate's statistics for `h`. Landmasses are wrapped 4-connected
+/// components of continental crust with inland seas filled (every sea patch
+/// but the largest counts as land), so a lake shore never shortens a
+/// continent's outline score. Each outline is the marching-squares zero
+/// contour of the landmasses' signed distance field after one 3 x 3 binomial
+/// smoothing, so a staircase coast is measured as the line it stands for and
+/// not along cell edges; each contour square's length goes to the landmass of
+/// its most landward corner.
+pub fn world_gate(h: &WorldHistory) -> WorldGate {
+    let n = h.n;
+    let cell_km2 = (h.cell_m / 1000.0) * (h.cell_m / 1000.0);
+    let crust: Vec<bool> = h.crust_type.iter().map(|&t| t == CONTINENTAL).collect();
+    let land_share = crust.iter().filter(|&&l| l).count() as f64 / (n * n) as f64;
+    let land = fill_inland_seas(&crust, n);
+    let (label, count) = torus::components(&land, n);
+    let sdf = smooth_wrapped(&signed_distance(&land, n), n);
+    let perimeter = contour_lengths(&sdf, &label, count as usize, n);
+    let mut area = vec![0usize; count as usize];
+    let mut band = vec![0usize; count as usize];
+    for c in 0..n * n {
+        if land[c] {
+            area[label[c] as usize] += 1;
+        }
+        let f = h.continental_fraction[c];
+        if f > 0.1 && f < 0.9 {
+            let owner = if land[c] {
+                Some(label[c])
+            } else {
+                torus::neighbours4(c, n)
+                    .into_iter()
+                    .find(|&nc| land[nc])
+                    .map(|nc| label[nc])
+            };
+            if let Some(l) = owner {
+                band[l as usize] += 1;
+            }
+        }
+    }
+    let mut continents: Vec<ContinentOutline> = (0..count as usize)
+        .filter(|&l| area[l] as f64 * cell_km2 >= GATE_CONTINENT_KM2 && perimeter[l] > 0.0)
+        .map(|l| ContinentOutline {
+            area_km2: area[l] as f64 * cell_km2,
+            compactness: 4.0 * std::f64::consts::PI * area[l] as f64
+                / (perimeter[l] * perimeter[l]),
+            transition_cells: band[l] as f64 / perimeter[l],
+        })
+        .collect();
+    continents.sort_by(|a, b| b.area_km2.total_cmp(&a.area_km2));
+    let mut widths: Vec<f64> = continents.iter().map(|o| o.transition_cells).collect();
+    let mut shapes: Vec<f64> = continents.iter().map(|o| o.compactness).collect();
+    let fastest = |only_continental: bool| {
+        h.plate_travel
+            .iter()
+            .zip(&h.plate_continental)
+            .filter(|&(_, &c)| c || !only_continental)
+            .map(|(&d, _)| d)
+            .fold(0.0, f64::max)
+    };
+    WorldGate {
+        land_share,
+        landmasses: count as usize,
+        median_transition_cells: median(&mut widths),
+        max_compactness: shapes.iter().copied().fold(0.0, f64::max),
+        median_compactness: median(&mut shapes),
+        continents,
+        fastest_travel_widths: fastest(false),
+        fastest_continental_travel_widths: fastest(true),
+        collisions: h.collisions.len(),
+        self_touching: self_touching(&land, &label, count as usize, n),
+    }
+}
+
+/// `land` with every sea patch except the largest (the open ocean; ties to
+/// the first in row-major order) turned to land.
+fn fill_inland_seas(land: &[bool], n: usize) -> Vec<bool> {
+    let sea: Vec<bool> = land.iter().map(|&l| !l).collect();
+    let (label, count) = torus::components(&sea, n);
+    let mut size = vec![0usize; count as usize];
+    for &l in label.iter().filter(|&&l| l != u32::MAX) {
+        size[l as usize] += 1;
+    }
+    let mut ocean = (0usize, u32::MAX);
+    for (l, &s) in size.iter().enumerate() {
+        if s > ocean.0 {
+            ocean = (s, l as u32);
+        }
+    }
+    land.iter()
+        .zip(&label)
+        .map(|(&l, &s)| l || s != ocean.1)
+        .collect()
+}
+
+/// Signed distance in cells to the outline of `land` on the torus: negative
+/// on land, positive at sea, zero half way between a coast cell and its
+/// neighbour.
+fn signed_distance(land: &[bool], n: usize) -> Vec<f64> {
+    let sea: Vec<bool> = land.iter().map(|&l| !l).collect();
+    let to_land = torus::distance_transform(land, n);
+    let to_sea = torus::distance_transform(&sea, n);
+    (0..n * n)
+        .map(|c| {
+            if land[c] {
+                0.5 - to_sea[c]
+            } else {
+                to_land[c] - 0.5
+            }
+        })
+        .collect()
+}
+
+/// One pass of the 3 x 3 binomial kernel (1 2 1 by 1 2 1, over 16) on the
+/// torus, summed in a fixed order.
+fn smooth_wrapped(field: &[f64], n: usize) -> Vec<f64> {
+    let wrap = |k: usize, d: isize| (k as isize + d).rem_euclid(n as isize) as usize;
+    let mut rows = vec![0.0; n * n];
+    for j in 0..n {
+        for i in 0..n {
+            rows[j * n + i] =
+                field[j * n + wrap(i, -1)] + 2.0 * field[j * n + i] + field[j * n + wrap(i, 1)];
+        }
+    }
+    let mut out = vec![0.0; n * n];
+    for j in 0..n {
+        for i in 0..n {
+            out[j * n + i] =
+                (rows[wrap(j, -1) * n + i] + 2.0 * rows[j * n + i] + rows[wrap(j, 1) * n + i])
+                    / 16.0;
+        }
+    }
+    out
+}
+
+/// Zero-contour length of `sdf` per landmass, in cells, by marching squares
+/// over every square of four cell centres on the torus, with crossings placed
+/// by linear interpolation and saddles split by the square's mean. A square's
+/// length goes to the landmass label of its lowest corner, if that corner is
+/// labelled.
+fn contour_lengths(sdf: &[f64], label: &[u32], count: usize, n: usize) -> Vec<f64> {
+    let mut length = vec![0.0; count];
+    for j in 0..n {
+        for i in 0..n {
+            let (i1, j1) = ((i + 1) % n, (j + 1) % n);
+            let corners = [j * n + i, j * n + i1, j1 * n + i1, j1 * n + i];
+            let v = corners.map(|c| sdf[c]);
+            // Corner positions around the square, in order.
+            let at = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+            let mut points: Vec<(f64, f64)> = Vec::with_capacity(4);
+            for e in 0..4 {
+                let (a, b) = (v[e], v[(e + 1) % 4]);
+                if (a < 0.0) != (b < 0.0) {
+                    let t = a / (a - b);
+                    let (pa, pb) = (at[e], at[(e + 1) % 4]);
+                    points.push((pa.0 + t * (pb.0 - pa.0), pa.1 + t * (pb.1 - pa.1)));
+                }
+            }
+            let dist = |p: (f64, f64), q: (f64, f64)| {
+                ((p.0 - q.0) * (p.0 - q.0) + (p.1 - q.1) * (p.1 - q.1)).sqrt()
+            };
+            let len = match points.len() {
+                2 => dist(points[0], points[1]),
+                4 => {
+                    // Corner 0 inside or not decides which crossings pair up,
+                    // with the mean telling whether the centre joins them.
+                    let mean = 0.25 * (v[0] + v[1] + v[2] + v[3]);
+                    if (mean < 0.0) == (v[0] < 0.0) {
+                        dist(points[0], points[1]) + dist(points[2], points[3])
+                    } else {
+                        dist(points[3], points[0]) + dist(points[1], points[2])
+                    }
+                }
+                _ => 0.0,
+            };
+            if len == 0.0 {
+                continue;
+            }
+            let mut low = corners[0];
+            for &c in &corners[1..] {
+                if sdf[c] < sdf[low] {
+                    low = c;
+                }
+            }
+            if label[low] != u32::MAX {
+                length[label[low] as usize] += len;
+            }
+        }
+    }
+    length
+}
+
+/// Landmasses that reach around the torus and meet themselves: walking the
+/// landmass from its first cell and tracking unwrapped positions, some cell
+/// is reached at two positions a whole number of widths apart.
+fn self_touching(land: &[bool], label: &[u32], count: usize, n: usize) -> usize {
+    let mut pos: Vec<Option<(i64, i64)>> = vec![None; n * n];
+    let mut wraps = vec![false; count];
+    let mut stack = Vec::new();
+    for start in 0..n * n {
+        if !land[start] || pos[start].is_some() {
+            continue;
+        }
+        pos[start] = Some(((start % n) as i64, (start / n) as i64));
+        stack.push(start);
+        while let Some(c) = stack.pop() {
+            let Some((x, z)) = pos[c] else { continue };
+            for (dx, dz) in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1)] {
+                let (ux, uz) = (x + dx, z + dz);
+                let nc = (uz.rem_euclid(n as i64) as usize) * n + ux.rem_euclid(n as i64) as usize;
+                if !land[nc] {
+                    continue;
+                }
+                match pos[nc] {
+                    None => {
+                        pos[nc] = Some((ux, uz));
+                        stack.push(nc);
+                    }
+                    Some(p) if p != (ux, uz) => wraps[label[nc] as usize] = true,
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+    wraps.iter().filter(|&&w| w).count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::stages::tectonics::history::EventKind;
+
+    /// A world history of n x n 4.8 km cells holding `land` as continental
+    /// crust with a sharp coast, one plate that travelled `travel` widths and
+    /// `collisions` collisions.
+    fn world_of(n: usize, land: &[bool], travel: f64, collisions: usize) -> WorldHistory {
+        WorldHistory {
+            n,
+            cell_m: 4800.0,
+            steps: 1,
+            dispersal_steps: 0,
+            t_end_myr: 1.0,
+            crust_type: land
+                .iter()
+                .map(|&l| if l { CONTINENTAL } else { OCEANIC })
+                .collect(),
+            thickness: vec![0.0; n * n],
+            age: vec![0.0; n * n],
+            plate_id: vec![0; n * n],
+            boundary_type: vec![0; n * n],
+            continental_fraction: land.iter().map(|&l| f64::from(u8::from(l))).collect(),
+            plate_travel: vec![travel],
+            plate_continental: vec![true],
+            collisions: vec![(0, 1); collisions],
+            attractors: Vec::new(),
+            compression: 1.0,
+        }
+    }
+
+    fn sq(v: f64) -> f64 {
+        v * v
+    }
+
+    fn world_mask(n: usize, inside: impl Fn(f64, f64) -> bool) -> Vec<bool> {
+        (0..n * n)
+            .map(|c| inside((c % n) as f64 + 0.5, (c / n) as f64 + 0.5))
+            .collect()
+    }
+
+    #[test]
+    fn the_outline_gate_scores_a_disc_and_a_square_as_blobs() {
+        let n = 256;
+        let disc = world_mask(n, |x, z| sq(x - 128.0) + sq(z - 128.0) < 60.0 * 60.0);
+        let gate = world_gate(&world_of(n, &disc, 1.2, 1));
+        assert_eq!(gate.continents.len(), 1);
+        let c = gate.continents[0].compactness;
+        assert!((c - 1.0).abs() < 0.05, "disc compactness {c}");
+        assert!(gate.median_transition_cells <= GATE_TRANSITION_CELLS);
+        assert!(!gate.passes(), "a disc is a blob");
+        let square = world_mask(n, |x, z| {
+            (x - 128.0).abs() < 50.0 && (z - 128.0).abs() < 50.0
+        });
+        let c = world_gate(&world_of(n, &square, 1.2, 1)).continents[0].compactness;
+        assert!((c - 0.785).abs() < 0.03, "square compactness {c}");
+    }
+
+    #[test]
+    fn the_outline_gate_passes_a_ragged_coast_and_fills_inland_seas() {
+        let n = 256;
+        // A disc with a deeply ragged rim: radius 40 to 80 cells over 12 lobes.
+        let ragged = |x: f64, z: f64| {
+            let (dx, dz) = (x - 128.0, z - 128.0);
+            let angle = libm::atan2(dz, dx);
+            (dx * dx + dz * dz).sqrt() < 60.0 + 20.0 * libm::sin(12.0 * angle)
+        };
+        let land = world_mask(n, ragged);
+        let gate = world_gate(&world_of(n, &land, 1.2, 1));
+        let c = gate.continents[0].compactness;
+        assert!(c < GATE_COMPACTNESS_MEDIAN, "ragged compactness {c}");
+        assert!(gate.passes());
+        assert!(!world_gate(&world_of(n, &land, 0.9, 1)).passes(), "travel");
+        assert!(
+            !world_gate(&world_of(n, &land, 1.2, 0)).passes(),
+            "collision"
+        );
+        // A lake inside the disc does not lower its score.
+        let lake = world_mask(n, |x, z| {
+            let disc = sq(x - 128.0) + sq(z - 128.0) < 60.0 * 60.0;
+            disc && sq(x - 128.0) + sq(z - 128.0) >= 20.0 * 20.0
+        });
+        let c = world_gate(&world_of(n, &lake, 1.2, 1)).continents[0].compactness;
+        assert!((c - 1.0).abs() < 0.05, "lake disc compactness {c}");
+    }
+
+    #[test]
+    fn a_band_around_the_torus_touches_itself_and_a_seam_crosser_does_not() {
+        let n = 128;
+        let band = world_mask(n, |_, z| (40.0..60.0).contains(&z));
+        let gate = world_gate(&world_of(n, &band, 1.2, 1));
+        assert_eq!(gate.self_touching, 1);
+        let crosser = world_mask(n, |x, z| {
+            (x < 20.0 || x > 108.0) && (40.0..60.0).contains(&z)
+        });
+        assert_eq!(world_gate(&world_of(n, &crosser, 1.2, 1)).self_touching, 0);
+    }
 
     const W: usize = 32;
     const H: usize = 16;
