@@ -6,6 +6,7 @@ use crate::pipeline::Stage;
 pub mod broad;
 pub mod crust;
 pub mod preview;
+pub mod region;
 pub mod relief;
 pub mod tectonics;
 pub mod uplift;

@@ -793,7 +793,7 @@ All engine paths are under `tethys-engine/src/` unless shown otherwise.
 **Test scenarios:**
 - One big window covering 3 × 3 cores equals the nine cores computed separately, bit for bit, at 98,304 blocks.
 - Covers AE1. Building all regions of a 98,304 world east-to-west, west-to-east and in a shuffled order gives identical files. The worker-count variant is in U10.
-- Covers AE2. Along every shared core edge, the height step between neighbouring cells across the edge is no larger than the 99th percentile of steps inside the cores.
+- Covers AE2. Along every shared core edge, the 99th-percentile height step across the edge is no larger than the steps on the lines just inside the two cores beside it, with 10 % and 1 m of slack. (Revised 2026-11-25, user-approved: the whole-core comparison failed at 117 vs 72 m because edges cross more coastal slope than the average core cell, while the 3 × 3 window equals the nine cores bit for bit and each edge's step matched the steps beside it.)
 - Region height averaged over 8 km windows differs from the broad pass by at most 50 m mean and 150 m maximum (KTD11).
 - A deep-ocean region with no feature is skipped, and a region holding one hotspot volcano is not.
 - Fold ridges appear only in collision foothills, as Phase 02.1 required: the per-tile fold-zoning check rerun on a region gives the same verdict.
@@ -925,6 +925,7 @@ All engine paths are under `tethys-engine/src/` unless shown otherwise.
 2. Tune plate speeds, continent area, feature spacing and the border band toward R7 and R16. Record each change.
    - Carried from U7: submerged land 2.6-10.4 % on survey seeds 5, 8, 13, 21, 34, 55 (worst 21); playable land 12-44 % across ten seeds (21 and 55 near 12 %, review seed 44 %); seed 13 travel 0.77 domain widths; world time 245-286 s at the default width, over the 240 s budget (KTD9 revision accepts a slight overrun).
    - Carried from U8: flooded flexural moats beside collision ranges read as pale crescents (stiff plates, te_old_m 40 km; a weak plate removes them) — tune te_old_m / flow_length_m, or decide whether world-path foreland moats fill with sediment; few mountain belts because the history leaves far more subduction than collision (seed 1: 2.14M km² vs 209k km²); a uniform ~100 km shelf-and-slope halo on every coast; arc volcanoes drown by age like hotspots.
+   - Carried from U9: the fold-zoning check on regions fails (|fold relief| 99th percentile 0.028 against 0.02, all in one region) because the coarse belt position reaches only 0.67-0.82 at a belt front; the test stays in place as the tuning target (user-approved 2026-11-25). Ocean-only regions are 22 % at 196,608 against the 30-50 % expected, because of the shelf halo and arc volcanoes. The 400 m detail looks barely sharper than the broad pass, and range outlines show the stair-steps of the coarse grid.
 3. Render hillshade and ocean depth for the survey.
 4. Write the records.
 

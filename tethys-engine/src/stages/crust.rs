@@ -1471,17 +1471,53 @@ pub(crate) fn draw_edifices(
     edifices: &[Edifice],
     taper: &[f32],
 ) {
-    let w = g.cells;
+    let window = EdificeWindow {
+        w: g.cells,
+        h: g.cells,
+        metres_per_cell: g.metres_per_cell,
+        origin_m: (g.origin_m, g.origin_m),
+    };
+    draw_edifices_in(elevation, &window, edifices, taper);
+}
+
+/// A `w` x `h` window of `metres_per_cell` cells whose north-west corner lies
+/// `origin_m` world metres (x, z) from the playable world's north-west corner.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EdificeWindow {
+    pub w: usize,
+    pub h: usize,
+    pub metres_per_cell: f64,
+    pub origin_m: (f64, f64),
+}
+
+/// `draw_edifices` on any window of the world. Each cell's distance to an
+/// edifice is taken from its world position, so windows that share a cell
+/// draw it alike.
+pub(crate) fn draw_edifices_in(
+    elevation: &mut [f32],
+    g: &EdificeWindow,
+    edifices: &[Edifice],
+    taper: &[f32],
+) {
     let mpc = g.metres_per_cell;
-    let index = |m: f64| ((m - g.origin_m) / mpc - 0.5).floor();
+    let index = |m: f64, origin: f64| ((m - origin) / mpc - 0.5).floor();
+    let centre = |k: usize, origin: f64| origin + (k as f64 + 0.5) * mpc;
+    let (ox, oz) = g.origin_m;
+    let w = g.w;
     for v in edifices {
-        let (lo_x, hi_x) = (index(v.x_m - v.radius_m), index(v.x_m + v.radius_m) + 1.0);
-        let (lo_z, hi_z) = (index(v.z_m - v.radius_m), index(v.z_m + v.radius_m) + 1.0);
-        let clip = |k: f64| k.clamp(0.0, w as f64) as usize;
-        for z in clip(lo_z)..clip(hi_z + 1.0) {
-            let dz = g.centre_m(z) - v.z_m;
-            for x in clip(lo_x)..clip(hi_x + 1.0) {
-                let dx = g.centre_m(x) - v.x_m;
+        let (lo_x, hi_x) = (
+            index(v.x_m - v.radius_m, ox),
+            index(v.x_m + v.radius_m, ox) + 1.0,
+        );
+        let (lo_z, hi_z) = (
+            index(v.z_m - v.radius_m, oz),
+            index(v.z_m + v.radius_m, oz) + 1.0,
+        );
+        let clip = |k: f64, len: usize| k.clamp(0.0, len as f64) as usize;
+        for z in clip(lo_z, g.h)..clip(hi_z + 1.0, g.h) {
+            let dz = centre(z, oz) - v.z_m;
+            for x in clip(lo_x, w)..clip(hi_x + 1.0, w) {
+                let dx = centre(x, ox) - v.x_m;
                 let d = (dx * dx + dz * dz).sqrt();
                 if d >= v.radius_m {
                     continue;

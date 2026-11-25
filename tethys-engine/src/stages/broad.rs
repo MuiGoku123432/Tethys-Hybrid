@@ -34,6 +34,7 @@ use crate::pipeline::{
 use crate::stages::crust::{
     self, BroadCrustInputs, CrustParams, Edifice, WorldFlexureInputs, WorldGrid,
 };
+use crate::stages::region::{REGION_CODE_VERSION, REGION_STAGE};
 use crate::stages::relief::{self, ReliefInputs, ReliefParams};
 use crate::stages::tectonics::features::FeatureKind;
 use crate::stages::tectonics::history::{PresentFields, WorldHistory};
@@ -44,7 +45,7 @@ use crate::{ENGINE_VERSION, grid::WindowSums};
 
 /// Code version of the broad pass, its stage entry in the world key. It
 /// changes when broad tiles or tables change for the same inputs.
-pub const BROAD_CODE_VERSION: u32 = 2;
+pub const BROAD_CODE_VERSION: u32 = 3;
 /// Name of the broad pass in the world key and in its tiles' headers.
 pub const BROAD_STAGE: &str = "broad";
 /// Names of the per-event table sidecars: each band's half-width (uplift) and
@@ -92,6 +93,15 @@ pub const BROAD_LAYERS: &[LayerSpec] = &[
         meaning: "broad surface: the elevation with uplift's fold structure, relief's age \
                   smoothing and detail noise at the broad cell",
         valid: (-11_000.0, 12_000.0),
+        dtype: DType::F32,
+        signed: true,
+    },
+    LayerSpec {
+        name: "base_elevation",
+        units: "m",
+        meaning: "broad crust elevation before the island edifices are drawn, which regions \
+                  draw again at their own cell",
+        valid: (-11_000.0, 9000.0),
         dtype: DType::F32,
         signed: true,
     },
@@ -148,6 +158,8 @@ pub struct Broad {
     pub low_cause: Vec<u8>,
     pub zone_depth_m: Vec<f32>,
     pub height: Vec<f32>,
+    /// The elevation before the island edifices are drawn.
+    pub base_elevation: Vec<f32>,
     /// Half-width of each uplift band in metres, by `zone_slot`.
     pub band_widths_m: Vec<f64>,
     /// Smoothing width of each belt's oldest land cell in metres, by event id.
@@ -241,7 +253,9 @@ pub fn broad_pass_tiled(
         };
         crust::broad_crust(&inputs, &grid, &p.crust)
     };
-    let edifices = edifices(world, h, crop, &spec);
+    let hi = spec.origin + i64::from(spec.cells) * spec.cell_blocks;
+    let edifices = edifices(world, h, crop, (spec.origin as f64, hi as f64));
+    let base_elevation = elevation.clone();
     crust::draw_edifices(&mut elevation, &grid, &edifices, &taper);
     drop(taper);
 
@@ -295,41 +309,48 @@ pub fn broad_pass_tiled(
         low_cause,
         zone_depth_m,
         height,
+        base_elevation,
         band_widths_m,
         oldest_widths_m,
     })
 }
 
-/// Playable-block positions of broad cell centres along each axis.
-struct Positions {
-    origin: f64,
+/// Playable-block positions of cell centres along each axis of a grid whose
+/// cell (0, 0) starts at block `origin` (x, z).
+pub(crate) struct Positions {
+    origin: (f64, f64),
     cell: f64,
 }
 
 impl Positions {
     fn new(spec: &BroadSpec) -> Positions {
+        Positions::window((spec.origin, spec.origin), spec.cell_blocks)
+    }
+
+    /// A grid of `cell`-block cells whose north-west corner is block `origin`.
+    pub(crate) fn window(origin: (i64, i64), cell: i64) -> Positions {
         Positions {
-            origin: spec.origin as f64,
-            cell: spec.cell_blocks as f64,
+            origin: (origin.0 as f64, origin.1 as f64),
+            cell: cell as f64,
         }
     }
 
-    fn x(&self, i: usize) -> f64 {
-        self.origin + (i as f64 + 0.5) * self.cell
+    pub(crate) fn x(&self, i: usize) -> f64 {
+        self.origin.0 + (i as f64 + 0.5) * self.cell
     }
 
-    fn z(&self, j: usize) -> f64 {
-        self.x(j)
+    pub(crate) fn z(&self, j: usize) -> f64 {
+        self.origin.1 + (j as f64 + 0.5) * self.cell
     }
 }
 
-/// A rectangle of the broad grid, `x0..x1` by `z0..z1` cells.
+/// A rectangle of a grid, `x0..x1` by `z0..z1` cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Window {
-    x0: usize,
-    x1: usize,
-    z0: usize,
-    z1: usize,
+pub(crate) struct Window {
+    pub x0: usize,
+    pub x1: usize,
+    pub z0: usize,
+    pub z1: usize,
 }
 
 impl Window {
@@ -342,18 +363,18 @@ impl Window {
         }
     }
 
-    fn w(&self) -> usize {
+    pub(crate) fn w(&self) -> usize {
         self.x1 - self.x0
     }
 
-    fn h(&self) -> usize {
+    pub(crate) fn h(&self) -> usize {
         self.z1 - self.z0
     }
 }
 
 /// `f(x, z)` at every cell of `win` (broad-grid indices), row-major, with rows
 /// split across threads.
-fn map_cells<T: Send>(win: Window, f: impl Fn(usize, usize) -> T + Sync) -> Vec<T> {
+pub(crate) fn map_cells<T: Send>(win: Window, f: impl Fn(usize, usize) -> T + Sync) -> Vec<T> {
     crate::par::map_ranges(win.h(), |rows| {
         let mut out = Vec::with_capacity(rows.len() * win.w());
         for z in rows {
@@ -365,13 +386,18 @@ fn map_cells<T: Send>(win: Window, f: impl Fn(usize, usize) -> T + Sync) -> Vec<
     })
 }
 
-fn sample(sampler: &WorldSampler, at: &Positions, win: Window, field: &[f64]) -> Vec<f32> {
+pub(crate) fn sample(
+    sampler: &WorldSampler,
+    at: &Positions,
+    win: Window,
+    field: &[f64],
+) -> Vec<f32> {
     map_cells(win, |x, z| {
         sampler.continuous(field, at.x(x), at.z(z)) as f32
     })
 }
 
-fn sample_codes(sampler: &WorldSampler, at: &Positions, win: Window) -> Vec<u32> {
+pub(crate) fn sample_codes(sampler: &WorldSampler, at: &Positions, win: Window) -> Vec<u32> {
     map_cells(win, |x, z| sampler.code_cell(at.x(x), at.z(z)) as u32)
 }
 
@@ -386,18 +412,21 @@ fn cut<T: Copy>(whole: &[T], cells: usize, win: Window) -> Vec<T> {
 }
 
 /// The island edifices of the history's present-day volcanoes that reach the
-/// broad grid, in feature id order: each drawn at its present position in the
+/// square of playable blocks `lo..hi` on both axes, in feature id order: each drawn at its present position in the
 /// playable frame (the domain position less the crop offset, wrapped to the
 /// copy nearest the playable square), with a basal radius of half its
 /// diameter and its summit from its size and age (`crust::edifice_summit_m`).
 /// A hotspot volcano over continental crust (its coarse cell's continental
 /// fraction at least one half) builds no shield: a plume under a continent
 /// leaves a volcanic field, not an island.
-fn edifices(world: &WorldSpec, h: &WorldHistory, crop: &Crop, spec: &BroadSpec) -> Vec<Edifice> {
+pub(crate) fn edifices(
+    world: &WorldSpec,
+    h: &WorldHistory,
+    crop: &Crop,
+    (lo, hi): (f64, f64),
+) -> Vec<Edifice> {
     let domain = world.geometry.domain_blocks as f64;
     let playable = world.geometry.playable_blocks as f64;
-    let lo = spec.origin as f64;
-    let hi = lo + f64::from(spec.cells) * spec.cell_blocks as f64;
     let cell = COARSE_CELL_BLOCKS as f64;
     let place = |at: f64, offset: i64| {
         let p = crate::torus::wrap_period(at * cell - offset as f64, domain);
@@ -445,11 +474,6 @@ struct WholeLayers<'a> {
     elevation: &'a [f32],
     low_cause: &'a [u8],
     zone_depth_m: &'a [f32],
-}
-
-struct Tables<'a> {
-    band_widths_m: &'a [f64],
-    oldest_widths_m: &'a [f64],
 }
 
 /// Everything a tile of uplift and relief reads.
@@ -536,14 +560,28 @@ fn tile_height(ctx: &TileCtx, core: Window) -> Vec<f32> {
         z1: (core.z1 + m).min(cells),
     };
     let (s, at, wl) = (ctx.sampler, ctx.at, ctx.whole);
+    let pf = ctx.present;
     let present_sample = |field: &[f64]| -> Vec<f32> { sample(s, at, win, field) };
-    let event = cut(wl.event, cells, win);
-    let orogeny = cut(wl.orogeny, cells, win);
-    let orogeny_age = cut(wl.orogeny_age, cells, win);
-    let wedge = cut(wl.wedge, cells, win);
-    let deform_age = cut(wl.deform_age, cells, win);
-    let elevation = cut(wl.elevation, cells, win);
-    let strain = present_sample(&ctx.present.strain);
+    let (cos, sin) = (&ctx.fold_cos[..], &ctx.fold_sin[..]);
+    let layers = WindowLayers {
+        crust_type: cut(wl.crust_type, cells, win),
+        elevation: cut(wl.elevation, cells, win),
+        low_cause: cut(wl.low_cause, cells, win),
+        zone_depth_m: cut(wl.zone_depth_m, cells, win),
+        event: cut(wl.event, cells, win),
+        orogeny: cut(wl.orogeny, cells, win),
+        orogeny_age: cut(wl.orogeny_age, cells, win),
+        wedge: cut(wl.wedge, cells, win),
+        deform_age: cut(wl.deform_age, cells, win),
+        strain: present_sample(&pf.strain),
+        fold: map_cells(win, |x, z| s.axial((cos, sin), at.x(x), at.z(z)) as f32),
+        closing: present_sample(&pf.closing_rate),
+        shear: present_sample(&pf.shear_rate),
+        edge_dist: present_sample(&pf.plate_edge_dist),
+        cover: present_sample(&pf.cover_thickness),
+        belt_pos: present_sample(&pf.belt_pos),
+        belt_fill: present_sample(&pf.belt_fill),
+    };
     let frame = CellFrame {
         w: win.w(),
         h: win.h(),
@@ -557,60 +595,7 @@ fn tile_height(ctx: &TileCtx, core: Window) -> Vec<f32> {
         ),
         sums: WindowSums::Exact,
     };
-    let fold_relief = {
-        let pf = ctx.present;
-        let (cos, sin) = (&ctx.fold_cos[..], &ctx.fold_sin[..]);
-        let fold: Vec<f32> = map_cells(win, |x, z| s.axial((cos, sin), at.x(x), at.z(z)) as f32);
-        let zones = Zones {
-            depth: cut(wl.zone_depth_m, cells, win)
-                .iter()
-                .map(|&d| f64::from(d) / ctx.mpc)
-                .collect(),
-            half: ctx
-                .tables
-                .band_widths_m
-                .iter()
-                .map(|&w| w / ctx.mpc)
-                .collect(),
-            events: ctx.tables.band_widths_m.len() / 2,
-        };
-        let inputs = UpliftInputs {
-            crust_type: &cut(wl.crust_type, cells, win),
-            elevation: &elevation,
-            low_cause: &cut(wl.low_cause, cells, win),
-            closing: &present_sample(&pf.closing_rate),
-            shear: &present_sample(&pf.shear_rate),
-            edge_dist: &present_sample(&pf.plate_edge_dist),
-            event: &event,
-            age: &orogeny_age,
-            fold: &fold,
-            strain: &strain,
-            wedge_position: &wedge,
-            cover: &present_sample(&pf.cover_thickness),
-            deform_age: &deform_age,
-            belt_pos: &present_sample(&pf.belt_pos),
-            belt_fill: &present_sample(&pf.belt_fill),
-            orogeny: &orogeny,
-        };
-        let [_, _, _, fold_relief] =
-            uplift::uplift_layers(&inputs, &frame, Some(zones), &ctx.p.uplift);
-        fold_relief
-    };
-    let height = relief::relief_height(
-        &ReliefInputs {
-            elevation: &elevation,
-            orogeny: &orogeny,
-            orogeny_age: &orogeny_age,
-            deform_age: &deform_age,
-            wedge_position: &wedge,
-            strain: &strain,
-            fold_relief: &fold_relief,
-            event: &event,
-        },
-        &frame,
-        Some(ctx.tables.oldest_widths_m),
-        &ctx.p.relief,
-    );
+    let (_, height) = uplift_relief(&layers, &frame, ctx.tables, ctx.p);
     let (ox, oz) = (core.x0 - win.x0, core.z0 - win.z0);
     let mut out = Vec::with_capacity(core.w() * core.h());
     for z in 0..core.h() {
@@ -620,9 +605,94 @@ fn tile_height(ctx: &TileCtx, core: Window) -> Vec<f32> {
     out
 }
 
+/// The layers uplift and relief read over one window of the world, one value
+/// per cell of its frame: crust from the broad crust, codes and continuous
+/// fields from the tectonics, and the zone depth in metres.
+pub(crate) struct WindowLayers {
+    pub crust_type: Vec<u8>,
+    pub elevation: Vec<f32>,
+    pub low_cause: Vec<u8>,
+    pub zone_depth_m: Vec<f32>,
+    pub event: Vec<u16>,
+    pub orogeny: Vec<u8>,
+    pub orogeny_age: Vec<f32>,
+    pub wedge: Vec<f32>,
+    pub deform_age: Vec<f32>,
+    pub strain: Vec<f32>,
+    pub fold: Vec<f32>,
+    pub closing: Vec<f32>,
+    pub shear: Vec<f32>,
+    pub edge_dist: Vec<f32>,
+    pub cover: Vec<f32>,
+    pub belt_pos: Vec<f32>,
+    pub belt_fill: Vec<f32>,
+}
+
+/// The world's per-event tables in metres: each uplift band's half-width (by
+/// zone slot) and each belt's oldest smoothing width (by event id).
+pub(crate) struct Tables<'a> {
+    pub band_widths_m: &'a [f64],
+    pub oldest_widths_m: &'a [f64],
+}
+
+/// Uplift then relief over one window of the world at its frame's cell,
+/// reading the zone depth and the per-event tables instead of measuring the
+/// window: its fold relief and its height. The broad tiles and the regions
+/// share it, so both run the same rules.
+pub(crate) fn uplift_relief(
+    l: &WindowLayers,
+    frame: &CellFrame,
+    tables: &Tables,
+    p: &BroadParams,
+) -> (Vec<f32>, Vec<f32>) {
+    let mpc = frame.mpc;
+    let zones = Zones {
+        depth: l.zone_depth_m.iter().map(|&d| f64::from(d) / mpc).collect(),
+        half: tables.band_widths_m.iter().map(|&w| w / mpc).collect(),
+        events: tables.band_widths_m.len() / 2,
+    };
+    let inputs = UpliftInputs {
+        crust_type: &l.crust_type,
+        elevation: &l.elevation,
+        low_cause: &l.low_cause,
+        closing: &l.closing,
+        shear: &l.shear,
+        edge_dist: &l.edge_dist,
+        event: &l.event,
+        age: &l.orogeny_age,
+        fold: &l.fold,
+        strain: &l.strain,
+        wedge_position: &l.wedge,
+        cover: &l.cover,
+        deform_age: &l.deform_age,
+        belt_pos: &l.belt_pos,
+        belt_fill: &l.belt_fill,
+        orogeny: &l.orogeny,
+    };
+    let [_, _, _, fold_relief] = uplift::uplift_layers(&inputs, frame, Some(zones), &p.uplift);
+    let height = relief::relief_height(
+        &ReliefInputs {
+            elevation: &l.elevation,
+            orogeny: &l.orogeny,
+            orogeny_age: &l.orogeny_age,
+            deform_age: &l.deform_age,
+            wedge_position: &l.wedge,
+            strain: &l.strain,
+            fold_relief: &fold_relief,
+            event: &l.event,
+        },
+        frame,
+        Some(tables.oldest_widths_m),
+        &p.relief,
+    );
+    (fold_relief, height)
+}
+
 /// The world key of a world whose tectonics ran with parameter bytes
-/// `tectonics` and whose broad pass runs with `p`: the world tectonics, the
-/// cut and the broad pass, each with its code version and parameters.
+/// `tectonics` and whose broad pass and regions run with `p`: the world
+/// tectonics, the cut, the broad pass and the region pass, each with its code
+/// version and parameters (the regions run the broad pass's uplift and relief
+/// parameters, so their entry carries none of its own).
 pub fn broad_world_key(
     world: &WorldSpec,
     world_map_bytes: &[u8],
@@ -648,6 +718,11 @@ pub fn broad_world_key(
                 name: BROAD_STAGE,
                 code_version: BROAD_CODE_VERSION,
                 params: &p.bytes,
+            },
+            WorldStageKey {
+                name: REGION_STAGE,
+                code_version: REGION_CODE_VERSION,
+                params: &[],
             },
         ],
     )
@@ -722,6 +797,10 @@ pub fn write_broad(
         Layer {
             name: BROAD_LAYERS[3].name.to_owned(),
             data: LayerData::F32(broad.height.clone()),
+        },
+        Layer {
+            name: BROAD_LAYERS[4].name.to_owned(),
+            data: LayerData::F32(broad.base_elevation.clone()),
         },
     ];
     let param_hash = *blake3::hash(&p.bytes).as_bytes();

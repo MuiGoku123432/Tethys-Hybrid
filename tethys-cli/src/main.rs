@@ -10,13 +10,17 @@ use clap::{Args, Parser, Subcommand};
 use tethys_engine::column::ColumnSettings;
 use tethys_engine::determinism::{GRID, check_determinism, hash_tree};
 use tethys_engine::hex;
+use tethys_engine::params::{DETAIL_CELL_BLOCKS, REGION_CORE_CELLS};
 use tethys_engine::params::{Overrides, WorldMapParams, resolve_section};
 use tethys_engine::pipeline::{
     BROAD_APRON_CELLS, Request, WorldDirs, WorldSpec, continent_dir, generate,
 };
 use tethys_engine::report::{self, Check, Statistics};
 use tethys_engine::stages::PIPELINE;
-use tethys_engine::stages::broad::{Broad, BroadParams, broad_pass, broad_world_key, write_broad};
+use tethys_engine::stages::broad::{
+    Broad, BroadFiles, BroadParams, broad_pass, broad_world_key, write_broad,
+};
+use tethys_engine::stages::region::{RegionWorld, region_key_of, write_region};
 use tethys_engine::stages::tectonics::features::FeatureKind;
 use tethys_engine::stages::tectonics::history::{
     CONTINENTAL, CONVERGENT, DIVERGENT, EventKind, RETRO_ARC_CODE, TRANSFORM, WorldHistory,
@@ -92,6 +96,21 @@ struct WorldTectonicsArgs {
     /// table sidecars under DIR/worlds/SEED/KEY/ (needs --broad-out).
     #[arg(long, requires = "broad_out")]
     broad_dir: Option<PathBuf>,
+    /// Regions to build after the broad pass: `all`, or a block of region indices
+    /// `X0,Z0,X1,Z1` (inclusive). Ocean-only regions are skipped; prints each
+    /// region's time. With --broad-dir the region files are written under the same
+    /// world directory (needs --broad-out).
+    #[arg(long, requires = "broad_out", value_parser = parse_regions)]
+    regions: Option<RegionSelection>,
+    /// Optional path of a PNG of the built regions stitched together, one pixel per
+    /// 400 m cell, coloured and hillshaded like the broad image; skipped regions are
+    /// drawn from the broad pass (needs a block in --regions).
+    #[arg(long, requires = "regions")]
+    regions_out: Option<PathBuf>,
+    /// Optional path of a PNG of the same area from the broad pass at the same scale
+    /// (each broad cell drawn as 2 x 2 pixels at 800 m), for comparison.
+    #[arg(long, requires = "regions")]
+    regions_broad_out: Option<PathBuf>,
     #[command(flatten)]
     overrides: OverrideArgs,
 }
@@ -334,6 +353,29 @@ fn run_generate(args: &GenerateArgs) -> ExitCode {
 
 /// Runs the world history, writes its PNG and prints the gate statistics; returns
 /// whether the gate passed.
+/// Which regions `world-tectonics --regions` builds.
+#[derive(Debug, Clone, Copy)]
+enum RegionSelection {
+    All,
+    /// Inclusive block of region indices: (x0, z0, x1, z1).
+    Block(u32, u32, u32, u32),
+}
+
+fn parse_regions(s: &str) -> Result<RegionSelection, String> {
+    if s == "all" {
+        return Ok(RegionSelection::All);
+    }
+    let v: Vec<u32> = s
+        .split(',')
+        .map(|p| p.trim().parse::<u32>())
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("expected `all` or X0,Z0,X1,Z1: {e}"))?;
+    match v[..] {
+        [x0, z0, x1, z1] if x0 <= x1 && z0 <= z1 => Ok(RegionSelection::Block(x0, z0, x1, z1)),
+        _ => Err("expected `all` or X0,Z0,X1,Z1 with X0 <= X1 and Z0 <= Z1".to_owned()),
+    }
+}
+
 fn run_world_tectonics(args: &WorldTectonicsArgs) -> Result<bool, String> {
     let overrides = build_overrides(&args.overrides)?;
     let (map, map_bytes): (WorldMapParams, _) =
@@ -486,7 +528,6 @@ fn run_world_tectonics(args: &WorldTectonicsArgs) -> Result<bool, String> {
         let started = std::time::Instant::now();
         let broad = broad_pass(&spec, &h, &crop, &broad_params).map_err(|e| e.to_string())?;
         let seconds = started.elapsed().as_secs_f64();
-        drop(h);
         let png = render::encode_png(&broad_image(&broad, &spec)).map_err(|e| e.to_string())?;
         std::fs::write(path, png).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         let land =
@@ -499,17 +540,42 @@ fn run_world_tectonics(args: &WorldTectonicsArgs) -> Result<bool, String> {
             broad.band_widths_m.len(),
             broad.oldest_widths_m.len()
         );
-        if let Some(dir) = &args.broad_dir {
-            let key = broad_world_key(&spec, &map_bytes, &tectonics_bytes, &broad_params);
-            let dirs = WorldDirs::new(dir, spec.seed, &key);
-            let files = write_broad(&dirs, &key, &spec, &crop, &broad, &broad_params)
-                .map_err(|e| e.to_string())?;
-            println!(
-                "broad files: {} tiles and {} sidecars under {}",
-                files.tiles.len(),
-                files.sidecars.len(),
-                dirs.root.display()
-            );
+        let key = broad_world_key(&spec, &map_bytes, &tectonics_bytes, &broad_params);
+        let written = match &args.broad_dir {
+            Some(dir) => {
+                let dirs = WorldDirs::new(dir, spec.seed, &key);
+                let files = write_broad(&dirs, &key, &spec, &crop, &broad, &broad_params)
+                    .map_err(|e| e.to_string())?;
+                println!(
+                    "broad files: {} tiles and {} sidecars under {}",
+                    files.tiles.len(),
+                    files.sidecars.len(),
+                    dirs.root.display()
+                );
+                Some((dirs, files))
+            }
+            None => None,
+        };
+        let regions = RegionWorld::new(&spec, &h, &crop, &broad, &broad_params);
+        let side = spec.geometry.regions_per_side();
+        let ocean = (0..side * side)
+            .filter(|&i| regions.ocean_only((i % side, i / side)))
+            .count();
+        println!(
+            "regions: {} ({side} a side), ocean-only {ocean} (share {:.3})",
+            side * side,
+            ocean as f64 / f64::from(side * side)
+        );
+        if let Some(selection) = args.regions {
+            build_regions(
+                args,
+                selection,
+                &spec,
+                &regions,
+                &broad,
+                &broad_params,
+                written.as_ref().map(|(d, f)| (&key, d, f)),
+            )?;
         }
     }
     let passed = gate.passes() && gate.self_touching == 0;
@@ -517,15 +583,155 @@ fn run_world_tectonics(args: &WorldTectonicsArgs) -> Result<bool, String> {
     Ok(passed)
 }
 
+/// Builds the `selection` of regions of `spec` (row-major, ocean-only ones
+/// skipped), printing each one's time; writes them when `written` holds the
+/// world key, directories and broad files; draws `--regions-out` and
+/// `--regions-broad-out` for a block.
+fn build_regions(
+    args: &WorldTectonicsArgs,
+    selection: RegionSelection,
+    spec: &WorldSpec,
+    regions: &RegionWorld,
+    broad: &Broad,
+    p: &BroadParams,
+    written: Option<(&[u8; 32], &WorldDirs, &BroadFiles)>,
+) -> Result<(), String> {
+    let side = spec.geometry.regions_per_side();
+    let (x0, z0, x1, z1) = match selection {
+        RegionSelection::All => (0, 0, side - 1, side - 1),
+        RegionSelection::Block(x0, z0, x1, z1) => (x0, z0, x1, z1),
+    };
+    if x1 >= side || z1 >= side {
+        return Err(format!("region indices run 0..{side} on each axis"));
+    }
+    let core = REGION_CORE_CELLS as usize;
+    let (bw, bh) = ((x1 - x0 + 1) as usize, (z1 - z0 + 1) as usize);
+    let stitch = args.regions_out.is_some();
+    let mut mosaic = if stitch {
+        vec![f32::NAN; bw * core * bh * core]
+    } else {
+        Vec::new()
+    };
+    let mut times = Vec::new();
+    for z in z0..=z1 {
+        for x in x0..=x1 {
+            if regions.ocean_only((x, z)) {
+                println!("region ({x}, {z}) ocean-only, skipped");
+                continue;
+            }
+            let started = std::time::Instant::now();
+            let layers = regions.region((x, z));
+            let seconds = started.elapsed().as_secs_f64();
+            times.push(seconds);
+            println!("region ({x}, {z}) {seconds:.2} s");
+            if let Some((world_key, dirs, files)) = written {
+                let key = region_key_of(world_key, spec, files, (x, z));
+                write_region(dirs, &key, spec, (x, z), &layers, p).map_err(|e| e.to_string())?;
+            }
+            if stitch {
+                let (ox, oz) = ((x - x0) as usize * core, (z - z0) as usize * core);
+                for r in 0..core {
+                    let row = (oz + r) * bw * core + ox;
+                    mosaic[row..row + core]
+                        .copy_from_slice(&layers.height[r * core..(r + 1) * core]);
+                }
+            }
+        }
+    }
+    if !times.is_empty() {
+        let mean = times.iter().sum::<f64>() / times.len() as f64;
+        let max = times.iter().copied().fold(0.0, f64::max);
+        println!(
+            "built {} regions: mean {mean:.2} s, max {max:.2} s",
+            times.len()
+        );
+    }
+    if let Some(dirs) = written.map(|w| w.1) {
+        println!("region files under {}", dirs.regions.display());
+    }
+    // The broad height under the block, each broad cell as 2 x 2 detail cells.
+    let cells = broad.spec.cells as usize;
+    let apron = BROAD_APRON_CELLS as usize;
+    let per = (broad.spec.cell_blocks / DETAIL_CELL_BLOCKS) as usize;
+    let (w, h) = (bw * core, bh * core);
+    let broad_under: Vec<f32> = (0..w * h)
+        .map(|i| {
+            let (dx, dz) = (x0 as usize * core + i % w, z0 as usize * core + i / w);
+            broad.height[(apron + dz / per) * cells + apron + dx / per]
+        })
+        .collect();
+    let mpc = DETAIL_CELL_BLOCKS as f64 * 25.0;
+    if let Some(path) = &args.regions_out {
+        for (v, b) in mosaic.iter_mut().zip(&broad_under) {
+            if v.is_nan() {
+                *v = *b;
+            }
+        }
+        let png = render::encode_png(&shaded_image(&mosaic, w, h, mpc, (0, 0, w, h)))
+            .map_err(|e| e.to_string())?;
+        std::fs::write(path, png).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
+    if let Some(path) = &args.regions_broad_out {
+        // Shade at the broad cell so the slopes read as the broad pass's.
+        let mut shaded = shaded_image(
+            &broad.height,
+            cells,
+            cells,
+            broad.spec.cell_blocks as f64 * 25.0,
+            (
+                apron + x0 as usize * core / per,
+                apron + z0 as usize * core / per,
+                w / per,
+                h / per,
+            ),
+        );
+        shaded = scale_image(&shaded, per);
+        let png = render::encode_png(&shaded).map_err(|e| e.to_string())?;
+        std::fs::write(path, png).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// `image` with every pixel drawn as `k` x `k` pixels.
+fn scale_image(image: &render::Rgba, k: usize) -> render::Rgba {
+    let (w, h) = (image.width as usize, image.height as usize);
+    let mut pixels = Vec::with_capacity(w * h * k * k * 4);
+    for z in 0..h * k {
+        for x in 0..w * k {
+            let i = ((z / k) * w + x / k) * 4;
+            pixels.extend_from_slice(&image.pixels[i..i + 4]);
+        }
+    }
+    render::Rgba {
+        width: (w * k) as u32,
+        height: (h * k) as u32,
+        pixels,
+    }
+}
+
 /// The playable part of the broad pass (the apron cropped away), one pixel per
-/// broad cell: land tinted from green through tan to white with height, ocean
-/// from pale cyan on the shelf to dark blue in the abyss, both hillshaded.
+/// broad cell, coloured and hillshaded by `shaded_image`.
 fn broad_image(broad: &Broad, spec: &WorldSpec) -> render::Rgba {
     let cells = broad.spec.cells as usize;
     let apron = BROAD_APRON_CELLS as usize;
     let side = spec.geometry.broad_cells() as usize;
     let mpc = broad.spec.cell_blocks as f64 * 25.0;
-    let shade = render::hillshade(&broad.height, cells as u32, cells as u32, mpc);
+    shaded_image(&broad.height, cells, cells, mpc, (apron, apron, side, side))
+}
+
+/// The `rect` (x, z, width, height in cells) of a `w` x `h` height field of
+/// `mpc`-metre cells, one pixel per cell: land tinted from green through tan to
+/// white with height, ocean from pale cyan on the shelf to dark blue in the
+/// abyss, both hillshaded (the whole field is shaded, so the rect's edge cells
+/// see their neighbours).
+fn shaded_image(
+    height: &[f32],
+    w: usize,
+    h: usize,
+    mpc: f64,
+    (rx, rz, rw, rh): (usize, usize, usize, usize),
+) -> render::Rgba {
+    let shade = render::hillshade(height, w as u32, h as u32, mpc);
     const LAND: [(f64, [f64; 3]); 5] = [
         (0.0, [70.0, 130.0, 70.0]),
         (500.0, [150.0, 170.0, 90.0]),
@@ -548,11 +754,11 @@ fn broad_image(broad: &Broad, spec: &WorldSpec) -> render::Rgba {
         let f = ((v - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
         [0, 1, 2].map(|c| a.1[c] + f * (b.1[c] - a.1[c]))
     };
-    let mut pixels = Vec::with_capacity(side * side * 4);
-    for z in apron..apron + side {
-        for x in apron..apron + side {
-            let i = z * cells + x;
-            let v = f64::from(broad.height[i]);
+    let mut pixels = Vec::with_capacity(rw * rh * 4);
+    for z in rz..rz + rh {
+        for x in rx..rx + rw {
+            let i = z * w + x;
+            let v = f64::from(height[i]);
             let (rgb, light) = if v >= 0.0 {
                 (ramp(&LAND, v), f64::from(shade[i]))
             } else {
@@ -566,8 +772,8 @@ fn broad_image(broad: &Broad, spec: &WorldSpec) -> render::Rgba {
         }
     }
     render::Rgba {
-        width: side as u32,
-        height: side as u32,
+        width: rw as u32,
+        height: rh as u32,
         pixels,
     }
 }

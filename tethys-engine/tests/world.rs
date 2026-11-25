@@ -7,18 +7,24 @@ use std::path::PathBuf;
 use tethys_engine::continent::continent_spec;
 use tethys_engine::hex;
 use tethys_engine::mapfile::{self, DType, Header, InputRef, Layer, LayerData, MapFile, WorldTile};
+use tethys_engine::params::{COARSE_CELL_BLOCKS, DETAIL_CELL_BLOCKS, REGION_CORE_CELLS};
 use tethys_engine::params::{Overrides, WorldMapParams, WorldParams, resolve_section};
+use tethys_engine::params::{REGION_MARGIN_CELLS, WORLD_METRES_PER_BLOCK};
 use tethys_engine::pipeline::{
     Grid, GridMode, LayerSpec, Request, Sidecar, WorldDirs, WorldSpec, WorldStageKey,
     encode_sidecar, generate, read_sidecar, region_key, world_key, write_sidecar,
 };
 use tethys_engine::report::world_gate;
 use tethys_engine::stages::broad::{
-    BAND_WIDTHS_SIDECAR, BroadParams, broad_pass, broad_pass_tiled, broad_world_key,
+    BAND_WIDTHS_SIDECAR, Broad, BroadParams, broad_pass, broad_pass_tiled, broad_world_key,
     table_from_sidecar, write_broad,
 };
-use tethys_engine::stages::tectonics::history::WorldHistory;
-use tethys_engine::stages::tectonics::{TectonicsParams, world_history};
+use tethys_engine::stages::region::{
+    REGION_LAYERS, RegionWorld, SHALLOW_SEAFLOOR_M, region_key_of, write_region,
+};
+use tethys_engine::stages::tectonics::features::FeatureKind;
+use tethys_engine::stages::tectonics::history::{CONTINENTAL, WorldHistory};
+use tethys_engine::stages::tectonics::{TectonicsParams, WorldSampler, world_history};
 use tethys_engine::world::cut::{BORDER_BAND_BLOCKS, Crop, border_taper, submerge};
 
 fn fresh_dir(name: &str) -> PathBuf {
@@ -701,4 +707,436 @@ fn zero_noise_and_folds_leave_the_broad_height_at_the_crust_elevation() {
     let p = BroadParams::resolve(&overrides).expect("valid parameters");
     let broad = broad_pass(spec, h, crop, &p).expect("broad pass runs");
     assert!(same_bits(&broad.height, &broad.elevation));
+}
+
+/// The broad pass of `small_world` with default parameters, computed once for
+/// the region tests.
+fn small_broad() -> &'static (BroadParams, Broad) {
+    static BROAD: std::sync::OnceLock<(BroadParams, Broad)> = std::sync::OnceLock::new();
+    BROAD.get_or_init(|| {
+        let (spec, h, crop) = small_world();
+        let p = BroadParams::default();
+        let broad = broad_pass(spec, h, crop, &p).expect("broad pass runs");
+        (p, broad)
+    })
+}
+
+fn small_regions() -> RegionWorld<'static> {
+    let (spec, h, crop) = small_world();
+    let (p, broad) = small_broad();
+    RegionWorld::new(spec, h, crop, broad, p)
+}
+
+/// The 3 x 3 block of region cores (inclusive corner indices) over seed 1's
+/// young collision range and the coast beside it at 98,304 blocks.
+const BLOCK: (u32, u32) = (4, 3);
+
+const CORE: usize = REGION_CORE_CELLS as usize;
+
+/// One window over the 3 x 3 block of cores, computed with the region
+/// margin, equals the nine regions computed separately, bit for bit, on
+/// every stored layer.
+#[test]
+#[ignore = "a 98,304-block world, its broad pass and ten region windows; run with --ignored"]
+fn one_window_over_three_by_three_cores_equals_the_nine_cores() {
+    let regions = small_regions();
+    let c = CORE as i64;
+    let (bx, bz) = BLOCK;
+    let big = regions.core(
+        (i64::from(bx) * c, i64::from(bz) * c),
+        (3 * CORE, 3 * CORE),
+        REGION_MARGIN_CELLS as usize,
+    );
+    let mut differ = 0usize;
+    for dz in 0..3 {
+        for dx in 0..3 {
+            let r = regions.region((bx + dx as u32, bz + dz as u32));
+            assert_eq!(
+                (r.x0, r.z0, r.w, r.h),
+                (big.x0 + dx as i64 * c, big.z0 + dz as i64 * c, CORE, CORE)
+            );
+            for row in 0..CORE {
+                let at = (dz * CORE + row) * 3 * CORE + dx * CORE;
+                let mine = row * CORE..(row + 1) * CORE;
+                let theirs = at..at + CORE;
+                differ += usize::from(!same_bits(
+                    &r.height[mine.clone()],
+                    &big.height[theirs.clone()],
+                ));
+                differ += usize::from(r.orogeny[mine.clone()] != big.orogeny[theirs.clone()]);
+                differ += usize::from(!same_bits(
+                    &r.orogeny_age[mine.clone()],
+                    &big.orogeny_age[theirs.clone()],
+                ));
+                differ += usize::from(!same_bits(&r.fold_relief[mine], &big.fold_relief[theirs]));
+            }
+        }
+    }
+    assert_eq!(differ, 0, "{differ} core rows differ from the one window");
+    assert!(
+        big.fold_relief.iter().any(|&v| v != 0.0),
+        "the block holds folds"
+    );
+}
+
+/// The q-quantile of `v` (sorted in place).
+fn quantile(v: &mut [f32], q: f64) -> f32 {
+    v.sort_by(f32::total_cmp);
+    v[((v.len() - 1) as f64 * q).round() as usize]
+}
+
+/// Covers building in any order, seamless neighbours and the swap from the
+/// broad pass. Every region of the 98,304-block world that is not
+/// ocean-only, built east to west, west to east and in a shuffled order,
+/// writes identical files. Along every shared core edge, the 99th
+/// percentile of the height steps across the edge is no larger than the
+/// steps on the lines just inside the two cores beside it (10 % and 1 m of
+/// slack): a seam is a step the terrain on either side does not have.
+/// Edges cross more coastal slope than the average core cell, so a
+/// whole-core comparison would flag terrain, not seams. Averaged over 8 km
+/// windows, region height differs from the broad height by at most 50 m on
+/// the mean and 150 m at most.
+#[test]
+#[ignore = "a 98,304-block world, its broad pass and three builds of every region; run with --ignored"]
+fn regions_build_alike_in_any_order_meet_without_seams_and_match_the_broad_pass() {
+    let (spec, _, crop) = small_world();
+    let (p, broad) = small_broad();
+    let regions = small_regions();
+    let side = spec.geometry.regions_per_side();
+    let built: Vec<(u32, u32)> = (0..side * side)
+        .map(|i| (i % side, i / side))
+        .filter(|&r| !regions.ocean_only(r))
+        .collect();
+    assert!(built.len() >= 8, "only {} regions to build", built.len());
+
+    let root = fresh_dir("regions-order");
+    let key = broad_world_key(spec, b"{}", b"{}", p);
+    let broad_dirs = WorldDirs::new(&root.join("broad"), spec.seed, &key);
+    let files = write_broad(&broad_dirs, &key, spec, crop, broad, p).expect("writes broad");
+    let mut east_to_west = built.clone();
+    east_to_west.sort_by_key(|&(x, z)| (std::cmp::Reverse(x), z));
+    let mut west_to_east = built.clone();
+    west_to_east.sort_by_key(|&(x, z)| (x, z));
+    let mut shuffled = built.clone();
+    shuffled.sort_by_key(|&(x, z)| {
+        *blake3::hash(&[x.to_le_bytes(), z.to_le_bytes()].concat()).as_bytes()
+    });
+    let mut heights: Vec<Option<Vec<f32>>> = vec![None; (side * side) as usize];
+    let mut runs = Vec::new();
+    for (name, order) in [
+        ("east-to-west", &east_to_west),
+        ("west-to-east", &west_to_east),
+        ("shuffled", &shuffled),
+    ] {
+        let dirs = WorldDirs::new(&root.join(name), spec.seed, &key);
+        let mut written: Vec<((u32, u32), [u8; 32])> = order
+            .iter()
+            .map(|&index| {
+                let core = regions.region(index);
+                let region_key = region_key_of(&key, spec, &files, index);
+                let (_, hash) =
+                    write_region(&dirs, &region_key, spec, index, &core, p).expect("writes");
+                let slot = &mut heights[(index.1 * side + index.0) as usize];
+                if slot.is_none() {
+                    *slot = Some(core.height);
+                }
+                (index, hash)
+            })
+            .collect();
+        written.sort();
+        runs.push(written);
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(runs[0], runs[1], "east to west and west to east differ");
+    assert_eq!(runs[0], runs[2], "east to west and shuffled differ");
+    assert_eq!(REGION_LAYERS.len(), 4);
+
+    // Seams: steps across shared core edges against steps inside the cores.
+    let at = |x: u32, z: u32| heights[(z * side + x) as usize].as_ref();
+    let mut inside = Vec::new();
+    let mut on_coarse_lines = Vec::new();
+    let mut across = Vec::new();
+    // Per edge: label, steps across, and steps on the line just inside each side.
+    type Edge = (String, Vec<f32>, Vec<f32>, Vec<f32>);
+    let mut edges: Vec<Edge> = Vec::new();
+    // Detail cells per coarse cell: core edges lie on coarse-cell lines.
+    let coarse = (COARSE_CELL_BLOCKS / DETAIL_CELL_BLOCKS) as usize;
+    for &(x, z) in &built {
+        let h = at(x, z).expect("built");
+        for i in 0..CORE * CORE {
+            if i % CORE + 1 < CORE {
+                let step = (h[i] - h[i + 1]).abs();
+                inside.push(step);
+                if (i % CORE + 1).is_multiple_of(coarse) {
+                    on_coarse_lines.push(step);
+                }
+            }
+            if i + CORE < CORE * CORE {
+                let step = (h[i] - h[i + CORE]).abs();
+                inside.push(step);
+                if (i / CORE + 1).is_multiple_of(coarse) {
+                    on_coarse_lines.push(step);
+                }
+            }
+        }
+        if let Some(east) = (x + 1 < side).then(|| at(x + 1, z)).flatten() {
+            let step: Vec<f32> = (0..CORE)
+                .map(|r| (h[r * CORE + CORE - 1] - east[r * CORE]).abs())
+                .collect();
+            let west_in = (0..CORE)
+                .map(|r| (h[r * CORE + CORE - 2] - h[r * CORE + CORE - 1]).abs())
+                .collect();
+            let east_in = (0..CORE)
+                .map(|r| (east[r * CORE] - east[r * CORE + 1]).abs())
+                .collect();
+            across.extend_from_slice(&step);
+            edges.push((format!("E ({x},{z})"), step, west_in, east_in));
+        }
+        if let Some(south) = (z + 1 < side).then(|| at(x, z + 1)).flatten() {
+            let step: Vec<f32> = (0..CORE)
+                .map(|c| (h[(CORE - 1) * CORE + c] - south[c]).abs())
+                .collect();
+            let north_in = (0..CORE)
+                .map(|c| (h[(CORE - 2) * CORE + c] - h[(CORE - 1) * CORE + c]).abs())
+                .collect();
+            let south_in = (0..CORE)
+                .map(|c| (south[c] - south[CORE + c]).abs())
+                .collect();
+            across.extend_from_slice(&step);
+            edges.push((format!("S ({x},{z})"), step, north_in, south_in));
+        }
+    }
+    let p99_inside = quantile(&mut inside, 0.99);
+    let p99_across = quantile(&mut across, 0.99);
+    let p99_coarse = quantile(&mut on_coarse_lines, 0.99);
+    println!(
+        "{} edge steps: 99th percentile {p99_across} m; {} core steps: {p99_inside} m; \
+         {} core steps across coarse-cell lines: {p99_coarse} m",
+        across.len(),
+        inside.len(),
+        on_coarse_lines.len()
+    );
+
+    // The swap from the broad pass: 8 km windows of 20 detail cells, each
+    // over 10 x 10 broad cells.
+    let window = (8000.0 / (WORLD_METRES_PER_BLOCK * DETAIL_CELL_BLOCKS as f64)) as usize;
+    let per = (broad.spec.cell_blocks / DETAIL_CELL_BLOCKS) as usize;
+    let apron = (-broad.spec.origin / broad.spec.cell_blocks) as usize;
+    let cells = broad.spec.cells as usize;
+    let mut diffs = Vec::new();
+    for &(x, z) in &built {
+        let h = at(x, z).expect("built");
+        for wz in 0..CORE / window {
+            for wx in 0..CORE / window {
+                let mut sum = 0.0f64;
+                for r in 0..window {
+                    for c in 0..window {
+                        sum += f64::from(h[(wz * window + r) * CORE + wx * window + c]);
+                    }
+                }
+                let region_mean = sum / (window * window) as f64;
+                let (dx0, dz0) = (
+                    x as usize * CORE + wx * window,
+                    z as usize * CORE + wz * window,
+                );
+                let mut sum = 0.0f64;
+                for r in 0..window / per {
+                    for c in 0..window / per {
+                        let (bx, bz) = (apron + dx0 / per + c, apron + dz0 / per + r);
+                        sum += f64::from(broad.height[bz * cells + bx]);
+                    }
+                }
+                let broad_mean = sum / ((window / per) * (window / per)) as f64;
+                diffs.push((region_mean - broad_mean).abs());
+            }
+        }
+    }
+    let mean = diffs.iter().sum::<f64>() / diffs.len() as f64;
+    let max = diffs.iter().copied().fold(0.0, f64::max);
+    println!(
+        "{} windows of 8 km: mean difference {mean:.1} m, max {max:.1} m",
+        diffs.len()
+    );
+    assert!(
+        across.len() >= 10 * CORE,
+        "only {} edge steps",
+        across.len()
+    );
+    let mut seams = Vec::new();
+    for (label, mut step, mut one, mut other) in edges {
+        let across_p99 = quantile(&mut step, 0.99);
+        let beside = quantile(&mut one, 0.99).max(quantile(&mut other, 0.99));
+        if across_p99 > 1.1 * beside + 1.0 {
+            seams.push(format!("{label}: {across_p99} m across, {beside} m beside"));
+        }
+    }
+    assert!(seams.is_empty(), "seams: {seams:?}");
+    assert!(mean <= 50.0, "mean difference {mean} m");
+    assert!(max <= 150.0, "max difference {max} m");
+}
+
+/// A region with no land, no shallow seafloor and no island edifice is
+/// skipped, and a region of deep ocean holding a hotspot volcano is built.
+/// On seed 1 at 98,304 blocks: every skipped region has no broad height at or
+/// above `SHALLOW_SEAFLOOR_M` under its core, at least one region is skipped,
+/// and every region whose core holds an oceanic hotspot volcano is kept,
+/// including at least one whose core is deeper than `SHALLOW_SEAFLOOR_M`
+/// everywhere beyond its volcanoes' flanks.
+#[test]
+#[ignore = "a 98,304-block world and its broad pass; run with --ignored"]
+fn deep_ocean_regions_are_skipped_and_a_volcano_keeps_its_region() {
+    let (spec, h, crop) = small_world();
+    let (_, broad) = small_broad();
+    let regions = small_regions();
+    let side = spec.geometry.regions_per_side();
+    let cells = broad.spec.cells as usize;
+    let cb = broad.spec.cell_blocks;
+    let (domain, playable) = (
+        spec.geometry.domain_blocks as f64,
+        spec.geometry.playable_blocks as f64,
+    );
+    let core_blocks = (CORE as i64 * DETAIL_CELL_BLOCKS) as f64;
+    // Present-day volcano centres in playable blocks with their basal radius
+    // in blocks: the domain position less the crop offset, on the copy
+    // nearest the playable square.
+    let place = |at: f64, offset: i64| {
+        let p = tethys_engine::torus::wrap_period(
+            at * COARSE_CELL_BLOCKS as f64 - offset as f64,
+            domain,
+        );
+        if p - 0.5 * playable > 0.5 * domain {
+            p - domain
+        } else {
+            p
+        }
+    };
+    let volcanoes: Vec<(FeatureKind, f64, f64, f64, bool)> = h
+        .features
+        .iter()
+        .map(|f| {
+            let cell = |v: f64| (v.floor() as usize).min(h.n - 1);
+            let oceanic = h.continental_fraction[cell(f.at.1) * h.n + cell(f.at.0)] < 0.5;
+            (
+                f.kind,
+                place(f.at.0, crop.offset_blocks.0),
+                place(f.at.1, crop.offset_blocks.1),
+                500.0 * f.size_km / WORLD_METRES_PER_BLOCK,
+                oceanic,
+            )
+        })
+        .collect();
+    // Highest broad height under a region's core, leaving out broad cells
+    // within `clear` blocks of a volcano's flank.
+    let highest = |(x, z): (u32, u32), clear: f64| {
+        let lo = |i: u32| (f64::from(i) * core_blocks - broad.spec.origin as f64) as i64 / cb;
+        let (x0, z0) = (lo(x) as usize, lo(z) as usize);
+        let n = (core_blocks as i64 / cb) as usize;
+        let mut top = f32::NEG_INFINITY;
+        for bz in z0..z0 + n {
+            for bx in x0..x0 + n {
+                let centre = |k: usize| broad.spec.origin as f64 + (k as f64 + 0.5) * cb as f64;
+                let near = clear >= 0.0
+                    && volcanoes.iter().any(|&(_, vx, vz, r, _)| {
+                        let (dx, dz) = (centre(bx) - vx, centre(bz) - vz);
+                        (dx * dx + dz * dz).sqrt() < r + clear
+                    });
+                if !near {
+                    top = top.max(broad.height[bz * cells + bx]);
+                }
+            }
+        }
+        top
+    };
+    let mut skipped = 0;
+    let mut kept_by_volcano = 0;
+    for i in 0..side * side {
+        let index = (i % side, i / side);
+        if regions.ocean_only(index) {
+            skipped += 1;
+            assert!(
+                highest(index, -1.0) < SHALLOW_SEAFLOOR_M,
+                "{index:?} has shallow ground"
+            );
+        }
+        let inside =
+            |v: f64, k: u32| v >= f64::from(k) * core_blocks && v < f64::from(k + 1) * core_blocks;
+        let hotspot = volcanoes.iter().any(|&(kind, vx, vz, _, oceanic)| {
+            kind == FeatureKind::Hotspot && oceanic && inside(vx, index.0) && inside(vz, index.1)
+        });
+        if hotspot {
+            assert!(
+                !regions.ocean_only(index),
+                "{index:?} holds a hotspot volcano"
+            );
+            // Two broad cells past the flank: the B-spline and the shelf halo.
+            if highest(index, 2.0 * cb as f64) < SHALLOW_SEAFLOOR_M {
+                kept_by_volcano += 1;
+            }
+        }
+    }
+    println!("{skipped} regions skipped, {kept_by_volcano} kept by a hotspot volcano alone");
+    assert!(skipped >= 1, "no region is ocean-only");
+    assert!(
+        kept_by_volcano >= 1,
+        "no deep-ocean region holds a hotspot volcano"
+    );
+}
+
+/// Collision folds keep the Phase 02.1 zoning on regions: over every region
+/// of seed 1 at 98,304 blocks that is not ocean-only, young collision cells
+/// beside land without an orogeny (a belt's front, its ends) carry |fold
+/// relief| at most 0.02 on 99 percent of at least 1,000 such cells, and fold
+/// relief is zero off orogen and arc ground, as the per-tile checks require.
+#[test]
+#[ignore = "a 98,304-block world, its broad pass and every region; run with --ignored"]
+fn region_folds_keep_to_collision_foothills() {
+    const COLLISION: u8 = 1;
+    let (spec, h, crop) = small_world();
+    let regions = small_regions();
+    let sampler = WorldSampler::new(
+        h.n,
+        spec.salt,
+        crop.offset_blocks,
+        spec.geometry.domain_blocks,
+    );
+    let block = |k: i64| (k as f64 + 0.5) * DETAIL_CELL_BLOCKS as f64;
+    let side = spec.geometry.regions_per_side();
+    let mut edge = Vec::new();
+    for index in (0..side * side).map(|i| (i % side, i / side)) {
+        if regions.ocean_only(index) {
+            continue;
+        }
+        let r = regions.region(index);
+        let w = r.w;
+        let crust: Vec<u8> = (0..w * r.h)
+            .map(|i| {
+                let (x, z) = (r.x0 + (i % w) as i64, r.z0 + (i / w) as i64);
+                h.crust_type[sampler.code_cell(block(x), block(z))]
+            })
+            .collect();
+        let plain = |j: usize| r.orogeny[j] == 0 && crust[j] == CONTINENTAL;
+        edge.extend(
+            (0..w * r.h)
+                .filter(|&i| {
+                    let (x, z) = (i % w, i / w);
+                    r.orogeny[i] == COLLISION
+                        && r.orogeny_age[i] < 50.0
+                        && ((x > 0 && plain(i - 1))
+                            || (x + 1 < w && plain(i + 1))
+                            || (z > 0 && plain(i - w))
+                            || (z + 1 < r.h && plain(i + w)))
+                })
+                .map(|i| r.fold_relief[i].abs()),
+        );
+        for (i, &v) in r.fold_relief.iter().enumerate() {
+            if !matches!(r.orogeny[i], 1 | 2 | 5 | 6) {
+                assert_eq!(v, 0.0, "{index:?} cell {i} of type {} folds", r.orogeny[i]);
+            }
+        }
+    }
+    let count = edge.len();
+    assert!(count >= 1000, "only {count} collision edge cells");
+    let p99 = quantile(&mut edge, 0.99);
+    println!("{count} collision edge cells, |fold relief| 99th percentile {p99}");
+    assert!(p99 <= 0.02, "99th percentile {p99}");
 }
