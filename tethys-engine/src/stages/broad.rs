@@ -38,7 +38,7 @@ use crate::stages::region::{REGION_CODE_VERSION, REGION_STAGE};
 use crate::stages::relief::{self, ReliefInputs, ReliefParams};
 use crate::stages::tectonics::features::FeatureKind;
 use crate::stages::tectonics::history::{CONTINENTAL, PresentFields, WorldHistory};
-use crate::stages::tectonics::{WORLD_CODE_VERSION, WorldSampler, axial_components};
+use crate::stages::tectonics::{WORLD_CODE_VERSION, WorldSampler, axial_components, code_keys};
 use crate::stages::uplift::{self, CellFrame, UpliftInputs, UpliftParams, Zones};
 use crate::torus;
 use crate::world::cut::{CUT_CODE_VERSION, Crop, border_taper};
@@ -226,7 +226,9 @@ pub fn broad_pass_tiled(
     })?;
 
     let whole = Window::whole(cells);
-    let code = sample_codes(&sampler, &at, whole);
+    let keys = code_keys(&h.crust_type, &present.orogeny_type, &present.event_id);
+    let code = sample_codes(&sampler, &keys, &at, whole);
+    drop(keys);
     let codes = |field: &[u8]| code.iter().map(|&c| field[c as usize]).collect::<Vec<u8>>();
     let crust_type = codes(&h.crust_type);
     let orogeny = codes(&present.orogeny_type);
@@ -508,8 +510,15 @@ fn binomial_wrapped(field: &[f64], n: usize) -> Vec<f64> {
     out
 }
 
-pub(crate) fn sample_codes(sampler: &WorldSampler, at: &Positions, win: Window) -> Vec<u32> {
-    map_cells(win, |x, z| sampler.code_cell(at.x(x), at.z(z)) as u32)
+/// The coarse cell every code layer reads at each cell of `win` (the vote of
+/// `WorldSampler::code_cell` over `keys`, from `code_keys`).
+pub(crate) fn sample_codes(
+    sampler: &WorldSampler,
+    keys: &[u32],
+    at: &Positions,
+    win: Window,
+) -> Vec<u32> {
+    map_cells(win, |x, z| sampler.code_cell(keys, at.x(x), at.z(z)) as u32)
 }
 
 /// The values of `whole` (row-major over the `cells`-wide broad grid) inside

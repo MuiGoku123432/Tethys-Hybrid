@@ -36,14 +36,14 @@ use crate::stages::broad::{
 };
 use crate::stages::crust::{Edifice, EdificeWindow, draw_edifices_in};
 use crate::stages::tectonics::history::WorldHistory;
-use crate::stages::tectonics::{WorldSampler, axial_components};
+use crate::stages::tectonics::{WorldSampler, axial_components, code_keys};
 use crate::stages::uplift::CellFrame;
 use crate::world::cut::{Crop, border_taper};
 use crate::{ENGINE_VERSION, grid::WindowSums};
 
 /// Code version of the region pass, its stage entry in the world key. It
 /// changes when region files change for the same inputs.
-pub const REGION_CODE_VERSION: u32 = 4;
+pub const REGION_CODE_VERSION: u32 = 5;
 /// Name of the region pass in the world key and in its files' headers.
 pub const REGION_STAGE: &str = "region";
 /// A region whose core holds broad height at or above this (metres) is not
@@ -113,6 +113,8 @@ pub struct RegionWorld<'a> {
     broad: &'a Broad,
     p: &'a BroadParams,
     sampler: WorldSampler,
+    /// The key every code layer votes on, per world cell (`code_keys`).
+    keys: Vec<u32>,
     fold_cos: Vec<f64>,
     fold_sin: Vec<f64>,
     edifices: Vec<Edifice>,
@@ -129,6 +131,7 @@ impl<'a> RegionWorld<'a> {
         let spec = &broad.spec;
         let hi = spec.origin + i64::from(spec.cells) * spec.cell_blocks;
         let (fold_cos, fold_sin) = axial_components(&h.present.fold_dir);
+        let keys = code_keys(&h.crust_type, &h.present.orogeny_type, &h.present.event_id);
         RegionWorld {
             world,
             h,
@@ -140,6 +143,7 @@ impl<'a> RegionWorld<'a> {
                 crop.offset_blocks,
                 world.geometry.domain_blocks,
             ),
+            keys,
             fold_cos,
             fold_sin,
             edifices: edifices(world, h, crop, (spec.origin as f64, hi as f64)),
@@ -212,7 +216,7 @@ impl<'a> RegionWorld<'a> {
             z1: wh,
         };
         let (s, h_, pf) = (&self.sampler, self.h, &self.h.present);
-        let code = sample_codes(s, &at, win);
+        let code = sample_codes(s, &self.keys, &at, win);
         let codes = |field: &[u8]| code.iter().map(|&c| field[c as usize]).collect::<Vec<u8>>();
         let spec = &self.broad.spec;
         let broad_at = |field: &[f32]| -> Vec<f32> {

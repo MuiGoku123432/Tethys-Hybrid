@@ -26,7 +26,7 @@ use tethys_engine::stages::region::{
 };
 use tethys_engine::stages::tectonics::features::FeatureKind;
 use tethys_engine::stages::tectonics::history::{CONTINENTAL, WorldHistory};
-use tethys_engine::stages::tectonics::{TectonicsParams, WorldSampler, world_history};
+use tethys_engine::stages::tectonics::{TectonicsParams, WorldSampler, code_keys, world_history};
 use tethys_engine::world::cut::{BORDER_BAND_BLOCKS, Crop, border_taper, submerge};
 use tethys_engine::world::{
     BuildControl, BuildEvent, BuildOptions, OnlyRegions, RegionJobs, RegionState, WorldConfig,
@@ -1158,6 +1158,7 @@ fn region_folds_keep_to_collision_foothills() {
         crop.offset_blocks,
         spec.geometry.domain_blocks,
     );
+    let keys = code_keys(&h.crust_type, &h.present.orogeny_type, &h.present.event_id);
     let block = |k: i64| (k as f64 + 0.5) * DETAIL_CELL_BLOCKS as f64;
     let side = spec.geometry.regions_per_side();
     let mut edge = Vec::new();
@@ -1170,7 +1171,7 @@ fn region_folds_keep_to_collision_foothills() {
         let crust: Vec<u8> = (0..w * r.h)
             .map(|i| {
                 let (x, z) = (r.x0 + (i % w) as i64, r.z0 + (i / w) as i64);
-                h.crust_type[sampler.code_cell(block(x), block(z))]
+                h.crust_type[sampler.code_cell(&keys, block(x), block(z))]
             })
             .collect();
         let plain = |j: usize| r.orogeny[j] == 0 && crust[j] == CONTINENTAL;

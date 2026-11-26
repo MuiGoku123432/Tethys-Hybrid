@@ -885,7 +885,8 @@ pub fn world_history(spec: &WorldSpec, p: &TectonicsParams) -> Result<WorldHisto
 /// lies at domain block `(p + offset) mod domain_blocks` on each axis (the
 /// crop). Continuous fields take the wrapped cubic B-spline
 /// (`torus::sample_bspline`), axial angles the doubled-angle form of it, and
-/// codes the nearest coarse cell at a coordinate displaced by the same
+/// codes one coarse cell picked by a weighted vote (`WorldSampler::code_cell`)
+/// of the 4 x 4 B-spline taps at a coordinate displaced by the same
 /// band-limited warp as the per-tile `code_index`, keyed by the world salt at
 /// playable coordinates. A sample depends only on its world position, so the
 /// broad grid and every region read the same tectonics where they meet.
@@ -927,8 +928,10 @@ impl WorldSampler {
         if v >= 180.0 { 0.0 } else { v }
     }
 
-    /// The coarse cell whose codes playable block (`x`, `z`) takes.
-    pub fn code_cell(&self, x: f64, z: f64) -> usize {
+    /// The warped coarse coordinate of playable block (`x`, `z`) in cells
+    /// (not wrapped): the domain position plus a band-limited displacement of
+    /// at most `CODE_WARP_CELLS` per axis.
+    fn warped(&self, x: f64, z: f64) -> (f64, f64) {
         let cell = COARSE_CELL_BLOCKS as f64;
         let (u, v) = (x / cell, z / cell);
         let warp = |salt: u64| {
@@ -945,11 +948,103 @@ impl WorldSampler {
             (CODE_WARP_CELLS * d).clamp(-CODE_WARP_CELLS, CODE_WARP_CELLS)
         };
         let (dx, dz) = self.domain(x, z);
-        let n = self.n as i64;
-        let i = ((dx / cell + warp(SALT_CODE_WARP_U)).floor() as i64).rem_euclid(n);
-        let j = ((dz / cell + warp(SALT_CODE_WARP_V)).floor() as i64).rem_euclid(n);
-        j as usize * self.n + i as usize
+        (
+            dx / cell + warp(SALT_CODE_WARP_U),
+            dz / cell + warp(SALT_CODE_WARP_V),
+        )
     }
+
+    /// The coarse cell whose codes playable block (`x`, `z`) takes, the same
+    /// cell for every code layer so they stay consistent with each other.
+    ///
+    /// The 16 B-spline taps of the warped coordinate (laid out as in
+    /// `torus::sample_bspline`, weight `wx * wz`) vote for their cell's key
+    /// (`code_keys`): the key with the largest summed weight wins, the first
+    /// key met in tap order on an exact tie. The nearest cell (the one
+    /// containing the warped coordinate, always a tap) answers if its key wins
+    /// or ties for the win; otherwise the heaviest tap with the winning key
+    /// does (ties to the first in tap order). Code boundaries so become
+    /// iso-lines of a B-spline indicator, smooth
+    /// curves rather than cell edges. A one-cell strip survives (its indicator
+    /// peaks at 2/3, and stays above 1/2 for a warp of up to 0.45 cells); a
+    /// lone cell inside one other key does not (at most 4/9).
+    pub fn code_cell(&self, keys: &[u32], x: f64, z: f64) -> usize {
+        let n = self.n as i64;
+        let (pu, pv) = self.warped(x, z);
+        let nearest = {
+            let i = (pu.floor() as i64).rem_euclid(n);
+            let j = (pv.floor() as i64).rem_euclid(n);
+            j as usize * self.n + i as usize
+        };
+        let taps = |p: f64| -> ([usize; 4], [f64; 4]) {
+            let u = p - 0.5;
+            let base = u.floor();
+            let t = u - base;
+            let base = base as i64;
+            let index = [base - 1, base, base + 1, base + 2].map(|k| k.rem_euclid(n) as usize);
+            (index, crate::grid::bspline_weights(t))
+        };
+        let (xi, xw) = taps(pu);
+        let (zi, zw) = taps(pv);
+        // The distinct keys among the taps with their summed weights, in the
+        // order first met; no map, so the order is fixed.
+        let mut votes = [(0u32, 0.0f64); 16];
+        let mut distinct = 0;
+        let mut tap_cells = [0usize; 16];
+        let mut tap_weights = [0.0f64; 16];
+        for (jz, &row) in zi.iter().enumerate() {
+            for (ix, &col) in xi.iter().enumerate() {
+                let tap = jz * 4 + ix;
+                let cell = row * self.n + col;
+                let w = xw[ix] * zw[jz];
+                tap_cells[tap] = cell;
+                tap_weights[tap] = w;
+                let key = keys[cell];
+                match votes[..distinct].iter().position(|v| v.0 == key) {
+                    Some(at) => votes[at].1 += w,
+                    None => {
+                        votes[distinct] = (key, w);
+                        distinct += 1;
+                    }
+                }
+            }
+        }
+        let mut best = votes[0];
+        for &vote in &votes[1..distinct] {
+            if vote.1 > best.1 {
+                best = vote;
+            }
+        }
+        let nearest_key = keys[nearest];
+        let nearest_sum = votes[..distinct]
+            .iter()
+            .find(|v| v.0 == nearest_key)
+            .map_or(0.0, |v| v.1);
+        if nearest_sum >= best.1 {
+            return nearest;
+        }
+        let mut pick = usize::MAX;
+        for tap in 0..16 {
+            if keys[tap_cells[tap]] == best.0
+                && (pick == usize::MAX || tap_weights[tap] > tap_weights[pick])
+            {
+                pick = tap;
+            }
+        }
+        tap_cells[pick]
+    }
+}
+
+/// The key `WorldSampler::code_cell` votes on, per world cell: crust type,
+/// orogeny type and event id packed together, so a winning cell carries every
+/// code layer consistently.
+pub fn code_keys(crust_type: &[u8], orogeny_type: &[u8], event_id: &[u16]) -> Vec<u32> {
+    crust_type
+        .iter()
+        .zip(orogeny_type)
+        .zip(event_id)
+        .map(|((&c, &o), &e)| u32::from(c) << 24 | u32::from(o) << 16 | u32::from(e))
+        .collect()
 }
 
 /// The doubled-angle components (cos 2theta, sin 2theta) of an axial-angle
@@ -1226,5 +1321,56 @@ mod tests {
             moved += usize::from((ki, kj) != (ci, cj));
         }
         assert!(moved > 0, "the warp moves some cells across a coarse edge");
+    }
+    /// Fine sample positions (blocks) of a 16-cell world, 8 per coarse cell.
+    fn fine_positions(n: usize) -> Vec<f64> {
+        let step = COARSE_CELL_BLOCKS as f64 / 8.0;
+        (0..n * 8).map(|k| (k as f64 + 0.5) * step).collect()
+    }
+
+    #[test]
+    fn code_votes_keep_uniform_areas_and_thin_strips_and_drop_lone_cells() {
+        let n = 16;
+        let sampler = WorldSampler::new(n, 7, (0, 0), n as i64 * COARSE_CELL_BLOCKS);
+        let fine = fine_positions(n);
+        let cell = COARSE_CELL_BLOCKS as f64;
+
+        // Uniform keys: the answer is the warped nearest cell.
+        let uniform = vec![5u32; n * n];
+        for &z in &fine {
+            for &x in &fine {
+                let (pu, pv) = sampler.warped(x, z);
+                let nearest = (pv.floor() as i64).rem_euclid(n as i64) as usize * n
+                    + (pu.floor() as i64).rem_euclid(n as i64) as usize;
+                assert_eq!(sampler.code_cell(&uniform, x, z), nearest, "({x}, {z})");
+            }
+        }
+
+        // One column of key 1 (column 8) in key 0: a sample at its centre line
+        // returns it, whatever the warp does (at most 0.45 cells), and one two
+        // columns or more away does not.
+        let column: Vec<u32> = (0..n * n).map(|c| u32::from(c % n == 8)).collect();
+        for &z in &fine {
+            let hit = sampler.code_cell(&column, 8.5 * cell, z);
+            assert_eq!(column[hit], 1, "z = {z}");
+            for &x in fine.iter().filter(|&&x| (x / cell - 8.5).abs() >= 2.0) {
+                assert_eq!(column[sampler.code_cell(&column, x, z)], 0, "({x}, {z})");
+            }
+        }
+
+        // A lone cell of key 1 in key 0 is outvoted everywhere.
+        let mut lone = vec![0u32; n * n];
+        lone[8 * n + 8] = 1;
+        for &z in &fine {
+            for &x in &fine {
+                assert_eq!(lone[sampler.code_cell(&lone, x, z)], 0, "({x}, {z})");
+            }
+        }
+    }
+
+    #[test]
+    fn code_keys_pack_the_three_code_layers() {
+        let keys = code_keys(&[2, 1], &[3, 0], &[258, 7]);
+        assert_eq!(keys, vec![2 << 24 | 3 << 16 | 258, 1 << 24 | 7]);
     }
 }
