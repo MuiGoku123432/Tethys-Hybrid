@@ -3,6 +3,7 @@
 //! `read_world_cell`) returned on the worker.
 
 use eframe::egui;
+use tethys_engine::column::{ColumnSettings, column_from_height};
 use tethys_render::cell::{CellValue, CellValues, WorldCellValues, WorldSource};
 
 use crate::worker::FieldError;
@@ -63,12 +64,14 @@ pub fn show(
 }
 
 /// The selected world position's values, read on the worker: the drawn height and
-/// where it comes from, then each stored layer at that position.
+/// where it comes from, then each stored layer at that position. `block_units` adds
+/// the surface block y the column rule builds from that height.
 pub fn show_world(
     ui: &mut egui::Ui,
     selected: Option<(i64, i64)>,
     inspected: Option<&Result<WorldCellValues, FieldError>>,
     loading: bool,
+    block_units: bool,
 ) {
     ui.separator();
     ui.horizontal(|ui| {
@@ -101,7 +104,16 @@ pub fn show_world(
         WorldSource::Region((rx, rz)) => format!("region ({rx}, {rz})"),
         WorldSource::Broad => "broad pass (region not built)".to_owned(),
     };
-    ui.label(format!("height {} m from the {source}", values.height));
+    if block_units {
+        // note: section::height_label maps height to y the same way.
+        let y = column_from_height(f64::from(values.height), &ColumnSettings::default()).surface_y;
+        ui.label(format!(
+            "surface y {y} ({} m) from the {source}",
+            values.height
+        ));
+    } else {
+        ui.label(format!("height {} m from the {source}", values.height));
+    }
     egui::Grid::new("world-inspector")
         .striped(true)
         .show(ui, |ui| {

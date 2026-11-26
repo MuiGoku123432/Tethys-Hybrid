@@ -75,6 +75,8 @@ pub struct WorldApp {
     scene_rect: egui::Rect,
     opts: RenderOpts,
     overlay: bool,
+    /// Heights shown as Minecraft block y beside metres (display only).
+    block_units: bool,
     max_side: u32,
     focus: Option<(i64, i64)>,
     hover: Option<(i64, i64)>,
@@ -144,6 +146,7 @@ impl WorldApp {
             inspected: None,
             cell_loading: false,
             section_tool: false,
+            block_units: false,
             section_drag: None,
             latest_profile: 0,
             section: None,
@@ -413,6 +416,8 @@ impl WorldApp {
         ui.heading("Display");
         let restyle = ui.checkbox(&mut self.opts.hillshade, "hillshade").changed();
         ui.checkbox(&mut self.overlay, "region states");
+        ui.checkbox(&mut self.block_units, "Minecraft units")
+            .on_hover_text("Show heights as block y (25 m blocks, 7 m per block up, sea at y 64).");
         if self.overlay {
             ui.label(
                 egui::RichText::new(
@@ -894,7 +899,9 @@ impl eframe::App for WorldApp {
             egui::Panel::bottom("section")
                 .resizable(true)
                 .default_size(220.0)
-                .show(ui, |ui| section::show(ui, result, exaggeration));
+                .show(ui, |ui| {
+                    section::show(ui, result, exaggeration, self.block_units)
+                });
         }
         egui::Panel::left("controls")
             .resizable(true)
@@ -913,6 +920,7 @@ impl eframe::App for WorldApp {
                             self.selected,
                             self.inspected.as_ref(),
                             self.cell_loading,
+                            self.block_units,
                         );
                     });
                 });

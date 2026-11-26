@@ -454,7 +454,7 @@ impl eframe::App for App {
                     if self.latest_profile != self.applied_profile {
                         ui.spinner();
                     }
-                    section::show(ui, result, exaggeration);
+                    section::show(ui, result, exaggeration, false);
                 });
         }
         egui::Panel::left("controls")

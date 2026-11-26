@@ -49,7 +49,7 @@ pub fn canonical_query(v: &View) -> String {
 
 /// Percent-encodes like JavaScript's `encodeURIComponent`, but keeps `,` literal so
 /// `k=-1,0` stays readable.
-fn pct(s: &str) -> String {
+pub fn pct(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.!~*'(),".contains(&b) {

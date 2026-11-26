@@ -2,6 +2,7 @@
 //! the map, painted with the egui `Painter` (no plotting crate).
 
 use eframe::egui;
+use tethys_engine::column::{ColumnSettings, column_from_height};
 use tethys_render::format_value;
 use tethys_render::profile::Profile;
 
@@ -32,9 +33,26 @@ fn chart_size(avail: egui::Vec2, length_m: f64, span_m: f64, exaggeration: f64) 
     }
 }
 
+/// A height label: metres, or with `block_units` the surface block y the column rule
+/// builds there (default column settings).
+// note: inspector::show_world maps height to y the same way.
+fn height_label(h: f32, block_units: bool) -> String {
+    if block_units {
+        let y = column_from_height(f64::from(h), &ColumnSettings::default()).surface_y;
+        format!("y {y}")
+    } else {
+        format!("{} m", format_value(h))
+    }
+}
+
 /// Draws the profile with the D-18 `exaggeration` (vertical over horizontal scale), or
-/// the worker's error.
-pub fn show(ui: &mut egui::Ui, section: &Result<Profile, FieldError>, exaggeration: f64) {
+/// the worker's error. `block_units` labels heights as Minecraft block y.
+pub fn show(
+    ui: &mut egui::Ui,
+    section: &Result<Profile, FieldError>,
+    exaggeration: f64,
+    block_units: bool,
+) {
     let p = match section {
         Ok(p) => p,
         Err(e) => {
@@ -44,10 +62,10 @@ pub fn show(ui: &mut egui::Ui, section: &Result<Profile, FieldError>, exaggerati
     };
     let (lo, hi) = height_range(&p.heights);
     ui.label(format!(
-        "cross-section · {:.1} km · min {} m · max {} m · vertical x{exaggeration:.1}",
+        "cross-section · {:.1} km · min {} · max {} · vertical x{exaggeration:.1}",
         p.length_m / 1000.0,
-        format_value(lo),
-        format_value(hi)
+        height_label(lo, block_units),
+        height_label(hi, block_units)
     ));
     // Sea level is always on the chart.
     let (bottom, top) = (lo.min(0.0), hi.max(0.0));
@@ -85,14 +103,14 @@ pub fn show(ui: &mut egui::Ui, section: &Result<Profile, FieldError>, exaggerati
     painter.text(
         rect.left_top() + egui::vec2(4.0, 2.0),
         egui::Align2::LEFT_TOP,
-        format!("{} m", format_value(top)),
+        height_label(top, block_units),
         font.clone(),
         text,
     );
     painter.text(
         rect.left_bottom() + egui::vec2(4.0, -2.0),
         egui::Align2::LEFT_BOTTOM,
-        format!("{} m", format_value(bottom)),
+        height_label(bottom, block_units),
         font,
         text,
     );
@@ -101,6 +119,13 @@ pub fn show(ui: &mut egui::Ui, section: &Result<Profile, FieldError>, exaggerati
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn height_label_shows_metres_or_surface_y() {
+        assert_eq!(height_label(700.0, false), "700 m");
+        assert_eq!(height_label(700.0, true), "y 163");
+        assert_eq!(height_label(0.0, true), "y 63");
+    }
 
     #[test]
     fn height_range_skips_non_finite_values() {

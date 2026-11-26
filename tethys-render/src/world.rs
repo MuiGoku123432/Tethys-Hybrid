@@ -309,6 +309,37 @@ pub fn region_tile(src: &DetailSource, index: (u32, u32), r: &Resolved) -> Rgba 
     )
 }
 
+/// Region `index` without its apron, its edge cells hillshaded from its built
+/// neighbours; `None` when it is not built (or is ocean-only). Used by
+/// `tethys render --world --region` and the agent twin's `/world/map.png`.
+pub fn region_image(
+    files: &WorldFiles,
+    layout: &WorldLayout,
+    broad: &BroadHeights,
+    index: (u32, u32),
+    r: &Resolved,
+) -> Result<Option<Rgba>, EngineError> {
+    let side = i64::from(layout.regions_per_side);
+    let mut regions = BTreeMap::new();
+    for dz in -1i64..=1 {
+        for dx in -1i64..=1 {
+            let (x, z) = (i64::from(index.0) + dx, i64::from(index.1) + dz);
+            if !(0..side).contains(&x) || !(0..side).contains(&z) {
+                continue;
+            }
+            let at = (x as u32, z as u32);
+            if let Some(h) = files.load_region_height(at)? {
+                regions.insert(at, h);
+            }
+        }
+    }
+    if !regions.contains_key(&index) {
+        return Ok(None);
+    }
+    let src = DetailSource::new(layout, broad, &regions);
+    Ok(Some(crop_apron(&region_tile(&src, index, r))))
+}
+
 /// Broad chunk `c` with its apron, one pixel per broad cell.
 pub fn chunk_tile(
     layout: &WorldLayout,
