@@ -37,15 +37,16 @@ use crate::stages::crust::{
 use crate::stages::region::{REGION_CODE_VERSION, REGION_STAGE};
 use crate::stages::relief::{self, ReliefInputs, ReliefParams};
 use crate::stages::tectonics::features::FeatureKind;
-use crate::stages::tectonics::history::{PresentFields, WorldHistory};
+use crate::stages::tectonics::history::{CONTINENTAL, PresentFields, WorldHistory};
 use crate::stages::tectonics::{WORLD_CODE_VERSION, WorldSampler, axial_components};
 use crate::stages::uplift::{self, CellFrame, UpliftInputs, UpliftParams, Zones};
+use crate::torus;
 use crate::world::cut::{CUT_CODE_VERSION, Crop, border_taper};
 use crate::{ENGINE_VERSION, grid::WindowSums};
 
 /// Code version of the broad pass, its stage entry in the world key. It
 /// changes when broad tiles or tables change for the same inputs.
-pub const BROAD_CODE_VERSION: u32 = 5;
+pub const BROAD_CODE_VERSION: u32 = 6;
 /// Name of the broad pass in the world key and in its tiles' headers.
 pub const BROAD_STAGE: &str = "broad";
 /// Names of the per-event table sidecars: each band's half-width (uplift) and
@@ -240,10 +241,25 @@ pub fn broad_pass_tiled(
     let (mut elevation, low_cause) = {
         let boundary = codes(&h.boundary_type);
         drop(code);
+        // The continental share, thickness and seafloor age come from smoothed
+        // world fields, not the codes: one pass keeps only what the crust reads.
+        let crust = world_crust(&h.crust_type, &present.thickness, &h.age, h.n);
+        let (share, thickness): (Vec<f32>, Vec<f32>) = map_cells(whole, |x, z| {
+            let (x, z) = (at.x(x), at.z(z));
+            let sdf = sampler.continuous(&crust.sdf, x, z);
+            let share = (0.5 - sdf * h.cell_m / WORLD_TYPE_RAMP_M).clamp(0.0, 1.0);
+            let blend = share * sampler.continuous(&crust.thickness_cont, x, z)
+                + (1.0 - share) * sampler.continuous(&crust.thickness_ocean, x, z);
+            (share as f32, blend as f32)
+        })
+        .into_iter()
+        .unzip();
+        let crust_age = sample(&sampler, &at, whole, &crust.age_ocean);
+        drop(crust);
         let inputs = BroadCrustInputs {
-            crust_type: &crust_type,
-            thickness: &sample(&sampler, &at, whole, &present.thickness),
-            crust_age: &sample(&sampler, &at, whole, &h.age),
+            share: &share,
+            thickness: &thickness,
+            crust_age: &crust_age,
             orogeny_type: &orogeny,
             orogeny_age: &orogeny_age,
             trench_depth: &sample(&sampler, &at, whole, &present.trench_depth),
@@ -395,6 +411,101 @@ pub(crate) fn sample(
     map_cells(win, |x, z| {
         sampler.continuous(field, at.x(x), at.z(z)) as f32
     })
+}
+
+/// Number of binomial passes over the world crust fields before the B-spline
+/// samples them. One pass (standard deviation 0.71 coarse cells, 3.4 km)
+/// rounds the cell staircase of the history into the B-spline and keeps a
+/// 3-cell (14 km) isthmus as land; two passes drown it. More passes round
+/// coasts further and move them inland where they are narrow.
+const WORLD_CRUST_SMOOTH_PASSES: usize = 1;
+/// Width in metres of the ramp from oceanic to continental share across the
+/// smoothed outline. It is the width of the square box the broad crust averaged
+/// the nearest crust code over before ((2 x 5 + 1) cells of 800 m), so a
+/// straight coast keeps its place; a wider ramp blurs coasts into slopes, a
+/// narrower one brings the staircase back.
+const WORLD_TYPE_RAMP_M: f64 = 8_800.0;
+
+/// The history's crust as smooth fields on the world grid (row-major, `n` a
+/// side): the signed distance to the continental outline in cells (negative
+/// inland, 0 at the edge between a continental and an oceanic cell) and the
+/// thickness and seafloor age of each crust type, each type extended into the
+/// other from its nearest cell so no value of one type leaks into the other's
+/// field near a coast.
+struct WorldCrust {
+    sdf: Vec<f64>,
+    thickness_cont: Vec<f64>,
+    thickness_ocean: Vec<f64>,
+    age_ocean: Vec<f64>,
+}
+
+/// The `WorldCrust` of a history's crust type, thickness and seafloor age,
+/// each field smoothed `WORLD_CRUST_SMOOTH_PASSES` times. Where the history has
+/// no continent or no ocean the fields keep their own values and the distance
+/// is plus or minus `n` cells.
+fn world_crust(crust_type: &[u8], thickness: &[f64], age: &[f64], n: usize) -> WorldCrust {
+    let continental: Vec<bool> = crust_type.iter().map(|&c| c == CONTINENTAL).collect();
+    let oceanic: Vec<bool> = continental.iter().map(|&c| !c).collect();
+    let (to_ocean, ocean_at) = torus::feature_transform(&oceanic, n);
+    let (to_land, land_at) = torus::feature_transform(&continental, n);
+    let (empty_land, empty_ocean) = (land_at[0] == usize::MAX, ocean_at[0] == usize::MAX);
+    let sdf: Vec<f64> = (0..n * n)
+        .map(|c| match (continental[c], empty_land, empty_ocean) {
+            (_, true, _) => n as f64,
+            (_, _, true) => -(n as f64),
+            (true, _, _) => 0.5 - to_ocean[c],
+            (false, _, _) => to_land[c] - 0.5,
+        })
+        .collect();
+    // A field's value at each cell: its own where `own`, else the nearest cell
+    // of the other kind's, if any.
+    let extend = |field: &[f64], own: &[bool], nearest: &[usize]| -> Vec<f64> {
+        (0..n * n)
+            .map(|c| {
+                if own[c] || nearest[c] == usize::MAX {
+                    field[c]
+                } else {
+                    field[nearest[c]]
+                }
+            })
+            .collect()
+    };
+    let smooth = |mut field: Vec<f64>| {
+        for _ in 0..WORLD_CRUST_SMOOTH_PASSES {
+            field = binomial_wrapped(&field, n);
+        }
+        field
+    };
+    WorldCrust {
+        sdf: smooth(sdf),
+        thickness_cont: smooth(extend(thickness, &continental, &land_at)),
+        thickness_ocean: smooth(extend(thickness, &oceanic, &ocean_at)),
+        age_ocean: smooth(extend(age, &oceanic, &ocean_at)),
+    }
+}
+
+// note: the same 3 x 3 binomial pass as `report::smooth_wrapped` (private, and
+// that file holds the U4 gate statistics). Second use; extract on a third.
+/// One pass of the 3 x 3 binomial kernel (1 2 1 by 1 2 1, over 16) on the
+/// torus, summed in a fixed order.
+fn binomial_wrapped(field: &[f64], n: usize) -> Vec<f64> {
+    let wrap = |k: usize, d: isize| (k as isize + d).rem_euclid(n as isize) as usize;
+    let mut rows = vec![0.0; n * n];
+    for j in 0..n {
+        for i in 0..n {
+            rows[j * n + i] =
+                field[j * n + wrap(i, -1)] + 2.0 * field[j * n + i] + field[j * n + wrap(i, 1)];
+        }
+    }
+    let mut out = vec![0.0; n * n];
+    for j in 0..n {
+        for i in 0..n {
+            out[j * n + i] =
+                (rows[wrap(j, -1) * n + i] + 2.0 * rows[j * n + i] + rows[wrap(j, 1) * n + i])
+                    / 16.0;
+        }
+    }
+    out
 }
 
 pub(crate) fn sample_codes(sampler: &WorldSampler, at: &Positions, win: Window) -> Vec<u32> {
@@ -835,4 +946,58 @@ pub fn write_broad(
         }
     }
     Ok(BroadFiles { tiles, sidecars })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OCEANIC: u8 = 1;
+
+    /// A world `n` a side: continental where `land(x, z)`, with the thickness
+    /// and age of each type.
+    fn world(n: usize, land: impl Fn(usize, usize) -> bool) -> (Vec<u8>, Vec<f64>, Vec<f64>) {
+        let (mut kind, mut thickness, mut age) = (Vec::new(), Vec::new(), Vec::new());
+        for z in 0..n {
+            for x in 0..n {
+                let l = land(x, z);
+                kind.push(if l { CONTINENTAL } else { OCEANIC });
+                thickness.push(if l { 36_000.0 } else { 7_000.0 });
+                age.push(if l { 1_000.0 } else { 60.0 });
+            }
+        }
+        (kind, thickness, age)
+    }
+
+    #[test]
+    fn world_crust_keeps_a_straight_coast_and_extends_each_type() {
+        let n = 48;
+        // (a) A straight coast at x = 24.
+        let (kind, thickness, age) = world(n, |x, _| x < 24);
+        let crust = world_crust(&kind, &thickness, &age, n);
+        for z in 0..n {
+            assert!(crust.sdf[z * n + 23] < 0.0, "row {z}");
+            assert!(crust.sdf[z * n + 24] > 0.0, "row {z}");
+        }
+        for c in 0..n * n {
+            assert!((crust.thickness_cont[c] - 36_000.0).abs() < 1e-9);
+            assert!((crust.thickness_ocean[c] - 7_000.0).abs() < 1e-9);
+            assert!((crust.age_ocean[c] - 60.0).abs() < 1e-9);
+        }
+
+        // (b) A lone oceanic cell inside land still has continental thickness.
+        let (kind, thickness, age) = world(n, |x, z| (x, z) != (20, 20));
+        let crust = world_crust(&kind, &thickness, &age, n);
+        assert!((crust.thickness_cont[20 * n + 20] - 36_000.0).abs() < 1e-9);
+
+        // (c) With no ocean every field keeps its own value.
+        let (kind, thickness, age) = world(n, |_, _| true);
+        let crust = world_crust(&kind, &thickness, &age, n);
+        for c in 0..n * n {
+            assert!((crust.sdf[c] + n as f64).abs() < 1e-9);
+            assert!((crust.thickness_cont[c] - thickness[c]).abs() < 1e-9);
+            assert!((crust.thickness_ocean[c] - thickness[c]).abs() < 1e-9);
+            assert!((crust.age_ocean[c] - age[c]).abs() < 1e-9);
+        }
+    }
 }

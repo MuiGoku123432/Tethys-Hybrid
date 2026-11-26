@@ -1310,8 +1310,13 @@ fn smooth_te_wrapped(te: &[f64], ocean: &[bool], n: usize, sigma_cells: f64) -> 
 /// sampled from the world history (`correction` from the world flexure) and
 /// the border band (`taper`, `world::cut::border_band`).
 pub(crate) struct BroadCrustInputs<'a> {
-    pub crust_type: &'a [u8],
+    /// Continental share 0..=1 of each cell, from the world crust's smoothed
+    /// outline.
+    pub share: &'a [f32],
+    /// Crust thickness, m: the share's blend of the two crust types' smoothed
+    /// thickness.
     pub thickness: &'a [f32],
+    /// Seafloor age, Myr: oceanic crust extended under continents.
     pub crust_age: &'a [f32],
     pub orogeny_type: &'a [u8],
     pub orogeny_age: &'a [f32],
@@ -1422,8 +1427,11 @@ fn world_shelf_width_at(seed: u64, p: &CrustParams, active_m: f64, x_m: f64, z_m
 }
 
 /// The crust stage's rules over the whole broad grid `g` (sea level at the
-/// datum, 0 m): isostasy on the sampled thickness and seafloor age (on the
-/// world's cooling curve, `world_seafloor_depth_m`), the world flexure with
+/// datum, 0 m): isostasy on the smoothed thickness and seafloor age (on the
+/// world's cooling curve, `world_seafloor_depth_m`), blended between the
+/// continental and oceanic offset by the cell's continental share
+/// (`BroadCrustInputs::share`), which comes from a smoothed outline rather than
+/// a box mean of the nearest crust code, the world flexure with
 /// continental moats filled to a plain (`FORELAND_PLAIN_M`), trenches,
 /// interior and continent-scale swell and coast roughness keyed by the world
 /// salt at world metres, and the border band in place of the edge fade: the
@@ -1441,14 +1449,11 @@ pub(crate) fn broad_crust(
 ) -> (Vec<f32>, Vec<u8>) {
     let w = g.cells;
     let mpc = g.metres_per_cell;
-    let mask: Vec<bool> = t.crust_type.iter().map(|&c| c == CONTINENTAL).collect();
-    let radius = (TYPE_BLEND_M / mpc).round() as usize;
-    let continental = box_mean(&mask, w, w, radius);
     // Structural elevation: isostasy, flexure with its moats filled, and
     // trenches.
     let structural: Vec<f64> = (0..w * w)
         .map(|i| {
-            let share = continental[i];
+            let share = f64::from(t.share[i]);
             let reference = f64::from(p.reference_thickness_m);
             let oceanic_offset = reference
                 - world_seafloor_depth_m(f64::from(t.crust_age[i])) / (AIRY * WATER)
@@ -1465,7 +1470,6 @@ pub(crate) fn broad_crust(
             e - f64::from(t.trench_depth[i]) * (1.0 - share)
         })
         .collect();
-    drop(continental);
     let water: Vec<bool> = structural.iter().map(|&e| e <= 0.0).collect();
     let shore = distance_transform(&water, w);
     drop(water);
@@ -1492,12 +1496,12 @@ pub(crate) fn broad_crust(
     drop(structural);
     let rift: Vec<bool> = t.orogeny_type.iter().map(|&o| o == OROGENY_RIFT).collect();
     let foreland: Vec<bool> = t.correction.iter().map(|&c| c < -FORELAND_MIN_M).collect();
-    let thin: Vec<bool> = mask
+    let thin: Vec<bool> = t
+        .share
         .iter()
         .zip(t.thickness)
-        .map(|(&continental, &h)| continental && h < p.thin_crust_m)
+        .map(|(&share, &h)| share >= 0.5 && h < p.thin_crust_m)
         .collect();
-    drop(mask);
     let causes: [(&[bool], u8); 3] = [
         (&rift, LOW_CAUSE_RIFT),
         (&foreland, LOW_CAUSE_FORELAND),
@@ -2416,7 +2420,7 @@ mod tests {
     /// hold `crust_type`, `thickness` and `age` everywhere else quiet: no
     /// orogeny, trench, boundary, flexure or border band.
     struct Quiet {
-        crust_type: Vec<u8>,
+        share: Vec<f32>,
         thickness: Vec<f32>,
         age: Vec<f32>,
         zeros: Vec<f32>,
@@ -2434,8 +2438,16 @@ mod tests {
                     age.push(a);
                 }
             }
+            // What `broad_crust` computed itself before the world crust took
+            // over: the box mean of the continental mask over `TYPE_BLEND_M`.
+            let mask: Vec<bool> = crust_type.iter().map(|&c| c == CONTINENTAL).collect();
+            let radius = (TYPE_BLEND_M / 800.0).round() as usize;
+            let share = box_mean(&mask, cells, cells, radius)
+                .into_iter()
+                .map(|v| v as f32)
+                .collect();
             Quiet {
-                crust_type,
+                share,
                 thickness,
                 age,
                 zeros: vec![0.0; cells * cells],
@@ -2445,7 +2457,7 @@ mod tests {
 
         fn crust(&self, cells: usize) -> (Vec<f32>, Vec<u8>) {
             let inputs = BroadCrustInputs {
-                crust_type: &self.crust_type,
+                share: &self.share,
                 thickness: &self.thickness,
                 crust_age: &self.age,
                 orogeny_type: &self.codes,
@@ -2564,7 +2576,7 @@ mod tests {
             })
             .collect();
         let inputs = BroadCrustInputs {
-            crust_type: &quiet.crust_type,
+            share: &quiet.share,
             thickness: &quiet.thickness,
             crust_age: &quiet.age,
             orogeny_type: &quiet.codes,
