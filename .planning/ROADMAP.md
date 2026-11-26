@@ -236,11 +236,21 @@ Plans:
   5. World creation at the 200k default takes at most 10 minutes and 16 GB peak memory.
 
 Plans:
+**Wave 1**
 - [ ] [Finite World](../docs/plans/2026-11-24-1428-feat-finite-world-plan.md) — U1–U13 committed and pushed on feat/finite-world (2026-11-25), plus world height y -512..2031 and code review fixes; waiting on the user's viewer flyover, then the PR; U14 (more mountain ranges from real processes) is next in this phase
 - [ ] 02.2-01-PLAN.md — U14 iteration 0: range metric, land hypsometry and upland by last setting in the world report; baselines on seeds 1, 2, 2444543505858278042 (no behaviour change)
+
+**Wave 2** *(blocked on Wave 1 completion)*
 - [ ] 02.2-02-PLAN.md — U14 iteration 1: relict orogens seeded at t0 as logged Collision events; gate, survey, flyover
+
+**Wave 3** *(blocked on Wave 2 completion)*
 - [ ] 02.2-03-PLAN.md — U14 iteration 2: passive-margin rift shoulders and escarpments in the broad crust; survey, flyover
+
+**Wave 4** *(blocked on Wave 3 completion)*
 - [ ] 02.2-04-PLAN.md — U14 iteration 3: world-only upper-plate regime tuning; survey, flyover
+
+**Cross-cutting constraints:** <!-- gsd:generated -->
+- World creation at 196,608 blocks takes at most 600 s and at most 16,000,000,000 bytes resident on each gate seed (criterion 5)
 
 ### Phase 02.2.1: In-game world creation UI (INSERTED)
 
