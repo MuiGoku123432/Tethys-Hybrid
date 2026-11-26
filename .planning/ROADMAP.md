@@ -26,7 +26,8 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [ ] **Phase 2: Native Bridge and First Chunks** - Sable-style packaged Rust natives, JNI, Tethys terrain in a NeoForge world up to y 1024, and the TerraBlender spike
 - [ ] **Phase 02.1: Terrain quality: relief shape, horizontal scale, and old versus young range distinction in game** (INSERTED) - U1–U20 implemented; in-game walk (criterion 13) skipped by the user 2026-11-24, branch unmerged
 - [ ] **Phase 02.2: Finite World** (INSERTED) - One finite wrapped world per seed (200k blocks default): whole-world tectonics, an 800 m broad pass and 400 m regions refined in the background, judged by viewer flyover
-- [ ] **Phase 02.2.1: In-game world creation UI** (INSERTED, deferred) - Waits until the mod builds finite worlds in game
+- [ ] **Phase 02.2.1: In-game world creation UI** (INSERTED, deferred) - Waits until the mod builds finite worlds in game (Phase 02.3)
+- [ ] **Phase 02.3: Finite World in Game** (INSERTED) - The mod catches up: Minecraft builds the finite world (JNI, chunk generator, endless ocean past the edge, spawn, background regions, distant terrain)
 - [ ] **Phase 3: Rivers Drain the Continent** - Lake-aware drainage and implicit erosion over rock strata, with leak and sink checks, tracing, tuning, reports and first measured speeds
 - [ ] **Phase 4: Climate and Coasts, Scenes Emerge** - Climate, glaciation, sea-level change and sediment produce Scene A and Scene C found by seed survey, with biomes in game
 - [ ] **Phase 5: Block-Scale World** - Explicit water, rock-strata blocks, sub-cell refinement and a cave water-safety mask hold at block resolution with 0 leaking river blocks
@@ -222,7 +223,7 @@ Plans:
 
 **Existing detailed plan:** [Finite World](../docs/plans/2026-11-24-1428-feat-finite-world-plan.md) (R1–R18, units U1–U13, executed with Compound Engineering). Branch `feat/finite-world`, cut from `feat/terrain-quality-02.1` at `0cdf81a`. Gate results are in [02.2-SURVEY.md](phases/02.2-finite-world/02.2-SURVEY.md).
 
-**Goal:** Flying over a Tethys seed in the viewer feels like looking at a real world at a believable scale. One finite world per seed (default 200k blocks, accepted 100k–400k) is simulated whole: plates drift on a wrapped domain building continents of different sizes, island arcs, hotspot chains, rifted microcontinents and real ocean floor; a whole-world pass at about 800 m sets the broad landscape; 400 m regional detail is refined in the background, nearest first, and cached. The playable world has an ocean border; an in-game wrap and playing these worlds in Minecraft are out of scope (next phase).
+**Goal:** Flying over a Tethys seed in the viewer feels like looking at a real world at a believable scale. One finite world per seed (default 200k blocks, accepted 100k–400k) is simulated whole: plates drift on a wrapped domain building continents of different sizes, island arcs, hotspot chains, rifted microcontinents and real ocean floor; a whole-world pass at about 800 m sets the broad landscape; 400 m regional detail is refined in the background, nearest first, and cached. The playable world has an ocean border; playing these worlds in Minecraft is Phase 02.3; an in-game wrap stays after the POC.
 **Requirements**: Plan R1–R18 (no new REQUIREMENTS.md IDs)
 **Depends on:** Phase 02.1
 **Plans:** 1 plan (U1–U13)
@@ -235,13 +236,13 @@ Plans:
   5. World creation at the 200k default takes at most 10 minutes and 16 GB peak memory.
 
 Plans:
-- [ ] [Finite World](../docs/plans/2026-11-24-1428-feat-finite-world-plan.md) — U1–U9 committed on feat/finite-world (U4 gate passed, recorded in 02.2-SURVEY.md); U10 (background builder and cache tools) in progress; U11 viewer LOD, U12 report/determinism/ENG-08, U13 survey and records remain
+- [ ] [Finite World](../docs/plans/2026-11-24-1428-feat-finite-world-plan.md) — U1–U13 committed and pushed on feat/finite-world (2026-11-25), plus world height y -512..2031 and code review fixes; waiting on the user's viewer flyover, then the PR; U14 (more mountain ranges from real processes) is next in this phase
 
 ### Phase 02.2.1: In-game world creation UI (INSERTED)
 
 **Goal:** Creating a Tethys world in Minecraft feels designed: a clean, professional world settings screen with a live map preview, and world creation told as a story instead of a frozen loading bar. The player picks the Tethys preset, shapes the world with plain-language settings and presets while the preview updates, then watches the world being made (stages named as geology, the map filling in) and arrives only when the game is steady.
 **Requirements**: TBD (defined in discuss/plan; no REQUIREMENTS.md IDs yet)
-**Depends on:** Phase 02.2 (finite world, background region builder, world twin) and the mod building finite worlds in game (not yet owned by any phase)
+**Depends on:** Phase 02.2 (finite world, background region builder, world twin) and Phase 02.3 (the mod building finite worlds in game)
 **Status:** Deferred 2026-11-25 (user) until the mod catches up: the mod's JNI still opens per-continent worlds only, so a creation screen would preview a world Create cannot build. First discuss pass saved as [02.2.1-ASSUMPTIONS-DRAFT.md](phases/02.2.1-in-game-world-creation-ui/02.2.1-ASSUMPTIONS-DRAFT.md).
 **Plans:** 0 plans
 
@@ -255,6 +256,28 @@ Plans:
 
 Plans:
 - [ ] TBD (run /gsd-plan-phase 02.2.1 to break down)
+
+### Phase 02.3: Finite World in Game (INSERTED)
+
+**Goal:** The world the user flew over in the viewer is the world Minecraft builds. Creating a Tethys world opens the seed's finite world in game; walking and flying over it matches the viewer, with endless ocean past the playable edge.
+**Requirements**: TBD (defined in discuss/plan)
+**Depends on:** Phase 02.2 (finite world engine, world-wide passes, background region builder and cache)
+**Decided:** 2026-11-25 (user): updating the mod is its own phase after 02.2; 02.2 stays judged in the viewer only.
+**Plans:** 0 plans
+
+**Scope:**
+- JNI and the chunk generator open the finite world per seed instead of per-continent tiles.
+- Endless ocean beyond the playable edge (DEC-P22-06 edge decision).
+- Spawn placed on a continent.
+- Regions built in the background at game time, nearest the player first, using the shared cache.
+- Distant terrain for Voxy / Distant Horizons from the world-wide data.
+- The in-game walk deferred from Phase 02.1 (criterion 13) happens here, on finite-world terrain.
+- Already done in 02.2: world height y -512..2031 at vanilla sea level, 5 m per block (mod JSONs and Java defaults).
+
+**Out of scope:** in-game wrap (after the POC); the world creation screen (Phase 02.2.1).
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 02.3 to break down)
 
 ### Phase 3: Rivers Drain the Continent
 **Goal**: On a simulated continent every river reaches the sea or a lake, lakes keep their outlets, rock hardness shapes the erosion, and the developer can trace, tune, compare and review all of it.
