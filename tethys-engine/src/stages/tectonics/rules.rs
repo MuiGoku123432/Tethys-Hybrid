@@ -250,6 +250,22 @@ impl Episodes {
         e.id
     }
 
+    /// Logs an episode that ended before the history began, from `t_start` to
+    /// `t_end` (both negative Myr), and returns its id. It is never open, so no
+    /// later `contact` extends it; later steps can only restamp the cells that
+    /// carry its id.
+    pub(super) fn seed(
+        &mut self,
+        kind: EventKind,
+        plates: (u8, u8),
+        (t_start, t_end): (f64, f64),
+    ) -> u16 {
+        debug_assert!(t_start <= t_end);
+        let event = self.open_event(kind, plates, t_start);
+        self.events[event].t_end_myr = t_end;
+        self.events[event].id
+    }
+
     /// Index of the event a new episode writes to: a new event while the log has
     /// room, else the reused one (Pitfall 10).
     fn open_event(&mut self, kind: EventKind, plates: (u8, u8), t0: f64) -> usize {
@@ -2862,6 +2878,29 @@ mod tests {
         assert_eq!((events[0].t_start_myr, events[0].t_end_myr), (0.0, 6.0));
         assert_eq!(events[0].peak_rate_mm_yr, 30.0);
         assert_eq!(events[1].t_start_myr, 18.0);
+    }
+
+    #[test]
+    fn a_seeded_episode_keeps_its_times_and_is_never_extended() {
+        let mut book = Episodes::with_cap(MAX_WORLD_EVENTS);
+        let pair = (0, 1);
+        assert_eq!(book.seed(EventKind::Collision, pair, (-350.0, -300.0)), 1);
+        assert_eq!(book.seed(EventKind::Collision, pair, (-700.0, -650.0)), 2);
+        assert_eq!(
+            book.contact(EventKind::Collision, pair, (0.0, 0.5), 10.0),
+            3
+        );
+        let events = book.into_world_events();
+        assert_eq!(events.len(), 3);
+        assert_eq!(
+            (events[0].t_start_myr, events[0].t_end_myr),
+            (-350.0, -300.0)
+        );
+        assert_eq!(
+            (events[1].t_start_myr, events[1].t_end_myr),
+            (-700.0, -650.0)
+        );
+        assert_eq!((events[2].t_start_myr, events[2].t_end_myr), (0.0, 0.5));
     }
 
     /// Critical-taper widening lives on the open episode: it accumulates, clamps

@@ -23,6 +23,7 @@ const SALT_OUTLINE_V: u64 = 0x574f_5756; // "WOWV"
 const SALT_BOUNDARY_U: u64 = 0x5742_5755; // "WBWU"
 const SALT_BOUNDARY_V: u64 = 0x5742_5756; // "WBWV"
 const SALT_RIFT: u64 = 0x5752_4654; // "WRFT"
+const SALT_RELICT: u64 = 0x5752_4c43; // "WRLC"
 
 /// Fewest and most plates seeded inside the supercontinent, and in the ocean
 /// around it. Each continental plate carries one piece of the supercontinent
@@ -108,6 +109,9 @@ pub(super) struct WorldLayout {
     pub(super) speed: Vec<f64>,
     /// Share of the history spent dispersing.
     pub(super) dispersal_frac: f64,
+    /// The inherited collision belts seeded inside the supercontinent, before
+    /// the rifts that split it (`relict_belts`).
+    pub(super) relict: Relict,
 }
 
 /// The starting layout of the world keyed by `salt` on the n x n torus.
@@ -116,6 +120,7 @@ pub(super) fn layout(salt: u64, n: usize, p: &TectonicsParams) -> WorldLayout {
     let r = |key: u64, i: u64| f64::from(unit_f32(hash(salt, key, 0, 0, i)));
     let centre = (side * r(SALT_SUPER, 0), side * r(SALT_SUPER, 1));
     let land = supercontinent(salt, n, centre);
+    let relict = relict_belts(salt, n, &land);
     let seeds = plate_seeds(salt, n, &land);
     let mut owner = plate_owners(salt, n, &seeds);
     // The warped boundaries can cut a plate into pieces; each joins the
@@ -187,6 +192,7 @@ pub(super) fn layout(salt: u64, n: usize, p: &TectonicsParams) -> WorldLayout {
         centre,
         speed,
         dispersal_frac: lo + (hi - lo) * r(SALT_CYCLE, 0),
+        relict,
     }
 }
 
@@ -504,9 +510,199 @@ fn supercontinent(salt: u64, n: usize, centre: (f64, f64)) -> Vec<bool> {
     scale.iter().map(|&s| s <= cut).collect()
 }
 
+/// Domain side, in coarse cells, at which the relict belt count is
+/// `RELICT_BELTS`: the default width's. The count scales with the domain's
+/// area (the belts' own size does not), never below one belt.
+const RELICT_REFERENCE_CELLS: f64 = 1536.0;
+/// Fewest and most inherited collision belts seeded in the supercontinent at
+/// the reference width (RESEARCH Pattern 1 starting value). The history runs
+/// 150 Myr from nothing, so without them no range older than the history
+/// exists today; more belts raise the share of continental interior that
+/// stands as an old range.
+const RELICT_BELTS: (usize, usize) = (6, 10);
+/// A belt's length in cells (about 740 to 1,840 km at 4.8 km). Longer belts
+/// read as one range across a continent but are more likely to be cut by a
+/// rift.
+const RELICT_LENGTH_CELLS: (f64, f64) = (154.0, 384.0);
+/// A belt's half-width in cells (40 to 100 km). The smoothstep profile
+/// across it must stay wide: a narrow belt makes a crust step that shows as
+/// a wall (RESEARCH Pitfall 1).
+const RELICT_HALF_WIDTH_CELLS: (f64, f64) = (8.0, 21.0);
+/// Crust thickness the belt adds at its crest (m, RESEARCH Pattern 1
+/// starting value). `relax` decays about half of it over the history, so
+/// 12 to 20 km at t0 leaves about 0.7 to 1.5 km of elevation today. Lower
+/// values give lower old ranges and less risk to micro-rift breakup
+/// (RESEARCH Pitfall 3).
+const RELICT_EXCESS_M: (f64, f64) = (12_000.0, 20_000.0);
+/// A belt's orogeny age before the history began (Myr), stored as
+/// `orogeny_t = -age`. Older belts read as older to the relief's age
+/// smoothing, which lowers and rounds them.
+const RELICT_AGE_MYR: (f64, f64) = (250.0, 700.0);
+/// Length of the seeded collision event, ending at the belt's age (Myr).
+pub(super) const RELICT_SPAN_MYR: f64 = 50.0;
+/// Share of a belt's length over which each end tapers to nothing, so a belt
+/// dies out along strike instead of ending in a wall.
+const RELICT_END_TAPER_FRAC: f64 = 0.2;
+/// Heading change per cell walked is twice this many radians times a slow
+/// noise value in [-1, 1]. RESEARCH Pattern 1 started at 0.15, which turns a
+/// 250-cell belt through several radians (measured: net turns of 1 to 20
+/// rad, loops and spirals); 0.015 gives net turns of a few tenths of a
+/// radian to about one, long arcs like an old orogen. Higher values curl
+/// belts harder.
+const RELICT_CURL_RAD: f64 = 0.015;
+/// Share of a belt's crest height that slow noise along the belt can take
+/// away, so the crest rises and falls instead of staying level.
+const RELICT_CREST_NOISE: f64 = 0.4;
+
+/// One seeded relict belt.
+pub(super) struct RelictBelt {
+    /// Age of the belt's orogeny before the history began (Myr).
+    pub(super) age_myr: f64,
+}
+
+/// The relict belts rasterised on the world grid (row-major, n x n).
+pub(super) struct Relict {
+    pub(super) belts: Vec<RelictBelt>,
+    /// 0 for no belt, else the index in `belts` plus one.
+    pub(super) belt: Vec<u16>,
+    /// Crust thickness the belt adds (m); 0 where `belt` is 0.
+    pub(super) excess_m: Vec<f64>,
+    /// Axial strike of the belt at its nearest centre-line cell, in degrees
+    /// [0, 180) from +x toward +z.
+    pub(super) strike_deg: Vec<f64>,
+    /// Distance from the centre line over the half-width: 0 on the centre
+    /// line, 1 at the edge.
+    pub(super) across: Vec<f64>,
+}
+
+/// Hashed relict belts on the supercontinent `land` (the world grid before
+/// the rifts that split it). Each belt starts on a hashed land cell and
+/// walks one cell per step along a heading that drifts with slow noise, so it
+/// curves; the centre line is rasterised on the torus, and the belt's
+/// excess falls from the crest over its half-width as a smoothstep, tapers
+/// to nothing at both ends and varies slowly along strike. Where belts cross,
+/// the larger excess wins, which keeps the field continuous.
+fn relict_belts(salt: u64, n: usize, land: &[bool]) -> Relict {
+    let side = n as f64;
+    let cells = n * n;
+    let draw = |i: u64| f64::from(unit_f32(hash(salt, SALT_RELICT, 0, 0, i)));
+    let between = |(lo, hi): (f64, f64), u: f64| lo + (hi - lo) * u;
+    let scale = side / RELICT_REFERENCE_CELLS;
+    let wanted = count_in(draw(0), RELICT_BELTS) as f64 * scale * scale;
+    let count = (wanted.round() as usize).max(1);
+    let wrap = |v: f64| (v.floor() as i64).rem_euclid(n as i64) as usize;
+    let mut out = Relict {
+        belts: Vec::new(),
+        belt: vec![0; cells],
+        excess_m: vec![0.0; cells],
+        strike_deg: vec![0.0; cells],
+        across: vec![0.0; cells],
+    };
+    for k in 0..count as u64 {
+        let base = 1 + 1000 * k;
+        let length = between(RELICT_LENGTH_CELLS, draw(base)).round() as usize;
+        let half = between(RELICT_HALF_WIDTH_CELLS, draw(base + 1));
+        let crest_m = between(RELICT_EXCESS_M, draw(base + 2));
+        let age_myr = between(RELICT_AGE_MYR, draw(base + 3));
+        let mut heading = std::f64::consts::TAU * draw(base + 4);
+        let start = (0..SEED_TRIES)
+            .map(|t| ((draw(base + 10 + t) * cells as f64) as usize).min(cells - 1))
+            .find(|&c| land[c]);
+        let Some(start) = start else { continue };
+        // Centre-line cells in walk order, each with its strike, arc
+        // position and crest-noise factor; a cell walked twice keeps its
+        // first.
+        let mut mask = vec![false; cells];
+        let mut line: Vec<(usize, f64, f64, f64)> = Vec::new();
+        let (mut x, mut z) = ((start % n) as f64 + 0.5, (start / n) as f64 + 0.5);
+        for step in 0..length {
+            let c = wrap(z) * n + wrap(x);
+            if !mask[c] {
+                mask[c] = true;
+                let strike = heading.to_degrees().rem_euclid(180.0);
+                let strike = if strike >= 180.0 { 0.0 } else { strike };
+                let at = (((c % n) as f64 + 0.5) / side, ((c / n) as f64 + 0.5) / side);
+                let u = (0.5 + noise::periodic_fbm((salt, SALT_RELICT + 100 + k), 8, 2, 0.5, at))
+                    .clamp(0.0, 1.0);
+                line.push((c, strike, step as f64 / length as f64, u));
+            }
+            x += libm::cos(heading);
+            z += libm::sin(heading);
+            let at = ((x / side).rem_euclid(1.0), (z / side).rem_euclid(1.0));
+            heading += 2.0
+                * RELICT_CURL_RAD
+                * noise::periodic_fbm((salt, SALT_RELICT + 1 + k), 16, 3, 0.5, at);
+        }
+        line.sort_by_key(|e| e.0);
+        let (dist, nearest) = torus::feature_transform(&mask, n);
+        drop(mask);
+        let id = out.belts.len() as u16 + 1;
+        for c in 0..cells {
+            let d = dist[c];
+            if d >= half {
+                continue;
+            }
+            let Ok(at) = line.binary_search_by_key(&nearest[c], |e| e.0) else {
+                continue;
+            };
+            let (_, strike, s, u) = line[at];
+            let excess = crest_m
+                * noise::smoothstep(1.0 - d / half)
+                * noise::smoothstep(s.min(1.0 - s) / RELICT_END_TAPER_FRAC)
+                * (1.0 - RELICT_CREST_NOISE * u);
+            if excess > out.excess_m[c] {
+                out.belt[c] = id;
+                out.excess_m[c] = excess;
+                out.strike_deg[c] = strike;
+                out.across[c] = d / half;
+            }
+        }
+        out.belts.push(RelictBelt { age_myr });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relict_belts_are_smooth_repeatable_and_wrap() {
+        let n = 256;
+        let land = vec![true; n * n];
+        let a = relict_belts(7, n, &land);
+        let b = relict_belts(7, n, &land);
+        assert_eq!(a.belt, b.belt);
+        assert_eq!(a.excess_m, b.excess_m);
+        assert_eq!(a.strike_deg, b.strike_deg);
+        assert_eq!(a.across, b.across);
+        assert!(!a.belts.is_empty(), "no belt seeded");
+        for id in 1..=a.belts.len() as u16 {
+            assert!(a.belt.contains(&id), "belt {id} has no cell");
+        }
+        for c in 0..n * n {
+            let on = a.belt[c] != 0;
+            assert_eq!(on, a.excess_m[c] > 0.0, "cell {c}");
+            assert!((0.0..=RELICT_EXCESS_M.1).contains(&a.excess_m[c]));
+            if on {
+                assert!(
+                    (0.0..180.0).contains(&a.strike_deg[c]),
+                    "strike {}",
+                    a.strike_deg[c]
+                );
+                assert!((0.0..=1.0).contains(&a.across[c]), "across {}", a.across[c]);
+            }
+        }
+        // 0.9 km of crust per km over a 4.8 km cell (RESEARCH Pitfall 1).
+        let step_max = 4_320.0;
+        for c in 0..n * n {
+            let (i, j) = (c % n, c / n);
+            for nc in [j * n + (i + 1) % n, ((j + 1) % n) * n + i] {
+                let d = (a.excess_m[c] - a.excess_m[nc]).abs();
+                assert!(d <= step_max, "cells {c}, {nc}: {d} m");
+            }
+        }
+    }
 
     #[test]
     fn attractors_gather_in_the_window_and_one_in_the_cropped_ocean() {

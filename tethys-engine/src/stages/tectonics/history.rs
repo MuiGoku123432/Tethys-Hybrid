@@ -17,14 +17,14 @@
 
 use super::features::{self, Feature, Features};
 use super::plates::{
-    Cell, Composite, GapRule, Plate, composite, composite_wrapped, continental_fraction,
-    suture_hole_cap_cells,
+    Cell, Composite, GapRule, MAX_THICKNESS_M, Plate, composite, composite_wrapped,
+    continental_fraction, suture_hole_cap_cells,
 };
 use super::rules::{
     self, AccretionParams, ArcParams, Boundaries, CollisionParams, CouplingParams, CoverParams,
     Episodes, MAX_WORLD_EVENTS, RegimeParams, RetroArcParams, RiftZone, StepCtx, TrenchParams,
 };
-use super::world_layout;
+use super::world_layout::{self, RELICT_SPAN_MYR, Relict};
 use super::{
     SPEED_LIMIT_MM_YR, TectonicsParams, arc_band_m_for, backarc_band_m_for, coarse_cells,
     edge_band_m_for, massif_reach_m_for, wedge_band_m_for,
@@ -33,6 +33,7 @@ use crate::continent::ContinentSpec;
 use crate::hash::{hash, unit_f32};
 use crate::noise;
 use crate::params::{COARSE_CELL_BLOCKS, WORLD_METRES_PER_BLOCK};
+use crate::stages::uplift::FULL_STRAIN;
 use crate::torus::{self, wrap_offset};
 
 const SALT_LAYOUT: u64 = 0x544c_4159; // "TLAY"
@@ -1456,6 +1457,9 @@ pub struct WorldHistory {
     pub features: Vec<Feature>,
     /// World-fixed hotspot plumes (coarse cells).
     pub plumes: Vec<(f64, f64)>,
+    /// Continental crust the relict belts were seeded on at t0, km2; 0 when
+    /// none.
+    pub relict_seeded_km2: f64,
     /// The present-day fields the broad and regional passes sample.
     pub present: PresentFields,
 }
@@ -1580,6 +1584,7 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
     let mut rifts: Vec<WorldRift> = Vec::new();
     let rift_steps = micro_rift_steps(salt, dispersal_steps);
     let mut book = Episodes::with_cap(MAX_WORLD_EVENTS);
+    let relict_seeded_km2 = seed_relicts(&mut plates, &world.relict, &mut book, n, cell_m);
     let plumes = features::plumes(salt, n);
     let mut features = Features::new(salt, n, cell_m, plumes.clone());
     let mut last: Option<Composite> = None;
@@ -1715,8 +1720,99 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
         orogeny_type: comp.orogeny,
         features,
         plumes: plumes.iter().map(|p| p.at).collect(),
+        relict_seeded_km2,
         present,
     }
+}
+
+/// Stamps the relict belts into the plates' memory at t0 and logs each as one
+/// Collision episode that ended before the history began. A belt belongs to
+/// the two plates holding most of its continental cells (one plate twice when
+/// a single plate holds it all, ascending ranks), and a belt with no
+/// continental cell gets no event. Each seeded cell takes the belt's excess
+/// thickness (capped at `MAX_THICKNESS_M`) and its memory of an old collision
+/// orogen: event, code, age, strike, full strain and position across the
+/// belt, with no fold fill so no fresh foothills are zoned. At t0 a plate's
+/// frame is the world's, so a local cell's centre, floored and wrapped, is its
+/// world cell. Returns the continental crust seeded, km2.
+fn seed_relicts(
+    plates: &mut [Plate],
+    relict: &Relict,
+    book: &mut Episodes,
+    n: usize,
+    cell_m: f64,
+) -> f64 {
+    let world_cell = |plate: &Plate, l: usize| {
+        let (x, z) = plate.cell_centre(l);
+        let wrap = |v: f64| (v.floor() as i64).rem_euclid(n as i64) as usize;
+        wrap(z) * n + wrap(x)
+    };
+    let mut held = vec![vec![0usize; plates.len()]; relict.belts.len()];
+    for (rank, plate) in plates.iter().enumerate() {
+        let local = &plate.local;
+        for l in 0..local.owned.len() {
+            if local.owned[l] && local.crust_type[l] == CONTINENTAL {
+                let belt = relict.belt[world_cell(plate, l)];
+                if belt != 0 {
+                    held[usize::from(belt) - 1][rank] += 1;
+                }
+            }
+        }
+    }
+    let event: Vec<Option<u16>> = relict
+        .belts
+        .iter()
+        .zip(&held)
+        .map(|(belt, held)| {
+            // The plate with most cells, then the next most (ties to the
+            // lower rank), or the same plate when it holds the whole belt.
+            let mut first: Option<usize> = None;
+            for (rank, &k) in held.iter().enumerate() {
+                if k > 0 && first.is_none_or(|f| k > held[f]) {
+                    first = Some(rank);
+                }
+            }
+            let first = first?;
+            let mut second = first;
+            let mut best = 0;
+            for (rank, &k) in held.iter().enumerate() {
+                if rank != first && k > best {
+                    best = k;
+                    second = rank;
+                }
+            }
+            let pair = (first.min(second) as u8, first.max(second) as u8);
+            Some(book.seed(
+                EventKind::Collision,
+                pair,
+                (-belt.age_myr - RELICT_SPAN_MYR, -belt.age_myr),
+            ))
+        })
+        .collect();
+    let mut seeded = 0usize;
+    for plate in plates.iter_mut() {
+        for l in 0..plate.local.owned.len() {
+            if !plate.local.owned[l] || plate.local.crust_type[l] != CONTINENTAL {
+                continue;
+            }
+            let c = world_cell(plate, l);
+            let belt = usize::from(relict.belt[c]);
+            let Some(id) = belt.checked_sub(1).and_then(|b| event[b]) else {
+                continue;
+            };
+            let local = &mut plate.local;
+            local.thickness[l] = (local.thickness[l] + relict.excess_m[c]).min(MAX_THICKNESS_M);
+            local.event[l] = id;
+            local.orogeny[l] = EventKind::Collision.code();
+            local.orogeny_t[l] = -relict.belts[belt - 1].age_myr;
+            local.fold[l] = relict.strike_deg[c];
+            local.strain[l] = FULL_STRAIN;
+            local.belt_pos[l] = relict.across[c];
+            local.belt_fill[l] = 0.0;
+            seeded += 1;
+        }
+    }
+    seeded as f64 * (cell_m / 1000.0) * (cell_m / 1000.0)
 }
 
 /// The present-day fields of a finished world history (`PresentFields`), by

@@ -760,6 +760,19 @@ fn run_world_tectonics(args: &WorldTectonicsArgs) -> Result<bool, String> {
     .map(|(name, code)| format!("{name} {:.0}", km2(&|c| h.orogeny_type[c] == code)))
     .collect();
     println!("km2 by last setting: {}", settings.join(", "));
+    let is_relict = |id: u16| {
+        id != 0
+            && h.events
+                .get(usize::from(id) - 1)
+                .is_some_and(|e| e.t_start_myr < 0.0)
+    };
+    let seeded = h.relict_seeded_km2;
+    let carried = km2(&|c| h.crust_type[c] == CONTINENTAL && is_relict(h.event_id[c]));
+    println!(
+        "relict belts: {} seeded on {seeded:.0} km2 of continental crust; {carried:.0} km2 still carry them (share {:.3})",
+        h.events.iter().filter(|e| e.t_start_myr < 0.0).count(),
+        if seeded > 0.0 { carried / seeded } else { 0.0 },
+    );
     let mut floor: Vec<f64> = (0..h.n * h.n)
         .filter(|&c| h.crust_type[c] != CONTINENTAL)
         .map(|c| h.age[c])

@@ -2100,6 +2100,7 @@ mod tests {
             orogeny_type: vec![0; n * n],
             features: Vec::new(),
             plumes: Vec::new(),
+            relict_seeded_km2: 0.0,
             present: PresentFields::quiet(n * n),
         }
     }
