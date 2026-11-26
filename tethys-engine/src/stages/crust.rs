@@ -1395,6 +1395,81 @@ fn continental_swell_m(salt: u64, (x_m, z_m): (f64, f64), shore_m: f64, e: f64) 
     (shape * weight).max(-0.5 * e)
 }
 
+const SALT_MARGIN_SHOULDER: u64 = 0x4d53_484c; // "MSHL"
+/// Crest height of a passive-margin (rift) shoulder at full weight: the
+/// flexural rebound of the rift flank holds the land beside a rifted coast up
+/// as an escarpment and a coast-parallel upland (the Drakensberg, the Western
+/// Ghats, the Serra do Mar), 0.5 to 1.5 km above the interior plain (RESEARCH
+/// Pattern 2, after Weissel and Karner 1989). Raising it lifts every shoulder
+/// by the same amount and steepens the scarp toward the sea.
+const MARGIN_SHOULDER_UP_M: f64 = 1200.0;
+/// Distance from the shore to the crest. A larger value puts the scarp further
+/// inland and makes it a gentler ramp from the coast.
+const MARGIN_SHOULDER_CREST_M: f64 = 40_000.0;
+/// E-folding distance of the fall inland of the crest. A larger value makes the
+/// upland wider and flatter-topped; a smaller one a thin rim.
+const MARGIN_SHOULDER_DECAY_M: f64 = 150_000.0;
+/// Wavelength of the change of the shoulder along a coast.
+const MARGIN_SHOULDER_WAVELENGTH_M: f64 = 600_000.0;
+/// Doubled-noise values at which the shoulder starts and reaches full weight
+/// along a coast: roughly half of a passive coast carries one, the rest stays a
+/// plain, so no continent gets a ring of uplands (RESEARCH Pitfall 4).
+const MARGIN_SHOULDER_NOISE: (f64, f64) = (0.0, 0.5);
+
+/// Rift-shoulder height in metres at (`x_m`, `z_m`) world metres for land at
+/// elevation `e`, `shore_m` metres from the nearest water and `active_m`
+/// metres from the nearest convergent boundary: zero at sea, at the shore (so
+/// no coastline moves) and at an active margin (weight `smoothstep(active_m /
+/// ACTIVE_MARGIN_REACH_M)`, as the world shelf's). Along a coast the weight
+/// follows two octaves of noise between `MARGIN_SHOULDER_NOISE`, keyed by the
+/// world salt, so a shoulder covers part of a coast only. Across it the
+/// profile climbs by a smoothstep to the crest at `MARGIN_SHOULDER_CREST_M`
+/// and then falls by `exp(-(d - crest) / MARGIN_SHOULDER_DECAY_M)`, continuous
+/// at the crest.
+///
+/// The margin's age is not a factor (RESEARCH Pattern 2 suggests one): every
+/// margin of the supercontinent opens at the start, so the seafloor age beside
+/// a coast does not tell margins apart, and looking it up would need another
+/// full-grid index array (about 0.3 GB at 6,400 cells a side).
+fn passive_margin_shoulder_m(
+    salt: u64,
+    (x_m, z_m): (f64, f64),
+    shore_m: f64,
+    active_m: f64,
+    e: f64,
+) -> f64 {
+    if e <= 0.0 || shore_m <= 0.0 {
+        return 0.0;
+    }
+    let passive = smoothstep(active_m / ACTIVE_MARGIN_REACH_M);
+    if passive == 0.0 {
+        return 0.0;
+    }
+    let scale = 1.0 / MARGIN_SHOULDER_WAVELENGTH_M;
+    let n = fbm(
+        salt,
+        SALT_MARGIN_SHOULDER,
+        (0, 0),
+        2,
+        COAST_LACUNARITY,
+        COAST_GAIN,
+        x_m * scale,
+        z_m * scale,
+    );
+    let n = (2.0 * n).clamp(-1.0, 1.0);
+    let (lo, hi) = MARGIN_SHOULDER_NOISE;
+    let along = smoothstep((n - lo) / (hi - lo));
+    if along == 0.0 {
+        return 0.0;
+    }
+    let profile = if shore_m < MARGIN_SHOULDER_CREST_M {
+        smoothstep(shore_m / MARGIN_SHOULDER_CREST_M)
+    } else {
+        libm::exp(-(shore_m - MARGIN_SHOULDER_CREST_M) / MARGIN_SHOULDER_DECAY_M)
+    };
+    MARGIN_SHOULDER_UP_M * passive * along * profile
+}
+
 /// Wavelength of the world path's change of shelf width along a coast, and
 /// the natural log of the largest factor it widens or narrows the shelf by
 /// (about four times either way).
@@ -1433,8 +1508,8 @@ fn world_shelf_width_at(seed: u64, p: &CrustParams, active_m: f64, x_m: f64, z_m
 /// (`BroadCrustInputs::share`), which comes from a smoothed outline rather than
 /// a box mean of the nearest crust code, the world flexure with
 /// continental moats filled to a plain (`FORELAND_PLAIN_M`), trenches,
-/// interior and continent-scale swell and coast roughness keyed by the world
-/// salt at world metres, and the border band in place of the edge fade: the
+/// interior and continent-scale swell, passive-margin shoulders and coast
+/// roughness keyed by the world salt at world metres, and the border band in place of the edge fade: the
 /// field is pulled toward `ABYSS_DEPTH_M` by the band's taper, so land the
 /// band meets becomes a coast. Open sea is the water connected to the grid's
 /// edge, which lies in the band's abyss beyond the playable world; enclosed
@@ -1473,6 +1548,15 @@ pub(crate) fn broad_crust(
     let water: Vec<bool> = structural.iter().map(|&e| e <= 0.0).collect();
     let shore = distance_transform(&water, w);
     drop(water);
+    // Distance to the nearest convergent boundary, for the shoulder below and
+    // the shelf widths after the enclosed-water step.
+    let convergent: Vec<bool> = t
+        .boundary_type
+        .iter()
+        .map(|&b| b == BOUNDARY_CONVERGENT)
+        .collect();
+    let active_dist = distance_transform(&convergent, w);
+    drop(convergent);
     let octaves = coast_octaves(p, mpc);
     let swell_wavelength = f64::from(p.swell_wavelength_m);
     let mut elevation: Vec<f32> = crate::par::map_ranges(w, |rows| {
@@ -1485,6 +1569,13 @@ pub(crate) fn broad_crust(
                 let mut e = structural[i];
                 e += swell_at(g.salt, p, swell_wavelength, (x_m, z_m), shore[i] * mpc, e);
                 e += continental_swell_m(g.salt, (x_m, z_m), shore[i] * mpc, e);
+                e += passive_margin_shoulder_m(
+                    g.salt,
+                    (x_m, z_m),
+                    shore[i] * mpc,
+                    active_dist[i] * mpc,
+                    e,
+                );
                 e += coast_roughness_m(g.salt, p, octaves, x_m, z_m, e);
                 e += (-ABYSS_DEPTH_M - e) * f64::from(t.taper[i]);
                 out.push(e as f32);
@@ -1517,13 +1608,6 @@ pub(crate) fn broad_crust(
         sea_cells,
     );
     drop((rift, foreland, thin));
-    let convergent: Vec<bool> = t
-        .boundary_type
-        .iter()
-        .map(|&b| b == BOUNDARY_CONVERGENT)
-        .collect();
-    let active_dist = distance_transform(&convergent, w);
-    drop(convergent);
     let shelf_width = |i: usize| {
         let (x_m, z_m) = (g.centre_m(i % w), g.centre_m(i / w));
         world_shelf_width_at(g.salt, p, active_dist[i] * mpc, x_m, z_m)
@@ -2495,6 +2579,47 @@ mod tests {
         assert!((d0 - 2600.0).abs() <= 200.0, "ridge {d0} m");
         assert!((d25 - 4400.0).abs() <= 300.0, "25 Myr {d25} m");
         assert!(d160 - d80 < 0.5 * (d25 - d0), "{d80} m to {d160} m");
+    }
+
+    /// The passive-margin shoulder is zero at sea, at the shore and at an
+    /// active margin, rises to a crest `MARGIN_SHOULDER_CREST_M` inland that
+    /// is higher than the ground nearer the shore and further inland, never
+    /// exceeds `MARGIN_SHOULDER_UP_M`, and covers only part of a coast.
+    #[test]
+    fn the_passive_margin_shoulder_rises_to_a_crest_inland_and_covers_part_of_the_coast() {
+        let far = 10.0 * ACTIVE_MARGIN_REACH_M;
+        let at = |k: usize| (k as f64 * 37_000.0, 12_345.0 + k as f64 * 1_000.0);
+        let shoulder = |k: usize, shore: f64, active: f64, e: f64| {
+            passive_margin_shoulder_m(1, at(k), shore, active, e)
+        };
+        let mut shouldered = 0;
+        for k in 0..400 {
+            assert_eq!(shoulder(k, MARGIN_SHOULDER_CREST_M, far, 0.0), 0.0);
+            assert_eq!(shoulder(k, MARGIN_SHOULDER_CREST_M, far, -50.0), 0.0);
+            assert_eq!(shoulder(k, MARGIN_SHOULDER_CREST_M, 0.0, 300.0), 0.0);
+            assert_eq!(shoulder(k, 0.0, far, 300.0), 0.0);
+            let crest = shoulder(k, MARGIN_SHOULDER_CREST_M, far, 300.0);
+            for d in [
+                0.5 * MARGIN_SHOULDER_CREST_M,
+                MARGIN_SHOULDER_CREST_M + MARGIN_SHOULDER_DECAY_M,
+                MARGIN_SHOULDER_CREST_M + 3.0 * MARGIN_SHOULDER_DECAY_M,
+            ] {
+                let other = shoulder(k, d, far, 300.0);
+                assert!(
+                    crest >= other,
+                    "position {k}: crest {crest} m, at {d} m {other} m"
+                );
+            }
+            assert!((0.0..=MARGIN_SHOULDER_UP_M).contains(&crest), "{crest} m");
+            if crest > 0.0 {
+                shouldered += 1;
+            }
+        }
+        let share = f64::from(shouldered) / 400.0;
+        assert!(
+            (0.2..=0.7).contains(&share),
+            "shoulder covers {share} of the coast"
+        );
     }
 
     /// Open sea is the water connected to the grid's edge, and its margin is
