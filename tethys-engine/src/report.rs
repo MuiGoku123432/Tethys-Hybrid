@@ -1779,10 +1779,16 @@ pub const GATE_CONTINENT_KM2: f64 = 200_000.0;
 /// The median coastline transition width over judged continents is at most
 /// this many coarse cells (9.6 km at 4.8 km cells).
 pub const GATE_TRANSITION_CELLS: f64 = 2.0;
-/// No judged continent's isoperimetric compactness exceeds this, and their
-/// median is at most `GATE_COMPACTNESS_MEDIAN`. A square scores about 0.785
-/// and a disc 1.0.
+/// No judged continent of at least `GATE_COMPACTNESS_MAX_KM2` has an
+/// isoperimetric compactness above this, and the median over every judged
+/// continent is at most `GATE_COMPACTNESS_MEDIAN`. A square scores about
+/// 0.785 and a disc 1.0.
 pub const GATE_COMPACTNESS_MAX: f64 = 0.5;
+/// Continents at least this large (km²) are held to `GATE_COMPACTNESS_MAX`.
+/// Smaller judged continents (about 18,000-28,000 blocks across) may be
+/// rounder, as real small continents and large islands are; they still count
+/// toward the median (user decision 2026-11-25).
+pub const GATE_COMPACTNESS_MAX_KM2: f64 = 500_000.0;
 pub const GATE_COMPACTNESS_MEDIAN: f64 = 0.35;
 /// The fastest plate travels at least this many domain widths.
 pub const GATE_TRAVEL_WIDTHS: f64 = 1.0;
@@ -1807,6 +1813,7 @@ pub struct WorldGate {
     /// Landmasses of any size, inland seas filled.
     pub landmasses: usize,
     pub median_transition_cells: f64,
+    /// Over judged continents of at least `GATE_COMPACTNESS_MAX_KM2`.
     pub max_compactness: f64,
     pub median_compactness: f64,
     pub fastest_travel_widths: f64,
@@ -1891,7 +1898,11 @@ pub fn world_gate(h: &WorldHistory) -> WorldGate {
         land_share,
         landmasses: count as usize,
         median_transition_cells: median(&mut widths),
-        max_compactness: shapes.iter().copied().fold(0.0, f64::max),
+        max_compactness: continents
+            .iter()
+            .filter(|o| o.area_km2 >= GATE_COMPACTNESS_MAX_KM2)
+            .map(|o| o.compactness)
+            .fold(0.0, f64::max),
         median_compactness: median(&mut shapes),
         continents,
         fastest_travel_widths: fastest(false),

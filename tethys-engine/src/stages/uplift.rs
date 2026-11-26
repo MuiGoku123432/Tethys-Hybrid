@@ -68,6 +68,10 @@ const ARC_CODE: u8 = 2;
 /// Width over which collision folds low-pass the belt position and blend
 /// with the terrane and retro-arc rules at a code boundary (KTD16, KTD17).
 const COLLISION_BLEND_M: f64 = 2000.0;
+/// On the world path, width of zone depth over which collision folds fade
+/// out toward a belt's edge: one coarse tectonic cell, the resolution the
+/// sampled belt position has there.
+const WORLD_COLLISION_FRONT_M: f64 = 4800.0;
 /// Width over which the cover that spaces collision folds is averaged: about
 /// one collision fold wavelength (KTD17's 10-14 km target).
 const COLLISION_COVER_SMOOTH_M: f64 = 12_000.0;
@@ -824,6 +828,14 @@ pub(crate) fn uplift_layers(
     let reactivated = |i: usize| orogeny[i] == ARC_CODE && age[i] > 0.0 && wedge_position[i] > 0.0;
     let settings = settings_of(orogeny, age, wedge_position);
     let (w, h, mpc) = (f.w, f.h, f.mpc);
+    // On the world the belt position is sampled from the 4.8 km coarse grid
+    // and falls short of 1 at a belt's front, so the collision folds there
+    // fade over a coarse cell of zone depth instead of `COLLISION_BLEND_M`.
+    let front_m = if zones.is_some() {
+        WORLD_COLLISION_FRONT_M
+    } else {
+        COLLISION_BLEND_M
+    };
     let Zones {
         depth,
         half,
@@ -931,11 +943,11 @@ pub(crate) fn uplift_layers(
                     // The envelope reaches zero at a belt's stamped front;
                     // where the belt ends against ground without orogen
                     // folds anywhere else (its ends along strike, a
-                    // coast), the folds fade out over `COLLISION_BLEND_M`
+                    // coast), the folds fade out over `front_m`
                     // instead of stopping on the code edge.
                     let zoned = structure::collision_envelope(p, belt_pos[i])
                         * f64::from(belt_fill[i]).clamp(0.0, 1.0)
-                        * smoothstep(depth[i] * mpc / COLLISION_BLEND_M);
+                        * smoothstep(depth[i] * mpc / front_m);
                     let mean = folds.relief - folds.centred;
                     (
                         mean + zoned * folds.centred,

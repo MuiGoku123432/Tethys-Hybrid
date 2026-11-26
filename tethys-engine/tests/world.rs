@@ -447,8 +447,9 @@ fn all_threads() {
 
 /// Covers the outline check from the air: at the default 196,608-block width
 /// every gate seed's continents keep sharp, ragged outlines (median coastline
-/// transition at most 2 cells; no continent over 200,000 km² above
-/// compactness 0.5 and their median at most 0.35, measured on the smoothed
+/// transition at most 2 cells over continents of 200,000 km² and up; no
+/// continent of 500,000 km² or more above compactness 0.5, and the median
+/// over continents of 200,000 km² and up at most 0.35, measured on the smoothed
 /// contour), the fastest plate crosses at least one domain width, continents
 /// that dispersal had parted collide again, no landmass meets itself around
 /// the torus, and world tectonics finishes within four minutes.

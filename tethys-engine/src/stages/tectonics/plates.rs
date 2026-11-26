@@ -1555,7 +1555,8 @@ fn heal_sutures(plates: &mut [Plate], comp: &mut Composite, n: usize, rule: &Gap
 }
 
 /// `heal_sutures` on the torus: every wrapped 4-connected oceanic patch of at
-/// most `cap` cells with no cell left unfilled (`NO_CELL`) heals, and so does
+/// most `cap` cells with no cell left unfilled (`NO_CELL`) heals where its
+/// floor is old (young floor only in specks), and so does
 /// every old one-cell channel between the continents of two plates, wherever
 /// it lies.
 fn heal_wrapped(plates: &mut [Plate], comp: &mut Composite, n: usize, rule: &GapRule, cap: usize) {
@@ -1568,13 +1569,24 @@ fn heal_wrapped(plates: &mut [Plate], comp: &mut Composite, n: usize, rule: &Gap
             open[k] |= comp.local[c] == NO_CELL;
         }
     }
+    // A patch of floor older than `SUTURE_CHANNEL_AGE_MYR` heals up to `cap`:
+    // a remnant basin of a closing ocean is old floor. Young floor enclosed by
+    // land heals only in specks of `MIN_SUTURE_HOLE_CELLS` (the slits of a
+    // suture's staircase); a longer patch is a rift opening between pieces of
+    // a breaking continent and stays sea, where healing it would weld the
+    // pieces back together step after step.
+    let old = rule.birth_new - SUTURE_CHANNEL_AGE_MYR;
     let mut enclosed: Vec<usize> = (0..n * n)
         .filter(|&c| {
             let k = label[c] as usize;
-            label[c] != u32::MAX && !open[k] && size[k] <= cap
+            let limit = if comp.birth[c] <= old {
+                cap
+            } else {
+                MIN_SUTURE_HOLE_CELLS
+            };
+            label[c] != u32::MAX && !open[k] && size[k] <= limit
         })
         .collect();
-    let old = rule.birth_new - SUTURE_CHANNEL_AGE_MYR;
     for c in 0..n * n {
         if comp.crust_type[c] != OCEANIC || comp.local[c] == NO_CELL || comp.birth[c] > old {
             continue;

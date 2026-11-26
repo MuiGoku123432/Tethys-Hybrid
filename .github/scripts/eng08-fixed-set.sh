@@ -11,8 +11,9 @@
 #
 # World set, under world/: seeds 1 and 2 as finite worlds at the narrowest width
 # (100000 asked, snapped to 98,304 blocks): each world's sidecars and broad tiles and
-# three regions at the fixed indices in WORLD_REGIONS. Fixed indices keep the set
-# from depending on tuning.
+# three regions at the fixed indices in WORLD_REGIONS. Ocean-only regions write no
+# file, so the indices must hold land on both seeds; re-pick them (and recheck the
+# count) when tuning moves the land.
 set -euo pipefail
 
 # Per-tile files in the manifest: 9 generates x (1 continent JSON + 5 stage .tmap
@@ -23,7 +24,7 @@ EXPECTED_FILES=54
 EXPECTED_WORLD_FILES=44
 WORLD_WIDTH=100000
 WORLD_SEEDS="1 2"
-WORLD_REGIONS="3,3 4,4 2,5"
+WORLD_REGIONS="3,2 4,4 3,5"
 
 if [ "$#" -ne 3 ]; then
     echo "usage: $0 <tethys-binary> <out-dir> <manifest-file>" >&2

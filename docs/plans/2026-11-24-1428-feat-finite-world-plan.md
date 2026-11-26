@@ -54,6 +54,7 @@ The terrain work of Phase 02.1 is worth keeping and sits on top of this. It cove
 - **The phase is judged in the viewer. Game integration, spawn and Voxy come in the next phase.** (session-settled: user-directed — chosen over requiring play in Minecraft in this phase, and over a viewer review plus a game smoke test: shapes will change while being tuned, and keeping the mod in sync would slow that.) Governs R17, R18.
 - **All four island types are in scope:** volcanic arcs, hotspot chains, rifted continent pieces and flooded shelf islands. (session-settled: user-directed — chosen as a full set of four over a subset.) Governs R8.
 - **Worlds are Earth-like and varied from seed to seed.** (session-settled: user-approved — chosen over "always several continents" and over a configurable land amount: variety comes from where the plate history happens to be at the present day.) Governs R7.
+- **Continents are smaller and more numerous than "3 to 7": small continents 8,000-20,000 blocks across, typical 20,000-50,000, major 40,000-70,000 (a major about 40,000 x 60,000 on average; occasional land bridges between pieces are fine; "it doesnt need to be perfect yet just close"), and only an occasional seed with a supercontinent 80,000-150,000 across. The count is however many fit at about 25-35 % land, roughly 8-20 landmasses plus islands at the default width.** The world width stays as decided, and the world report counts a landmass of at least 40,000 km² (about 8,000 blocks square) as a continent. Outside the playable square the world is endless ocean: the ocean border stays in the engine, and the game shows open ocean past the edge in the next phase. (session-settled: user-directed 2026-11-25 — replaces the "3 to 7 continents" part of the Earth-like decision above and R7's count; chosen after the first tuned survey showed one continent of 5.8 M km², 157,000 blocks across, on the review seed.) Governs R7, R16.
 - **The ocean floor gets real tectonic features, and they are part of what the phase is judged on.** (session-settled: user-approved — chosen over simple depth only, and over real features that are not judged: they come largely from the plate simulation and explain where the islands are.) Governs R9.
 - **Regional detail is built after world creation, in the background, nearest regions first.** (session-settled: user-directed — chosen over detail on demand only and over all detail up front before the world opens: fast first view, no waiting while exploring later.) Governs R13, R14.
 - **The world is built by a hybrid: coarse whole-world tectonics, a whole-world 800 m pass for broad shapes, then 400 m regional detail.** (session-settled: user-directed — chosen over everything in one 400 m pass, which needs about 25 to 80 GB of memory at 200k and 100 to 300 GB at 400k; over one whole-world pass at 800 m, which loses small islands, crisp coasts, foothill folds and steep features; and over tectonics re-run per region, which risks seams in crust and history of the kind DEC-02 rejected. Seamless at the scale seen from the air, with full detail where it matters.) Governs R11, R12.
@@ -968,6 +969,23 @@ Human gate before merge: the user flies over the review seed and several random 
 ## Deferred / Open Questions
 
 These entries are review items left for the author. They do not block implementation.
+
+### From the user's U13 flyover (2026-11-25)
+
+The user reviewed U13 in the viewer (review seed and seed 1): "seed 1 actually looks really good", the shapes look decent, and "for now this looks solid". Remaining items, all user-directed:
+
+- **Too few mountain ranges.** This is the next Phase 02.2 unit (U14, investigation first). Find a real process that builds more ranges than plate collision alone, for example:
+  - uplifted blocks that erosion then cuts down;
+  - old orogens that survive as eroded relict ranges, like the Appalachians;
+  - terrane accretion along subduction margins;
+  - rift shoulders and escarpments;
+  - transpression along strike-slip boundaries;
+  - intraplate uplift far from plate edges.
+  
+  Measure it by range count and length per continent against the survey. Keep the tectonics gate bars.
+- **Land bridges** between mid-sized continents are fine occasionally, but need a look later. The 4-connected census also merges bridged pieces, so continent sizes should be measured split at narrow necks.
+- **Blocky range and coast outlines** (stair steps on the 4.8 km grid) are deferred: "good enough for now in the viewer".
+- **Outline gate:** the roundness limit (compactness 0.5) now applies only to continents of 500,000 km² and up (`GATE_COMPACTNESS_MAX_KM2`). Smaller continents may be rounder, and they still count toward the 0.35 median. The user approved this after seed 1's two continents of about 210,000 km² scored 0.565 and 0.52.
 
 ### From 2026-11-24 review
 

@@ -1321,9 +1321,111 @@ pub(crate) struct BroadCrustInputs<'a> {
     pub taper: &'a [f32],
 }
 
+/// Seafloor depth below sea level on the world path, metres positive down:
+/// the plate-cooling curve of Stein and Stein (1992), 2600 m at a ridge,
+/// deepening with the square root of age for 20 Myr and flattening toward
+/// 5651 m on old floor. The two branches meet at 20 Myr without a step. The
+/// per-tile curve (`seafloor_depth_m`) keeps deepening to 6400 m, which left
+/// most of the world's old floor below 6000 m.
+pub fn world_seafloor_depth_m(age_myr: f64) -> f64 {
+    let t = age_myr.max(0.0);
+    if t < 20.0 {
+        2600.0 + 365.0 * t.sqrt()
+    } else {
+        5651.0 - 2473.0 * libm::exp(-0.0278 * t)
+    }
+}
+
+/// On the world path a flexural moat in continental crust is filled with
+/// sediment shed from the range beside it (the Ganges and Po plains): its
+/// surface sits no lower than this, or than the unflexed surface where that is
+/// lower, instead of flooding into a lake or a bay.
+const FORELAND_PLAIN_M: f64 = 80.0;
+
+const SALT_CONTINENTAL_SWELL: u64 = 0x4353_574c; // "CSWL"
+/// Continent-scale swell of the world path: mantle-supported (dynamic)
+/// topography with a wavelength of about this, so a large continent holds
+/// broad uplands and plateaus and broad lowland basins, not one level plain.
+const CONTINENTAL_SWELL_WAVELENGTH_M: f64 = 1_000_000.0;
+/// Height the swell lifts the highest uplands by, and the depth it sinks the
+/// broadest basins by (never more than half the ground's height, so it makes
+/// no sea).
+const CONTINENTAL_SWELL_UP_M: f64 = 1800.0;
+const CONTINENTAL_SWELL_DOWN_M: f64 = 400.0;
+/// The swell is zero at the shore and full this far inland, so coasts stay
+/// low and it never moves a coastline.
+const CONTINENTAL_SWELL_SHORE_M: f64 = 120_000.0;
+
+/// Continent-scale swell in metres at (`x_m`, `z_m`) world metres for land at
+/// elevation `e`, `shore_m` metres from the nearest water: two octaves of
+/// noise keyed by the world salt, raising uplands up to
+/// `CONTINENTAL_SWELL_UP_M` and sinking basins up to
+/// `CONTINENTAL_SWELL_DOWN_M`, ramped in from the shore. Zero at sea.
+fn continental_swell_m(salt: u64, (x_m, z_m): (f64, f64), shore_m: f64, e: f64) -> f64 {
+    if e <= 0.0 {
+        return 0.0;
+    }
+    let weight = smoothstep(shore_m / CONTINENTAL_SWELL_SHORE_M);
+    if weight == 0.0 {
+        return 0.0;
+    }
+    let scale = 1.0 / CONTINENTAL_SWELL_WAVELENGTH_M;
+    let n = fbm(
+        salt,
+        SALT_CONTINENTAL_SWELL,
+        (0, 0),
+        2,
+        COAST_LACUNARITY,
+        0.5,
+        x_m * scale,
+        z_m * scale,
+    );
+    // The noise rarely leaves half its range; doubled, it spans the swell.
+    let n = (2.0 * n).clamp(-1.0, 1.0);
+    let shape = if n > 0.0 {
+        CONTINENTAL_SWELL_UP_M * n
+    } else {
+        CONTINENTAL_SWELL_DOWN_M * n
+    };
+    (shape * weight).max(-0.5 * e)
+}
+
+/// Wavelength of the world path's change of shelf width along a coast, and
+/// the natural log of the largest factor it widens or narrows the shelf by
+/// (about four times either way).
+const WORLD_SHELF_WAVELENGTH_M: f64 = 500_000.0;
+const WORLD_SHELF_LOG_RANGE: f64 = 1.4;
+
+/// Shelf width in metres on the world path: `shelf_width_at`'s narrowing at
+/// an active margin, times a factor between about a quarter and four that
+/// changes over `WORLD_SHELF_WAVELENGTH_M` along the coast. The shelves of a
+/// continent the size of the world's range from a few kilometres to over a
+/// hundred (the Siberian shelf against the Chilean), so the shelf and slope
+/// read as a margin with a history, not one halo of equal width.
+fn world_shelf_width_at(seed: u64, p: &CrustParams, active_m: f64, x_m: f64, z_m: f64) -> f64 {
+    let passive = smoothstep(active_m / ACTIVE_MARGIN_REACH_M);
+    let scale = 1.0 / WORLD_SHELF_WAVELENGTH_M;
+    let n = fbm(
+        seed,
+        SALT_SHELF,
+        (0, 0),
+        2,
+        COAST_LACUNARITY,
+        COAST_GAIN,
+        x_m * scale,
+        z_m * scale,
+    );
+    let n = (2.0 * n).clamp(-1.0, 1.0);
+    f64::from(p.shelf_width_m)
+        * (ACTIVE_SHELF_FRAC + (1.0 - ACTIVE_SHELF_FRAC) * passive)
+        * libm::exp(WORLD_SHELF_LOG_RANGE * n)
+}
+
 /// The crust stage's rules over the whole broad grid `g` (sea level at the
-/// datum, 0 m): isostasy on the sampled thickness and seafloor age, the world
-/// flexure, trenches, interior swell and coast roughness keyed by the world
+/// datum, 0 m): isostasy on the sampled thickness and seafloor age (on the
+/// world's cooling curve, `world_seafloor_depth_m`), the world flexure with
+/// continental moats filled to a plain (`FORELAND_PLAIN_M`), trenches,
+/// interior and continent-scale swell and coast roughness keyed by the world
 /// salt at world metres, and the border band in place of the edge fade: the
 /// field is pulled toward `ABYSS_DEPTH_M` by the band's taper, so land the
 /// band meets becomes a coast. Open sea is the water connected to the grid's
@@ -1342,17 +1444,25 @@ pub(crate) fn broad_crust(
     let mask: Vec<bool> = t.crust_type.iter().map(|&c| c == CONTINENTAL).collect();
     let radius = (TYPE_BLEND_M / mpc).round() as usize;
     let continental = box_mean(&mask, w, w, radius);
-    // Structural elevation: isostasy, flexure and trenches.
+    // Structural elevation: isostasy, flexure with its moats filled, and
+    // trenches.
     let structural: Vec<f64> = (0..w * w)
         .map(|i| {
-            let dh = thickness_anomaly_m(
-                continental[i],
-                f64::from(t.thickness[i]),
-                f64::from(t.crust_age[i]),
-                p,
-            );
-            let e = water_loaded(AIRY * dh + f64::from(t.correction[i]));
-            e - f64::from(t.trench_depth[i]) * (1.0 - continental[i])
+            let share = continental[i];
+            let reference = f64::from(p.reference_thickness_m);
+            let oceanic_offset = reference
+                - world_seafloor_depth_m(f64::from(t.crust_age[i])) / (AIRY * WATER)
+                - OCEANIC_REF_M;
+            let dh = f64::from(t.thickness[i]) + (1.0 - share) * oceanic_offset - reference;
+            let correction = f64::from(t.correction[i]);
+            let flexed = water_loaded(AIRY * dh + correction);
+            let e = if correction < 0.0 {
+                let filled = flexed.max(water_loaded(AIRY * dh).min(FORELAND_PLAIN_M));
+                flexed + share * (filled - flexed)
+            } else {
+                flexed
+            };
+            e - f64::from(t.trench_depth[i]) * (1.0 - share)
         })
         .collect();
     drop(continental);
@@ -1370,6 +1480,7 @@ pub(crate) fn broad_crust(
                 let x_m = g.centre_m(x);
                 let mut e = structural[i];
                 e += swell_at(g.salt, p, swell_wavelength, (x_m, z_m), shore[i] * mpc, e);
+                e += continental_swell_m(g.salt, (x_m, z_m), shore[i] * mpc, e);
                 e += coast_roughness_m(g.salt, p, octaves, x_m, z_m, e);
                 e += (-ABYSS_DEPTH_M - e) * f64::from(t.taper[i]);
                 out.push(e as f32);
@@ -1411,7 +1522,7 @@ pub(crate) fn broad_crust(
     drop(convergent);
     let shelf_width = |i: usize| {
         let (x_m, z_m) = (g.centre_m(i % w), g.centre_m(i / w));
-        shelf_width_at(g.salt, p, active_dist[i] * mpc, x_m, z_m)
+        world_shelf_width_at(g.salt, p, active_dist[i] * mpc, x_m, z_m)
     };
     fill_margins(
         &mut elevation,

@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use tethys_engine::determinism::check_world_determinism;
 use tethys_engine::params::WORLD_METRES_PER_BLOCK;
-use tethys_engine::report::GATE_CONTINENT_KM2;
+use tethys_engine::report::world::CONTINENT_KM2;
 use tethys_engine::report::world::{
     HYPSOMETRY_EDGES_M, SEAM_FACTOR, SEAM_SLACK_M, SWAP_MAX_M, SWAP_MEAN_M, SWAP_WINDOW_M,
     WorldReport, world_report,
@@ -135,7 +135,7 @@ fn print_report(r: &WorldReport) {
         "continents: {} [landmasses of broad height above 0 m, 4-connected, at least {:.0} km2; \
          across: the longer side of the bounding box]",
         r.census.continents.len(),
-        GATE_CONTINENT_KM2
+        CONTINENT_KM2
     );
     for (i, c) in r.census.continents.iter().enumerate() {
         println!(
@@ -158,7 +158,7 @@ fn print_report(r: &WorldReport) {
         i.sliver,
         i.shelf,
         i.other,
-        GATE_CONTINENT_KM2
+        CONTINENT_KM2
     );
     let mut bands = Vec::with_capacity(r.hypsometry.len());
     for (k, share) in r.hypsometry.iter().enumerate() {

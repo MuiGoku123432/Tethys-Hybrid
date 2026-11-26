@@ -3,9 +3,9 @@
 //!
 //! - Land share, landmasses and hypsometry come from the broad pass's height
 //!   over the playable square at the broad cell, border band included.
-//! - Continents are landmasses of at least `GATE_CONTINENT_KM2`, the outline
-//!   gate's size; every smaller landmass is an island, classified by what made
-//!   it.
+//! - Continents are landmasses of at least `CONTINENT_KM2`, about 8,000
+//!   blocks square, the smallest continent the world is tuned to hold; every
+//!   smaller landmass is an island, classified by what made it.
 //! - The seam statistic compares the steps across each shared edge of two
 //!   built regions with the steps just inside it on either side.
 //! - The swap statistic compares each built region with the broad pass over
@@ -22,7 +22,13 @@ use crate::stages::tectonics::history::CONTINENTAL;
 use crate::torus::wrap_period;
 use crate::world::{RegionJobs, World, WorldRegions};
 
-use super::{GATE_CONTINENT_KM2, components};
+use super::components;
+
+/// A landmass at least this large (km²) is a continent in the world report:
+/// about 8,000 blocks (200 km) square, the smallest continent the world is
+/// tuned for. The outline gate judges only the larger ones
+/// (`GATE_CONTINENT_KM2`).
+pub const CONTINENT_KM2: f64 = 40_000.0;
 
 /// Land is broad height above this, in metres.
 pub const SEA_LEVEL_M: f32 = 0.0;
@@ -102,7 +108,7 @@ pub struct CensusGrid<'a> {
 }
 
 /// The landmasses of `g`: 4-connected land cells, not wrapping. A landmass of
-/// at least `GATE_CONTINENT_KM2` is a continent; each smaller one is an
+/// at least `CONTINENT_KM2` is a continent; each smaller one is an
 /// island, classified in this order: an arc volcano's centre on it, a hotspot
 /// volcano's centre on it, then by the crust under most of its cells
 /// (continental on a rifted plate a sliver, other continental a shelf island,
@@ -129,7 +135,7 @@ pub fn census(g: &CensusGrid) -> Census {
     let mut out = Census::default();
     for (l, c) in found.iter().enumerate() {
         let area_km2 = c.cells.len() as f64 * cell_km * cell_km;
-        if area_km2 >= GATE_CONTINENT_KM2 {
+        if area_km2 >= CONTINENT_KM2 {
             let (mut x0, mut x1, mut z0, mut z1) = (usize::MAX, 0, usize::MAX, 0);
             for &i in &c.cells {
                 let (x, z) = (i % g.w, i / g.w);
@@ -578,14 +584,16 @@ mod tests {
     }
 
     #[test]
-    fn three_separate_landmasses_are_three_continents_with_exact_areas() {
+    fn four_separate_landmasses_are_four_continents_with_exact_areas() {
         // 50 km cells (2,000 blocks): 2,500 km2 each.
         let (w, h) = (40, 40);
         let mut land = vec![false; w * h];
         rect(&mut land, w, (1, 11), (1, 11)); // 10 x 10
         rect(&mut land, w, (15, 27), (2, 12)); // 12 x 10
         rect(&mut land, w, (5, 14), (20, 31)); // 9 x 11
-        rect(&mut land, w, (30, 32), (30, 32)); // a 2 x 2 island
+        // A small continent: 4 x 5 cells, 50,000 km2, 10,000 blocks across.
+        rect(&mut land, w, (30, 34), (20, 25));
+        rect(&mut land, w, (30, 32), (30, 32)); // a 2 x 2 island, 10,000 km2
         let none = vec![false; w * h];
         let c = census(&CensusGrid {
             w,
@@ -610,6 +618,10 @@ mod tests {
                 Landmass {
                     area_km2: 247_500.0,
                     across_blocks: 22_000
+                },
+                Landmass {
+                    area_km2: 50_000.0,
+                    across_blocks: 10_000
                 },
             ]
         );

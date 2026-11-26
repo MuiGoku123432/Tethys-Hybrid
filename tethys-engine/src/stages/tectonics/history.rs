@@ -1394,6 +1394,9 @@ const ARRIVE_FRAC: f64 = 0.1;
 /// Spin adds at most this share of a plate's speed at the farthest corner of
 /// its raster, so turning varies rates along a boundary without dominating.
 const SPIN_SHARE: f64 = 0.1;
+/// Slowest dispersing continent, as a fraction of `speed_max_mm_yr`: the
+/// pieces at the supercontinent's centre still drift.
+const DISPERSE_MIN_SPEED: f64 = 0.2;
 /// Largest heading wobble of a converging continent, in radians either side.
 const CONVERGE_WOBBLE: f64 = std::f64::consts::FRAC_PI_6 * 0.5;
 /// Plate motion is redrawn every time the fastest plate could have moved this
@@ -1521,6 +1524,15 @@ impl PresentFields {
     }
 }
 
+/// Share of the per-tile history length (`wilson_cycles` x `cycle_myr`) a
+/// world history lasts: 150 Myr at the defaults. The fastest plates still
+/// cross `WORLD_TRAVEL_WIDTHS` domain widths, so this sets the plates' speed
+/// in mm/yr (about 70 for the fastest at the default width). Over 500 Myr
+/// they crept at under 30 mm/yr: the seafloor of the present day was almost
+/// all older than 200 Myr, with no ridge left to see, and every range was
+/// old, worn and low.
+pub const WORLD_HISTORY_SHARE: f64 = 0.3;
+
 /// Steps of a world history on an n-cell domain (`WORLD_TRAVEL_WIDTHS`).
 pub fn world_steps(n: usize) -> usize {
     (WORLD_TRAVEL_WIDTHS * n as f64 / WORLD_STEP_CELLS).ceil() as usize
@@ -1529,9 +1541,10 @@ pub fn world_steps(n: usize) -> usize {
 /// Runs the world history on the n x n torus keyed by `salt`: one seeded
 /// supercontinent splits along its plates' boundaries and disperses, then
 /// the continents converge on one to three seeded attractor points
-/// (`world_layout`). The history lasts `wilson_cycles` x `cycle_myr` Myr over
-/// `world_steps(n)` steps, so ages and every Myr rate keep their per-tile
-/// meaning while the fastest plate moves `WORLD_STEP_CELLS` per step; the
+/// (`world_layout`). The history lasts `WORLD_HISTORY_SHARE` of
+/// `wilson_cycles` x `cycle_myr` Myr over `world_steps(n)` steps, so ages and
+/// every Myr rate keep their per-tile meaning while the fastest plate moves
+/// `WORLD_STEP_CELLS` per step; the
 /// share spent dispersing is seeded, which places the present day in the
 /// cycle. Motion is redrawn every `STEER_FRAC` of the side in the
 /// no-net-rotation frame with no reference plate.
@@ -1541,7 +1554,7 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
     let world = world_layout::layout(salt, n, p);
     let mut plates = world.plates;
     let steps = world_steps(n);
-    let total_myr = f64::from(p.wilson_cycles) * f64::from(p.cycle_myr);
+    let total_myr = WORLD_HISTORY_SHARE * f64::from(p.wilson_cycles) * f64::from(p.cycle_myr);
     let dt = total_myr / steps as f64;
     let dispersal_steps = (world.dispersal_frac * steps as f64).round() as usize;
     // The rules read the step length from the parameters (`relax`).
@@ -1572,7 +1585,7 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
     let mut last: Option<Composite> = None;
     let mut compression = 0.0;
     let steer = ((STEER_FRAC * n as f64 / WORLD_STEP_CELLS).ceil() as usize).max(1);
-    let mut phase = Phase::Dispersal;
+    let mut phase = Phase::Dispersal(world.centre);
     let mut together: Vec<(u8, u8)> = Vec::new();
     let mut carried: Vec<bool> = plate_continental.clone();
     let mut contacts: std::collections::BTreeSet<(u8, u8)> = std::collections::BTreeSet::new();
@@ -1969,8 +1982,9 @@ fn micro_rift(
 
 /// The part of the cycle the world is in.
 enum Phase {
-    /// The continents push away from each other.
-    Dispersal,
+    /// The continents spread out from the supercontinent's centre (coarse
+    /// cells).
+    Dispersal((f64, f64)),
     /// The point each continental plate converges on (coarse cells).
     Convergence(Vec<Option<(f64, f64)>>),
 }
@@ -2020,7 +2034,11 @@ struct WorldMotion<'a> {
 
 /// Draws every plate's motion. A plate keeps its seeded speed (a fraction of
 /// speed_max) for the whole history. While dispersing, a continental plate
-/// heads along its continent's `repulsion`, away from the other continents.
+/// heads straight away from the supercontinent's centre at `speed_max`
+/// times its distance over the farthest piece's (at least
+/// `DISPERSE_MIN_SPEED`), so the supercontinent spreads like a rising dome
+/// and every piece parts from its neighbours (the repulsion only breaks a tie
+/// at the centre).
 /// While converging, it heads for its attractor, turned by a hashed wobble and
 /// slowing within `ARRIVE_FRAC` of the side. An oceanic plate keeps one hashed
 /// heading for the whole history. Continental plates spin, within
@@ -2030,6 +2048,21 @@ struct WorldMotion<'a> {
 fn draw_world_motions(plates: &mut [Plate], m: &WorldMotion, n: usize, km_per_cell: f64) {
     let side = n as f64;
     let pieces = continents(plates);
+    // The farthest piece from the centre while dispersing, at least a cell.
+    let spread = match m.phase {
+        Phase::Dispersal(centre) => pieces
+            .iter()
+            .flatten()
+            .map(|&((cx, cz), _)| {
+                let (dx, dz) = (
+                    wrap_offset(centre.0, cx, side),
+                    wrap_offset(centre.1, cz, side),
+                );
+                (dx * dx + dz * dz).sqrt()
+            })
+            .fold(1.0, f64::max),
+        Phase::Convergence(_) => 1.0,
+    };
     for (i, plate) in plates.iter_mut().enumerate() {
         let r = |j: u64| {
             f64::from(unit_f32(hash(
@@ -2045,10 +2078,22 @@ fn draw_world_motions(plates: &mut [Plate], m: &WorldMotion, n: usize, km_per_ce
         let mut heading = (libm::cos(angle), libm::sin(angle));
         let mut spins = false;
         match (m.phase, pieces[i]) {
-            (Phase::Dispersal, Some(_)) => {
-                if let Some(push) = repulsion(&pieces, i, side) {
+            (Phase::Dispersal(centre), Some(((cx, cz), _))) => {
+                // Homologous spreading: each piece moves straight away from
+                // the supercontinent's centre at a speed in proportion to its
+                // distance from it, so every pair of neighbours parts and no
+                // piece runs into the one ahead of it.
+                let (dx, dz) = (
+                    wrap_offset(centre.0, cx, side),
+                    wrap_offset(centre.1, cz, side),
+                );
+                let d = (dx * dx + dz * dz).sqrt();
+                if d > 1e-9 {
+                    heading = (dx / d, dz / d);
+                } else if let Some(push) = repulsion(&pieces, i, side) {
                     heading = push;
                 }
+                speed = m.speed_max * (d / spread).clamp(DISPERSE_MIN_SPEED, 1.0);
             }
             (Phase::Convergence(targets), Some(((cx, cz), _))) => {
                 spins = true;
