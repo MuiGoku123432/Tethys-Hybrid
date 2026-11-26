@@ -1013,6 +1013,14 @@ The user reviewed U13 in the viewer (review seed and seed 1): "seed 1 actually l
   - intraplate uplift far from plate edges.
   
   Measure it by range count and length per continent against the survey. Keep the tectonics gate bars.
+
+  **U14 is planned as GSD plans** (research and the user's process pick in `.planning/phases/02.2-finite-world/02.2-RESEARCH.md` and `02.2-CONTEXT.md`), one plan per iteration, each ending in the user's flyover before the next starts:
+  - `.planning/phases/02.2-finite-world/02.2-01-PLAN.md`: iteration 0, range metric, land hypsometry and upland by last setting in the world report; baselines (no behaviour change).
+  - `.planning/phases/02.2-finite-world/02.2-02-PLAN.md`: iteration 1, relict orogens seeded at t0 (world tectonics 6, broad 5, region 4).
+  - `.planning/phases/02.2-finite-world/02.2-03-PLAN.md`: iteration 2, passive-margin rift shoulders in the broad crust (broad 6, region 5).
+  - `.planning/phases/02.2-finite-world/02.2-04-PLAN.md`: iteration 3, world-only upper-plate regime tuning.
+
+  Uplifted blocks are held (design note in 02.2-RESEARCH.md); the high-tail height retune is decided after the flyovers.
 - **Land bridges** between mid-sized continents are fine occasionally, but need a look later. The 4-connected census also merges bridged pieces, so continent sizes should be measured split at narrow necks.
 - **Blocky range and coast outlines** (stair steps on the 4.8 km grid) are deferred: "good enough for now in the viewer".
 - **Outline gate:** the roundness limit (compactness 0.5) now applies only to continents of 500,000 km² and up (`GATE_COMPACTNESS_MAX_KM2`). Smaller continents may be rounder, and they still count toward the 0.35 median. The user approved this after seed 1's two continents of about 210,000 km² scored 0.565 and 0.52.
