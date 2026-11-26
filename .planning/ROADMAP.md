@@ -320,6 +320,7 @@ Plans:
   4. The six vanilla multi-noise parameter maps exist as layers, with river corridors carrying valley values whose width scales with discharge and a minimal override layer for lakes, delta or estuary transitions and fjord walls.
   5. In game, biomes come from those parameters: river biomes cover the simulated river corridors, no ocean biomes appear inland except by deliberate choice, and Regions Unexplored biomes appear in a TerraBlender pack (or the recorded fallback mapping is in effect).
   6. Every stretch of coast carries a type from its tectonic setting, river sediment supply and wave exposure: steep rocky coasts on active margins, broad sandy shores where rivers deliver sediment, pocket beaches between headlands, and shingle or cobble where sand is scarce (beach decision 2026-11-23; VISION-REGISTER V23/V25).
+**User note (2026-11-26, Phase 02.2 flyover):** some coastlines should be steep and cliffed, like the Pacific Northwest (wave-cut cliffs and uplifted marine terraces on active margins), not only gentle ramps. Coast work here must not smooth active margins flat. Block-scale cliff faces belong to Phase 5.
 **Plans**: TBD
 
 ### Phase 5: Block-Scale World
