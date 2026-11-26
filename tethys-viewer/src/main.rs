@@ -1,5 +1,9 @@
 //! `tethys-viewer`: the native desktop viewer (D-01). It shows what the shared render
-//! core draws; generation and rendering run on a background worker (D-08).
+//! core draws; generation and rendering run on background threads (D-08).
+//!
+//! By default it opens one finite world and flies over it at every level of detail.
+//! `--tile` (or giving `--k`) opens the per-tile continent view instead, a developer
+//! mode.
 
 mod app;
 mod inspector;
@@ -8,6 +12,8 @@ mod params;
 mod section;
 mod view;
 mod worker;
+mod world;
+mod world_app;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -22,14 +28,22 @@ struct Args {
     /// World seed (decimal u64).
     #[arg(long, default_value_t = 1)]
     seed: u64,
-    /// Continent grid cell as X,Z, e.g. 0,0 or -1,2.
-    #[arg(long, value_parser = parse_k, allow_hyphen_values = true, default_value = "0,0")]
-    k: (i32, i32),
-    /// Map-file cache root, shared with `tethys serve` and `tethys generate`.
+    /// World width in blocks, 100000..=400000 (snapped to whole regions; default
+    /// 200000, which snaps to 196608).
+    #[arg(long, conflicts_with_all = ["tile", "k"])]
+    width: Option<i64>,
+    /// Map-file cache root, shared with `tethys world` and `tethys generate`.
     #[arg(long, default_value = "tethys-cache")]
     cache: PathBuf,
-    /// Port of a `tethys serve` the copied agent URLs point at (the viewer itself
-    /// opens no socket).
+    /// Developer mode: the per-tile continent view of grid cell `--k` (0,0 when not
+    /// given).
+    #[arg(long)]
+    tile: bool,
+    /// Continent grid cell as X,Z, e.g. 0,0 or -1,2; opens the per-tile view.
+    #[arg(long, value_parser = parse_k, allow_hyphen_values = true)]
+    k: Option<(i32, i32)>,
+    /// Port of a `tethys serve` the copied agent URLs point at (per-tile mode; the
+    /// viewer itself opens no socket).
     #[arg(long, default_value_t = 8787)]
     agent_port: u16,
 }
@@ -46,15 +60,25 @@ fn main() -> ExitCode {
     let result = eframe::run_native(
         "tethys-viewer",
         options,
-        Box::new(|cc| {
-            let app = app::App::new(
-                cc.egui_ctx.clone(),
-                args.seed,
-                args.k,
-                args.cache,
-                args.agent_port,
-            )?;
-            Ok(Box::new(app))
+        Box::new(move |cc| -> Result<Box<dyn eframe::App>, _> {
+            if args.tile || args.k.is_some() {
+                let app = app::App::new(
+                    cc.egui_ctx.clone(),
+                    args.seed,
+                    args.k.unwrap_or((0, 0)),
+                    args.cache,
+                    args.agent_port,
+                )?;
+                Ok(Box::new(app))
+            } else {
+                let app = world_app::WorldApp::new(
+                    cc.egui_ctx.clone(),
+                    args.seed,
+                    args.width,
+                    args.cache,
+                )?;
+                Ok(Box::new(app))
+            }
         }),
     );
     match result {

@@ -33,10 +33,10 @@ pub(crate) fn gradient_noise(
     let (ix, iz) = (x0 as i64, z0 as i64);
     let corner = |dx: i64, dz: i64| {
         // Corner indices fit 24 bits (16.7M) for every validated parameter set.
-        // Worst case is relief: a 16384-block side at 100 m per block over its
-        // 500 m minimum wavelength is 3277 lattice units, times 3^7 = 2187 at
-        // its eighth octave, 7.2M. Crust coast roughness at the default 400 m
-        // cells (50 m per block): 819.2 km over the 2000 m minimum wavelength is
+        // Worst case is relief: a 32768-block side at 100 m per block over its
+        // 500 m minimum wavelength is 6554 lattice units, times 3^7 = 2187 at
+        // its eighth octave, 14.3M. Crust coast roughness at the default 400 m
+        // cells (25 m per block): 819.2 km over the 2000 m minimum wavelength is
         // 410 units, times 2^7 = 52480.
         let packed = ((ix + dx) as u64 & 0xff_ffff)
             | (((iz + dz) as u64 & 0xff_ffff) << 24)
@@ -73,6 +73,54 @@ pub(crate) fn fbm(
         sum += amplitude * gradient_noise(seed, salt, cell, octave, x * frequency, z * frequency);
         norm += amplitude;
         frequency *= lacunarity;
+        amplitude *= gain;
+    }
+    sum / norm
+}
+
+/// `gradient_noise` on a lattice that repeats every `period` units in x and z,
+/// so the field tiles the torus: corner indices wrap before they are hashed.
+fn periodic_gradient_noise(
+    (seed, salt): (u64, u64),
+    period: i64,
+    octave: u32,
+    x: f64,
+    z: f64,
+) -> f64 {
+    let (x0, z0) = (x.floor(), z.floor());
+    let (fx, fz) = (x - x0, z - z0);
+    let (ix, iz) = (x0 as i64, z0 as i64);
+    let corner = |dx: i64, dz: i64| {
+        let packed = ((ix + dx).rem_euclid(period) as u64 & 0xff_ffff)
+            | (((iz + dz).rem_euclid(period) as u64 & 0xff_ffff) << 24)
+            | (u64::from(octave) << 48);
+        let (gx, gz) = GRADIENTS[(hash(seed, salt, 0, 0, packed) % 8) as usize];
+        gx * (fx - dx as f64) + gz * (fz - dz as f64)
+    };
+    let (u, v) = (fade(fx), fade(fz));
+    let top = corner(0, 0) + u * (corner(1, 0) - corner(0, 0));
+    let bottom = corner(0, 1) + u * (corner(1, 1) - corner(0, 1));
+    top + v * (bottom - top)
+}
+
+/// Fractal noise that tiles a square of side 1: (`u`, `v`) in that square, the
+/// coarsest octave `base_period` lattice units across it, each octave twice
+/// the frequency of the last at `gain` times its amplitude, coarsest first and
+/// normalised by the amplitude sum, so the result stays in [-1, 1].
+pub(crate) fn periodic_fbm(
+    key: (u64, u64),
+    base_period: i64,
+    octaves: u32,
+    gain: f64,
+    (u, v): (f64, f64),
+) -> f64 {
+    let (mut period, mut amplitude) = (base_period, 1.0);
+    let (mut sum, mut norm) = (0.0, 0.0);
+    for octave in 0..octaves {
+        let scale = period as f64;
+        sum += amplitude * periodic_gradient_noise(key, period, octave, u * scale, v * scale);
+        norm += amplitude;
+        period *= 2;
         amplitude *= gain;
     }
     sum / norm
@@ -118,6 +166,29 @@ mod tests {
         assert!(
             a.iter().zip(&other).any(|(x, y)| x != y),
             "the cell salts the hash"
+        );
+    }
+
+    #[test]
+    fn periodic_fbm_tiles_the_unit_square() {
+        let key = (7, 0x5445_5354);
+        for i in 0..32 {
+            let t = f64::from(i) / 32.0;
+            let (a, b) = (
+                periodic_fbm(key, 3, 6, 0.55, (t, 0.0)),
+                periodic_fbm(key, 3, 6, 0.55, (t, 1.0)),
+            );
+            assert_eq!(a.to_bits(), b.to_bits(), "z seam at {t}");
+            let (a, b) = (
+                periodic_fbm(key, 3, 6, 0.55, (0.0, t)),
+                periodic_fbm(key, 3, 6, 0.55, (1.0, t)),
+            );
+            assert_eq!(a.to_bits(), b.to_bits(), "x seam at {t}");
+            assert!((-1.0..=1.0).contains(&a));
+        }
+        assert_ne!(
+            periodic_fbm(key, 3, 6, 0.55, (0.3, 0.6)),
+            periodic_fbm(key, 3, 6, 0.55, (0.6, 0.3))
         );
     }
 

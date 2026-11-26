@@ -17,7 +17,7 @@ import org.junit.jupiter.api.Test;
 
 /** COL-02 and PKG-02 end-to-end tests of the world engine handle against the real native. */
 class TethysWorldTest {
-    private static final String SMALL_WORLD = "{\"world\":{\"size_min_blocks\":4096,\"size_max_blocks\":4096}}";
+    private static final String SMALL_WORLD = "{\"world\":{\"size_min_blocks\":8192,\"size_max_blocks\":8192}}";
     private static final TethysWorld.Settings SETTINGS = new TethysWorld.Settings(7.0, 64, -64, 1023);
     private static final Path GAME_DIR = Path.of("build/test-gamedir");
 

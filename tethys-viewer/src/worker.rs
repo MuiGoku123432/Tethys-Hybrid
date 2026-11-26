@@ -9,10 +9,11 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 
 use eframe::egui;
+use tethys_engine::column::ColumnSettings;
 use tethys_engine::params::Overrides;
 use tethys_engine::pipeline::{EngineError, LayerSpec, Request, Run, generate};
 use tethys_render::cell::{CellError, CellValues};
-use tethys_render::profile::{PROFILE_SAMPLES_MAX, Profile};
+use tethys_render::profile::Profile;
 use tethys_render::view::View;
 use tethys_render::{RenderError, Resolved};
 
@@ -68,6 +69,7 @@ pub struct Frame {
     pub spec: &'static LayerSpec,
     pub stage: &'static str,
     pub metres_per_cell: f64,
+    pub blocks_per_cell: i64,
     pub elapsed_ms: u128,
 }
 
@@ -232,6 +234,7 @@ fn run_view(job: &ViewJob, cached: &mut Option<Cached>, cache: &Path) -> Result<
         spec,
         stage: v.stage,
         metres_per_cell: header.metres_per_cell,
+        blocks_per_cell: c.run.continent.blocks_per_cell,
         elapsed_ms: start.elapsed().as_millis(),
     })
 }
@@ -252,24 +255,22 @@ fn run_cell(
     })
 }
 
-/// Samples relief/height along the job's line through the shared helper (D-25), one
-/// sample per cell of line length plus one, within 2..=`PROFILE_SAMPLES_MAX`.
+/// Samples relief/height along the job's line through the shared helper (D-25) at
+/// the blocks chunks build: every block up to `PROFILE_SAMPLES_MAX` samples, evenly
+/// spaced blocks beyond it. Surface y uses the default column settings, the ones the
+/// game builds with.
 fn run_profile(
     job: &ProfileJob,
     cached: &mut Option<Cached>,
     cache: &Path,
 ) -> Result<Profile, FieldError> {
     let c = ensure_run(&job.view, cached, cache)?;
-    let cells = f64::from(job.b.0 - job.a.0).hypot(f64::from(job.b.1 - job.a.1));
-    // Saturating cast: NaN becomes 0 and huge lengths clamp to the maximum.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let samples = (cells.ceil() as usize)
-        .saturating_add(1)
-        .clamp(2, PROFILE_SAMPLES_MAX);
-    tethys_render::profile::read_profile(&c.run, job.a, job.b, samples).map_err(|e| FieldError {
-        field: None,
-        message: e.to_string(),
-    })
+    tethys_render::profile::read_profile(&c.run, job.a, job.b, &ColumnSettings::default()).map_err(
+        |e| FieldError {
+            field: None,
+            message: e.to_string(),
+        },
+    )
 }
 
 /// The cached run for `v`'s generation key, generating every stage when it changed.
@@ -386,9 +387,9 @@ mod tests {
         }
     }
 
-    const SIZE_4K: [(&str, &str); 2] = [
-        ("world.size_max_blocks", "4096"),
-        ("world.size_min_blocks", "4096"),
+    const SIZE_8K: [(&str, &str); 2] = [
+        ("world.size_max_blocks", "8192"),
+        ("world.size_min_blocks", "8192"),
     ];
 
     fn cell(id: u64, overrides: &[(&str, &str)], x: u32, z: u32) -> CellJob {
@@ -453,19 +454,35 @@ mod tests {
     }
 
     #[test]
-    fn profile_job_samples_relief_height_from_the_start_cell() {
+    fn profile_job_samples_every_block_of_the_line() {
         let cache = TempCache::new("worker-profile");
         let mut cached = None;
-        let job = profile(1, &SIZE_4K, (10.0, 20.0), (100.0, 50.0));
+        // 90 cells along x at 16 blocks per cell: 1440 blocks, 1441 samples.
+        let job = profile(1, &SIZE_8K, (10.0, 20.0), (100.0, 50.0));
         let got = run_profile(&job, &mut cached, &cache.0).unwrap();
-        assert!(got.heights.len() >= 2, "{} heights", got.heights.len());
+        assert_eq!(got.heights.len(), 1441);
+        assert_eq!(got.blocks.len(), 1441);
 
         let run = &cached.as_ref().unwrap().run;
+        let c = &run.continent;
+        assert_eq!(c.blocks_per_cell, 16);
+        // The centre of cell 10 lies in block 10 * 16 + 8.
+        assert_eq!(got.blocks[0], (c.origin_x + 168, c.origin_z + 328));
         let (header, layer, _) = tethys_render::load_layer(run, "relief", "height").unwrap();
         let tethys_engine::mapfile::LayerData::F32(values) = &layer.data else {
             panic!("relief/height is not f32");
         };
-        let start = values[20 * header.width as usize + 10];
+        let (w, h) = (header.width as usize, header.height as usize);
+        // Block 8 of a 16-block cell sits 0.5 / 16 past the cell centre.
+        let start = tethys_engine::column::monotone_cubic(
+            values,
+            w,
+            h,
+            10.0 + 0.5 / 16.0,
+            20.0 + 0.5 / 16.0,
+        );
+        #[allow(clippy::cast_possible_truncation)]
+        let start = start as f32;
         assert_eq!(got.heights[0], start);
         assert!(got.length_m > 0.0);
     }
@@ -474,7 +491,7 @@ mod tests {
     fn run_cell_reads_every_stage_and_names_the_axis_outside_the_map() {
         let cache = TempCache::new("worker-cell");
         let mut cached = None;
-        let values = run_cell(&cell(1, &SIZE_4K, 10, 20), &mut cached, &cache.0).unwrap();
+        let values = run_cell(&cell(1, &SIZE_8K, 10, 20), &mut cached, &cache.0).unwrap();
         assert_eq!((values.x, values.z), (10, 20));
         let stages: Vec<_> = values.stages.iter().map(|s| s.stage).collect();
         let pipeline: Vec<_> = PIPELINE.iter().map(|s| s.name()).collect();
@@ -484,7 +501,7 @@ mod tests {
         }
 
         let width = cached.as_ref().unwrap().run.continent.width_cells;
-        let e = run_cell(&cell(2, &SIZE_4K, width, 0), &mut cached, &cache.0).unwrap_err();
+        let e = run_cell(&cell(2, &SIZE_8K, width, 0), &mut cached, &cache.0).unwrap_err();
         assert_eq!(e.field.as_deref(), Some("x"), "{}", e.message);
     }
 
@@ -492,7 +509,7 @@ mod tests {
     fn view_job_renders_the_generated_continent() {
         let cache = TempCache::new("worker");
         let mut cached = None;
-        let shaded = run_view(&job(1, &SIZE_4K, true), &mut cached, &cache.0).unwrap();
+        let shaded = run_view(&job(1, &SIZE_8K, true), &mut cached, &cache.0).unwrap();
         let continent = &cached.as_ref().unwrap().run.continent;
         let cells = [
             continent.width_cells as usize,
@@ -502,7 +519,7 @@ mod tests {
         assert_eq!(shaded.image.size, shaded.size);
         assert!(shaded.resolved.hillshade);
 
-        let flat = run_view(&job(2, &SIZE_4K, false), &mut cached, &cache.0).unwrap();
+        let flat = run_view(&job(2, &SIZE_8K, false), &mut cached, &cache.0).unwrap();
         assert!(!flat.resolved.hillshade);
         assert_eq!(flat.size, cells);
         assert_ne!(flat.image.pixels, shaded.image.pixels);

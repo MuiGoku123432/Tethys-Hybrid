@@ -77,6 +77,8 @@ Scope of milestone v1.0 (the POC, DEC-05). Each maps to exactly one roadmap phas
 - [ ] **EMG-01**: Scenes are found by seed, not authored: a seed survey renders many seeds (overview plus inventories), the Scene A and Scene C seeds are chosen from it, and no stage or code path branches on a landform name or a specific seed.
 - [ ] **POC-01**: The POC is shown end to end on the chosen seeds: the viewer shows Scene A and Scene C stage by stage; all counted checks pass on the final pipeline (0 leaking rivers, every river ends at the sea or a lake, byte-identical files in any order on the 3x3 grid, time and peak memory recorded at 4k, 8k and 16k); the in-game slice builds those scenes; the user judges the result.
 
+The [vision-to-roadmap register](VISION-REGISTER.md) preserves the wider vision and its scope dispositions. Its entries are not additional v1 requirements and do not alter the traceability table below.
+
 ## Deferred (tracked, not requirements)
 
 These are not v1 requirements and have no IDs. Promoting any of them needs an explicit decision and a new milestone (see Long-term Direction in PROJECT.md).

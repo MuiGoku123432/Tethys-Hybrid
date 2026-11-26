@@ -32,6 +32,7 @@ struct Shown {
     spec: &'static LayerSpec,
     stage: &'static str,
     metres_per_cell: f64,
+    blocks_per_cell: i64,
     elapsed_ms: u128,
 }
 
@@ -261,6 +262,7 @@ impl App {
             spec: frame.spec,
             stage: frame.stage,
             metres_per_cell: frame.metres_per_cell,
+            blocks_per_cell: frame.blocks_per_cell,
             elapsed_ms: frame.elapsed_ms,
         });
         if new_run {
@@ -439,7 +441,11 @@ impl eframe::App for App {
         if let Some(result) = &self.section {
             // The section is accepted only for the run on screen, so its cell size is shown.
             let exaggeration = self.shown.as_ref().map_or(1.0, |s| {
-                vertical_exaggeration(s.metres_per_cell, self.vertical_m_per_block)
+                vertical_exaggeration(
+                    s.metres_per_cell,
+                    s.blocks_per_cell,
+                    self.vertical_m_per_block,
+                )
             });
             egui::Panel::bottom("section")
                 .resizable(true)

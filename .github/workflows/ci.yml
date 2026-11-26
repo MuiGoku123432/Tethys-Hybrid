@@ -83,6 +83,7 @@ jobs:
         run: |
           set -euo pipefail
           expected=$(grep -E '^EXPECTED_FILES=' .github/scripts/eng08-fixed-set.sh | cut -d= -f2)
+          expected_world=$(grep -E '^EXPECTED_WORLD_FILES=' .github/scripts/eng08-fixed-set.sh | cut -d= -f2)
           targets="ubuntu-24.04 ubuntu-24.04-arm windows-2025 windows-11-arm macos-15-intel macos-15"
           failed=0
           for target in $targets; do
@@ -92,9 +93,12 @@ jobs:
               failed=1
               continue
             fi
-            lines=$(wc -l < "$file" | tr -d '[:space:]')
-            if [ "$lines" -ne "$expected" ]; then
-              echo "$target: expected $expected lines, got $lines" >&2
+            # World-set paths start with world/; every other line is the per-tile set.
+            lines=$(awk '$2 !~ /^world\//' "$file" | wc -l | tr -d '[:space:]')
+            world_lines=$(awk '$2 ~ /^world\//' "$file" | wc -l | tr -d '[:space:]')
+            if [ "$lines" -ne "$expected" ] || [ "$world_lines" -ne "$expected_world" ]; then
+              echo "$target: expected $expected per-tile and $expected_world world lines," \
+                "got $lines and $world_lines" >&2
               failed=1
             fi
           done
@@ -106,7 +110,7 @@ jobs:
             fi
           done
           [ "$failed" -eq 0 ] || exit 1
-          echo "all six manifests identical ($expected files each)"
+          echo "all six manifests identical ($expected per-tile and $expected_world world files each)"
 
   # PKG-01 (D-03): the pinned Docker toolchain builds the six natives and packs the LZ4 zip archive.
   natives:

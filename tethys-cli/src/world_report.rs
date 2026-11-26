@@ -1,0 +1,260 @@
+//! `tethys report --world` and `tethys check-determinism --world`: the world
+//! numbers with their filters, and the region build-order check.
+
+use std::path::Path;
+use std::process::ExitCode;
+use std::time::Instant;
+
+use tethys_engine::determinism::check_world_determinism;
+use tethys_engine::params::WORLD_METRES_PER_BLOCK;
+use tethys_engine::report::world::CONTINENT_KM2;
+use tethys_engine::report::world::{
+    HYPSOMETRY_EDGES_M, SEAM_FACTOR, SEAM_SLACK_M, SWAP_MAX_M, SWAP_MEAN_M, SWAP_WINDOW_M,
+    WorldReport, world_report,
+};
+use tethys_engine::world;
+use tethys_render as render;
+
+use crate::{OverrideArgs, ReportArgs, build_overrides, set_threads};
+
+const GIB: f64 = (1u64 << 30) as f64;
+const MIB: f64 = (1u64 << 20) as f64;
+
+fn memory() -> String {
+    world::peak_memory_bytes().map_or_else(
+        || "not measured on this platform".to_owned(),
+        |b| format!("{:.2} GiB", b as f64 / GIB),
+    )
+}
+
+/// Prints the pauses, resumes and failures of a build.
+fn print_event(e: &world::BuildEvent) {
+    match e {
+        world::BuildEvent::Paused { free, need } => println!(
+            "paused: {:.1} GiB free on the cache's disk, below {:.1} GiB; waiting for space",
+            *free as f64 / GIB,
+            *need as f64 / GIB
+        ),
+        world::BuildEvent::Resumed { free } => {
+            println!("resumed: {:.1} GiB free", *free as f64 / GIB);
+        }
+        world::BuildEvent::SpaceUnknown { reason } => println!("free space not checked: {reason}"),
+        world::BuildEvent::Failed { index, error } => {
+            println!("region ({}, {}) failed: {error}", index.0, index.1);
+        }
+        world::BuildEvent::Started { .. } | world::BuildEvent::Built { .. } => {}
+    }
+}
+
+/// `tethys report --world`: creates the world, builds its regions, prints
+/// the report; fails when a region fails.
+pub fn run(args: &ReportArgs) -> ExitCode {
+    match report(args) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn report(args: &ReportArgs) -> Result<bool, String> {
+    set_threads(0, 1);
+    let overrides = build_overrides(&args.overrides)?;
+    let config = world::WorldConfig::resolve(args.seed, &overrides).map_err(|e| e.to_string())?;
+    if let Some(note) = config.spec.geometry.correction() {
+        eprintln!("note: {note}");
+    }
+    let started = Instant::now();
+    let world = world::create_world(&args.out, config).map_err(|e| e.to_string())?;
+    let created = started.elapsed().as_secs_f64();
+    let side = world.config.spec.geometry.regions_per_side();
+    let cb = world.config.spec.geometry.broad_cell_blocks;
+    println!(
+        "world seed {}: {} blocks playable in a {}-block wrapped domain, {side} regions a side, \
+         broad cell {cb} blocks; cache {}",
+        args.seed,
+        world.config.spec.geometry.playable_blocks,
+        world.config.spec.geometry.domain_blocks,
+        world.dirs.root.display()
+    );
+    println!(
+        "creation: {created:.1} s (world history, cut, broad pass and its files); peak memory {}",
+        memory()
+    );
+
+    set_threads(0, args.workers);
+    let centre = world.config.spec.geometry.playable_blocks / 2;
+    let control = world::BuildControl::new((centre, centre));
+    let opts = world::BuildOptions {
+        workers: args.workers,
+        min_free_bytes: args.min_free_gb.saturating_mul(1 << 30),
+        ..world::BuildOptions::default()
+    };
+    let all = world::WorldRegions::new(&world);
+    let only = world::OnlyRegions::new(&all, &args.only);
+    let jobs: &dyn world::RegionJobs = if args.only.is_empty() { &all } else { &only };
+    let started = Instant::now();
+    let summary =
+        world::build_regions(jobs, &control, &opts, &print_event).map_err(|e| e.to_string())?;
+    let built_in = started.elapsed().as_secs_f64();
+    let shade =
+        |h: &[f32], w: usize, hh: usize, m: f64| render::hillshade(h, w as u32, hh as u32, m);
+    let r = world_report(&world, &shade).map_err(|e| e.to_string())?;
+    let selection = if args.only.is_empty() {
+        String::new()
+    } else {
+        format!(" ({} selected)", args.only.len())
+    };
+    println!(
+        "regions: {}{selection}: {} built in {built_in:.1} s on {} workers, {} cached, {} failed; \
+         {} ocean-only ({:.1} %); peak memory {}",
+        side * side,
+        summary.built,
+        args.workers,
+        summary.cached,
+        summary.failed.len(),
+        r.ocean_only,
+        100.0 * r.ocean_only as f64 / f64::from(side * side),
+        memory()
+    );
+    print_report(&r);
+    Ok(summary.failed.is_empty())
+}
+
+fn print_report(r: &WorldReport) {
+    let cell_m = r.broad_cell_blocks as f64 * WORLD_METRES_PER_BLOCK;
+    let over =
+        format!("over the playable square at the {cell_m:.0} m broad cell, border band included");
+    println!(
+        "land share: {:.1} % [broad height above 0 m {over}]",
+        100.0 * r.land_share
+    );
+    println!(
+        "continents: {} [landmasses of broad height above 0 m, 4-connected, at least {:.0} km2; \
+         across: the longer side of the bounding box]",
+        r.census.continents.len(),
+        CONTINENT_KM2
+    );
+    for (i, c) in r.census.continents.iter().enumerate() {
+        println!(
+            "continent {}: {:.0} km2, {} blocks across",
+            i + 1,
+            c.area_km2,
+            c.across_blocks
+        );
+    }
+    let i = &r.census.islands;
+    println!(
+        "islands: {}: arc {}, hotspot {}, sliver {}, shelf {}, other {} [landmasses under {:.0} \
+         km2 at the broad cell; arc or hotspot: that kind of volcano's centre stands on it, arc \
+         first; sliver: mostly continental crust on a plate a microcontinent rift tore off; \
+         shelf: mostly continental crust on any other plate; other: oceanic crust with no \
+         volcano]",
+        i.total(),
+        i.arc,
+        i.hotspot,
+        i.sliver,
+        i.shelf,
+        i.other,
+        CONTINENT_KM2
+    );
+    let mut bands = Vec::with_capacity(r.hypsometry.len());
+    for (k, share) in r.hypsometry.iter().enumerate() {
+        let label = match k {
+            0 => format!("below {} m", HYPSOMETRY_EDGES_M[0]),
+            k if k == HYPSOMETRY_EDGES_M.len() => {
+                format!("above {} m", HYPSOMETRY_EDGES_M[k - 1])
+            }
+            k => format!("{}..{} m", HYPSOMETRY_EDGES_M[k - 1], HYPSOMETRY_EDGES_M[k]),
+        };
+        bands.push(format!("{label} {:.1} %", 100.0 * share));
+    }
+    println!(
+        "hypsometry: {} [share of broad cells by height {over}]",
+        bands.join(", ")
+    );
+    let s = &r.seams;
+    println!(
+        "seams: {} shared edges, {} over the bar; excess max {:.1} m, mean {:.2} m [per shared \
+         edge of two built regions at 400 m: the 99th percentile of the steps across it less the \
+         larger 99th percentile of the steps on the lines beside it, 0 when below; bar: across \
+         over {SEAM_FACTOR} x beside + {SEAM_SLACK_M} m]",
+        s.edges, s.seams, s.max_excess_m, s.mean_excess_m
+    );
+    let w = &r.swap;
+    let verdict = if w.within_tolerance() {
+        "within"
+    } else {
+        "outside"
+    };
+    println!(
+        "swap: {} windows: height difference mean {:.1} m, max {:.1} m, {verdict} the tolerance \
+         ({SWAP_MEAN_M} m mean, {SWAP_MAX_M} m max); hillshade difference mean {:.4}, max {:.4} \
+         [built regions at 400 m against the broad pass at {cell_m:.0} m over the same area, \
+         means over windows of {:.0} km; hillshade as the viewer draws it, 0..1]",
+        w.windows,
+        w.height_mean_m,
+        w.height_max_m,
+        w.shade_mean,
+        w.shade_max,
+        SWAP_WINDOW_M / 1000.0
+    );
+    println!(
+        "disk: world sidecars and broad tiles {:.0} MiB; {} region files {:.0} MiB",
+        r.broad_bytes as f64 / MIB,
+        r.regions_built,
+        r.region_bytes as f64 / MIB
+    );
+}
+
+/// `tethys check-determinism --world`: builds the world's regions in two
+/// orders and worker counts under OUT/determinism-world-SEED/ and compares
+/// every file; the trees are removed on success and kept on failure.
+pub fn check_world(
+    seed: u64,
+    out: &Path,
+    workers: usize,
+    only: &[(u32, u32)],
+    overrides: &OverrideArgs,
+) -> ExitCode {
+    let overrides = match build_overrides(overrides) {
+        Ok(o) => o,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    set_threads(0, workers);
+    // Only this integer-named directory below --out is ever removed.
+    let work = out.join(format!("determinism-world-{seed}"));
+    let selection = (!only.is_empty()).then_some(only);
+    let report =
+        match check_world_determinism(seed, &overrides, &work, workers, selection, &print_event) {
+            Ok(report) => report,
+            Err(e) => {
+                eprintln!("error: {e}");
+                eprintln!("trees kept for inspection in {}", work.display());
+                return ExitCode::FAILURE;
+            }
+        };
+    for (label, _) in &report.trees {
+        println!("tree: {label}");
+    }
+    println!("regions built per tree: {}", report.regions_built);
+    println!("files per tree: {}", report.files_per_tree);
+    for d in &report.differences {
+        println!("difference: {} {} ({})", d.tree, d.path, d.kind);
+    }
+    println!("differences: {}", report.differences.len());
+    if report.differences.is_empty() {
+        if let Err(e) = std::fs::remove_dir_all(&work) {
+            eprintln!("warning: cannot remove {}: {e}", work.display());
+        }
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("trees kept for inspection in {}", work.display());
+        ExitCode::FAILURE
+    }
+}

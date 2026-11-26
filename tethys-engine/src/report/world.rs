@@ -1,0 +1,785 @@
+//! The world report: the numbers a finite world is judged on, each measured
+//! through a stated filter, from a created world and the regions built so far.
+//!
+//! - Land share, landmasses and hypsometry come from the broad pass's height
+//!   over the playable square at the broad cell, border band included.
+//! - Continents are landmasses of at least `CONTINENT_KM2`, about 8,000
+//!   blocks square, the smallest continent the world is tuned to hold; every
+//!   smaller landmass is an island, classified by what made it.
+//! - The seam statistic compares the steps across each shared edge of two
+//!   built regions with the steps just inside it on either side.
+//! - The swap statistic compares each built region with the broad pass over
+//!   the same area, in 8 km windows: mean height, and mean hillshade as the
+//!   viewer draws both.
+
+use crate::mapfile::{self, LayerData};
+use crate::params::{
+    COARSE_CELL_BLOCKS, DETAIL_CELL_BLOCKS, REGION_CORE_CELLS, WORLD_METRES_PER_BLOCK,
+};
+use crate::pipeline::EngineError;
+use crate::stages::tectonics::features::FeatureKind;
+use crate::stages::tectonics::history::CONTINENTAL;
+use crate::torus::wrap_period;
+use crate::world::{RegionJobs, World, WorldRegions};
+
+use super::components;
+
+/// A landmass at least this large (km²) is a continent in the world report:
+/// about 8,000 blocks (200 km) square, the smallest continent the world is
+/// tuned for. The outline gate judges only the larger ones
+/// (`GATE_CONTINENT_KM2`).
+pub const CONTINENT_KM2: f64 = 40_000.0;
+
+/// Land is broad height above this, in metres.
+pub const SEA_LEVEL_M: f32 = 0.0;
+/// Upper edges of the hypsometry bands in metres: band 0 lies below the first
+/// edge, band i between edges i - 1 and i, and the last band above the last.
+pub const HYPSOMETRY_EDGES_M: [f32; 10] = [
+    -6000.0, -4000.0, -2000.0, -200.0, 0.0, 200.0, 500.0, 1000.0, 2000.0, 3000.0,
+];
+/// Side of a swap window, in metres.
+pub const SWAP_WINDOW_M: f64 = 8000.0;
+/// The swap tolerance: over 8 km windows a region's mean height differs from
+/// the broad pass's by at most this on average and at most `SWAP_MAX_M` in
+/// any window.
+pub const SWAP_MEAN_M: f64 = 50.0;
+pub const SWAP_MAX_M: f64 = 150.0;
+/// An edge is a seam when the 99th percentile of its steps across exceeds
+/// this many times the larger 99th percentile of the steps beside it, plus
+/// `SEAM_SLACK_M`.
+pub const SEAM_FACTOR: f64 = 1.1;
+pub const SEAM_SLACK_M: f64 = 1.0;
+
+/// Hillshades a `w` x `h` row-major height grid at the given metres per cell,
+/// returning one shade per cell.
+pub type Shade<'a> = &'a (dyn Fn(&[f32], usize, usize, f64) -> Vec<f32> + Sync);
+
+/// One continent: its land area and its extent along the longer axis of its
+/// bounding box.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Landmass {
+    pub area_km2: f64,
+    pub across_blocks: i64,
+}
+
+/// Islands by what made them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IslandCounts {
+    /// A volcano of an arc stands on it.
+    pub arc: usize,
+    /// A hotspot volcano stands on it, and no arc volcano.
+    pub hotspot: usize,
+    /// Mostly continental crust carried by a plate a microcontinent rift tore
+    /// off.
+    pub sliver: usize,
+    /// Mostly continental crust of any other plate: a high spot of a flooded
+    /// margin.
+    pub shelf: usize,
+    /// Mostly oceanic crust with no volcano on it.
+    pub other: usize,
+}
+
+impl IslandCounts {
+    pub fn total(&self) -> usize {
+        self.arc + self.hotspot + self.sliver + self.shelf + self.other
+    }
+}
+
+/// Continents, largest first, and islands.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Census {
+    pub continents: Vec<Landmass>,
+    pub islands: IslandCounts,
+}
+
+/// The per-cell inputs of the landmass census over a `w` x `h` row-major grid.
+pub struct CensusGrid<'a> {
+    pub w: usize,
+    pub h: usize,
+    /// Side of a cell in blocks.
+    pub cell_blocks: i64,
+    pub land: &'a [bool],
+    /// Continental crust under the cell.
+    pub continental: &'a [bool],
+    /// The cell's plate was torn off by a microcontinent rift.
+    pub rifted: &'a [bool],
+    /// The cell holding each volcano's centre, and its kind.
+    pub volcanoes: &'a [(usize, FeatureKind)],
+}
+
+/// The landmasses of `g`: 4-connected land cells, not wrapping. A landmass of
+/// at least `CONTINENT_KM2` is a continent; each smaller one is an
+/// island, classified in this order: an arc volcano's centre on it, a hotspot
+/// volcano's centre on it, then by the crust under most of its cells
+/// (continental on a rifted plate a sliver, other continental a shelf island,
+/// oceanic other).
+pub fn census(g: &CensusGrid) -> Census {
+    let cell_km = g.cell_blocks as f64 * WORLD_METRES_PER_BLOCK / 1000.0;
+    let found = components(g.land, g.w, g.h);
+    let mut label = vec![u32::MAX; g.w * g.h];
+    for (l, c) in found.iter().enumerate() {
+        for &i in &c.cells {
+            label[i] = l as u32;
+        }
+    }
+    let mut arc = vec![false; found.len()];
+    let mut hotspot = vec![false; found.len()];
+    for &(i, kind) in g.volcanoes {
+        if let Some(&l) = label.get(i).filter(|&&l| l != u32::MAX) {
+            match kind {
+                FeatureKind::Arc => arc[l as usize] = true,
+                FeatureKind::Hotspot => hotspot[l as usize] = true,
+            }
+        }
+    }
+    let mut out = Census::default();
+    for (l, c) in found.iter().enumerate() {
+        let area_km2 = c.cells.len() as f64 * cell_km * cell_km;
+        if area_km2 >= CONTINENT_KM2 {
+            let (mut x0, mut x1, mut z0, mut z1) = (usize::MAX, 0, usize::MAX, 0);
+            for &i in &c.cells {
+                let (x, z) = (i % g.w, i / g.w);
+                (x0, x1, z0, z1) = (x0.min(x), x1.max(x), z0.min(z), z1.max(z));
+            }
+            let across = (x1 - x0).max(z1 - z0) + 1;
+            out.continents.push(Landmass {
+                area_km2,
+                across_blocks: across as i64 * g.cell_blocks,
+            });
+            continue;
+        }
+        let continental = c.cells.iter().filter(|&&i| g.continental[i]).count();
+        let rifted = c
+            .cells
+            .iter()
+            .filter(|&&i| g.continental[i] && g.rifted[i])
+            .count();
+        let counts = &mut out.islands;
+        if arc[l] {
+            counts.arc += 1;
+        } else if hotspot[l] {
+            counts.hotspot += 1;
+        } else if 2 * continental > c.cells.len() {
+            if 2 * rifted > continental {
+                counts.sliver += 1;
+            } else {
+                counts.shelf += 1;
+            }
+        } else {
+            counts.other += 1;
+        }
+    }
+    out.continents
+        .sort_by(|a, b| b.area_km2.total_cmp(&a.area_km2));
+    out
+}
+
+/// Share of `heights` in each hypsometry band (`HYPSOMETRY_EDGES_M`).
+pub fn hypsometry(heights: impl IntoIterator<Item = f32>) -> Vec<f64> {
+    let mut counts = vec![0usize; HYPSOMETRY_EDGES_M.len() + 1];
+    let mut total = 0usize;
+    for v in heights {
+        counts[HYPSOMETRY_EDGES_M.partition_point(|&e| e <= v)] += 1;
+        total += 1;
+    }
+    counts
+        .iter()
+        .map(|&c| c as f64 / total.max(1) as f64)
+        .collect()
+}
+
+/// The two outermost lines along each side of a region core: `[0]` is the
+/// edge line and `[1]` the line just inside it, each in order along the edge.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegionEdges {
+    pub west: [Vec<f32>; 2],
+    pub east: [Vec<f32>; 2],
+    pub north: [Vec<f32>; 2],
+    pub south: [Vec<f32>; 2],
+}
+
+impl RegionEdges {
+    /// The edges of the `core` x `core` row-major heights `height`.
+    pub fn of(height: &[f32], core: usize) -> RegionEdges {
+        let col = |x: usize| {
+            (0..core)
+                .map(|z| height[z * core + x])
+                .collect::<Vec<f32>>()
+        };
+        let row = |z: usize| height[z * core..(z + 1) * core].to_vec();
+        RegionEdges {
+            west: [col(0), col(1)],
+            east: [col(core - 1), col(core - 2)],
+            north: [row(0), row(1)],
+            south: [row(core - 1), row(core - 2)],
+        }
+    }
+}
+
+/// Steps across shared region edges against the steps beside them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SeamStats {
+    /// Shared edges between two built regions.
+    pub edges: usize,
+    /// Edges over the seam bar (`SEAM_FACTOR`, `SEAM_SLACK_M`).
+    pub seams: usize,
+    /// Per edge, how far the 99th percentile of the steps across exceeds the
+    /// larger 99th percentile of the steps on the lines beside it (0 when it
+    /// does not): the largest and the mean over edges.
+    pub max_excess_m: f64,
+    pub mean_excess_m: f64,
+}
+
+/// The seam statistic over the `side` x `side` region grid `regions`
+/// (row-major, `None` where a region is not built).
+pub fn seams(side: usize, regions: &[Option<RegionEdges>]) -> SeamStats {
+    let mut excess = Vec::new();
+    let mut out = SeamStats::default();
+    let mut edge = |a_line: &[Vec<f32>; 2], b_line: &[Vec<f32>; 2]| {
+        let steps = |p: &[f32], q: &[f32]| -> Vec<f64> {
+            p.iter()
+                .zip(q)
+                .map(|(&u, &v)| f64::from((u - v).abs()))
+                .collect()
+        };
+        let across = quantile(&mut steps(&a_line[0], &b_line[0]), 0.99);
+        let beside = quantile(&mut steps(&a_line[0], &a_line[1]), 0.99)
+            .max(quantile(&mut steps(&b_line[0], &b_line[1]), 0.99));
+        if across > SEAM_FACTOR * beside + SEAM_SLACK_M {
+            out.seams += 1;
+        }
+        excess.push((across - beside).max(0.0));
+    };
+    for z in 0..side {
+        for x in 0..side {
+            let Some(a) = &regions[z * side + x] else {
+                continue;
+            };
+            if let Some(Some(east)) = (x + 1 < side).then(|| &regions[z * side + x + 1]) {
+                edge(&a.east, &east.west);
+            }
+            if let Some(Some(south)) = (z + 1 < side).then(|| &regions[(z + 1) * side + x]) {
+                edge(&a.south, &south.north);
+            }
+        }
+    }
+    out.edges = excess.len();
+    out.max_excess_m = excess.iter().copied().fold(0.0, f64::max);
+    out.mean_excess_m = excess.iter().sum::<f64>() / excess.len().max(1) as f64;
+    out
+}
+
+/// The nearest-rank `q` quantile of `values` (0 when empty).
+fn quantile(values: &mut [f64], q: f64) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    values.sort_by(f64::total_cmp);
+    let rank = (q * values.len() as f64).ceil() as usize;
+    values[rank.clamp(1, values.len()) - 1]
+}
+
+/// The broad pass's height over its whole grid, apron included.
+pub struct BroadGrid<'a> {
+    pub height: &'a [f32],
+    /// Cells along the grid's side.
+    pub cells: usize,
+    pub metres_per_cell: f64,
+}
+
+/// One region against the broad pass over the same area.
+pub struct SwapArea<'a> {
+    /// The region core's heights, `core` x `core` row-major.
+    pub region: &'a [f32],
+    pub core: usize,
+    pub detail_metres: f64,
+    /// The broad grid cell at the core's north-west corner.
+    pub at: (usize, usize),
+    /// Detail cells per broad cell.
+    pub per: usize,
+}
+
+/// Per 8 km window of `area`: the absolute difference between the region's
+/// and the broad pass's mean height, and between their mean hillshade.
+///
+/// The region is hillshaded on its own core (edges clamped) and the broad
+/// pass on the broad cells under the core with one cell more on every side,
+/// each at its own cell size, as the viewer draws them. A window is
+/// `SWAP_WINDOW_M` of detail cells over the broad cells it covers; a strip
+/// narrower than a window at the core's south and east edge is left out.
+pub fn swap_windows(area: &SwapArea, broad: &BroadGrid, shade: Shade) -> Vec<(f64, f64)> {
+    let core = area.core;
+    let per = area.per;
+    let window = (SWAP_WINDOW_M / area.detail_metres).round() as usize;
+    let bw = window / per;
+    let n = core / per;
+    // The broad cells under the core with a one-cell apron.
+    let side = n + 2;
+    let mut patch = Vec::with_capacity(side * side);
+    for z in 0..side {
+        let row = (area.at.1 + z - 1) * broad.cells + area.at.0 - 1;
+        patch.extend_from_slice(&broad.height[row..row + side]);
+    }
+    let broad_shade = shade(&patch, side, side, broad.metres_per_cell);
+    let region_shade = shade(area.region, core, core, area.detail_metres);
+    let mean = |field: &[f32], w: usize, (x0, z0): (usize, usize), k: usize| {
+        let mut sum = 0.0f64;
+        for z in z0..z0 + k {
+            for x in x0..x0 + k {
+                sum += f64::from(field[z * w + x]);
+            }
+        }
+        sum / (k * k) as f64
+    };
+    let mut out = Vec::new();
+    for wz in 0..core / window {
+        for wx in 0..core / window {
+            let d = (wx * window, wz * window);
+            let b = (1 + wx * bw, 1 + wz * bw);
+            let height = mean(area.region, core, d, window) - mean(&patch, side, b, bw);
+            let light = mean(&region_shade, core, d, window) - mean(&broad_shade, side, b, bw);
+            out.push((height.abs(), light.abs()));
+        }
+    }
+    out
+}
+
+/// Height and hillshade differences over swap windows.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SwapStats {
+    pub windows: usize,
+    pub height_mean_m: f64,
+    pub height_max_m: f64,
+    /// Hillshade is a factor in 0..1.
+    pub shade_mean: f64,
+    pub shade_max: f64,
+}
+
+impl SwapStats {
+    /// Whether the height differences are within the swap tolerance.
+    pub fn within_tolerance(&self) -> bool {
+        self.height_mean_m <= SWAP_MEAN_M && self.height_max_m <= SWAP_MAX_M
+    }
+}
+
+/// The mean and largest of each kind of difference in `diffs`.
+pub fn swap_stats(diffs: &[(f64, f64)]) -> SwapStats {
+    let n = diffs.len().max(1) as f64;
+    SwapStats {
+        windows: diffs.len(),
+        height_mean_m: diffs.iter().map(|d| d.0).sum::<f64>() / n,
+        height_max_m: diffs.iter().map(|d| d.0).fold(0.0, f64::max),
+        shade_mean: diffs.iter().map(|d| d.1).sum::<f64>() / n,
+        shade_max: diffs.iter().map(|d| d.1).fold(0.0, f64::max),
+    }
+}
+
+/// The world report of one created world.
+#[derive(Debug, Clone)]
+pub struct WorldReport {
+    pub seed: u64,
+    pub playable_blocks: i64,
+    pub broad_cell_blocks: i64,
+    pub regions_per_side: u32,
+    /// Regions the builder skips as ocean-only.
+    pub ocean_only: usize,
+    /// Region files present in the cache.
+    pub regions_built: usize,
+    /// Share of the playable square above sea level.
+    pub land_share: f64,
+    pub census: Census,
+    /// Share of the playable square in each `HYPSOMETRY_EDGES_M` band.
+    pub hypsometry: Vec<f64>,
+    pub seams: SeamStats,
+    pub swap: SwapStats,
+    /// Bytes on disk of the world sidecars and broad tiles, and of the
+    /// region files.
+    pub broad_bytes: u64,
+    pub region_bytes: u64,
+}
+
+/// The report of `world` over its broad pass and the region files built so
+/// far, hillshading with `shade`.
+pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineError> {
+    let spec = &world.config.spec;
+    let geometry = &spec.geometry;
+    let broad = &world.broad;
+    let cells = broad.spec.cells as usize;
+    let cb = broad.spec.cell_blocks;
+    let apron = (-broad.spec.origin / cb) as usize;
+    let n = geometry.broad_cells() as usize;
+
+    // The playable square at the broad cell.
+    let heights: Vec<f32> = (apron..apron + n)
+        .flat_map(|z| {
+            broad.height[z * cells + apron..z * cells + apron + n]
+                .iter()
+                .copied()
+        })
+        .collect();
+    let land: Vec<bool> = heights.iter().map(|&v| v > SEA_LEVEL_M).collect();
+    let land_share = land.iter().filter(|&&l| l).count() as f64 / land.len().max(1) as f64;
+
+    // The coarse history cell under each broad cell's centre.
+    let h = &world.history;
+    let domain = geometry.domain_blocks;
+    let (ox, oz) = world.crop.offset_blocks;
+    let coarse = |c: usize, offset: i64| {
+        let block = c as i64 * cb + cb / 2 + offset;
+        (block.rem_euclid(domain) / COARSE_CELL_BLOCKS) as usize
+    };
+    let mut continental = vec![false; n * n];
+    let mut rifted = vec![false; n * n];
+    for z in 0..n {
+        let row = coarse(z, oz) * h.n;
+        for x in 0..n {
+            let c = row + coarse(x, ox);
+            continental[z * n + x] = h.crust_type[c] == CONTINENTAL;
+            rifted[z * n + x] = h.rifted.contains(&h.plate_id[c]);
+        }
+    }
+    // Every volcano that builds an edifice, at its present playable position:
+    // a hotspot over continental crust builds none.
+    let cell = COARSE_CELL_BLOCKS as f64;
+    let volcanoes: Vec<(usize, FeatureKind)> = h
+        .features
+        .iter()
+        .filter(|f| {
+            let at = |v: f64| (v.floor() as usize).min(h.n - 1);
+            !(f.kind == FeatureKind::Hotspot
+                && h.continental_fraction[at(f.at.1) * h.n + at(f.at.0)] >= 0.5)
+        })
+        .filter_map(|f| {
+            let place = |at: f64, offset: i64| {
+                let p = wrap_period(at * cell - offset as f64, domain as f64);
+                let k = (p / cb as f64).floor() as usize;
+                (k < n).then_some(k)
+            };
+            Some((place(f.at.1, oz)? * n + place(f.at.0, ox)?, f.kind))
+        })
+        .collect();
+    let census = census(&CensusGrid {
+        w: n,
+        h: n,
+        cell_blocks: cb,
+        land: &land,
+        continental: &continental,
+        rifted: &rifted,
+        volcanoes: &volcanoes,
+    });
+    let hypsometry = hypsometry(heights.iter().copied());
+    drop((heights, land, continental, rifted));
+
+    // Regions: the ocean-only count, then every built region's edges and swap
+    // windows, one file at a time.
+    let jobs = WorldRegions::new(world);
+    let side = geometry.regions_per_side();
+    let core = REGION_CORE_CELLS as usize;
+    let per = (cb / DETAIL_CELL_BLOCKS) as usize;
+    let grid = BroadGrid {
+        height: &broad.height,
+        cells,
+        metres_per_cell: cb as f64 * WORLD_METRES_PER_BLOCK,
+    };
+    let mut ocean_only = 0;
+    let mut edges = Vec::with_capacity((side * side) as usize);
+    let mut diffs = Vec::new();
+    let mut region_bytes = 0;
+    for i in 0..side * side {
+        let index = (i % side, i / side);
+        if jobs.skipped(index) {
+            ocean_only += 1;
+        }
+        let path = jobs.path(index);
+        if !path.exists() {
+            edges.push(None);
+            continue;
+        }
+        region_bytes += std::fs::metadata(&path)?.len();
+        let file = mapfile::read(&path)?;
+        let Some(LayerData::F32(height)) = file
+            .layers
+            .iter()
+            .find(|l| l.name == "height")
+            .map(|l| &l.data)
+        else {
+            return Err(EngineError::Stage {
+                stage: "report",
+                message: format!("{} has no f32 height layer", path.display()),
+            });
+        };
+        edges.push(Some(RegionEdges::of(height, core)));
+        let area = SwapArea {
+            region: height,
+            core,
+            detail_metres: DETAIL_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK,
+            at: (
+                apron + index.0 as usize * core / per,
+                apron + index.1 as usize * core / per,
+            ),
+            per,
+        };
+        diffs.extend(swap_windows(&area, &grid, shade));
+    }
+    let regions_built = edges.iter().filter(|e| e.is_some()).count();
+    Ok(WorldReport {
+        seed: spec.seed,
+        playable_blocks: geometry.playable_blocks,
+        broad_cell_blocks: cb,
+        regions_per_side: side,
+        ocean_only,
+        regions_built,
+        land_share,
+        census,
+        hypsometry,
+        seams: seams(side as usize, &edges),
+        swap: swap_stats(&diffs),
+        broad_bytes: dir_bytes(&world.dirs.world)? + dir_bytes(&world.dirs.broad)?,
+        region_bytes,
+    })
+}
+
+/// Total size of the files directly in `dir`.
+fn dir_bytes(dir: &std::path::Path) -> std::io::Result<u64> {
+    let mut bytes = 0;
+    for entry in std::fs::read_dir(dir)? {
+        let meta = entry?.metadata()?;
+        if meta.is_file() {
+            bytes += meta.len();
+        }
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lambert hillshade from a north-west sun at 45 degrees, central
+    /// differences with clamped edges.
+    fn lambert(height: &[f32], w: usize, h: usize, mpc: f64) -> Vec<f32> {
+        let at = |x: usize, z: usize| f64::from(height[z * w + x]);
+        let mut out = Vec::with_capacity(w * h);
+        for z in 0..h {
+            let (zn, zs) = (z.saturating_sub(1), (z + 1).min(h - 1));
+            for x in 0..w {
+                let (xw, xe) = (x.saturating_sub(1), (x + 1).min(w - 1));
+                let dx = (at(xe, z) - at(xw, z)) / ((xe - xw) as f64 * mpc);
+                let dz = (at(x, zs) - at(x, zn)) / ((zs - zn) as f64 * mpc);
+                let s = (0.5 * dx + 0.5 * dz + std::f64::consts::FRAC_1_SQRT_2)
+                    / (dx * dx + dz * dz + 1.0).sqrt();
+                out.push(s.max(0.0) as f32);
+            }
+        }
+        out
+    }
+
+    /// Marks the rectangle `x0..x1` x `z0..z1` of a `w`-wide grid.
+    fn rect(mask: &mut [bool], w: usize, (x0, x1): (usize, usize), (z0, z1): (usize, usize)) {
+        for z in z0..z1 {
+            for x in x0..x1 {
+                mask[z * w + x] = true;
+            }
+        }
+    }
+
+    #[test]
+    fn four_separate_landmasses_are_four_continents_with_exact_areas() {
+        // 50 km cells (2,000 blocks): 2,500 km2 each.
+        let (w, h) = (40, 40);
+        let mut land = vec![false; w * h];
+        rect(&mut land, w, (1, 11), (1, 11)); // 10 x 10
+        rect(&mut land, w, (15, 27), (2, 12)); // 12 x 10
+        rect(&mut land, w, (5, 14), (20, 31)); // 9 x 11
+        // A small continent: 4 x 5 cells, 50,000 km2, 10,000 blocks across.
+        rect(&mut land, w, (30, 34), (20, 25));
+        rect(&mut land, w, (30, 32), (30, 32)); // a 2 x 2 island, 10,000 km2
+        let none = vec![false; w * h];
+        let c = census(&CensusGrid {
+            w,
+            h,
+            cell_blocks: 2000,
+            land: &land,
+            continental: &none,
+            rifted: &none,
+            volcanoes: &[],
+        });
+        assert_eq!(
+            c.continents,
+            vec![
+                Landmass {
+                    area_km2: 300_000.0,
+                    across_blocks: 24_000
+                },
+                Landmass {
+                    area_km2: 250_000.0,
+                    across_blocks: 20_000
+                },
+                Landmass {
+                    area_km2: 247_500.0,
+                    across_blocks: 22_000
+                },
+                Landmass {
+                    area_km2: 50_000.0,
+                    across_blocks: 10_000
+                },
+            ]
+        );
+        assert_eq!(c.islands.total(), 1);
+        assert_eq!(c.islands.other, 1);
+    }
+
+    #[test]
+    fn one_island_of_each_type_is_classified_by_what_made_it() {
+        // 1 km cells (40 blocks).
+        let (w, h) = (20, 20);
+        let mut land = vec![false; w * h];
+        let mut continental = vec![false; w * h];
+        let mut rifted = vec![false; w * h];
+        rect(&mut land, w, (1, 3), (1, 3)); // arc volcano at (2, 2)
+        rect(&mut land, w, (7, 9), (1, 3)); // hotspot volcano at (8, 2)
+        rect(&mut land, w, (1, 3), (7, 9)); // sliver
+        rect(&mut continental, w, (1, 3), (7, 9));
+        rect(&mut rifted, w, (0, 4), (6, 10));
+        rect(&mut land, w, (7, 10), (7, 9)); // shelf island
+        rect(&mut continental, w, (6, 12), (6, 12));
+        let volcanoes = [
+            (2 * w + 2, FeatureKind::Arc),
+            (2 * w + 8, FeatureKind::Hotspot),
+            // A drowned volcano marks no island.
+            (15 * w + 15, FeatureKind::Arc),
+        ];
+        let c = census(&CensusGrid {
+            w,
+            h,
+            cell_blocks: 40,
+            land: &land,
+            continental: &continental,
+            rifted: &rifted,
+            volcanoes: &volcanoes,
+        });
+        assert!(c.continents.is_empty());
+        assert_eq!(
+            c.islands,
+            IslandCounts {
+                arc: 1,
+                hotspot: 1,
+                sliver: 1,
+                shelf: 1,
+                other: 0
+            }
+        );
+    }
+
+    #[test]
+    fn hypsometry_shares_each_band() {
+        let shares = hypsometry([-7000.0, -5000.0, -100.0, 0.0, 50.0, 4000.0, 250.0, 250.0]);
+        let mut want = vec![0.0; 11];
+        want[0] = 0.125;
+        want[1] = 0.125;
+        want[4] = 0.125;
+        want[5] = 0.25;
+        want[6] = 0.25;
+        want[10] = 0.125;
+        assert_eq!(shares, want);
+    }
+
+    /// Cores of `core` cells cut from one window of `2 core` cells a side,
+    /// with `lift` metres added to region (1, 0).
+    fn two_by_two(core: usize, lift: f32) -> Vec<Option<RegionEdges>> {
+        let n = 2 * core;
+        // Convex along x, a plane along z, all integers.
+        let field = |x: usize, z: usize| (3 * x + 2 * z + x * x) as f32;
+        (0..4)
+            .map(|i| {
+                let (rx, rz) = (i % 2, i / 2);
+                let lifted = if (rx, rz) == (1, 0) { lift } else { 0.0 };
+                let height: Vec<f32> = (0..core * core)
+                    .map(|c| field(rx * core + c % core, rz * core + c / core) + lifted)
+                    .collect();
+                assert!(rx * core + core <= n);
+                Some(RegionEdges::of(&height, core))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_seam_statistic_is_zero_on_one_window_and_positive_at_an_offset_edge() {
+        let whole = seams(2, &two_by_two(16, 0.0));
+        assert_eq!(
+            whole,
+            SeamStats {
+                edges: 4,
+                seams: 0,
+                max_excess_m: 0.0,
+                mean_excess_m: 0.0
+            }
+        );
+        let offset = seams(2, &two_by_two(16, 40.0));
+        assert_eq!(offset.edges, 4);
+        // Region (1, 0) meets (0, 0) on its west and (1, 1) on its south.
+        assert_eq!(offset.seams, 2, "{offset:?}");
+        assert!(offset.max_excess_m > 30.0, "{offset:?}");
+        assert!(offset.mean_excess_m > 0.0, "{offset:?}");
+        // An unbuilt neighbour has no shared edge.
+        let mut partial = two_by_two(16, 40.0);
+        partial[1] = None;
+        assert_eq!(seams(2, &partial).edges, 2);
+    }
+
+    /// A broad grid of 30 x 30 cells at 800 m, 10 m higher per cell east and
+    /// 4 m per cell south, and a 40 x 40 region core at 400 m from broad cell
+    /// (5, 5) on the same plane plus `extra` at each detail cell.
+    fn plane_swap(extra: impl Fn(usize, usize) -> f32) -> SwapStats {
+        let cells = 30;
+        let plane = |gx: f64, gz: f64| 10.0 * gx + 4.0 * gz;
+        let broad: Vec<f32> = (0..cells * cells)
+            .map(|i| plane((i % cells) as f64, (i / cells) as f64) as f32)
+            .collect();
+        let (core, per, at) = (40, 2, (5, 5));
+        let region: Vec<f32> = (0..core * core)
+            .map(|i| {
+                let (dx, dz) = (i % core, i / core);
+                let centre = |a: usize, d: usize| a as f64 + (d as f64 + 0.5) / per as f64 - 0.5;
+                plane(centre(at.0, dx), centre(at.1, dz)) as f32 + extra(dx, dz)
+            })
+            .collect();
+        let area = SwapArea {
+            region: &region,
+            core,
+            detail_metres: 400.0,
+            at,
+            per,
+        };
+        let grid = BroadGrid {
+            height: &broad,
+            cells,
+            metres_per_cell: 800.0,
+        };
+        let diffs = swap_windows(&area, &grid, &lambert);
+        assert_eq!(diffs.len(), 4, "two 8 km windows a side");
+        swap_stats(&diffs)
+    }
+
+    #[test]
+    fn the_swap_statistic_reports_height_and_hillshade_differences_over_8_km_windows() {
+        let same = plane_swap(|_, _| 0.0);
+        assert_eq!(same.windows, 4);
+        assert!(same.height_max_m < 1e-3, "{same:?}");
+        assert!(same.shade_max < 1e-6, "{same:?}");
+        assert!(same.within_tolerance());
+
+        // Steep ripples of 1.6 km (0, 200, 0, -200 m) that average out over a
+        // window change the mean shade (light falls off unevenly on the two
+        // faces), not the mean height.
+        let rippled = plane_swap(|dx, _| [0.0, 200.0, 0.0, -200.0][dx % 4]);
+        assert!(rippled.height_max_m < 0.01, "{rippled:?}");
+        assert!(rippled.shade_mean > 0.01, "{rippled:?}");
+
+        // A lift of 60 m moves the mean height, not the shade.
+        let lifted = plane_swap(|_, _| 60.0);
+        assert!((lifted.height_mean_m - 60.0).abs() < 1e-3, "{lifted:?}");
+        assert!(lifted.shade_max < 1e-6, "{lifted:?}");
+        assert!(!lifted.within_tolerance());
+    }
+}

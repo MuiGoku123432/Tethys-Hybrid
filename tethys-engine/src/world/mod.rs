@@ -1,0 +1,725 @@
+//! Finite-world steps that run after whole-world tectonics, and the world
+//! orchestrator: world creation (history, cut, broad pass, their files) and
+//! the background builder that fills in regions nearest a focus first.
+//!
+//! The builder owns the region queue. Workers take the queued region nearest
+//! the focus, which the caller may move at any time; before each region they
+//! check free space on the cache's disk and pause while it is low. A region
+//! whose build fails is marked failed and the rest go on. On start, stale
+//! temp files are swept and regions whose file is already at its keyed path
+//! count as done, so a restart resumes from whatever is cached.
+//!
+//! A restart creates the world again rather than reading it back from disk:
+//! the history is deterministic in the seed and the world key and is not
+//! stored, and regions read it directly, so the history and broad pass are
+//! recomputed (and the broad files rewritten with the same bytes) before
+//! the remaining regions build.
+
+pub mod cut;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::Duration;
+
+use crate::params::{Overrides, REGION_CORE_BLOCKS, WorldMapParams, resolve_section};
+use crate::pipeline::{EngineError, WorldDirs, WorldSpec, sweep_tmp};
+use crate::stages::broad::{
+    Broad, BroadFiles, BroadParams, broad_pass, broad_world_key, write_broad,
+};
+use crate::stages::region::{RegionWorld, region_key_of, write_region};
+use crate::stages::tectonics::history::WorldHistory;
+use crate::stages::tectonics::{TectonicsParams, world_history};
+use cut::Crop;
+
+/// Everything that decides a world's bytes, resolved from the overrides.
+#[derive(Debug, Clone)]
+pub struct WorldConfig {
+    pub spec: WorldSpec,
+    /// Canonical bytes of the `world_map` section.
+    pub map_bytes: Vec<u8>,
+    pub tectonics: TectonicsParams,
+    /// Canonical bytes of the `tectonics` section.
+    pub tectonics_bytes: Vec<u8>,
+    pub broad: BroadParams,
+}
+
+impl WorldConfig {
+    /// Resolves the world of `seed` from the `world_map`, `tectonics` and broad
+    /// stage sections of `overrides`.
+    pub fn resolve(seed: u64, overrides: &Overrides) -> Result<WorldConfig, EngineError> {
+        let (map, map_bytes): (WorldMapParams, _) =
+            resolve_section(overrides.section("world_map"), "world_map")?;
+        let (tectonics, tectonics_bytes): (TectonicsParams, _) =
+            resolve_section(overrides.section("tectonics"), "tectonics")?;
+        let broad = BroadParams::resolve(overrides)?;
+        Ok(WorldConfig {
+            spec: WorldSpec::new(seed, map.geometry()?),
+            map_bytes,
+            tectonics,
+            tectonics_bytes,
+            broad,
+        })
+    }
+
+    /// The world key: names the world's cache directory.
+    pub fn key(&self) -> [u8; 32] {
+        broad_world_key(
+            &self.spec,
+            &self.map_bytes,
+            &self.tectonics_bytes,
+            &self.broad,
+        )
+    }
+}
+
+/// A created world: its history and broad pass in memory, the broad files on
+/// disk under `dirs`.
+pub struct World {
+    pub config: WorldConfig,
+    pub key: [u8; 32],
+    pub dirs: WorldDirs,
+    pub history: WorldHistory,
+    pub crop: Crop,
+    pub broad: Broad,
+    pub files: BroadFiles,
+}
+
+/// Creates the world of `config` under `out`: sweeps stale temp files from
+/// its world and broad directories, runs the world history, the cut and the
+/// broad pass, and writes the broad tiles and sidecars.
+pub fn create_world(out: &Path, config: WorldConfig) -> Result<World, EngineError> {
+    let key = config.key();
+    let dirs = WorldDirs::new(out, config.spec.seed, &key);
+    dirs.create()?;
+    sweep_tmp(&dirs.world)?;
+    sweep_tmp(&dirs.broad)?;
+    let history = world_history(&config.spec, &config.tectonics)?;
+    let crop = Crop::from_history(&history, &config.spec.geometry);
+    let broad = broad_pass(&config.spec, &history, &crop, &config.broad)?;
+    let files = write_broad(&dirs, &key, &config.spec, &crop, &broad, &config.broad)?;
+    Ok(World {
+        config,
+        key,
+        dirs,
+        history,
+        crop,
+        broad,
+        files,
+    })
+}
+
+/// The regions a builder fills in: a square grid of `side` regions a side
+/// whose files go to `dir`.
+pub trait RegionJobs: Sync {
+    /// Regions per side of the grid.
+    fn side(&self) -> u32;
+    /// The directory region files are written to.
+    fn dir(&self) -> &Path;
+    /// Whether region `index` is already at its keyed path.
+    fn cached(&self, index: (u32, u32)) -> bool;
+    /// Whether region `index` is never built (the broad pass serves it).
+    fn skipped(&self, index: (u32, u32)) -> bool;
+    /// Builds region `index` and writes its file, returning its path.
+    fn build(&self, index: (u32, u32)) -> Result<PathBuf, EngineError>;
+}
+
+/// The regions of a created world.
+pub struct WorldRegions<'a> {
+    world: &'a World,
+    regions: RegionWorld<'a>,
+    keys: Vec<[u8; 32]>,
+}
+
+impl<'a> WorldRegions<'a> {
+    pub fn new(world: &'a World) -> WorldRegions<'a> {
+        let spec = &world.config.spec;
+        let side = spec.geometry.regions_per_side();
+        let keys = (0..side * side)
+            .map(|i| region_key_of(&world.key, spec, &world.files, (i % side, i / side)))
+            .collect();
+        WorldRegions {
+            world,
+            regions: RegionWorld::new(
+                spec,
+                &world.history,
+                &world.crop,
+                &world.broad,
+                &world.config.broad,
+            ),
+            keys,
+        }
+    }
+
+    fn key(&self, (x, z): (u32, u32)) -> &[u8; 32] {
+        &self.keys[(z * self.side() + x) as usize]
+    }
+
+    /// The keyed path of region `index`'s file.
+    pub fn path(&self, index: (u32, u32)) -> PathBuf {
+        self.world.dirs.region_path(index, self.key(index))
+    }
+}
+
+impl RegionJobs for WorldRegions<'_> {
+    fn side(&self) -> u32 {
+        self.world.config.spec.geometry.regions_per_side()
+    }
+    fn dir(&self) -> &Path {
+        &self.world.dirs.regions
+    }
+    fn cached(&self, index: (u32, u32)) -> bool {
+        self.path(index).exists()
+    }
+    fn skipped(&self, index: (u32, u32)) -> bool {
+        self.regions.ocean_only(index)
+    }
+    fn build(&self, index: (u32, u32)) -> Result<PathBuf, EngineError> {
+        let w = self.world;
+        let core = self.regions.region(index);
+        let (path, _) = write_region(
+            &w.dirs,
+            self.key(index),
+            &w.config.spec,
+            index,
+            &core,
+            &w.config.broad,
+        )?;
+        Ok(path)
+    }
+}
+
+/// Only the listed regions of another set of jobs: every other region counts
+/// as skipped, so a build fills in just these (a fixed comparison set, a
+/// sample of a large world).
+pub struct OnlyRegions<'a> {
+    inner: &'a dyn RegionJobs,
+    only: Vec<(u32, u32)>,
+}
+
+impl<'a> OnlyRegions<'a> {
+    pub fn new(inner: &'a dyn RegionJobs, only: &[(u32, u32)]) -> OnlyRegions<'a> {
+        OnlyRegions {
+            inner,
+            only: only.to_vec(),
+        }
+    }
+}
+
+impl RegionJobs for OnlyRegions<'_> {
+    fn side(&self) -> u32 {
+        self.inner.side()
+    }
+    fn dir(&self) -> &Path {
+        self.inner.dir()
+    }
+    fn cached(&self, index: (u32, u32)) -> bool {
+        self.inner.cached(index)
+    }
+    fn skipped(&self, index: (u32, u32)) -> bool {
+        !self.only.contains(&index) || self.inner.skipped(index)
+    }
+    fn build(&self, index: (u32, u32)) -> Result<PathBuf, EngineError> {
+        self.inner.build(index)
+    }
+}
+
+/// Free space below which the builder pauses: 10 GiB.
+pub const MIN_FREE_BYTES: u64 = 10 << 30;
+
+/// How a build runs.
+#[derive(Debug, Clone)]
+pub struct BuildOptions {
+    /// Regions built at once (at least 1).
+    pub workers: usize,
+    /// The builder pauses before a region while the disk holding the region
+    /// directory has less free space than this.
+    pub min_free_bytes: u64,
+    /// How often a paused builder checks free space again.
+    pub recheck: Duration,
+}
+
+impl Default for BuildOptions {
+    fn default() -> Self {
+        BuildOptions {
+            workers: 1,
+            min_free_bytes: MIN_FREE_BYTES,
+            recheck: Duration::from_secs(10),
+        }
+    }
+}
+
+/// Where a region stands in a build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegionState {
+    Queued,
+    Building,
+    Done,
+    Skipped,
+    Failed(String),
+}
+
+/// What a build reports as it goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BuildEvent {
+    /// Free space dropped below the threshold: no region starts until it
+    /// recovers or the build is cancelled.
+    Paused {
+        free: u64,
+        need: u64,
+    },
+    /// Free space is back above the threshold.
+    Resumed {
+        free: u64,
+    },
+    /// Free space cannot be read here, so it is not checked.
+    SpaceUnknown {
+        reason: String,
+    },
+    Started {
+        index: (u32, u32),
+    },
+    Built {
+        index: (u32, u32),
+        path: PathBuf,
+    },
+    Failed {
+        index: (u32, u32),
+        error: String,
+    },
+}
+
+/// The outcome of a build.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BuildSummary {
+    /// Stale temp files removed on start.
+    pub swept: u64,
+    /// Regions already cached on start.
+    pub cached: usize,
+    pub skipped: usize,
+    pub built: usize,
+    pub failed: Vec<((u32, u32), String)>,
+    /// Whether the build stopped on `cancel` with regions still queued.
+    pub cancelled: bool,
+}
+
+struct Shared {
+    focus: (i64, i64),
+    cancelled: bool,
+    paused: bool,
+    side: u32,
+    states: Vec<RegionState>,
+}
+
+/// The handle a caller holds on a build: it moves the focus, cancels, and
+/// reads each region's state.
+pub struct BuildControl {
+    shared: Mutex<Shared>,
+    wake: Condvar,
+}
+
+impl BuildControl {
+    /// A control whose build starts nearest playable block `focus` (x, z).
+    pub fn new(focus: (i64, i64)) -> BuildControl {
+        BuildControl {
+            shared: Mutex::new(Shared {
+                focus,
+                cancelled: false,
+                paused: false,
+                side: 0,
+                states: Vec::new(),
+            }),
+            wake: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Shared> {
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Moves the focus: the next region taken is the queued one nearest it.
+    pub fn set_focus(&self, focus: (i64, i64)) {
+        self.lock().focus = focus;
+    }
+
+    /// Stops the build: no further region starts, and regions being built
+    /// finish.
+    pub fn cancel(&self) {
+        self.lock().cancelled = true;
+        self.wake.notify_all();
+    }
+
+    /// Each region's state, row-major (empty before the build starts).
+    pub fn states(&self) -> Vec<RegionState> {
+        self.lock().states.clone()
+    }
+}
+
+/// Squared distance, in doubled blocks, from region `index`'s core centre to
+/// `focus`.
+fn distance2((x, z): (u32, u32), focus: (i64, i64)) -> i128 {
+    let d = |c: u32, f: i64| {
+        i128::from(2 * i64::from(c) + 1) * i128::from(REGION_CORE_BLOCKS) - 2 * i128::from(f)
+    };
+    d(x, focus.0).pow(2) + d(z, focus.1).pow(2)
+}
+
+/// Marks the queued region nearest the focus as building and returns it
+/// (ties go to the first in row-major order).
+fn take_nearest(s: &mut Shared) -> Option<(u32, u32)> {
+    let side = s.side;
+    let focus = s.focus;
+    let i = (0..s.states.len())
+        .filter(|&i| s.states[i] == RegionState::Queued)
+        .min_by_key(|&i| distance2((i as u32 % side, i as u32 / side), focus))?;
+    s.states[i] = RegionState::Building;
+    Some((i as u32 % side, i as u32 / side))
+}
+
+/// Free bytes available to this user on the disk holding `path`, or `None`
+/// where this platform has no way to ask.
+pub fn free_bytes(path: &Path) -> std::io::Result<Option<u64>> {
+    free_bytes_impl(path)
+}
+
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+fn free_bytes_impl(path: &Path) -> std::io::Result<Option<u64>> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    // SAFETY: `c` is a NUL-terminated path and `stat` is a valid, writable
+    // statvfs that statvfs fills on success.
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut stat) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(Some(
+        (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64),
+    ))
+}
+
+#[cfg(not(unix))]
+fn free_bytes_impl(_path: &Path) -> std::io::Result<Option<u64>> {
+    Ok(None)
+}
+
+/// This process's peak resident memory so far in bytes, or `None` where this
+/// platform has no way to ask; world reports record it per world width.
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+pub fn peak_memory_bytes() -> Option<u64> {
+    // SAFETY: `usage` is a valid, writable rusage that getrusage fills on
+    // success.
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } != 0 {
+        return None;
+    }
+    let max = usage.ru_maxrss as u64;
+    // macOS reports bytes, other unix systems kilobytes.
+    Some(if cfg!(target_os = "macos") {
+        max
+    } else {
+        max.saturating_mul(1024)
+    })
+}
+
+#[cfg(not(unix))]
+pub fn peak_memory_bytes() -> Option<u64> {
+    None
+}
+
+/// Builds every queued region of `jobs` on `opts.workers` threads, nearest
+/// `control`'s focus first, reporting through `events`, until every region
+/// is done, skipped or failed or the build is cancelled.
+///
+/// On start it sweeps stale temp files from the region directory and counts
+/// cached regions as done. Before each region a worker checks free space and
+/// waits while it is below `opts.min_free_bytes`. A region whose build
+/// returns an error or panics is marked failed and the others go on.
+pub fn build_regions(
+    jobs: &dyn RegionJobs,
+    control: &BuildControl,
+    opts: &BuildOptions,
+    events: &(dyn Fn(&BuildEvent) + Sync),
+) -> Result<BuildSummary, EngineError> {
+    let mut summary = BuildSummary {
+        swept: sweep_tmp(jobs.dir())?,
+        ..BuildSummary::default()
+    };
+    let side = jobs.side();
+    let states: Vec<RegionState> = (0..side * side)
+        .map(|i| {
+            let index = (i % side, i / side);
+            if jobs.skipped(index) {
+                RegionState::Skipped
+            } else if jobs.cached(index) {
+                RegionState::Done
+            } else {
+                RegionState::Queued
+            }
+        })
+        .collect();
+    summary.skipped = states
+        .iter()
+        .filter(|s| **s == RegionState::Skipped)
+        .count();
+    summary.cached = states.iter().filter(|s| **s == RegionState::Done).count();
+    {
+        let mut s = control.lock();
+        s.side = side;
+        s.states = states;
+        s.paused = false;
+    }
+    if let Ok(None) = free_bytes(jobs.dir()) {
+        events(&BuildEvent::SpaceUnknown {
+            reason: "this platform cannot report free space".to_owned(),
+        });
+    }
+
+    std::thread::scope(|scope| {
+        for _ in 0..opts.workers.max(1) {
+            scope.spawn(|| worker(jobs, control, opts, events));
+        }
+    });
+
+    let s = control.lock();
+    for (i, state) in s.states.iter().enumerate() {
+        match state {
+            RegionState::Failed(error) => summary
+                .failed
+                .push(((i as u32 % side, i as u32 / side), error.clone())),
+            RegionState::Queued => summary.cancelled = true,
+            _ => {}
+        }
+    }
+    summary.built = s
+        .states
+        .iter()
+        .filter(|st| **st == RegionState::Done)
+        .count()
+        - summary.cached;
+    Ok(summary)
+}
+
+/// Waits while free space under `dir` is below the threshold; returns false
+/// if the build was cancelled meanwhile.
+fn wait_for_space(
+    dir: &Path,
+    control: &BuildControl,
+    opts: &BuildOptions,
+    events: &(dyn Fn(&BuildEvent) + Sync),
+) -> bool {
+    loop {
+        let free = match free_bytes(dir) {
+            Ok(Some(free)) => free,
+            // Unknown here (reported once on start) or unreadable: not checked.
+            Ok(None) | Err(_) => return !control.lock().cancelled,
+        };
+        let mut s = control.lock();
+        if s.cancelled {
+            return false;
+        }
+        if free >= opts.min_free_bytes {
+            if s.paused {
+                s.paused = false;
+                drop(s);
+                events(&BuildEvent::Resumed { free });
+            }
+            return true;
+        }
+        if !s.paused {
+            s.paused = true;
+            drop(s);
+            events(&BuildEvent::Paused {
+                free,
+                need: opts.min_free_bytes,
+            });
+            s = control.lock();
+        }
+        if s.cancelled {
+            return false;
+        }
+        drop(
+            control
+                .wake
+                .wait_timeout(s, opts.recheck)
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+    }
+}
+
+fn worker(
+    jobs: &dyn RegionJobs,
+    control: &BuildControl,
+    opts: &BuildOptions,
+    events: &(dyn Fn(&BuildEvent) + Sync),
+) {
+    loop {
+        {
+            let s = control.lock();
+            if s.cancelled || !s.states.contains(&RegionState::Queued) {
+                return;
+            }
+        }
+        if !wait_for_space(jobs.dir(), control, opts, events) {
+            return;
+        }
+        let index = {
+            let mut s = control.lock();
+            if s.cancelled {
+                return;
+            }
+            match take_nearest(&mut s) {
+                Some(index) => index,
+                None => return,
+            }
+        };
+        events(&BuildEvent::Started { index });
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| jobs.build(index)));
+        let (state, event) = match result {
+            Ok(Ok(path)) => (RegionState::Done, BuildEvent::Built { index, path }),
+            Ok(Err(e)) => {
+                let error = e.to_string();
+                (
+                    RegionState::Failed(error.clone()),
+                    BuildEvent::Failed { index, error },
+                )
+            }
+            Err(panic) => {
+                let error = panic
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                    .unwrap_or_else(|| "region build panicked".to_owned());
+                (
+                    RegionState::Failed(error.clone()),
+                    BuildEvent::Failed { index, error },
+                )
+            }
+        };
+        {
+            let mut s = control.lock();
+            let side = s.side;
+            s.states[(index.1 * side + index.0) as usize] = state;
+        }
+        events(&event);
+    }
+}
+
+/// One world directory in the cache, with its size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedWorld {
+    pub seed: String,
+    /// The world key's first 16 hex digits (the directory name).
+    pub key16: String,
+    pub path: PathBuf,
+    pub bytes: u64,
+    /// Region files in its `regions/`.
+    pub regions: usize,
+}
+
+/// Total size of every file under `dir`, and the latest modification time
+/// among them.
+fn tree_size(dir: &Path) -> std::io::Result<(u64, Option<std::time::SystemTime>)> {
+    let mut bytes = 0;
+    let mut newest = None;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let meta = entry.metadata()?;
+        if meta.is_dir() {
+            let (b, n) = tree_size(&entry.path())?;
+            bytes += b;
+            newest = newest.max(n);
+        } else {
+            bytes += meta.len();
+            newest = newest.max(Some(meta.modified()?));
+        }
+    }
+    Ok((bytes, newest))
+}
+
+fn sorted_dirs(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    match std::fs::read_dir(dir) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    out.push(entry.path());
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn name_of(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Every world under `{out}/worlds/`, by seed then key, with its size and its
+/// latest file modification time.
+fn cached_worlds(out: &Path) -> std::io::Result<Vec<(CachedWorld, Option<std::time::SystemTime>)>> {
+    let mut out_worlds = Vec::new();
+    for seed in sorted_dirs(&out.join("worlds"))? {
+        for path in sorted_dirs(&seed)? {
+            let (bytes, newest) = tree_size(&path)?;
+            let regions = match std::fs::read_dir(path.join("regions")) {
+                Ok(entries) => entries
+                    .filter_map(Result::ok)
+                    .filter(|e| e.path().extension().is_some_and(|x| x == "tmap"))
+                    .count(),
+                Err(_) => 0,
+            };
+            out_worlds.push((
+                CachedWorld {
+                    seed: name_of(&seed),
+                    key16: name_of(&path),
+                    path,
+                    bytes,
+                    regions,
+                },
+                newest,
+            ));
+        }
+    }
+    Ok(out_worlds)
+}
+
+/// Every world cached under `{out}/worlds/`, by seed then key.
+pub fn cache_size(out: &Path) -> std::io::Result<Vec<CachedWorld>> {
+    Ok(cached_worlds(out)?.into_iter().map(|(w, _)| w).collect())
+}
+
+/// Removes every cached world but the newest of each seed (the one whose
+/// files were written last) and returns the worlds removed.
+pub fn prune_worlds(out: &Path) -> std::io::Result<Vec<CachedWorld>> {
+    let worlds = cached_worlds(out)?;
+    let mut removed = Vec::new();
+    let mut i = 0;
+    while i < worlds.len() {
+        let seed = &worlds[i].0.seed;
+        let end = i + worlds[i..]
+            .iter()
+            .take_while(|(w, _)| &w.seed == seed)
+            .count();
+        let keep = (i..end)
+            .max_by_key(|&j| worlds[j].1)
+            .expect("a seed directory listed here holds a world");
+        for (j, (world, _)) in worlds.iter().enumerate().take(end).skip(i) {
+            if j != keep {
+                std::fs::remove_dir_all(&world.path)?;
+                removed.push(world.clone());
+            }
+        }
+        i = end;
+    }
+    Ok(removed)
+}

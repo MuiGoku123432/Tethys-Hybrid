@@ -12,14 +12,16 @@ use crate::continent::ContinentSpec;
 use crate::grid::upsample_bspline;
 use crate::mapfile::{DType, Layer, LayerData};
 use crate::noise;
-use crate::params::{ParamError, resolve_section};
-use crate::pipeline::{EngineError, Inputs, LayerSpec, Stage, StageCtx};
+use crate::params::{COARSE_CELL_BLOCKS, ParamError, resolve_section};
+use crate::pipeline::{EngineError, Inputs, LayerSpec, Stage, StageCtx, WorldSpec};
 
+pub mod features;
 pub mod history;
 mod plates;
 pub(crate) mod rules;
+pub mod world_layout;
 
-use history::History;
+use history::{History, WorldHistory};
 
 const OUTPUTS: &[LayerSpec] = &[
     LayerSpec {
@@ -88,9 +90,9 @@ const OUTPUTS: &[LayerSpec] = &[
     },
     LayerSpec {
         name: "orogeny_type",
-        units: "code: 0 none, 1 collision, 2 arc, 3 rift, 4 strike-slip, 5 accreted terrane",
+        units: "code: 0 none, 1 collision, 2 arc, 3 rift, 4 strike-slip, 5 accreted terrane, 6 retro-arc fold-thrust belt",
         meaning: "setting of the episode that last thickened, created or thinned the cell",
-        valid: (0.0, 5.0),
+        valid: (0.0, 6.0),
         dtype: DType::U8,
         signed: false,
     },
@@ -134,6 +136,62 @@ const OUTPUTS: &[LayerSpec] = &[
         dtype: DType::F32,
         signed: true,
     },
+    LayerSpec {
+        name: "upper_plate_regime",
+        units: "code: 0 none, 1 shortening, 2 neutral, 3 extending",
+        meaning: "upper-plate regime of the nearest subduction front from plate motion, on its trench and on its overriding plate behind the arc",
+        valid: (0.0, 3.0),
+        dtype: DType::U8,
+        signed: false,
+    },
+    LayerSpec {
+        name: "shortening_km",
+        units: "km",
+        meaning: "upper-plate shortening accumulated behind subduction margins; it sets the width of the advancing fold-thrust wedge",
+        valid: (0.0, 10_000.0),
+        dtype: DType::F32,
+        signed: false,
+    },
+    LayerSpec {
+        name: "wedge_position",
+        units: "ratio",
+        meaning: "position in an active fold-thrust wedge: 0 at its arc-side edge rising toward 1 at its front, 0 outside a wedge",
+        valid: (0.0, 1.0),
+        dtype: DType::F32,
+        signed: false,
+    },
+    LayerSpec {
+        name: "deform_age",
+        units: "Myr",
+        meaning: "Myr since a rule last thickened the cell without restamping its orogeny (the history length where none did)",
+        valid: (0.0, 4000.0),
+        dtype: DType::F32,
+        signed: false,
+    },
+    LayerSpec {
+        name: "cover_thickness",
+        units: "m",
+        meaning: "sediment cover above a nominal detachment: thick on old platform and in basins, thin in eroding orogens, none on oceanic crust",
+        valid: (0.0, 40_000.0),
+        dtype: DType::F32,
+        signed: false,
+    },
+    LayerSpec {
+        name: "belt_pos",
+        units: "ratio",
+        meaning: "position across a collision belt at its last collision stamp: 0 at the suture, 1 at the outermost cell its front stamped on that plate; off collision belts the nearest collision cell's value",
+        valid: (0.0, 1.0),
+        dtype: DType::F32,
+        signed: false,
+    },
+    LayerSpec {
+        name: "belt_fill",
+        units: "ratio",
+        meaning: "collision crust excess over the local collision ceiling's excess at the last collision stamp (0 empty, 1 full); off collision belts the nearest collision cell's value",
+        valid: (0.0, 1.0),
+        dtype: DType::F32,
+        signed: false,
+    },
 ];
 
 /// Fastest valid `speed_max_mm_yr`. The history scales each step's motion so this
@@ -151,6 +209,30 @@ pub const MIN_COARSE_CELLS: u64 = 8;
 /// Most coarse history cells per domain side (IN-05, T-01.2-01): bounds the
 /// history's cost before any work starts.
 pub const MAX_COARSE_CELLS: u64 = 512;
+/// Most coarse cells per side of the world's wrapped domain: the widest world
+/// (393,216 blocks playable) simulates a 3,072-cell domain.
+pub const MAX_WORLD_COARSE_CELLS: u64 = 3072;
+/// Most plates on the world path: plate ids stay u8 codes, now over their full
+/// range.
+pub const MAX_WORLD_PLATES: usize = 255;
+const _: () = assert!(world_layout::WORLD_PLATES_MAX <= MAX_WORLD_PLATES);
+
+/// Code version of the world tectonics history, the `world_tectonics` stage
+/// of the world key. It changes when world history bytes change; the
+/// per-tile stage keeps its own `code_version`.
+pub const WORLD_CODE_VERSION: u32 = 5;
+
+/// The world's `event_id` layer: a world history logs more than the 255
+/// episodes a per-tile u8 layer can name, so world files store it as u16.
+pub const WORLD_EVENT_ID: LayerSpec = LayerSpec {
+    name: "event_id",
+    units: "code: 0 none, 1-65535 event id in the world event table",
+    meaning: "plate-history episode that last thickened, created or thinned the cell",
+    valid: (0.0, 65535.0),
+    dtype: DType::U16,
+    signed: false,
+};
+
 /// Largest edge band as a fraction of the domain side (IN-05): two bands of a fifth
 /// still leave three fifths of the side for continents.
 pub const MAX_EDGE_BAND_FRAC: f64 = 0.2;
@@ -190,6 +272,46 @@ pub fn arc_band_m_for(side_m: f64, p: &TectonicsParams) -> (f64, f64) {
     (distance, width)
 }
 
+/// Arc-side edge (distance from the trench) and width cap, in metres, of the
+/// retro-arc wedge on a `side_m` domain (KTD9). The edge is
+/// `retro_arc_offset_m` inland of the arc band's inland edge (seaward of it
+/// when negative); on a small domain, where the arc moves closer to the trench
+/// (`arc_band_m_for`), the offset shrinks by the same factor, so the wedge
+/// keeps its place behind the arc. The cap is `wedge_max_width_m`, or
+/// `wedge_cap_frac` of the side if that is less: a looser bound than the arc
+/// band's, so a small continent still grows a wedge with foothills.
+pub fn wedge_band_m_for(side_m: f64, p: &TectonicsParams) -> (f64, f64) {
+    let (distance, half) = arc_band_m_for(side_m, p);
+    let scale = distance / f64::from(p.arc_distance_m);
+    let inner = distance + half + f64::from(p.retro_arc_offset_m) * scale;
+    let cap = f64::from(p.wedge_max_width_m).min(f64::from(p.wedge_cap_frac) * side_m);
+    (inner, cap)
+}
+
+/// Reach of the arc massif inland of the volcanic front, in metres, on a
+/// `side_m` domain (KTD10): the massif spans `arc_massif_width_m` from the arc
+/// band's seaward edge, so it reaches that width less the band's half-width
+/// inland of the front. On a small domain the width shrinks by the arc
+/// distance's factor, as `wedge_band_m_for` shrinks the wedge's offset; the
+/// reach is never less than the band's half-width.
+pub fn massif_reach_m_for(side_m: f64, p: &TectonicsParams) -> f64 {
+    let (distance, half) = arc_band_m_for(side_m, p);
+    let scale = distance / f64::from(p.arc_distance_m);
+    (f64::from(p.arc_massif_width_m) * scale - half).max(half)
+}
+
+/// The arc band's inland edge (distance from the trench) and the back-arc band
+/// width, in metres, on a `side_m` domain: the width is `backarc_width_m`,
+/// shrunk on a small domain by the arc distance's factor as
+/// `wedge_band_m_for` shrinks the wedge's offset. The history opens the
+/// band at the arc massif's inland edge (`massif_reach_m_for`), and never
+/// closer than one margin-collapse reach inland of the arc band's edge.
+pub fn backarc_band_m_for(side_m: f64, p: &TectonicsParams) -> (f64, f64) {
+    let (distance, half) = arc_band_m_for(side_m, p);
+    let scale = distance / f64::from(p.arc_distance_m);
+    (distance + half, f64::from(p.backarc_width_m) * scale)
+}
+
 /// Width in metres of the band along the border of a `side_m` domain kept free of
 /// continental crust: `edge_band_m`, or `EDGE_BAND_SIDE_FRAC` of the side if
 /// that is less.
@@ -213,9 +335,9 @@ const CODE_WARP_OCTAVES: u32 = 3;
 ///
 /// Tectonic compression (user decision 2026-11-20): the default zone widths are
 /// about a quarter of the real ones in findings section 2. A continent is
-/// 200-820 km across (4096-16384 blocks at 50 m per block), so real widths
+/// 200-820 km across (8192-32768 blocks at 25 m per block), so real widths
 /// (orogens 200-900 km) fill it with one belt; compressed, a collision range
-/// is 800-1200 blocks across and one landmass holds several settings. Heights
+/// is 1600-2400 blocks across and one landmass holds several settings. Heights
 /// stay real metres (D-18 maps them to the 1024-block world height).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -266,8 +388,112 @@ pub struct TectonicsParams {
     /// (really 100-300 km, findings section 2; compressed). A small domain
     /// uses less, and a narrower arc (`arc_band_m_for`).
     pub arc_distance_m: f32,
-    /// Half-width of the arc band around `arc_distance_m`.
+    /// Half-width of the arc band around `arc_distance_m`: the active
+    /// volcanic front, stamped as arc crust.
     pub arc_width_m: f32,
+    /// Width of the arc massif (KTD10), from the arc band's seaward edge
+    /// inland: the arc's magmatic addition spreads over it, peaking at the
+    /// volcanic front (`arc_distance_m`) and falling to nothing at both
+    /// edges, so the arc stands on a broad range under a narrow volcanic
+    /// crest. Massif cells outside the arc band thicken without taking the
+    /// arc record. Arc massifs are about 50-100 km wide; a small domain
+    /// uses less, by the arc distance's factor (`massif_reach_m_for`).
+    pub arc_massif_width_m: f32,
+    /// Net magmatic addition rate at the volcanic front at a 50 mm/yr
+    /// closing rate, in km/Myr (KTD10: about 0.3-0.6); it scales with the
+    /// closing rate and falls with the massif profile toward its edges.
+    pub arc_addition_km_per_myr: f32,
+    /// Most crust a margin arc adds at its volcanic front above normal
+    /// continental crust (`continental_thickness_m`, standing in for the
+    /// pre-arc thickness). Up to 4 km of it spreads over the broad massif and
+    /// the rest stands on the arc band alone, so massif crust beyond the band
+    /// stays under the report's 5 km belt bar. 10 km over 35 km crust lands
+    /// near the Cascades' 40-45 km; only shortening (the retro-arc wedge)
+    /// builds Andean 60-70 km roots.
+    pub arc_massif_cap_m: f32,
+    /// Mean coupling texture of a subduction margin: it scales the
+    /// plate-motion regime's shortening and extension rates (KTD11). The
+    /// texture varies along each margin as low-frequency noise in the
+    /// overriding plate's frame; 0 (with `coupling_contrast` 0) turns
+    /// upper-plate deformation off.
+    pub coupling_mean: f32,
+    /// Spread of the texture along a margin: it is `coupling_mean` plus this
+    /// times noise in -1..1. It must stay below `coupling_mean`, so the texture
+    /// varies the rates along strike but never switches a margin off; the
+    /// regime alone decides whether a margin deforms.
+    pub coupling_contrast: f32,
+    /// Along-strike wavelength of the coupling noise.
+    pub coupling_wavelength_m: f32,
+    /// The offset `c` in the upper-plate regime criterion R = Vup + 0.5 Vsub -
+    /// c (KTD11): Vup is the overriding plate's trench-normal velocity
+    /// (seaward positive) and Vsub the downgoing plate's (trenchward
+    /// positive), both in the no-net-rotation frame of all plates.
+    pub regime_offset_mm_yr: f32,
+    /// Half-width of the neutral band around R = 0: within it a margin keeps
+    /// only its arc; above it the upper plate shortens at a rate proportional
+    /// to R minus this, below it the upper plate extends at a rate
+    /// proportional to minus R minus this.
+    pub regime_neutral_mm_yr: f32,
+    /// Back-arc stretching rate (1/Myr) per mm/yr of extension beyond the
+    /// neutral band, at mean coupling texture: back-arc crust thins by
+    /// exp(-rate x Myr), down to `backarc_min_thickness_m`.
+    pub backarc_extension_per_mm_yr: f32,
+    /// Thinnest crust back-arc extension leaves. Continental back-arc basins
+    /// such as the Pannonian basin and the Aegean thin crust to about 25 km;
+    /// back-arc seafloor spreading is out of scope. Above
+    /// `breakup_thickness_m`, so back-arc thinning alone never brings a rift
+    /// through the same crust to breakup.
+    pub backarc_min_thickness_m: f32,
+    /// Width of the back-arc band an extending margin thins, starting at the
+    /// arc massif's inland edge, and at least one margin-collapse reach
+    /// (`margin_taper_m` plus the upsampling reach) inland of the arc band,
+    /// so the basin never pulls the volcanic front down (real back-arc
+    /// basins are 100-400 km wide;
+    /// compressed, see the struct note). A small domain uses less, by the arc
+    /// distance's factor (`backarc_band_m_for`).
+    pub backarc_width_m: f32,
+    /// Gap between the inland edge of the arc band and the arc-side edge of
+    /// the retro-arc fold-thrust wedge; negative overlaps the wedge with the
+    /// arc's inland half (down to `-arc_width_m`, the arc front). Arc cells
+    /// keep their arc record either way, so an overlap only moves the wedge's
+    /// high interior under the arc and lets the belt rise right behind it. A
+    /// small domain uses less (`wedge_band_m_for`).
+    pub retro_arc_offset_m: f32,
+    /// Widest a retro-arc wedge grows behind its arc-side edge (real retro-arc
+    /// belts such as the Subandean ranges are 100-300 km wide; compressed, see
+    /// the struct note). A small domain uses `wedge_cap_frac` of its side if
+    /// that is less (`wedge_band_m_for`).
+    pub wedge_max_width_m: f32,
+    /// Widest a retro-arc wedge grows as a fraction of the domain side: looser
+    /// than the arc band's `ARC_DISTANCE_SIDE_FRAC`, so a small continent
+    /// still forms foothills.
+    pub wedge_cap_frac: f32,
+    /// Critical taper of the retro-arc wedge in degrees (surface slope plus
+    /// detachment dip; frictional fold-thrust belts are about 4-9 degrees). A
+    /// wedge grown by S km of shortening over cover h is W = sqrt(2 S h /
+    /// tan(taper)) wide (KTD9), compressed like the other zone widths, so a
+    /// lower taper gives wider wedges.
+    pub wedge_taper_deg: f32,
+    /// Share of a fully coupled margin's convergence taken up as upper-plate
+    /// shortening; it widens the retro-arc wedge and thickens it like a
+    /// collision zone.
+    pub shortening_gain: f32,
+    /// Thickest crust upper-plate shortening builds, over the inner half of
+    /// the wedge (the ceiling then falls to `continental_thickness_m` at its
+    /// front). Andean retro-arc crust is 60-70 km (findings section 2); the
+    /// wedge keeps the crust it absorbs, so a long, strongly coupled margin
+    /// fills to this ceiling and widens into a broad high belt instead of
+    /// rising to the collision ceiling.
+    pub retro_arc_max_thickness_m: f32,
+    /// Sediment cover (above a nominal detachment) that stable continental
+    /// platform approaches (KTD13); rift and back-arc basins and wedge
+    /// forelands approach twice this. Thicker cover grows wider wedges.
+    pub cover_max_m: f32,
+    /// E-folding time of cover growth toward that thickness.
+    pub cover_growth_myr: f32,
+    /// E-folding time of cover loss in orogen hinterlands (crust 10 km or
+    /// more above `continental_thickness_m`).
+    pub cover_erosion_myr: f32,
     /// Width of the trench on the downgoing plate, from the subduction front.
     pub trench_width_m: f32,
     /// Extra seafloor depth at the trench axis at full closing rate (D-05).
@@ -308,8 +534,8 @@ impl Default for TectonicsParams {
             plates_max: 8,
             fragments_max: 2,
             continent_area_frac: 0.30,
-            // 0.2 x the 204800 m side of the smallest default continent (4096
-            // blocks at 50 m per block) is 40960 m, so check_spec passes.
+            // 0.2 x the 204800 m side of the smallest default continent (8192
+            // blocks at 25 m per block) is 40960 m, so check_spec passes.
             edge_band_m: 40_000.0,
             speed_max_mm_yr: 60.0,
             continental_thickness_m: 35_000.0,
@@ -324,6 +550,73 @@ impl Default for TectonicsParams {
             plateau_chance: 0.25,
             arc_distance_m: 50_000.0,
             arc_width_m: 10_000.0,
+            // U11 (KTD10): at full domain size the massif reaches 90 km
+            // inland of the front, so crust 1 km or more above normal spans
+            // more than three times the 20 km arc band (2 km or more, about
+            // 70 km); the 16384-block review domain uses 0.66 of the width.
+            // 0.4 km/Myr fills the 10 km cap at the front in 25 Myr at
+            // 50 mm/yr.
+            arc_massif_width_m: 100_000.0,
+            arc_addition_km_per_myr: 0.4,
+            arc_massif_cap_m: 10_000.0,
+            // U12 (KTD11): the plate-motion regime decides where margins
+            // deform; the texture only varies the rate along strike, between
+            // 0.4 and 1.6 of the regime's rate.
+            coupling_mean: 1.0,
+            coupling_contrast: 0.6,
+            coupling_wavelength_m: 400_000.0,
+            // Set in U12 and kept by the U16 survey. Across the five survey
+            // seeds at 16k (2026-11-23), active trench length was 71 %
+            // shortening and 18 % neutral at c = 0; at c = 20, 42 % shortening,
+            // 32 % neutral and 26 % extending; neutral peaks near a third
+            // between c = 20 and 30, and from c = 30 extension dominates
+            // (about 40 %) and retro-arc belts become rare. At their default
+            // sizes after U15 (U16 survey) the same seeds pool to 33 %
+            // shortening, 35 % neutral and 31 % extending, with all three
+            // regimes on every seed. The neutral band is the published
+            // 10 mm/yr.
+            regime_offset_mm_yr: 20.0,
+            regime_neutral_mm_yr: 10.0,
+            // At 20 mm/yr of extension, 0.01/Myr: 35 km crust thins to about
+            // 21 km over 50 Myr, a basin below sea level.
+            backarc_extension_per_mm_yr: 0.0005,
+            backarc_width_m: 40_000.0,
+            // Survey seed 8 (2026-11-23): thinning back-arc crust down to the
+            // breakup floor broke the final rift up 42 Myr early, so its half
+            // drifted too far to collide again in the final close half.
+            backarc_min_thickness_m: 25_000.0,
+            // Survey 2026-11-23 (02.1-SURVEY.md): the band starts at the arc
+            // front, so the belt rises right behind the arc instead of past a
+            // strip of plain land; 60 km gives room for several fold ridges.
+            // At gain 0.15 belts stood a few hundred metres high and read as
+            // corrugated plains; at 0.7 strongly coupled segments fill the
+            // 62 km ceiling (about 4.5 km of relief, the arc's height) while
+            // weakly coupled ones stay low or below the stamping threshold.
+            // Without the ceiling a long-coupled segment reached the 75 km
+            // collision cap and stood 6.5 km high (surface y 994).
+            retro_arc_offset_m: -10_000.0,
+            // U10 (KTD9): the fixed 60 km band becomes a wedge whose width
+            // follows accumulated shortening. 150 km is a compressed broad
+            // retro-arc system; on most continents the side fraction binds
+            // first (0.15: 31 km on an 8192-block continent, beyond the 20 km
+            // band it replaces there, and 61 km at 16384 blocks).
+            wedge_max_width_m: 150_000.0,
+            wedge_cap_frac: 0.15,
+            // Within the frictional fold-thrust range (4-9 degrees). At 6
+            // degrees (2026-11-23) one seed-15 collision-belt cell at the
+            // edge of a wedge stood at 1519 m on 39 988 m crust, 12 m short of
+            // criterion 5's thickened-crust bar; 7 and 8 pass, 5 does not.
+            // The U16 survey kept 7: peak heights are accepted as they are
+            // (R2 revised 2026-11-23), so belt heights were not retuned.
+            wedge_taper_deg: 7.0,
+            shortening_gain: 0.7,
+            retro_arc_max_thickness_m: 70_000.0,
+            // Cratonic platform cover is a few kilometres; foreland basins
+            // reach about twice that. Cover reaches 63 % of its target in
+            // 100 Myr and an orogen hinterland loses it over about 30 Myr.
+            cover_max_m: 4000.0,
+            cover_growth_myr: 100.0,
+            cover_erosion_myr: 30.0,
             trench_width_m: 24_000.0,
             trench_depth_m: 2500.0,
             rift_chance: 0.6,
@@ -334,8 +627,8 @@ impl Default for TectonicsParams {
             breakup_thickness_m: 15_000.0,
             transform_zone_m: 8000.0,
             microcontinent_chance: 0.35,
-            // Island arcs grow toward 20 km (rules::ISLAND_ARC_THICKNESS_M) and
-            // never reach it, so the threshold sits below that.
+            // Island arcs grow toward 20 km (rules::ISLAND_ARC_THICKNESS_M) at
+            // `arc_addition_km_per_myr`, so the threshold sits below that.
             accrete_thickness_m: 15_000.0,
             relax_myr: 150.0,
             margin_taper_m: 24_000.0,
@@ -346,7 +639,7 @@ impl Default for TectonicsParams {
 impl TectonicsParams {
     /// Range checks naming `tectonics.{field}`. NaN fails every range check.
     fn validate(&self) -> Result<(), ParamError> {
-        let ranges: [(&str, f32, f32, f32); 25] = [
+        let ranges: [(&str, f32, f32, f32); 45] = [
             ("coarse_cell_m", self.coarse_cell_m, 2000.0, 5000.0),
             ("step_myr", self.step_myr, 0.5, 5.0),
             ("cycle_myr", self.cycle_myr, 100.0, 400.0),
@@ -382,6 +675,71 @@ impl TectonicsParams {
             ("plateau_chance", self.plateau_chance, 0.0, 1.0),
             ("arc_distance_m", self.arc_distance_m, 20_000.0, 300_000.0),
             ("arc_width_m", self.arc_width_m, 10_000.0, 150_000.0),
+            (
+                "arc_massif_width_m",
+                self.arc_massif_width_m,
+                20_000.0,
+                400_000.0,
+            ),
+            (
+                "arc_addition_km_per_myr",
+                self.arc_addition_km_per_myr,
+                0.05,
+                3.0,
+            ),
+            ("arc_massif_cap_m", self.arc_massif_cap_m, 1000.0, 30_000.0),
+            ("coupling_mean", self.coupling_mean, 0.0, 2.0),
+            ("coupling_contrast", self.coupling_contrast, 0.0, 2.0),
+            (
+                "regime_offset_mm_yr",
+                self.regime_offset_mm_yr,
+                -100.0,
+                100.0,
+            ),
+            ("regime_neutral_mm_yr", self.regime_neutral_mm_yr, 0.0, 50.0),
+            (
+                "backarc_extension_per_mm_yr",
+                self.backarc_extension_per_mm_yr,
+                0.0,
+                0.01,
+            ),
+            ("backarc_width_m", self.backarc_width_m, 0.0, 300_000.0),
+            (
+                "backarc_min_thickness_m",
+                self.backarc_min_thickness_m,
+                8000.0,
+                45_000.0,
+            ),
+            (
+                "coupling_wavelength_m",
+                self.coupling_wavelength_m,
+                50_000.0,
+                2_000_000.0,
+            ),
+            (
+                "retro_arc_offset_m",
+                self.retro_arc_offset_m,
+                -150_000.0,
+                100_000.0,
+            ),
+            (
+                "wedge_max_width_m",
+                self.wedge_max_width_m,
+                10_000.0,
+                600_000.0,
+            ),
+            ("wedge_cap_frac", self.wedge_cap_frac, 0.02, 0.3),
+            ("wedge_taper_deg", self.wedge_taper_deg, 1.0, 20.0),
+            ("shortening_gain", self.shortening_gain, 0.0, 2.0),
+            ("cover_max_m", self.cover_max_m, 500.0, 15_000.0),
+            ("cover_growth_myr", self.cover_growth_myr, 10.0, 2000.0),
+            ("cover_erosion_myr", self.cover_erosion_myr, 5.0, 1000.0),
+            (
+                "retro_arc_max_thickness_m",
+                self.retro_arc_max_thickness_m,
+                40_000.0,
+                75_000.0,
+            ),
             ("trench_width_m", self.trench_width_m, 10_000.0, 200_000.0),
             ("trench_depth_m", self.trench_depth_m, 0.0, 5000.0),
             ("rift_chance", self.rift_chance, 0.0, 1.0),
@@ -427,6 +785,39 @@ impl TectonicsParams {
                 return Err(tectonics_error(field, &format!("must be in {lo}..={hi}")));
             }
         }
+        if self.retro_arc_max_thickness_m <= self.continental_thickness_m {
+            return Err(tectonics_error(
+                "retro_arc_max_thickness_m",
+                "must exceed tectonics.continental_thickness_m",
+            ));
+        }
+        if self.arc_massif_width_m < 2.0 * self.arc_width_m {
+            return Err(tectonics_error(
+                "arc_massif_width_m",
+                "must be at least twice tectonics.arc_width_m (the massif holds the arc band)",
+            ));
+        }
+        if self.retro_arc_offset_m < -self.arc_width_m {
+            return Err(tectonics_error(
+                "retro_arc_offset_m",
+                "must not be below -tectonics.arc_width_m (the band would start seaward \
+                 of the arc front)",
+            ));
+        }
+        if self.backarc_min_thickness_m < self.breakup_thickness_m {
+            return Err(tectonics_error(
+                "backarc_min_thickness_m",
+                "must not be below tectonics.breakup_thickness_m",
+            ));
+        }
+        let switched_off = self.coupling_mean == 0.0 && self.coupling_contrast == 0.0;
+        if self.coupling_contrast >= self.coupling_mean && !switched_off {
+            return Err(tectonics_error(
+                "coupling_contrast",
+                "must be below tectonics.coupling_mean (the texture never switches a margin \
+                 off), or 0 with coupling_mean 0",
+            ));
+        }
         if self.plates_min > self.plates_max {
             return Err(tectonics_error(
                 "plates_min",
@@ -471,13 +862,110 @@ pub fn history_for(spec: &ContinentSpec, params_json: &[u8]) -> Result<History, 
     Ok(history::run(spec, &p))
 }
 
+/// Runs the whole-world plate history of `spec` on its wrapped domain at the
+/// world's 4.8 km coarse cell (`history::run_world`). Coarse fields only: the
+/// broad and regional passes sample them later.
+pub fn world_history(spec: &WorldSpec, p: &TectonicsParams) -> Result<WorldHistory, EngineError> {
+    p.validate().map_err(EngineError::Param)?;
+    let n = spec.geometry.domain_coarse_cells();
+    let n = u64::try_from(n)
+        .ok()
+        .filter(|n| (MIN_COARSE_CELLS..=MAX_WORLD_COARSE_CELLS).contains(n))
+        .ok_or_else(|| EngineError::Stage {
+            stage: "tectonics",
+            message: format!(
+                "world domain of {n} coarse cells is outside \
+                 {MIN_COARSE_CELLS}..={MAX_WORLD_COARSE_CELLS}"
+            ),
+        })?;
+    Ok(history::run_world(spec.salt, n as usize, p))
+}
+
+/// Samples a world history's coarse fields at points of the playable world,
+/// given in playable blocks (north-west corner at (0, 0)); playable block `p`
+/// lies at domain block `(p + offset) mod domain_blocks` on each axis (the
+/// crop). Continuous fields take the wrapped cubic B-spline
+/// (`torus::sample_bspline`), axial angles the doubled-angle form of it, and
+/// codes the nearest coarse cell at a coordinate displaced by the same
+/// band-limited warp as the per-tile `code_index`, keyed by the world salt at
+/// playable coordinates. A sample depends only on its world position, so the
+/// broad grid and every region read the same tectonics where they meet.
+pub struct WorldSampler {
+    n: usize,
+    salt: u64,
+    offset: (f64, f64),
+    domain_blocks: f64,
+}
+
+impl WorldSampler {
+    pub fn new(n: usize, salt: u64, offset_blocks: (i64, i64), domain_blocks: i64) -> Self {
+        WorldSampler {
+            n,
+            salt,
+            offset: (offset_blocks.0 as f64, offset_blocks.1 as f64),
+            domain_blocks: domain_blocks as f64,
+        }
+    }
+
+    /// Domain block of playable block (`x`, `z`).
+    fn domain(&self, x: f64, z: f64) -> (f64, f64) {
+        (
+            crate::torus::wrap_period(x + self.offset.0, self.domain_blocks),
+            crate::torus::wrap_period(z + self.offset.1, self.domain_blocks),
+        )
+    }
+
+    /// A continuous coarse field at playable block (`x`, `z`).
+    pub fn continuous(&self, field: &[f64], x: f64, z: f64) -> f64 {
+        let (dx, dz) = self.domain(x, z);
+        crate::torus::sample_bspline(field, self.n, COARSE_CELL_BLOCKS as f64, dx, dz)
+    }
+
+    /// An axial angle field (degrees, [0, 180)) at playable block (`x`, `z`),
+    /// from its doubled-angle components (`axial_components`).
+    pub fn axial(&self, (cos, sin): (&[f64], &[f64]), x: f64, z: f64) -> f64 {
+        let v = axial_angle(self.continuous(cos, x, z), self.continuous(sin, x, z));
+        if v >= 180.0 { 0.0 } else { v }
+    }
+
+    /// The coarse cell whose codes playable block (`x`, `z`) takes.
+    pub fn code_cell(&self, x: f64, z: f64) -> usize {
+        let cell = COARSE_CELL_BLOCKS as f64;
+        let (u, v) = (x / cell, z / cell);
+        let warp = |salt: u64| {
+            let d = noise::fbm(
+                self.salt,
+                salt,
+                (0, 0),
+                CODE_WARP_OCTAVES,
+                2.0,
+                0.5,
+                u / CODE_WARP_WAVELENGTH_CELLS,
+                v / CODE_WARP_WAVELENGTH_CELLS,
+            );
+            (CODE_WARP_CELLS * d).clamp(-CODE_WARP_CELLS, CODE_WARP_CELLS)
+        };
+        let (dx, dz) = self.domain(x, z);
+        let n = self.n as i64;
+        let i = ((dx / cell + warp(SALT_CODE_WARP_U)).floor() as i64).rem_euclid(n);
+        let j = ((dz / cell + warp(SALT_CODE_WARP_V)).floor() as i64).rem_euclid(n);
+        j as usize * self.n + i as usize
+    }
+}
+
+/// The doubled-angle components (cos 2theta, sin 2theta) of an axial-angle
+/// field in degrees, for `WorldSampler::axial`.
+pub fn axial_components(field: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    field.iter().map(|&a| axial_vector(a)).unzip()
+}
+
 impl Stage for Tectonics {
     fn name(&self) -> &'static str {
         "tectonics"
     }
 
     fn code_version(&self) -> u32 {
-        19
+        28
     }
 
     fn inputs(&self) -> &'static [(&'static str, &'static str)] {
@@ -563,6 +1051,13 @@ impl Stage for Tectonics {
                 LayerData::F32(upsample_axial(&h.fold_dir, h.n, w)),
             ),
             ("strain", continuous(&h.strain)),
+            ("upper_plate_regime", code(&h.upper_plate_regime)),
+            ("shortening_km", continuous(&h.shortening_km)),
+            ("wedge_position", continuous(&h.wedge_position)),
+            ("deform_age", continuous(&h.deform_age)),
+            ("cover_thickness", continuous(&h.cover_thickness)),
+            ("belt_pos", continuous(&h.belt_pos)),
+            ("belt_fill", continuous(&h.belt_fill)),
         ];
         Ok(layers
             .into_iter()

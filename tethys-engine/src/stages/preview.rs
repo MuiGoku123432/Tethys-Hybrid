@@ -640,8 +640,8 @@ mod tests {
     }
 
     #[test]
-    fn every_land_cell_of_a_4096_block_preview_drains_to_an_outlet() {
-        let (capped, outlet) = solved_grid(3, 4096);
+    fn every_land_cell_of_an_8192_block_preview_drains_to_an_outlet() {
+        let (capped, outlet) = solved_grid(3, 8192);
         let receiver = receivers(&capped.z, &outlet, capped.n);
         assert!(all_drain(&receiver, &outlet));
     }
@@ -753,7 +753,7 @@ mod tests {
     #[cfg_attr(debug_assertions, ignore = "16k continents run in release (D-17)")]
     fn every_land_cell_of_a_16k_preview_drains_to_an_outlet() {
         for seed in 1..=3 {
-            let (capped, outlet) = solved_grid(seed, 16384);
+            let (capped, outlet) = solved_grid(seed, 32768);
             let receiver = receivers(&capped.z, &outlet, capped.n);
             assert!(all_drain(&receiver, &outlet), "seed {seed}");
         }

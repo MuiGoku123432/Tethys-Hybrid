@@ -2,6 +2,7 @@ package dev.tethys.dhspike;
 
 import com.seibel.distanthorizons.api.DhApi;
 import com.seibel.distanthorizons.api.enums.worldGeneration.EDhApiDistantGeneratorMode;
+import com.seibel.distanthorizons.api.enums.worldGeneration.EDhApiWorldGenerationStep;
 import com.seibel.distanthorizons.api.enums.worldGeneration.EDhApiWorldGeneratorReturnType;
 import com.seibel.distanthorizons.api.interfaces.block.IDhApiBiomeWrapper;
 import com.seibel.distanthorizons.api.interfaces.block.IDhApiBlockStateWrapper;
@@ -9,11 +10,17 @@ import com.seibel.distanthorizons.api.interfaces.override.worldGenerator.IDhApiW
 import com.seibel.distanthorizons.api.interfaces.world.IDhApiLevelWrapper;
 import com.seibel.distanthorizons.api.objects.data.DhApiTerrainDataPoint;
 import com.seibel.distanthorizons.api.objects.data.IDhApiFullDataSource;
+import com.seibel.distanthorizons.core.api.internal.SharedApi;
+import com.seibel.distanthorizons.core.dataObjects.fullData.sources.FullDataSourceV2;
+import com.seibel.distanthorizons.core.generation.DhWorldGenerator;
+import com.seibel.distanthorizons.core.level.IDhServerLevel;
+import com.seibel.distanthorizons.core.wrapperInterfaces.world.ILevelWrapper;
 import dev.tethys.TethysChunkGenerator;
 import dev.tethys.nativebridge.TethysWorld;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -60,6 +67,30 @@ final class RustLodGenerator implements IDhApiWorldGenerator {
     private final Map<Holder<Biome>, IDhApiBiomeWrapper> biomes = new ConcurrentHashMap<>();
     private volatile Climate.Sampler sampler;
 
+    /**
+     * Hybrid mode (spike 002): the first request for a tile is answered from Rust and marked SURFACE,
+     * so DH asks again where it wants FEATURES; that second request goes to DH's own generator.
+     * Finding (run 7): the SURFACE mark alone is only re-checked when DH next loads the tile, so the
+     * tile also gets DH's "regenerate leaf" flag, which DH's idle-time regeneration picks up nearest
+     * first. The DH classes used for this are internal, not API.
+     */
+    private final boolean hybrid = "hybrid".equals(System.getProperty("tethys.dhspike.mode"));
+    private final Set<Long> rustServed = ConcurrentHashMap.newKeySet();
+    private volatile DhWorldGenerator dhGenerator;
+    private final AtomicLong featureCalls = new AtomicLong();
+    private final AtomicLong featureNanos = new AtomicLong();
+    private final Set<Long> featureServed = ConcurrentHashMap.newKeySet();
+    private final AtomicLong repeatFeatureCalls = new AtomicLong();
+
+    /**
+     * Finding (run 8): feature jobs take about 860 ms against 2 ms for a Rust tile, and started at once
+     * they crowd the Rust pass out of DH's worker slots. So a repeat request is answered from Rust again
+     * (the tile stays flagged) until no new tile has been asked for in this long.
+     */
+    private static final long QUIET_NANOS = 3_000_000_000L;
+    private final AtomicLong lastNewTileNanos = new AtomicLong(System.nanoTime());
+    private final AtomicLong deferredFeatureCalls = new AtomicLong();
+
     private final AtomicLong calls = new AtomicLong();
     private final AtomicLong columns = new AtomicLong();
     private final AtomicLong fillNanos = new AtomicLong();
@@ -102,11 +133,43 @@ final class RustLodGenerator implements IDhApiWorldGenerator {
     }
 
     @Override
-    public void preGeneratorTaskStart() {}
+    public void preGeneratorTaskStart() {
+        DhWorldGenerator dh = dhGenerator;
+        if (dh != null) {
+            dh.preGeneratorTaskStart();
+        }
+    }
 
     @Override
     public void close() {
         logStats("close");
+        DhWorldGenerator dh = dhGenerator;
+        if (dh != null) {
+            dh.close();
+        }
+    }
+
+    private DhWorldGenerator dhGenerator() {
+        DhWorldGenerator dh = dhGenerator;
+        if (dh == null) {
+            synchronized (this) {
+                if (dhGenerator == null) {
+                    IDhServerLevel level =
+                            (IDhServerLevel) SharedApi.tryGetDhServerWorld().getLevel((ILevelWrapper) wrapper);
+                    dhGenerator = new DhWorldGenerator(level);
+                }
+                dh = dhGenerator;
+            }
+        }
+        return dh;
+    }
+
+    private void logEvery5s() {
+        long now = System.nanoTime();
+        long last = lastLog.get();
+        if (now - last > LOG_EVERY_NANOS && lastLog.compareAndSet(last, now)) {
+            logStats("running");
+        }
     }
 
     @Override
@@ -120,6 +183,35 @@ final class RustLodGenerator implements IDhApiWorldGenerator {
             EDhApiDistantGeneratorMode generatorMode,
             ExecutorService pool,
             Consumer<IDhApiFullDataSource> resultConsumer) {
+        long key = ((long) chunkPosMinX << 32) | (chunkPosMinZ & 0xFFFFFFFFL);
+        boolean repeat = hybrid && detailLevel == 0 && !rustServed.add(key);
+        if (!repeat) {
+            lastNewTileNanos.set(System.nanoTime());
+        } else if (System.nanoTime() - lastNewTileNanos.get() < QUIET_NANOS) {
+            deferredFeatureCalls.incrementAndGet();
+            repeat = false;
+        }
+        if (repeat) {
+            long f = featureCalls.incrementAndGet();
+            if (!featureServed.add(key)) {
+                repeatFeatureCalls.incrementAndGet();
+            }
+            if (f <= 3) {
+                DhSpike.LOGGER.info("[dhspike] second request #{} chunkMin=({}, {}) -> DH generator, mode={}",
+                        f, chunkPosMinX, chunkPosMinZ, generatorMode);
+            }
+            long start = System.nanoTime();
+            @SuppressWarnings("unchecked")
+            CompletableFuture<Void> future = dhGenerator().generateLod(chunkPosMinX, chunkPosMinZ, lodPosX, lodPosZ,
+                    detailLevel, source, generatorMode, pool, resultConsumer);
+            return future.whenComplete((ok, error) -> {
+                featureNanos.addAndGet(System.nanoTime() - start);
+                if (error != null && failures.incrementAndGet() <= 3) {
+                    DhSpike.LOGGER.error("[dhspike] DH generator failed", error);
+                }
+                logEvery5s();
+            });
+        }
         long n = calls.incrementAndGet();
         if (n <= 8) {
             DhSpike.LOGGER.info("[dhspike] generateLod #{} chunkMin=({}, {}) lodPos=({}, {}) detail={} width={} mode={}",
@@ -138,11 +230,7 @@ final class RustLodGenerator implements IDhApiWorldGenerator {
             }
             fillNanos.addAndGet(System.nanoTime() - start);
             resultConsumer.accept(source);
-            long now = System.nanoTime();
-            long last = lastLog.get();
-            if (now - last > LOG_EVERY_NANOS && lastLog.compareAndSet(last, now)) {
-                logStats("running");
-            }
+            logEvery5s();
         }, pool);
     }
 
@@ -190,8 +278,16 @@ final class RustLodGenerator implements IDhApiWorldGenerator {
                 if (biomeGrid[b] == null) {
                     biomeGrid[b] = biome(originX + x * step, surface[i], originZ + z * step);
                 }
-                source.setApiDataPointColumn(x, z, column(detail, surface[i], waterTop[i], material[i], biomeGrid[b]));
+                List<DhApiTerrainDataPoint> points = column(detail, surface[i], waterTop[i], material[i], biomeGrid[b]);
+                if (hybrid) {
+                    source.setApiDataPointColumn(x, z, EDhApiWorldGenerationStep.SURFACE, points);
+                } else {
+                    source.setApiDataPointColumn(x, z, points);
+                }
             }
+        }
+        if (hybrid && detail == 0 && source instanceof FullDataSourceV2 internal) {
+            internal.regenerateLeaf = true;
         }
         columns.addAndGet((long) width * width);
     }
@@ -253,8 +349,12 @@ final class RustLodGenerator implements IDhApiWorldGenerator {
         double fillMs = fillNanos.get() / 1e6;
         double wallS = (System.nanoTime() - startNanos) / 1e9;
         DhSpike.LOGGER.info(
-                "[dhspike] stats {}: calls={} columns={} failures={} fillMs={} msPerCall={} wallS={} biomes={}",
+                "[dhspike] stats {}: calls={} columns={} failures={} fillMs={} msPerCall={} wallS={} biomes={}"
+                        + " featureCalls={} featureMsPerCall={} repeatFeatureCalls={} deferred={}",
                 when, n, cols, failures.get(), Math.round(fillMs),
-                n == 0 ? 0 : Math.round(fillMs / n * 100.0) / 100.0, Math.round(wallS), biomes.size());
+                n == 0 ? 0 : Math.round(fillMs / n * 100.0) / 100.0, Math.round(wallS), biomes.size(),
+                featureCalls.get(),
+                featureCalls.get() == 0 ? 0 : Math.round(featureNanos.get() / 1e6 / featureCalls.get()),
+                repeatFeatureCalls.get(), deferredFeatureCalls.get());
     }
 }

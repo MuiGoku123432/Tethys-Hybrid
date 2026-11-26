@@ -11,17 +11,29 @@
 //! `speed_max_mm_yr`, so applied displacement follows `speed_max_mm_yr` (at most
 //! speed_max / SPEED_LIMIT_MM_YR cells per step). The Myr clock (ages) still
 //! advances by `step_myr`, so kinematic rates are compressed while ages stay real;
-//! the mean factor is reported as `History::compression`.
+//! the mean factor is reported as `History::compression`. The upper-plate regime
+//! at subduction margins (KTD11) reads plate velocities in a separate
+//! no-net-rotation frame (`nnr_frame`), recomputed every step.
 
-use super::plates::{Cell, Composite, GapRule, Plate, composite};
-use super::rules::{
-    self, AccretionParams, ArcParams, Boundaries, CollisionParams, Episodes, RiftZone, StepCtx,
-    TrenchParams,
+use super::features::{self, Feature, Features};
+use super::plates::{
+    Cell, Composite, GapRule, Plate, composite, composite_wrapped, continental_fraction,
+    suture_hole_cap_cells,
 };
-use super::{SPEED_LIMIT_MM_YR, TectonicsParams, arc_band_m_for, coarse_cells, edge_band_m_for};
+use super::rules::{
+    self, AccretionParams, ArcParams, Boundaries, CollisionParams, CouplingParams, CoverParams,
+    Episodes, MAX_WORLD_EVENTS, RegimeParams, RetroArcParams, RiftZone, StepCtx, TrenchParams,
+};
+use super::world_layout;
+use super::{
+    SPEED_LIMIT_MM_YR, TectonicsParams, arc_band_m_for, backarc_band_m_for, coarse_cells,
+    edge_band_m_for, massif_reach_m_for, wedge_band_m_for,
+};
 use crate::continent::ContinentSpec;
 use crate::hash::{hash, unit_f32};
 use crate::noise;
+use crate::params::{COARSE_CELL_BLOCKS, WORLD_METRES_PER_BLOCK};
+use crate::torus::{self, wrap_offset};
 
 const SALT_LAYOUT: u64 = 0x544c_4159; // "TLAY"
 const SALT_FRAGMENT: u64 = 0x5446_5247; // "TFRG"
@@ -39,7 +51,7 @@ pub const DIVERGENT: u8 = 2;
 pub const TRANSFORM: u8 = 3;
 
 /// Age given to continental crust at the start of the history.
-const CONTINENTAL_AGE_MYR: f64 = 1000.0;
+pub(super) const CONTINENTAL_AGE_MYR: f64 = 1000.0;
 /// Age of oceanic crust entering the domain from outside (Pitfall 3).
 pub const EDGE_INFLOW_AGE_MYR: f64 = 120.0;
 /// Largest displacement of any domain point in one step, in coarse cells.
@@ -57,7 +69,7 @@ const INTERIOR_MARGIN_CELLS: f64 = 1.5;
 /// Reach of the cubic B-spline upsampler, in coarse cells: oceanic crust this far
 /// inside the edge band is reported no younger than `EDGE_INFLOW_AGE_MYR`, so the
 /// upsampled band holds only old ocean.
-const UPSAMPLE_REACH_CELLS: f64 = 2.5;
+pub(crate) const UPSAMPLE_REACH_CELLS: f64 = 2.5;
 /// Nominal rates are clamped to the `closing_rate`/`shear_rate` valid range.
 const RATE_LIMIT_MM_YR: f64 = 200.0;
 /// `plate_edge_dist` ceiling, its `valid` maximum (only reached with no boundary).
@@ -101,6 +113,22 @@ const MICROCONTINENT_AREA_FRAC: f64 = 0.03;
 /// plus a ring of its own ocean floor.
 const MICROPLATE_REACH: f64 = 1.5;
 
+/// `orogeny_type` code of a retro-arc fold-thrust belt: upper-plate crust a
+/// subduction margin shortened behind its volcanic arc. It carries that
+/// margin's Subduction event id; the arc itself is `EventKind::Subduction`'s
+/// code.
+pub const RETRO_ARC_CODE: u8 = 6;
+
+/// `upper_plate_regime` codes (KTD11): the upper-plate regime of the nearest
+/// subduction front, set from plate motion. 0 is no front within reach.
+pub const REGIME_NONE: u8 = 0;
+/// R above the neutral band: the upper plate shortens behind its arc.
+pub const REGIME_SHORTENING: u8 = 1;
+/// R within the neutral band: little net upper-plate deformation.
+pub const REGIME_NEUTRAL: u8 = 2;
+/// R below the neutral band: the upper plate extends behind its arc.
+pub const REGIME_EXTENDING: u8 = 3;
+
 /// The setting of a logged episode (D-02).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventKind {
@@ -136,10 +164,11 @@ impl EventKind {
 
 /// One logged episode: consecutive steps of one kind of contact between one plate
 /// pair (RESEARCH Pattern 4). `id` is its index in `History::events` plus one, the
-/// value cells carry in `event_id`.
+/// value cells carry in `event_id`: a u8 per tile, a u16 on the world
+/// (`WorldHistory::events`), whose log runs past 255 episodes.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Event {
-    pub id: u8,
+pub struct Event<Id = u8> {
+    pub id: Id,
     pub kind: EventKind,
     pub plates: (u8, u8),
     pub t_start_myr: f64,
@@ -171,7 +200,8 @@ pub struct History {
     pub reused_episodes: u32,
     /// Id of the episode that last thickened, created or thinned the cell (0 none).
     pub event_id: Vec<u8>,
-    /// `EventKind::code` of that episode (0 none).
+    /// `EventKind::code` of that episode, or `RETRO_ARC_CODE` for a retro-arc
+    /// belt (0 none).
     pub orogeny_type: Vec<u8>,
     /// Myr since that episode last touched the cell (0 while active or where
     /// `orogeny_type` is 0).
@@ -185,6 +215,33 @@ pub struct History {
     /// Axial strike of the last orogeny in degrees [0, 180) from +x toward +z (0
     /// where `orogeny_type` is 0).
     pub fold_dir: Vec<f64>,
+    /// Upper-plate regime from plate motion at the end of the history (KTD11,
+    /// `REGIME_*` codes): on each active trench cell its own regime, and on its
+    /// overriding plate, within the reach of the bands behind the arc, the
+    /// regime of the nearest trench cell; `REGIME_NONE` elsewhere.
+    pub upper_plate_regime: Vec<u8>,
+    /// Upper-plate shortening accumulated behind subduction margins (km,
+    /// KTD9), in the plate's own frame.
+    pub shortening_km: Vec<f64>,
+    /// Position in an active advancing wedge at the end of the history (KTD9):
+    /// 0 at its arc-side edge rising toward 1 at its front; 0 outside.
+    pub wedge_position: Vec<f64>,
+    /// Myr since a rule last thickened the cell without restamping it
+    /// (`deform_t`); the history length where none did.
+    pub deform_age: Vec<f64>,
+    /// Sediment cover above a nominal detachment (m, KTD13).
+    pub cover_thickness: Vec<f64>,
+    /// Position across its collision belt at the cell's last collision stamp
+    /// (KTD16): 0 at the suture, 1 at the outermost cell its front stamped on
+    /// that plate. Cells off collision belts take the value of the nearest
+    /// collision cell, so the upsampled field reaches 1 at a belt's outer
+    /// edge instead of blending toward the foreland (1 everywhere without a
+    /// collision belt).
+    pub belt_pos: Vec<f64>,
+    /// Collision crust excess over the local collision ceiling's excess at
+    /// the last collision stamp (KTD16), in 0..=1; off collision belts the
+    /// nearest collision cell's (0 everywhere without a collision belt).
+    pub belt_fill: Vec<f64>,
     /// Mean per-step kinematic compression: applied displacement over nominal
     /// displacement (1 means real speeds). The factor is fixed by the top speed
     /// `SPEED_LIMIT_MM_YR`, so it does not cancel `speed_max_mm_yr`: applied
@@ -332,7 +389,11 @@ fn try_split(
 /// motion exactly (same pivot, so the same velocity field), and a drifting half
 /// moves with its parent's velocity at its own pivot plus the drift away from the
 /// split line.
-fn apply_rift_motions(plates: &mut [Plate], rifts: &[Rift], km_per_cell: f64) {
+fn apply_rift_motions<'a>(
+    plates: &mut [Plate],
+    rifts: impl IntoIterator<Item = &'a Rift>,
+    km_per_cell: f64,
+) {
     for r in rifts {
         let (vx, vz, omega) = match r.state {
             RiftState::Rifting | RiftState::Failed => {
@@ -352,6 +413,75 @@ fn apply_rift_motions(plates: &mut [Plate], rifts: &[Rift], km_per_cell: f64) {
         };
         let child = &mut plates[r.child];
         (child.vx, child.vz, child.omega) = (vx, vz, omega);
+    }
+}
+
+/// The no-net-rotation frame of one step (KTD11): the mean rigid motion of all
+/// plates, weighted by owned cell count. `draw_motions` pins the reference
+/// continent at zero velocity, so velocities measured against the global frame
+/// would make the reference's margins neutral by construction; measured
+/// against this frame, every plate moves.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct Frame {
+    /// Velocity (mm/yr) at `centre` and angular velocity (rad/Myr).
+    pub(super) vx: f64,
+    pub(super) vz: f64,
+    pub(super) omega: f64,
+    /// Owned-cell centroid of all plates (global coarse cells).
+    pub(super) centre: (f64, f64),
+}
+
+impl Frame {
+    /// Frame velocity (mm/yr) at global point (x, z), the rigid motion
+    /// v + omega x r with r in km from `centre`.
+    pub(super) fn velocity_at(&self, x: f64, z: f64, km_per_cell: f64) -> (f64, f64) {
+        let (rx, rz) = (
+            (x - self.centre.0) * km_per_cell,
+            (z - self.centre.1) * km_per_cell,
+        );
+        (self.vx - self.omega * rz, self.vz + self.omega * rx)
+    }
+}
+
+/// The no-net-rotation frame of `plates` (KTD11): the angular velocity is the
+/// mean of the plates' angular velocities and the velocity at the owned-cell
+/// centroid is the mean of every owned cell's velocity, each plate weighted by
+/// its owned cell count and summed in plate-index order. A plate's cell
+/// velocities are linear in position, so its sum is its cell count times its
+/// velocity at its own centroid. Removed and empty plates weigh nothing; rift
+/// halves and newly split plates count from the step they own cells and move.
+/// With no owned cell the frame is at rest.
+pub(super) fn nnr_frame(plates: &[Plate], km_per_cell: f64) -> Frame {
+    let (mut cells, mut sx, mut sz) = (0.0, 0.0, 0.0);
+    let (mut svx, mut svz, mut somega) = (0.0, 0.0, 0.0);
+    for plate in plates.iter().filter(|pl| !pl.removed) {
+        let (mut count, mut cx, mut cz) = (0.0, 0.0, 0.0);
+        for l in (0..plate.local.owned.len()).filter(|&l| plate.local.owned[l]) {
+            let (bx, bz) = plate.cell_centre(l);
+            let (x, z) = plate.to_global(bx, bz);
+            count += 1.0;
+            cx += x;
+            cz += z;
+        }
+        if count == 0.0 {
+            continue;
+        }
+        let (vx, vz) = plate.velocity_at(cx / count, cz / count, km_per_cell);
+        cells += count;
+        sx += cx;
+        sz += cz;
+        svx += count * vx;
+        svz += count * vz;
+        somega += count * plate.omega;
+    }
+    if cells == 0.0 {
+        return Frame::default();
+    }
+    Frame {
+        vx: svx / cells,
+        vz: svz / cells,
+        omega: somega / cells,
+        centre: (sx / cells, sz / cells),
     }
 }
 
@@ -416,34 +546,26 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
     let mut compression = 0.0;
     let mut last: Option<Composite> = None;
     let mut book = Episodes::default();
-    let collision = CollisionParams {
-        zone_m: f64::from(p.collision_zone_m),
-        thickening: f64::from(p.collision_thickening),
-        base_m: f64::from(p.continental_thickness_m),
-        // User decision A1 (01.2-CRITICAL-TAPER-RESEARCH.md): the widened
-        // half-width stops at the domain diagonal, never below the base zone.
-        zone_max_m: {
-            let zone_m = f64::from(p.collision_zone_m);
-            zone_m.max((rules::ZONE_WIDEN_MAX * zone_m).min(std::f64::consts::SQRT_2 * side_m))
-        },
-        plateau_chance: f64::from(p.plateau_chance),
-        key: (spec.seed, spec.k),
-    };
-    let (arc_distance_m, arc_width_m) = arc_band_m_for(side_m, p);
-    let arc = ArcParams {
-        distance_m: arc_distance_m,
-        width_m: arc_width_m,
-        base_m: f64::from(p.continental_thickness_m),
-    };
-    let accrete = AccretionParams {
-        thickness_m: f64::from(p.accrete_thickness_m),
-        zone_m: f64::from(p.collision_zone_m),
-        band: interior_band,
-    };
-    let transform_zone_m = f64::from(p.transform_zone_m);
-    let relax_factor = libm::exp(-dt / f64::from(p.relax_myr));
+    let StepRules {
+        collision,
+        arc,
+        cover,
+        accrete,
+        transform_zone_m,
+        relax_factor,
+    } = step_rules(p, (side_m, cell_m), (spec.seed, spec.k), interior_band);
+    // The initial continents are old crust (`CONTINENTAL_AGE_MYR`): their
+    // platforms start with full cover.
+    for plate in &mut plates {
+        let local = &mut plate.local;
+        for l in 0..local.owned.len() {
+            if local.owned[l] && local.crust_type[l] == CONTINENTAL {
+                local.cover[l] = cover.max_m;
+            }
+        }
+    }
     let bounds_of = |plates: &[Plate], comp: &Composite| {
-        classify(n, &comp.plate_id, p, |id, x, z| {
+        classify(n, &comp.plate_id, p, false, |id, x, z| {
             plates[usize::from(id)].velocity_at(x, z, km_per_cell)
         })
     };
@@ -572,8 +694,21 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
             transform_zone_m,
             &mut book,
         );
-        rules::collision(&mut plates, &comp, &bounds, &ctx, &collision, &mut book);
-        rules::subduction(&mut plates, &comp, &bounds, &ctx, &arc, &mut book);
+        let collided = rules::collision(&mut plates, &comp, &bounds, &ctx, &collision, &mut book);
+        // The no-net-rotation frame (KTD11), after `apply_rift_motions` and the
+        // terrane transfers, so rift halves and split plates count from the
+        // step they move.
+        let frame = nnr_frame(&plates, km_per_cell);
+        let foreland = rules::subduction(
+            &mut plates,
+            &comp,
+            &bounds,
+            &ctx,
+            &arc,
+            &frame,
+            &collided,
+            &mut book,
+        );
         for r in rifts.iter_mut().filter(|r| r.state == RiftState::Rifting) {
             let pair = (plates[r.parent].rank, plates[r.child].rank);
             let id = book.contact(EventKind::Rift, pair, (t, t + dt), r.rate);
@@ -583,6 +718,7 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
                 r.drift_dir = plates[r.parent].dir_to_global(nx, nz);
             }
         }
+        rules::cover(&mut plates, &comp, &foreland, &ctx, &cover);
         rules::relax(&mut plates, relax_factor, collision.base_m, t + dt);
         book.end_step(t + dt);
         comp.refresh(&plates);
@@ -601,6 +737,29 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         composite(&mut plates, n, &rule)
     });
 
+    // Plates are stored in rank order, so a plate id indexes `plates`. The
+    // boundaries and the regime read plate motion and crust type, never
+    // thickness, so they hold before and after the margin taper.
+    let bounds = bounds_of(&plates, &comp);
+    let final_frame = nnr_frame(&plates, km_per_cell);
+    let upper_plate_regime = rules::upper_plate_regime(
+        &plates,
+        &comp,
+        &bounds,
+        (n, cell_m),
+        &arc,
+        &final_frame,
+        &book,
+    );
+    let wedge_position = rules::wedge_position(
+        &plates,
+        &comp,
+        &bounds,
+        (n, cell_m),
+        &arc,
+        &final_frame,
+        &book,
+    );
     taper_margins(
         &mut comp,
         n,
@@ -624,8 +783,6 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
             });
         }
     }
-    // Plates are stored in rank order, so a plate id indexes `plates`.
-    let bounds = bounds_of(&plates, &comp);
     let boundary: Vec<bool> = bounds.kind.iter().map(|&k| k != INTERIOR).collect();
     let plate_edge_dist = rules::distance_transform(&boundary, n)
         .into_iter()
@@ -648,6 +805,15 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         .zip(&comp.fold)
         .map(|(&code, &fold)| if code == 0 { 0.0 } else { fold })
         .collect();
+    // A cell never deformed without restamping counts as deformed before the
+    // history began, so the younger of its orogeny and deformation ages is its
+    // orogeny age.
+    let deform_age = comp
+        .deform_t
+        .iter()
+        .map(|&t| if t > 0.0 { t_end - t } else { t_end })
+        .collect();
+    let (belt_pos, belt_fill) = belt_fields(&comp, n);
     let reused_episodes = book.reused();
     History {
         n,
@@ -661,13 +827,25 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         shear_rate: bounds.shear,
         reused_episodes,
         events: book.into_events(),
-        event_id: comp.event,
+        // The per-tile book is capped at `MAX_EVENTS`, so every id fits.
+        event_id: comp
+            .event
+            .iter()
+            .map(|&e| u8::try_from(e).expect("per-tile event ids stay within 255"))
+            .collect(),
         orogeny_type: comp.orogeny,
         orogeny_age,
         plate_edge_dist,
         trench_depth,
         strain: comp.strain,
         fold_dir,
+        upper_plate_regime,
+        shortening_km: comp.shortening_km,
+        wedge_position,
+        deform_age,
+        cover_thickness: comp.cover,
+        belt_pos,
+        belt_fill,
         compression: if steps == 0 {
             1.0
         } else {
@@ -676,6 +854,122 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         initial_continental_cells,
         microplate,
     }
+}
+
+/// The tectonic rules' parameters for a `side_m` domain of `cell_m` cells,
+/// shared by the per-tile history and the world step. `key` keys the rules'
+/// noise; `band` is the accretion flood's edge band in cells (0 on the world,
+/// which has no edges).
+fn step_rules(
+    p: &TectonicsParams,
+    (side_m, cell_m): (f64, f64),
+    key: (u64, (i32, i32)),
+    band: f64,
+) -> StepRules {
+    let dt = f64::from(p.step_myr);
+    let collision = CollisionParams {
+        zone_m: f64::from(p.collision_zone_m),
+        thickening: f64::from(p.collision_thickening),
+        base_m: f64::from(p.continental_thickness_m),
+        // User decision A1 (01.2-CRITICAL-TAPER-RESEARCH.md): the widened
+        // half-width stops at the domain diagonal, never below the base zone.
+        zone_max_m: {
+            let zone_m = f64::from(p.collision_zone_m);
+            zone_m.max((rules::ZONE_WIDEN_MAX * zone_m).min(std::f64::consts::SQRT_2 * side_m))
+        },
+        plateau_chance: f64::from(p.plateau_chance),
+        key,
+    };
+    let (arc_distance_m, arc_width_m) = arc_band_m_for(side_m, p);
+    let (retro_inner_m, wedge_cap_m) = wedge_band_m_for(side_m, p);
+    let (arc_edge_m, backarc_width_m) = backarc_band_m_for(side_m, p);
+    let massif_m = massif_reach_m_for(side_m, p);
+    // The basin opens at the arc massif's inland edge (KTD12), and never
+    // closer than one margin-collapse reach behind the arc band
+    // (`taper_margins` ramps excess up from thinned crust over the upsampling
+    // reach plus `margin_taper_m`), so collapse toward the basin leaves the
+    // volcanic front its height on a small domain too (KTD12 risk check).
+    let backarc_inner_m = (arc_distance_m + massif_m)
+        .max(arc_edge_m + f64::from(p.margin_taper_m) + UPSAMPLE_REACH_CELLS * cell_m);
+    let arc = ArcParams {
+        distance_m: arc_distance_m,
+        width_m: arc_width_m,
+        base_m: f64::from(p.continental_thickness_m),
+        massif_m,
+        addition_m_per_myr: f64::from(p.arc_addition_km_per_myr) * 1000.0,
+        cap_m: f64::from(p.arc_massif_cap_m),
+        retro: RetroArcParams {
+            coupling: CouplingParams {
+                mean: f64::from(p.coupling_mean),
+                contrast: f64::from(p.coupling_contrast),
+                wavelength_cells: f64::from(p.coupling_wavelength_m) / cell_m,
+                key,
+            },
+            inner_m: retro_inner_m,
+            cap_m: wedge_cap_m,
+            tan_taper: libm::tan(f64::from(p.wedge_taper_deg).to_radians()),
+            gain: f64::from(p.shortening_gain),
+            max_m: f64::from(p.retro_arc_max_thickness_m),
+        },
+        regime: RegimeParams {
+            offset_mm_yr: f64::from(p.regime_offset_mm_yr),
+            neutral_mm_yr: f64::from(p.regime_neutral_mm_yr),
+            extension_per_mm_yr: f64::from(p.backarc_extension_per_mm_yr),
+            backarc_inner_m,
+            backarc_width_m,
+            floor_m: f64::from(p.backarc_min_thickness_m),
+        },
+    };
+    let cover = CoverParams {
+        max_m: f64::from(p.cover_max_m),
+        growth_myr: f64::from(p.cover_growth_myr),
+        erosion_myr: f64::from(p.cover_erosion_myr),
+        base_m: f64::from(p.continental_thickness_m),
+    };
+    let accrete = AccretionParams {
+        thickness_m: f64::from(p.accrete_thickness_m),
+        zone_m: f64::from(p.collision_zone_m),
+        band,
+    };
+    let transform_zone_m = f64::from(p.transform_zone_m);
+    let relax_factor = libm::exp(-dt / f64::from(p.relax_myr));
+    StepRules {
+        collision,
+        arc,
+        cover,
+        accrete,
+        transform_zone_m,
+        relax_factor,
+    }
+}
+
+/// Rule parameters of one history (`step_rules`).
+struct StepRules {
+    collision: CollisionParams,
+    arc: ArcParams,
+    cover: CoverParams,
+    accrete: AccretionParams,
+    transform_zone_m: f64,
+    relax_factor: f64,
+}
+
+/// KTD16 belt position and fill: a collision cell's own record, and off
+/// collision belts the record of the nearest collision cell (`feature_transform`
+/// ties are fixed by the transform, not visit order).
+fn belt_fields(comp: &Composite, n: usize) -> (Vec<f64>, Vec<f64>) {
+    let collision = EventKind::Collision.code();
+    let mask: Vec<bool> = comp.orogeny.iter().map(|&o| o == collision).collect();
+    if !mask.contains(&true) {
+        return (vec![1.0; n * n], vec![0.0; n * n]);
+    }
+    let (_, site) = if comp.wrapped {
+        torus::feature_transform(&mask, n)
+    } else {
+        rules::feature_transform(&mask, n)
+    };
+    site.iter()
+        .map(|&s| (comp.belt_pos[s], comp.belt_fill[s]))
+        .unzip()
 }
 
 /// Margin collapse: ramps the excess thickness of continental crust above
@@ -687,6 +981,7 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
 /// ocean or a rifted basin: the upsampled field near a coast sees only normal
 /// crust, and the excess gradient stays below 1.5 x excess / `taper`. Collision
 /// memory is kept, so a margin cell may record an orogen it no longer carries.
+///
 fn taper_margins(comp: &mut Composite, n: usize, base_m: f64, taper: f64) {
     let margin: Vec<bool> = comp
         .crust_type
@@ -694,7 +989,11 @@ fn taper_margins(comp: &mut Composite, n: usize, base_m: f64, taper: f64) {
         .zip(&comp.thickness)
         .map(|(&t, &h)| t == OCEANIC || h < base_m)
         .collect();
-    let dist = rules::distance_transform(&margin, n);
+    let dist = if comp.wrapped {
+        torus::distance_transform(&margin, n)
+    } else {
+        rules::distance_transform(&margin, n)
+    };
     for (c, thickness) in comp.thickness.iter_mut().enumerate() {
         if comp.crust_type[c] == CONTINENTAL && *thickness > base_m {
             let ramp = noise::smoothstep((dist[c] - UPSAMPLE_REACH_CELLS) / taper);
@@ -704,7 +1003,8 @@ fn taper_margins(comp: &mut Composite, n: usize, base_m: f64, taper: f64) {
 }
 
 /// Belt memory covers the upsampling reach: a continental cell with no event,
-/// at least `base_m` thick, that touches (8 neighbours) thickened collision crust takes the event,
+/// at least `base_m` thick, that touches (8 neighbours) thickened collision or
+/// retro-arc crust takes the event,
 /// orogeny code, time and fold angle of the thickest such neighbour (the first
 /// in row-major order on a tie). The full-resolution thickness is a smooth
 /// upsampling of this grid, so beside a steep belt edge it stands high one cell
@@ -722,12 +1022,17 @@ fn extend_belt_memory(comp: &mut Composite, n: usize, base_m: f64) {
             let (i, j) = ((c % n) as i64, (c / n) as i64);
             let mut donor: Option<usize> = None;
             for (ni, nj) in (-1..=1).flat_map(|dj| (-1..=1).map(move |di| (i + di, j + dj))) {
-                if ni < 0 || nj < 0 || ni >= side || nj >= side {
+                let (ni, nj) = if comp.wrapped {
+                    (ni.rem_euclid(side), nj.rem_euclid(side))
+                } else if ni < 0 || nj < 0 || ni >= side || nj >= side {
                     continue;
-                }
+                } else {
+                    (ni, nj)
+                };
                 let nc = nj as usize * n + ni as usize;
+                let belt = [EventKind::Collision.code(), RETRO_ARC_CODE];
                 if comp.event[nc] != 0
-                    && comp.orogeny[nc] == EventKind::Collision.code()
+                    && belt.contains(&comp.orogeny[nc])
                     && comp.thickness[nc] > base_m
                     && donor.is_none_or(|d| comp.thickness[nc] > comp.thickness[d])
                 {
@@ -737,7 +1042,7 @@ fn extend_belt_memory(comp: &mut Composite, n: usize, base_m: f64) {
             donor.map(|d| (c, d))
         })
         .collect();
-    let memory: Vec<(u8, u8, f64, f64)> = fills
+    let memory: Vec<(u16, u8, f64, f64)> = fills
         .iter()
         .map(|&(_, d)| {
             (
@@ -768,6 +1073,1181 @@ fn open_to(crust_root: Option<&[usize]>, n: usize, root: usize, x: f64, z: f64) 
     }
     let owner = owners[z as usize * n + x as usize];
     owner == usize::MAX || owner == root
+}
+
+/// The no-net-rotation frame on the torus: a flat torus has no rotation to
+/// take out, so the frame is the plates' mean velocity, each plate's velocity
+/// at its owned-cell centroid weighted by its owned cells and summed in plate
+/// order. With no owned cell the frame is at rest.
+fn wrapped_frame(plates: &[Plate], km_per_cell: f64) -> Frame {
+    let (mut cells, mut svx, mut svz) = (0.0, 0.0, 0.0);
+    for plate in plates.iter().filter(|pl| !pl.removed) {
+        let (mut count, mut bx, mut bz) = (0.0, 0.0, 0.0);
+        for l in (0..plate.local.owned.len()).filter(|&l| plate.local.owned[l]) {
+            let (x, z) = plate.cell_centre(l);
+            count += 1.0;
+            bx += x;
+            bz += z;
+        }
+        if count == 0.0 {
+            continue;
+        }
+        let (x, z) = plate.to_global(bx / count, bz / count);
+        let (vx, vz) = plate.velocity_at(x, z, km_per_cell);
+        cells += count;
+        svx += count * vx;
+        svz += count * vz;
+    }
+    if cells == 0.0 {
+        return Frame::default();
+    }
+    Frame {
+        vx: svx / cells,
+        vz: svz / cells,
+        ..Frame::default()
+    }
+}
+
+/// The continental crust of the last composite and each plate's move this
+/// step, for asking whether a point will be free of other continents once
+/// they have moved (`world_step`).
+struct Ahead<'a> {
+    roots: &'a [usize],
+    n: usize,
+    /// How far, in cells, a plate can move this step.
+    reach: usize,
+    /// Lowest and highest continental owner within `reach` cells of each
+    /// cell (`usize::MAX` and 0 where none).
+    near: Vec<(usize, usize)>,
+    /// Each plate's pivot and nominal move (dtheta, dx, dz).
+    pivots: Vec<(f64, f64)>,
+    moves: &'a [(f64, f64, f64)],
+}
+
+impl<'a> Ahead<'a> {
+    fn new(
+        roots: &'a [usize],
+        n: usize,
+        plates: &[Plate],
+        moves: &'a [(f64, f64, f64)],
+        step_cells: f64,
+    ) -> Self {
+        let reach = step_cells.ceil() as usize;
+        let span = |c: usize, d: usize| (c + n - reach % n + d) % n;
+        // Lowest and highest owner along each row's window, then down columns,
+        // rows on threads.
+        let mut rows = vec![(usize::MAX, 0); n * n];
+        crate::par::fill_runs(
+            &mut rows,
+            n,
+            || (),
+            |(), j, row| {
+                for (i, out) in row.iter_mut().enumerate() {
+                    for d in 0..=2 * reach {
+                        let r = roots[j * n + span(i, d)];
+                        if r != usize::MAX {
+                            *out = (out.0.min(r), out.1.max(r));
+                        }
+                    }
+                }
+            },
+        );
+        let mut near = vec![(usize::MAX, 0); n * n];
+        crate::par::fill_runs(
+            &mut near,
+            n,
+            || (),
+            |(), j, row| {
+                for (i, out) in row.iter_mut().enumerate() {
+                    for d in 0..=2 * reach {
+                        let (lo, hi) = rows[span(j, d) * n + i];
+                        *out = (out.0.min(lo), out.1.max(hi));
+                    }
+                }
+            },
+        );
+        Ahead {
+            roots,
+            n,
+            reach,
+            near,
+            pivots: plates.iter().map(Plate::pivot_global).collect(),
+            moves,
+        }
+    }
+
+    /// The cell holding unwrapped point (x, z).
+    fn cell(&self, x: f64, z: f64) -> usize {
+        let side = self.n as f64;
+        let k = |v: f64| (crate::torus::wrap_period(v, side) as usize).min(self.n - 1);
+        k(z) * self.n + k(x)
+    }
+
+    /// Whether unwrapped point (x, z) is open to plate `plate`'s continent
+    /// after every other plate q has moved by `scale[q]` of its move: no
+    /// continent that stands within `reach` cells of the point now covers it
+    /// then.
+    fn open(&self, plate: usize, scale: &[f64], x: f64, z: f64) -> bool {
+        let n = self.n;
+        let side = n as f64;
+        let c = self.cell(x, z);
+        let (lo, hi) = self.near[c];
+        if lo == usize::MAX || (lo == plate && hi == plate) {
+            return true;
+        }
+        let (i, j) = (c % n, c / n);
+        // Plates already tested, as a bitset over plate ranks (at most 256).
+        let mut seen = [0u64; 4];
+        for dj in 0..=2 * self.reach {
+            for di in 0..=2 * self.reach {
+                let (ii, jj) = (
+                    (i + n - self.reach % n + di) % n,
+                    (j + n - self.reach % n + dj) % n,
+                );
+                let q = self.roots[jj * n + ii];
+                if q == usize::MAX || q == plate || seen[q / 64] & (1 << (q % 64)) != 0 {
+                    continue;
+                }
+                seen[q / 64] |= 1 << (q % 64);
+                let (dtheta, dx, dz) = self.moves[q];
+                let s = scale[q];
+                let (px, pz) = self.pivots[q];
+                let (rx, rz) = (wrap_offset(px, x, side), wrap_offset(pz, z, side));
+                let (mx, mz) = (s * (dx - dtheta * rz), s * (dz + dtheta * rx));
+                if self.roots[self.cell(x - mx, z - mz)] == q {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+/// One step of the world history on the `ctx.n`-cell torus, from `ctx.t` Myr,
+/// with plates in rank order (a plate id indexes `plates`) and `last` the
+/// previous step's composite. Plates move by wrapped translation and spin
+/// about their own centroids, scaled so the point that would move farthest
+/// moves exactly `step_cells`: the fastest plate sets the pace of the
+/// history, and slower plates move in proportion. There are no walls, and a
+/// continent still stops on another (`Plate::wall_scale`). Each plate's
+/// applied translation, in cells, is added to its `travel`. The composite
+/// gathers with wrapped indexing, boundaries are classified on wrapped
+/// neighbours, and the rules run in `run`'s order, with the thinning of every
+/// microcontinent rift in `rifts` after subduction; welded rift halves move
+/// by the smaller of their two scales. Returns the refreshed composite and
+/// the step's kinematic compression factor.
+fn world_step(
+    plates: &mut [Plate],
+    set: &StepRules,
+    ctx: &StepCtx,
+    p: &TectonicsParams,
+    last: Option<&Composite>,
+    (book, travel, rifts, features): (&mut Episodes, &mut [f64], &mut [WorldRift], &mut Features),
+    step_cells: f64,
+) -> (Composite, f64) {
+    let (n, t, dt) = (ctx.n, ctx.t, ctx.dt);
+    let side = n as f64;
+    let km_per_cell = ctx.cell_m / 1000.0;
+    let reach = plates
+        .iter()
+        .map(|pl| pl.max_displacement(dt, side, km_per_cell))
+        .fold(0.0, f64::max);
+    let f = if reach > 0.0 { step_cells / reach } else { 1.0 };
+    let crust_root: Option<Vec<usize>> = last.map(|comp| {
+        comp.plate_id
+            .iter()
+            .zip(&comp.crust_type)
+            .map(|(&id, &t)| {
+                if t == CONTINENTAL {
+                    usize::from(id)
+                } else {
+                    usize::MAX
+                }
+            })
+            .collect()
+    });
+    let nominal: Vec<(f64, f64, f64)> = plates
+        .iter()
+        .map(|pl| {
+            (
+                pl.omega * dt * f,
+                pl.vx * dt * f / km_per_cell,
+                pl.vz * dt * f / km_per_cell,
+            )
+        })
+        .collect();
+    // Continents stop on each other where they would be after this step, not
+    // where they stand now: a plate following a faster one is not held back.
+    // A first pass assumes every other plate moves in full, a second uses the
+    // first pass's scales.
+    let ahead = crust_root
+        .as_deref()
+        .map(|roots| Ahead::new(roots, n, plates, &nominal, step_cells));
+    // A plate whose continental crust is smaller than `WALL_MIN_KM2` carries
+    // a terrane, not a continent: it moves on and the terrane docks or is
+    // overridden, as a speck of healed crust on an ocean plate should.
+    let cell_km2 = km_per_cell * km_per_cell;
+    let walled: Vec<bool> = plates
+        .iter()
+        .map(|pl| pl.continental && pl.continental_cells().len() as f64 * cell_km2 >= WALL_MIN_KM2)
+        .collect();
+    // Plates are independent here, so they are split across threads.
+    let scales = |assumed: &[f64]| -> Vec<f64> {
+        crate::par::map_ranges(plates.len(), |range| {
+            range
+                .map(|i| {
+                    if !walled[i] {
+                        return 1.0;
+                    }
+                    let free = |x, z| ahead.as_ref().is_none_or(|a| a.open(i, assumed, x, z));
+                    plates[i].wall_scale(nominal[i], side, 0.0, free)
+                })
+                .collect()
+        })
+    };
+    let first = scales(&vec![1.0; plates.len()]);
+    let mut second = scales(&first);
+    // Welded rift halves share one transform, so they share the smaller scale.
+    for w in rifts.iter().filter(|w| w.rift.welded()) {
+        let (a, b) = (w.rift.parent, w.rift.child);
+        let s = second[a].min(second[b]);
+        (second[a], second[b]) = (s, s);
+    }
+    let moves: Vec<(f64, f64, f64)> = nominal
+        .iter()
+        .zip(&second)
+        .map(|(m, &s)| (m.0 * s, m.1 * s, m.2 * s))
+        .collect();
+    for ((plate, m), moved) in plates.iter_mut().zip(moves).zip(travel.iter_mut()) {
+        plate.advance(m.0, m.1, m.2);
+        *moved += (m.1 * m.1 + m.2 * m.2).sqrt();
+    }
+    let rule = GapRule {
+        edge_band: 0.0,
+        thickness: f64::from(p.oceanic_thickness_m),
+        birth_new: t + dt,
+        birth_edge: t + dt,
+        suture_thickness: set.collision.base_m,
+        suture_birth: -CONTINENTAL_AGE_MYR,
+    };
+    let cap = suture_hole_cap_cells(ctx.cell_m);
+    let bounds_of = |plates: &[Plate], comp: &Composite| {
+        classify(n, &comp.plate_id, p, true, |id, x, z| {
+            plates[usize::from(id)].velocity_at(x, z, km_per_cell)
+        })
+    };
+    let mut comp = composite_wrapped(plates, n, &rule, cap, last.map(|c| &c.plate_id[..]));
+    // The gather consumed overlapped crust: volcanoes on it went down.
+    features.prune(plates);
+    let mut bounds = bounds_of(plates, &comp);
+    if rules::accretion(plates, &comp, &bounds, ctx, &set.accrete, book) {
+        // Docked terranes carry their volcanoes to the receiving plate.
+        features.rehome(plates);
+        comp = composite_wrapped(plates, n, &rule, cap, Some(&comp.plate_id));
+        features.prune(plates);
+        bounds = bounds_of(plates, &comp);
+    }
+    rules::transform(plates, &comp, &bounds, ctx, set.transform_zone_m, book);
+    let collided = rules::collision(plates, &comp, &bounds, ctx, &set.collision, book);
+    let frame = wrapped_frame(plates, km_per_cell);
+    let (foreland, volcanic) = rules::subduction_with_front(
+        plates, &comp, &bounds, ctx, &set.arc, &frame, &collided, book,
+    );
+    features.seed_arcs(plates, &comp, &volcanic, t + dt);
+    features.drop_plumes(plates, &comp, (t, t + dt));
+    for w in rifts
+        .iter_mut()
+        .filter(|w| w.rift.state == RiftState::Rifting)
+    {
+        let r = &mut w.rift;
+        let pair = (plates[r.parent].rank, plates[r.child].rank);
+        let id = book.contact(EventKind::Rift, pair, (t, t + dt), r.rate);
+        if rules::rift(plates, &r.zone, ctx, id) <= r.zone.floor_m {
+            r.state = RiftState::Drifting;
+            let (nx, nz) = r.zone.normal;
+            r.drift_dir = plates[r.parent].dir_to_global(nx, nz);
+            w.until_myr = t + dt + MICRO_DRIFT_MYR;
+        }
+    }
+    rules::cover(plates, &comp, &foreland, ctx, &set.cover);
+    rules::relax(plates, set.relax_factor, set.collision.base_m, t + dt);
+    book.end_step(t + dt);
+    comp.refresh(plates);
+    (comp, f)
+}
+
+/// Largest displacement of any point in one world step, in coarse cells. Two
+/// cells halves the step count against one: plates keep their crust in their
+/// own frame and are never resampled, so a longer step does not blur outlines,
+/// and continents still stop on each other because the wall test looks two
+/// cells around every point (`Ahead`).
+pub const WORLD_STEP_CELLS: f64 = 2.0;
+/// On the world, a plate stops on other continents only when its own
+/// continental crust covers at least this many km².
+const WALL_MIN_KM2: f64 = 10_000.0;
+/// Fastest plates travel about this many domain widths over the world
+/// history: the step count is this many widths over `WORLD_STEP_CELLS`.
+pub const WORLD_TRAVEL_WIDTHS: f64 = 1.5;
+/// A converging continent slows as it comes within this fraction of the
+/// domain side of its attractor, so it settles there instead of overshooting.
+const ARRIVE_FRAC: f64 = 0.1;
+/// Spin adds at most this share of a plate's speed at the farthest corner of
+/// its raster, so turning varies rates along a boundary without dominating.
+const SPIN_SHARE: f64 = 0.1;
+/// Slowest dispersing continent, as a fraction of `speed_max_mm_yr`: the
+/// pieces at the supercontinent's centre still drift.
+const DISPERSE_MIN_SPEED: f64 = 0.2;
+/// Largest heading wobble of a converging continent, in radians either side.
+const CONVERGE_WOBBLE: f64 = std::f64::consts::FRAC_PI_6 * 0.5;
+/// Plate motion is redrawn every time the fastest plate could have moved this
+/// fraction of the domain side.
+const STEER_FRAC: f64 = 0.02;
+const SALT_WORLD_MOTION: u64 = 0x574d_4f54; // "WMOT"
+
+/// Coarse fields and statistics of one world history on the wrapped domain,
+/// row-major n x n.
+pub struct WorldHistory {
+    pub n: usize,
+    /// Side of one coarse cell in metres.
+    pub cell_m: f64,
+    /// History steps, and how many of them dispersed before convergence.
+    pub steps: usize,
+    pub dispersal_steps: usize,
+    /// History length (Myr).
+    pub t_end_myr: f64,
+    pub crust_type: Vec<u8>,
+    /// Metres.
+    pub thickness: Vec<f64>,
+    /// Crust age in Myr. On oceanic crust it is the seafloor age: 0 at a
+    /// spreading ridge, growing with distance from it.
+    pub age: Vec<f64>,
+    pub plate_id: Vec<u8>,
+    pub boundary_type: Vec<u8>,
+    /// Continental fraction 0..=1 of each cell, from the owning plate's
+    /// never-resampled outline (`plates::continental_fraction`).
+    pub continental_fraction: Vec<f64>,
+    /// Distance each plate travelled, in domain widths, by rank.
+    pub plate_travel: Vec<f64>,
+    /// Whether each plate carried continental crust at the start.
+    pub plate_continental: Vec<bool>,
+    /// Plate pairs whose continents were apart when dispersal ended and later
+    /// came into contact, ascending.
+    pub collisions: Vec<(u8, u8)>,
+    /// The points continents converged on (coarse cells).
+    pub attractors: Vec<(f64, f64)>,
+    /// Mean per-step kinematic compression (`History::compression`).
+    pub compression: f64,
+    /// Ranks of the plates microcontinent rifts tore off, in rift order.
+    pub rifted: Vec<u8>,
+    /// The episode log in creation order; ids are 1..=events.len(), up to
+    /// `u16::MAX` on the world.
+    pub events: Vec<Event<u16>>,
+    /// Episodes that found the world's log full and reused an existing id; 0
+    /// means every event id names its own episode.
+    pub reused_episodes: u32,
+    /// Id of the episode that last thickened, created or thinned the cell (0
+    /// none), wide enough for every world episode.
+    pub event_id: Vec<u16>,
+    /// `EventKind::code` of that episode, or `RETRO_ARC_CODE` for a retro-arc
+    /// belt (0 none).
+    pub orogeny_type: Vec<u8>,
+    /// Present-day arc and hotspot volcanoes carried on the plates, in id
+    /// (creation) order.
+    pub features: Vec<Feature>,
+    /// World-fixed hotspot plumes (coarse cells).
+    pub plumes: Vec<(f64, f64)>,
+    /// The present-day fields the broad and regional passes sample.
+    pub present: PresentFields,
+}
+
+/// Present-day coarse fields of a world history in the form the per-tile
+/// history hands its stages (`History`), row-major n x n on the wrapped
+/// domain: thickness after the margin collapse, belt memory carried one cell
+/// out, and every distance measured across the seam. They are what the broad
+/// and regional passes sample; the history's own fields above stay as the
+/// plates left them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PresentFields {
+    /// Metres, after the margin collapse (`taper_margins`).
+    pub thickness: Vec<f64>,
+    /// The episode id of each cell, with belt memory carried to its
+    /// neighbours (`extend_belt_memory`).
+    pub event_id: Vec<u16>,
+    pub orogeny_type: Vec<u8>,
+    /// Myr since that episode last touched the cell (0 where none did).
+    pub orogeny_age: Vec<f64>,
+    /// Axial strike of the last orogeny in degrees [0, 180) (0 where none).
+    pub fold_dir: Vec<f64>,
+    /// mm/yr, positive converges.
+    pub closing_rate: Vec<f64>,
+    /// mm/yr, positive left-lateral.
+    pub shear_rate: Vec<f64>,
+    /// Metres to the nearest active plate boundary cell, across the seam.
+    pub plate_edge_dist: Vec<f64>,
+    /// Extra seafloor depth of an active trench on the downgoing plate (m).
+    pub trench_depth: Vec<f64>,
+    pub strain: Vec<f64>,
+    pub upper_plate_regime: Vec<u8>,
+    pub wedge_position: Vec<f64>,
+    /// Myr since a rule last thickened the cell without restamping it.
+    pub deform_age: Vec<f64>,
+    /// Metres of sediment cover.
+    pub cover_thickness: Vec<f64>,
+    pub belt_pos: Vec<f64>,
+    pub belt_fill: Vec<f64>,
+}
+
+impl PresentFields {
+    /// The fields of `cells` cells of quiet ground: no episode, boundary,
+    /// trench, strain or cover, and the belt position of ground without a
+    /// collision belt (1).
+    pub fn quiet(cells: usize) -> PresentFields {
+        let zero = vec![0.0; cells];
+        PresentFields {
+            thickness: zero.clone(),
+            event_id: vec![0; cells],
+            orogeny_type: vec![0; cells],
+            orogeny_age: zero.clone(),
+            fold_dir: zero.clone(),
+            closing_rate: zero.clone(),
+            shear_rate: zero.clone(),
+            plate_edge_dist: zero.clone(),
+            trench_depth: zero.clone(),
+            strain: zero.clone(),
+            upper_plate_regime: vec![0; cells],
+            wedge_position: zero.clone(),
+            deform_age: zero.clone(),
+            cover_thickness: zero.clone(),
+            belt_pos: vec![1.0; cells],
+            belt_fill: zero,
+        }
+    }
+}
+
+/// Share of the per-tile history length (`wilson_cycles` x `cycle_myr`) a
+/// world history lasts: 150 Myr at the defaults. The fastest plates still
+/// cross `WORLD_TRAVEL_WIDTHS` domain widths, so this sets the plates' speed
+/// in mm/yr (about 70 for the fastest at the default width). Over 500 Myr
+/// they crept at under 30 mm/yr: the seafloor of the present day was almost
+/// all older than 200 Myr, with no ridge left to see, and every range was
+/// old, worn and low.
+pub const WORLD_HISTORY_SHARE: f64 = 0.3;
+
+/// Steps of a world history on an n-cell domain (`WORLD_TRAVEL_WIDTHS`).
+pub fn world_steps(n: usize) -> usize {
+    (WORLD_TRAVEL_WIDTHS * n as f64 / WORLD_STEP_CELLS).ceil() as usize
+}
+
+/// Runs the world history on the n x n torus keyed by `salt`: one seeded
+/// supercontinent splits along its plates' boundaries and disperses, then
+/// the continents converge on one to three seeded attractor points
+/// (`world_layout`). The history lasts `WORLD_HISTORY_SHARE` of
+/// `wilson_cycles` x `cycle_myr` Myr over `world_steps(n)` steps, so ages and
+/// every Myr rate keep their per-tile meaning while the fastest plate moves
+/// `WORLD_STEP_CELLS` per step; the
+/// share spent dispersing is seeded, which places the present day in the
+/// cycle. Motion is redrawn every `STEER_FRAC` of the side in the
+/// no-net-rotation frame with no reference plate.
+pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
+    let cell_m = COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK;
+    let km_per_cell = cell_m / 1000.0;
+    let world = world_layout::layout(salt, n, p);
+    let mut plates = world.plates;
+    let steps = world_steps(n);
+    let total_myr = WORLD_HISTORY_SHARE * f64::from(p.wilson_cycles) * f64::from(p.cycle_myr);
+    let dt = total_myr / steps as f64;
+    let dispersal_steps = (world.dispersal_frac * steps as f64).round() as usize;
+    // The rules read the step length from the parameters (`relax`).
+    let wp = TectonicsParams {
+        step_myr: dt as f32,
+        ..p.clone()
+    };
+    // The side-fraction bounds on band widths keep a small per-tile domain's
+    // belts inside it; the world has no box to fit, so its bands take their
+    // absolute widths whatever its size.
+    let set = step_rules(&wp, (f64::INFINITY, cell_m), (salt, (0, 0)), 0.0);
+    for plate in &mut plates {
+        let local = &mut plate.local;
+        for l in 0..local.owned.len() {
+            if local.owned[l] && local.crust_type[l] == CONTINENTAL {
+                local.cover[l] = set.cover.max_m;
+            }
+        }
+    }
+    let mut plate_continental: Vec<bool> = plates.iter().map(|pl| pl.continental).collect();
+    let mut speed = world.speed;
+    let mut travel = vec![0.0; plates.len()];
+    let mut rifts: Vec<WorldRift> = Vec::new();
+    let rift_steps = micro_rift_steps(salt, dispersal_steps);
+    let mut book = Episodes::with_cap(MAX_WORLD_EVENTS);
+    let plumes = features::plumes(salt, n);
+    let mut features = Features::new(salt, n, cell_m, plumes.clone());
+    let mut last: Option<Composite> = None;
+    let mut compression = 0.0;
+    let steer = ((STEER_FRAC * n as f64 / WORLD_STEP_CELLS).ceil() as usize).max(1);
+    let mut phase = Phase::Dispersal(world.centre);
+    let mut together: Vec<(u8, u8)> = Vec::new();
+    let mut carried: Vec<bool> = plate_continental.clone();
+    let mut contacts: std::collections::BTreeSet<(u8, u8)> = std::collections::BTreeSet::new();
+    for step in 0..steps {
+        let t = step as f64 * dt;
+        let converging = step >= dispersal_steps;
+        if step == dispersal_steps {
+            if let Some(comp) = &last {
+                (together, carried) = continents_together(comp, n);
+            }
+            phase = Phase::Convergence(assign_attractors(
+                &plates,
+                &world.attractors,
+                world.window,
+                n,
+            ));
+        }
+        for (k, _) in rift_steps.iter().enumerate().filter(|&(_, &at)| at == step) {
+            let draw = MicroRiftDraw {
+                salt,
+                index: k as u64,
+                t,
+            };
+            if let Some(w) = micro_rift(&mut plates, &draw, &wp, n, cell_m) {
+                let parent = w.rift.parent;
+                speed.push(speed[parent]);
+                travel.push(0.0);
+                plate_continental.push(true);
+                if let Phase::Convergence(targets) = &mut phase {
+                    targets.push(targets[parent]);
+                }
+                rifts.push(w);
+                // The sliver carries its volcanoes off with it.
+                features.rehome(&plates);
+            }
+        }
+        for w in &mut rifts {
+            if t >= w.until_myr {
+                w.rift.state = match w.rift.state {
+                    RiftState::Rifting => RiftState::Failed,
+                    RiftState::Drifting => RiftState::Done,
+                    s => s,
+                };
+            }
+        }
+        if step % steer == 0 || step == dispersal_steps {
+            let motion = WorldMotion {
+                salt,
+                phase: &phase,
+                speed: &speed,
+                speed_max: f64::from(p.speed_max_mm_yr),
+            };
+            draw_world_motions(&mut plates, &motion, n, km_per_cell);
+        }
+        apply_rift_motions(&mut plates, rifts.iter().map(|w| &w.rift), km_per_cell);
+        let ctx = StepCtx { n, cell_m, t, dt };
+        let (comp, f) = world_step(
+            &mut plates,
+            &set,
+            &ctx,
+            &wp,
+            last.as_ref(),
+            (&mut book, &mut travel, &mut rifts, &mut features),
+            WORLD_STEP_CELLS,
+        );
+        compression += f;
+        if converging {
+            continental_contacts(&comp, n, &mut contacts);
+        }
+        last = Some(comp);
+    }
+    let t_end = steps as f64 * dt;
+    let comp = last.unwrap_or_else(|| {
+        let rule = GapRule {
+            edge_band: 0.0,
+            thickness: f64::from(p.oceanic_thickness_m),
+            birth_new: 0.0,
+            birth_edge: 0.0,
+            suture_thickness: set.collision.base_m,
+            suture_birth: -CONTINENTAL_AGE_MYR,
+        };
+        composite_wrapped(&mut plates, n, &rule, suture_hole_cap_cells(cell_m), None)
+    });
+    let bounds = classify(n, &comp.plate_id, p, true, |id, x, z| {
+        plates[usize::from(id)].velocity_at(x, z, km_per_cell)
+    });
+    let continental_fraction = continental_fraction(&plates, &comp, n);
+    let present = present_fields(&plates, &comp, bounds, (n, cell_m), (p, &set), &book, t_end);
+    let bounds_kind = present.1;
+    let present = present.0;
+    // A plate rifted off after dispersal ended was not apart from anything
+    // then, so its contacts are not collisions of parted continents.
+    let was_carried = |plate: u8| carried.get(usize::from(plate)).copied().unwrap_or(false);
+    let collisions = contacts
+        .into_iter()
+        .filter(|pair| {
+            was_carried(pair.0) && was_carried(pair.1) && together.binary_search(pair).is_err()
+        })
+        .collect();
+    let rifted = rifts.iter().map(|w| plates[w.rift.child].rank).collect();
+    let features = features.present(&plates);
+    WorldHistory {
+        n,
+        cell_m,
+        steps,
+        dispersal_steps,
+        t_end_myr: t_end,
+        age: comp.birth.iter().map(|&b| t_end - b).collect(),
+        crust_type: comp.crust_type,
+        thickness: comp.thickness,
+        plate_id: comp.plate_id,
+        boundary_type: bounds_kind,
+        continental_fraction,
+        plate_travel: travel.iter().map(|&d| d / n as f64).collect(),
+        plate_continental,
+        collisions,
+        attractors: world.attractors,
+        compression: if steps == 0 {
+            1.0
+        } else {
+            compression / steps as f64
+        },
+        rifted,
+        reused_episodes: book.reused(),
+        events: book.into_world_events(),
+        event_id: comp.event,
+        orogeny_type: comp.orogeny,
+        features,
+        plumes: plumes.iter().map(|p| p.at).collect(),
+        present,
+    }
+}
+
+/// The present-day fields of a finished world history (`PresentFields`), by
+/// the per-tile history's own rules on the wrapped composite. Also hands back
+/// the boundary kinds, which the history keeps as its own field.
+fn present_fields(
+    plates: &[Plate],
+    comp: &Composite,
+    bounds: Boundaries,
+    (n, cell_m): (usize, f64),
+    (p, set): (&TectonicsParams, &StepRules),
+    book: &Episodes,
+    t_end: f64,
+) -> (PresentFields, Vec<u8>) {
+    let km_per_cell = cell_m / 1000.0;
+    let frame = wrapped_frame(plates, km_per_cell);
+    let upper_plate_regime =
+        rules::upper_plate_regime(plates, comp, &bounds, (n, cell_m), &set.arc, &frame, book);
+    let wedge_position =
+        rules::wedge_position(plates, comp, &bounds, (n, cell_m), &set.arc, &frame, book);
+    let trench = TrenchParams {
+        width_m: f64::from(p.trench_width_m),
+        depth_m: f64::from(p.trench_depth_m),
+    };
+    let trench_depth = rules::trench_depth(comp, &bounds, (n, cell_m), &trench, book);
+    let boundary: Vec<bool> = bounds.kind.iter().map(|&k| k != INTERIOR).collect();
+    let plate_edge_dist = torus::distance_transform(&boundary, n)
+        .into_iter()
+        .map(|d| (d * cell_m).min(MAX_EDGE_DIST_M))
+        .collect();
+    // The margin collapse and belt memory change thickness and codes, so they
+    // run on a copy of the fields they touch.
+    let mut c = Composite {
+        wrapped: true,
+        plate_id: Vec::new(),
+        local: Vec::new(),
+        crust_type: comp.crust_type.clone(),
+        thickness: comp.thickness.clone(),
+        birth: Vec::new(),
+        event: comp.event.clone(),
+        orogeny: comp.orogeny.clone(),
+        orogeny_t: comp.orogeny_t.clone(),
+        deform_t: Vec::new(),
+        strain: Vec::new(),
+        fold: comp.fold.clone(),
+        shortening_km: Vec::new(),
+        cover: Vec::new(),
+        belt_pos: comp.belt_pos.clone(),
+        belt_fill: comp.belt_fill.clone(),
+    };
+    taper_margins(
+        &mut c,
+        n,
+        set.collision.base_m,
+        f64::from(p.margin_taper_m) / cell_m,
+    );
+    extend_belt_memory(&mut c, n, set.collision.base_m);
+    let (belt_pos, belt_fill) = belt_fields(&c, n);
+    let orogeny_age = c
+        .orogeny
+        .iter()
+        .zip(&c.orogeny_t)
+        .map(|(&code, &t)| if code == 0 { 0.0 } else { t_end - t })
+        .collect();
+    let fold_dir = c
+        .orogeny
+        .iter()
+        .zip(&c.fold)
+        .map(|(&code, &fold)| if code == 0 { 0.0 } else { fold })
+        .collect();
+    let deform_age = comp
+        .deform_t
+        .iter()
+        .map(|&t| if t > 0.0 { t_end - t } else { t_end })
+        .collect();
+    let fields = PresentFields {
+        thickness: c.thickness,
+        event_id: c.event,
+        orogeny_type: c.orogeny,
+        orogeny_age,
+        fold_dir,
+        closing_rate: bounds.closing,
+        shear_rate: bounds.shear,
+        plate_edge_dist,
+        trench_depth,
+        strain: comp.strain.clone(),
+        upper_plate_regime,
+        wedge_position,
+        deform_age,
+        cover_thickness: comp.cover.clone(),
+        belt_pos,
+        belt_fill,
+    };
+    (fields, bounds.kind)
+}
+
+const SALT_WORLD_RIFT: u64 = 0x5752_4654; // "WRFT"
+/// Fewest and most microcontinent rifts a world history tries, at hashed
+/// steps within `MICRO_RIFT_WINDOW` of its dispersal phase. Slivers tear off
+/// while the supercontinent breaks up, as rifting goes with dispersal in the
+/// cycle, and have broken up and drifted before convergence begins, so each
+/// joins convergence with an attractor of its own. Rifting during
+/// convergence left welded pairs stalled against converging continents: a
+/// blocked sliver held its parent back for the whole weld.
+const MICRO_RIFTS: (u64, u64) = (2, 4);
+const MICRO_RIFT_WINDOW: (f64, f64) = (0.05, 0.6);
+/// A rift tears a sliver off a continent at least this large (km²).
+const MICRO_PARENT_MIN_KM2: f64 = 400_000.0;
+/// The sliver's continental area is drawn in this range (km²), the size of
+/// the Seychelles bank to Sri Lanka and twice over, and a rift whose warped
+/// line leaves the sliver outside `MICRO_KEEP_KM2` does not happen.
+const MICRO_AREA_KM2: (f64, f64) = (20_000.0, 150_000.0);
+const MICRO_KEEP_KM2: (f64, f64) = (10_000.0, 200_000.0);
+/// Myr from the start of rifting to breakup, hashed in this range; a rift
+/// that has not broken up by twice its time fails and the halves stay welded.
+const MICRO_BREAKUP_MYR: (f64, f64) = (15.0, 40.0);
+/// After breakup the sliver drifts away from its parent for this long, then
+/// moves on its own.
+const MICRO_DRIFT_MYR: f64 = 40.0;
+/// Drift speed away from the parent, as a fraction of `speed_max_mm_yr`.
+const MICRO_DRIFT_SPEED: (f64, f64) = (0.2, 0.5);
+/// The rift line wanders by this fraction of the sliver's extent (the square
+/// root of its cell count), over this fraction of it along strike.
+const MICRO_WARP_FRAC: f64 = 0.1;
+const MICRO_WARP_WAVELENGTH_FRAC: f64 = 0.6;
+
+/// One microcontinent rift of the world history and the time (Myr) its
+/// current state ends: a rifting pair fails then, a drifting sliver moves on
+/// its own.
+struct WorldRift {
+    rift: Rift,
+    until_myr: f64,
+}
+
+/// The steps at which a world history keyed by `salt`, dispersing for
+/// `steps` steps, tries its microcontinent rifts, in rift order.
+fn micro_rift_steps(salt: u64, steps: usize) -> Vec<usize> {
+    let r = |j: u64| f64::from(unit_f32(hash(salt, SALT_WORLD_RIFT, 0, 0, j)));
+    let span = MICRO_RIFTS.1 - MICRO_RIFTS.0 + 1;
+    let count = MICRO_RIFTS.0 + ((r(0) * span as f64) as u64).min(span - 1);
+    let (lo, hi) = MICRO_RIFT_WINDOW;
+    (0..count)
+        .map(|k| ((lo + (hi - lo) * r(1 + k)) * steps as f64) as usize)
+        .collect()
+}
+
+/// The draws of one microcontinent rift: the world salt, the rift's index
+/// and the history time it starts at.
+struct MicroRiftDraw {
+    salt: u64,
+    index: u64,
+    t: f64,
+}
+
+/// Tears a microcontinent sliver off a large continent (R8 rifted pieces;
+/// findings section 2, continental rift). The parent is hashed among the
+/// plates whose continental crust covers at least `MICRO_PARENT_MIN_KM2`
+/// (rank order). A hashed direction picks the margin: the rift line runs
+/// across it, its normal along the direction, placed so the continental
+/// cells beyond it cover a hashed area in `MICRO_AREA_KM2`, and wanders as a
+/// tile rift's line does (`RiftZone::offset`). The continental cells beyond
+/// the warped line move to a new plate (`Plate::split_off`) with the next
+/// rank; the ocean floor stays with the parent, and the gap that opens
+/// behind the sliver fills with new seafloor. Both halves thin across the
+/// line until breakup, hashed in `MICRO_BREAKUP_MYR`, and the sliver then
+/// drifts away (`apply_rift_motions`). Nothing happens, and `None` is
+/// returned, when no plate is large enough, the world holds
+/// `MAX_WORLD_PLATES`, or the sliver would fall outside `MICRO_KEEP_KM2`.
+fn micro_rift(
+    plates: &mut Vec<Plate>,
+    draw: &MicroRiftDraw,
+    p: &TectonicsParams,
+    n: usize,
+    cell_m: f64,
+) -> Option<WorldRift> {
+    let r = |j: u64| {
+        f64::from(unit_f32(hash(
+            draw.salt,
+            SALT_WORLD_RIFT,
+            1,
+            0,
+            draw.index * 8 + j,
+        )))
+    };
+    if plates.len() >= super::MAX_WORLD_PLATES {
+        return None;
+    }
+    let cell_km2 = (cell_m / 1000.0) * (cell_m / 1000.0);
+    let large: Vec<usize> = (0..plates.len())
+        .filter(|&i| {
+            let pl = &plates[i];
+            !pl.removed && pl.continental_cells().len() as f64 * cell_km2 >= MICRO_PARENT_MIN_KM2
+        })
+        .collect();
+    if large.is_empty() {
+        return None;
+    }
+    let parent = large[((r(0) * large.len() as f64) as usize).min(large.len() - 1)];
+    let cells = plates[parent].continental_cells();
+    let count = cells.len() as f64;
+    let centroid = (
+        cells.iter().map(|c| c.0).sum::<f64>() / count,
+        cells.iter().map(|c| c.1).sum::<f64>() / count,
+    );
+    let angle = std::f64::consts::TAU * r(1);
+    let normal = (libm::cos(angle), libm::sin(angle));
+    let (lo, hi) = MICRO_AREA_KM2;
+    let want = (((lo + (hi - lo) * r(2)) / cell_km2).round() as usize).clamp(1, cells.len() - 1);
+    // The line lies between the `want`-th and the next cell along the normal.
+    let mut along: Vec<f64> = cells
+        .iter()
+        .map(|&(x, z)| (x - centroid.0) * normal.0 + (z - centroid.1) * normal.1)
+        .collect();
+    along.sort_by(|a, b| b.total_cmp(a));
+    let at = 0.5 * (along[want - 1] + along[want]);
+    let extent = (want as f64).sqrt();
+    let (b_lo, b_hi) = MICRO_BREAKUP_MYR;
+    let breakup_myr = b_lo + (b_hi - b_lo) * r(3);
+    let stretch = f64::from(p.continental_thickness_m) / f64::from(p.breakup_thickness_m);
+    let strain = libm::log(stretch) / breakup_myr;
+    let zone_m = f64::from(p.rift_zone_m);
+    let child = plates.len();
+    let zone = RiftZone {
+        plates: (parent, child),
+        point: (centroid.0 + at * normal.0, centroid.1 + at * normal.1),
+        normal,
+        warp: MICRO_WARP_FRAC * extent,
+        warp_wavelength: MICRO_WARP_WAVELENGTH_FRAC * extent,
+        warp_key: (draw.salt, (0, 0), draw.index),
+        zone: zone_m / cell_m,
+        strain,
+        floor_m: f64::from(p.breakup_thickness_m),
+    };
+    let pl = &plates[parent];
+    let take: Vec<bool> = (0..pl.local.owned.len())
+        .map(|l| {
+            pl.local.owned[l] && pl.local.crust_type[l] == CONTINENTAL && {
+                let (bx, bz) = pl.cell_centre(l);
+                zone.offset(bx, bz) > 0.0
+            }
+        })
+        .collect();
+    let area = take.iter().filter(|&&t| t).count() as f64 * cell_km2;
+    if !(MICRO_KEEP_KM2.0..=MICRO_KEEP_KM2.1).contains(&area) {
+        return None;
+    }
+    let half = plates[parent].split_off(child as u8, &take, n);
+    plates.push(half);
+    let (d_lo, d_hi) = MICRO_DRIFT_SPEED;
+    Some(WorldRift {
+        rift: Rift {
+            parent,
+            child,
+            zone,
+            drift_speed: (d_lo + (d_hi - d_lo) * r(4)) * f64::from(p.speed_max_mm_yr),
+            drift_dir: (0.0, 0.0),
+            rate: strain * 2.0 * zone_m * 1e-3,
+            state: RiftState::Rifting,
+        },
+        until_myr: draw.t + 2.0 * breakup_myr,
+    })
+}
+
+/// The part of the cycle the world is in.
+enum Phase {
+    /// The continents spread out from the supercontinent's centre (coarse
+    /// cells).
+    Dispersal((f64, f64)),
+    /// The point each continental plate converges on (coarse cells).
+    Convergence(Vec<Option<(f64, f64)>>),
+}
+
+/// Each plate's continental centroid and continental cell count, if it
+/// carries continent.
+fn continents(plates: &[Plate]) -> Vec<Option<((f64, f64), f64)>> {
+    plates
+        .iter()
+        .map(|plate| {
+            continental_centroid(plate).map(|c| (c, plate.continental_cells().len() as f64))
+        })
+        .collect()
+}
+
+/// The direction plate `i`'s continent is pushed while dispersing: the sum,
+/// over every other continent, of the unit vector from it to this one on the
+/// torus, weighted by its area over the distance between centroids (at least
+/// one cell). Pieces of the supercontinent push apart and spread over the
+/// world; `None` when the pushes cancel.
+fn repulsion(pieces: &[Option<((f64, f64), f64)>], i: usize, side: f64) -> Option<(f64, f64)> {
+    let ((cx, cz), _) = pieces[i]?;
+    let (mut fx, mut fz) = (0.0, 0.0);
+    for (j, piece) in pieces.iter().enumerate() {
+        let Some(((ox, oz), area)) = *piece else {
+            continue;
+        };
+        if j == i {
+            continue;
+        }
+        let (dx, dz) = (wrap_offset(ox, cx, side), wrap_offset(oz, cz, side));
+        let d = (dx * dx + dz * dz).sqrt().max(1.0);
+        fx += area * dx / (d * d);
+        fz += area * dz / (d * d);
+    }
+    let len = (fx * fx + fz * fz).sqrt();
+    (len > 1e-12).then(|| (fx / len, fz / len))
+}
+
+/// What `draw_world_motions` steers by.
+struct WorldMotion<'a> {
+    salt: u64,
+    phase: &'a Phase,
+    speed: &'a [f64],
+    speed_max: f64,
+}
+
+/// Draws every plate's motion. A plate keeps its seeded speed (a fraction of
+/// speed_max) for the whole history. While dispersing, a continental plate
+/// heads straight away from the supercontinent's centre at `speed_max`
+/// times its distance over the farthest piece's (at least
+/// `DISPERSE_MIN_SPEED`), so the supercontinent spreads like a rising dome
+/// and every piece parts from its neighbours (the repulsion only breaks a tie
+/// at the centre).
+/// While converging, it heads for its attractor, turned by a hashed wobble and
+/// slowing within `ARRIVE_FRAC` of the side. An oceanic plate keeps one hashed
+/// heading for the whole history. Continental plates spin, within
+/// `SPIN_SHARE`, while converging. The plates' area-weighted mean velocity
+/// (`wrapped_frame`) is then taken out, so speeds are measured in the
+/// no-net-rotation frame and no plate is a fixed reference.
+fn draw_world_motions(plates: &mut [Plate], m: &WorldMotion, n: usize, km_per_cell: f64) {
+    let side = n as f64;
+    let pieces = continents(plates);
+    // The farthest piece from the centre while dispersing, at least a cell.
+    let spread = match m.phase {
+        Phase::Dispersal(centre) => pieces
+            .iter()
+            .flatten()
+            .map(|&((cx, cz), _)| {
+                let (dx, dz) = (
+                    wrap_offset(centre.0, cx, side),
+                    wrap_offset(centre.1, cz, side),
+                );
+                (dx * dx + dz * dz).sqrt()
+            })
+            .fold(1.0, f64::max),
+        Phase::Convergence(_) => 1.0,
+    };
+    for (i, plate) in plates.iter_mut().enumerate() {
+        let r = |j: u64| {
+            f64::from(unit_f32(hash(
+                m.salt,
+                SALT_WORLD_MOTION,
+                0,
+                0,
+                4 * i as u64 + j,
+            )))
+        };
+        let mut speed = m.speed[i] * m.speed_max;
+        let angle = std::f64::consts::TAU * r(0);
+        let mut heading = (libm::cos(angle), libm::sin(angle));
+        let mut spins = false;
+        match (m.phase, pieces[i]) {
+            (Phase::Dispersal(centre), Some(((cx, cz), _))) => {
+                // Homologous spreading: each piece moves straight away from
+                // the supercontinent's centre at a speed in proportion to its
+                // distance from it, so every pair of neighbours parts and no
+                // piece runs into the one ahead of it.
+                let (dx, dz) = (
+                    wrap_offset(centre.0, cx, side),
+                    wrap_offset(centre.1, cz, side),
+                );
+                let d = (dx * dx + dz * dz).sqrt();
+                if d > 1e-9 {
+                    heading = (dx / d, dz / d);
+                } else if let Some(push) = repulsion(&pieces, i, side) {
+                    heading = push;
+                }
+                speed = m.speed_max * (d / spread).clamp(DISPERSE_MIN_SPEED, 1.0);
+            }
+            (Phase::Convergence(targets), Some(((cx, cz), _))) => {
+                spins = true;
+                if let Some((ax, az)) = targets[i] {
+                    let (dx, dz) = (wrap_offset(cx, ax, side), wrap_offset(cz, az, side));
+                    let len = (dx * dx + dz * dz).sqrt();
+                    speed *= (len / (ARRIVE_FRAC * side)).min(1.0);
+                    if len > 1e-9 {
+                        let w = (2.0 * r(1) - 1.0) * CONVERGE_WOBBLE;
+                        let (cw, sw) = (libm::cos(w), libm::sin(w));
+                        heading = ((cw * dx - sw * dz) / len, (sw * dx + cw * dz) / len);
+                    }
+                }
+            }
+            (_, None) => {}
+        }
+        plate.vx = speed * heading.0;
+        plate.vz = speed * heading.1;
+        let reach_km = plate.spin_reach() * km_per_cell;
+        plate.omega = if spins && reach_km > 0.0 {
+            (2.0 * r(2) - 1.0) * SPIN_SHARE * speed / reach_km
+        } else {
+            0.0
+        };
+    }
+    let frame = wrapped_frame(plates, km_per_cell);
+    for plate in plates.iter_mut() {
+        plate.vx -= frame.vx;
+        plate.vz -= frame.vz;
+    }
+}
+
+/// The point each plate converges on (`None` for a plate without continent).
+/// The last of `attractors` lies out in the cropped-away ocean, the others in
+/// the planned playable window centred on `window`. Continental plates are
+/// ranked by how far their continental centroid lies from the window centre
+/// (the larger wrapped axis offset, so the window's square shape counts; ties
+/// to the lower rank). The nearest head for their nearest window attractor
+/// (ties to the lower index), until they hold the window's share of the
+/// domain's area of all continental crust; the rest head for the outside
+/// attractor. The window so gathers about its fair share of land, and its
+/// border band, between the two gatherings, tends to stay open sea.
+fn assign_attractors(
+    plates: &[Plate],
+    attractors: &[(f64, f64)],
+    window: (f64, f64),
+    n: usize,
+) -> Vec<Option<(f64, f64)>> {
+    let side = n as f64;
+    let half = world_layout::WINDOW_HALF_FRAC * side;
+    let window_share = (2.0 * half / side) * (2.0 * half / side);
+    let outside = attractors.len() - 1;
+    let pieces: Vec<Option<((f64, f64), f64)>> = plates
+        .iter()
+        .map(|plate| {
+            let centroid = continental_centroid(plate)?;
+            Some((centroid, plate.continental_cells().len() as f64))
+        })
+        .collect();
+    let total: f64 = pieces.iter().flatten().map(|&(_, area)| area).sum();
+    let mut order: Vec<(f64, usize)> = pieces
+        .iter()
+        .enumerate()
+        .filter_map(|(i, piece)| {
+            let ((cx, cz), _) = (*piece)?;
+            let d = wrap_offset(window.0, cx, side)
+                .abs()
+                .max(wrap_offset(window.1, cz, side).abs());
+            Some((d, i))
+        })
+        .collect();
+    order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut inside = vec![false; plates.len()];
+    let mut gathered = 0.0;
+    for &(_, i) in &order {
+        let area = pieces[i].map_or(0.0, |(_, area)| area);
+        if gathered + 0.5 * area > window_share * total {
+            break;
+        }
+        inside[i] = true;
+        gathered += area;
+    }
+    pieces
+        .iter()
+        .enumerate()
+        .map(|(i, piece)| {
+            let ((cx, cz), _) = (*piece)?;
+            if !inside[i] {
+                return Some(attractors[outside]);
+            }
+            let mut best = (f64::INFINITY, 0);
+            for (a, &(ax, az)) in attractors[..outside].iter().enumerate() {
+                let (dx, dz) = (wrap_offset(cx, ax, side), wrap_offset(cz, az, side));
+                let d = dx * dx + dz * dz;
+                if d < best.0 {
+                    best = (d, a);
+                }
+            }
+            Some(attractors[best.1])
+        })
+        .collect()
+}
+
+/// Plate pairs whose continental crust shares a wrapped landmass on `comp`
+/// (ascending), and which plates carry continental crust there.
+fn continents_together(comp: &Composite, n: usize) -> (Vec<(u8, u8)>, Vec<bool>) {
+    let land: Vec<bool> = comp.crust_type.iter().map(|&t| t == CONTINENTAL).collect();
+    let (label, count) = torus::components(&land, n);
+    let plates = comp.plate_id.iter().copied().max().map_or(0, usize::from) + 1;
+    let mut on: Vec<Vec<bool>> = vec![vec![false; count as usize]; plates];
+    let mut carried = vec![false; plates];
+    for c in 0..n * n {
+        if land[c] {
+            let p = usize::from(comp.plate_id[c]);
+            on[p][label[c] as usize] = true;
+            carried[p] = true;
+        }
+    }
+    let mut pairs = Vec::new();
+    for a in 0..plates {
+        for b in a + 1..plates {
+            if on[a].iter().zip(&on[b]).any(|(&x, &y)| x && y) {
+                pairs.push((a as u8, b as u8));
+            }
+        }
+    }
+    (pairs, carried)
+}
+
+/// Adds every pair of plates whose continental crust touches across a wrapped
+/// 4-neighbour edge on `comp`, lower rank first.
+fn continental_contacts(
+    comp: &Composite,
+    n: usize,
+    pairs: &mut std::collections::BTreeSet<(u8, u8)>,
+) {
+    // Rows on threads, each range's pairs deduplicated, then merged in order.
+    let found = crate::par::map_ranges(n, |rows| {
+        let mut local = std::collections::BTreeSet::new();
+        for c in rows.start * n..rows.end * n {
+            if comp.crust_type[c] != CONTINENTAL {
+                continue;
+            }
+            let a = comp.plate_id[c];
+            for nc in torus::neighbours4(c, n) {
+                let b = comp.plate_id[nc];
+                if b != a && comp.crust_type[nc] == CONTINENTAL {
+                    local.insert((a.min(b), a.max(b)));
+                }
+            }
+        }
+        local.into_iter().collect()
+    });
+    pairs.extend(found);
 }
 
 /// The initial plates: seeds, Voronoi ownership (ties to the lower rank), and
@@ -1202,75 +2682,86 @@ fn fragment_scale(
 /// offsets to all differing neighbours (fixed order E, S, W, N). With relative
 /// velocity dv = v_other - v_self, closing = -(dv . n) and shear = dv x n, classed
 /// by the Phase 1 rule (`crust::edges`). `velocity(plate, x, z)` gives a plate's
-/// nominal velocity in mm/yr at a cell centre.
+/// nominal velocity in mm/yr at a cell centre. On the `wrapped` world the
+/// neighbours across the seam count like any other.
 fn classify(
     n: usize,
     plate_id: &[u8],
     p: &TectonicsParams,
-    velocity: impl Fn(u8, f64, f64) -> (f64, f64),
+    wrapped: bool,
+    velocity: impl Fn(u8, f64, f64) -> (f64, f64) + Sync,
 ) -> Boundaries {
-    let mut kind = vec![INTERIOR; n * n];
-    let mut closing = vec![0.0; n * n];
-    let mut shear = vec![0.0; n * n];
-    let mut others = vec![0u8; n * n];
     let ratio = f64::from(p.transform_ratio);
-    for j in 0..n {
-        for i in 0..n {
-            let c = j * n + i;
-            let own = plate_id[c];
-            let mut other: Option<u8> = None;
-            let (mut nx, mut nz) = (0.0, 0.0);
-            let mut first: Option<(f64, f64)> = None;
-            for (di, dj) in [(1i64, 0i64), (0, 1), (-1, 0), (0, -1)] {
-                let (ni, nj) = (i as i64 + di, j as i64 + dj);
-                if ni < 0 || nj < 0 || ni >= n as i64 || nj >= n as i64 {
+    // Each cell reads only its neighbours, so rows run on threads; a cell is
+    // (kind, closing, shear, other).
+    let mut cells = vec![(INTERIOR, 0.0, 0.0, 0u8); n * n];
+    crate::par::fill_runs(
+        &mut cells,
+        n,
+        || (),
+        |(), j, row| {
+            for (i, out) in row.iter_mut().enumerate() {
+                let c = j * n + i;
+                let own = plate_id[c];
+                let mut other: Option<u8> = None;
+                let (mut nx, mut nz) = (0.0, 0.0);
+                let mut first: Option<(f64, f64)> = None;
+                for (di, dj) in [(1i64, 0i64), (0, 1), (-1, 0), (0, -1)] {
+                    let (mut ni, mut nj) = (i as i64 + di, j as i64 + dj);
+                    if wrapped {
+                        (ni, nj) = (ni.rem_euclid(n as i64), nj.rem_euclid(n as i64));
+                    } else if ni < 0 || nj < 0 || ni >= n as i64 || nj >= n as i64 {
+                        continue;
+                    }
+                    let id = plate_id[nj as usize * n + ni as usize];
+                    if id == own {
+                        continue;
+                    }
+                    other = Some(other.map_or(id, |o| o.min(id)));
+                    nx += di as f64;
+                    nz += dj as f64;
+                    first.get_or_insert((di as f64, dj as f64));
+                }
+                let (Some(other), Some(first)) = (other, first) else {
+                    continue;
+                };
+                let len = (nx * nx + nz * nz).sqrt();
+                let (nx, nz) = if len < 1e-9 {
+                    first
+                } else {
+                    (nx / len, nz / len)
+                };
+                let (x, z) = (i as f64 + 0.5, j as f64 + 0.5);
+                let (ax, az) = velocity(own, x, z);
+                let (bx, bz) = velocity(other, x, z);
+                let (dvx, dvz) = (bx - ax, bz - az);
+                if dvx.abs() + dvz.abs() < MIN_ACTIVE_RATE_MM_YR {
+                    // Welded rift halves: a seam, not an active boundary.
                     continue;
                 }
-                let id = plate_id[nj as usize * n + ni as usize];
-                if id == own {
-                    continue;
-                }
-                other = Some(other.map_or(id, |o| o.min(id)));
-                nx += di as f64;
-                nz += dj as f64;
-                first.get_or_insert((di as f64, dj as f64));
+                let cl = -(dvx * nx + dvz * nz);
+                let sh = dvx * nz - dvz * nx;
+                let kind = if cl.abs() < ratio * sh.abs() {
+                    TRANSFORM
+                } else if cl > 0.0 {
+                    CONVERGENT
+                } else {
+                    DIVERGENT
+                };
+                *out = (
+                    kind,
+                    cl.clamp(-RATE_LIMIT_MM_YR, RATE_LIMIT_MM_YR),
+                    sh.clamp(-RATE_LIMIT_MM_YR, RATE_LIMIT_MM_YR),
+                    other,
+                );
             }
-            let (Some(other), Some(first)) = (other, first) else {
-                continue;
-            };
-            let len = (nx * nx + nz * nz).sqrt();
-            let (nx, nz) = if len < 1e-9 {
-                first
-            } else {
-                (nx / len, nz / len)
-            };
-            let (x, z) = (i as f64 + 0.5, j as f64 + 0.5);
-            let (ax, az) = velocity(own, x, z);
-            let (bx, bz) = velocity(other, x, z);
-            let (dvx, dvz) = (bx - ax, bz - az);
-            if dvx.abs() + dvz.abs() < MIN_ACTIVE_RATE_MM_YR {
-                // Welded rift halves: a seam, not an active boundary.
-                continue;
-            }
-            let cl = -(dvx * nx + dvz * nz);
-            let sh = dvx * nz - dvz * nx;
-            kind[c] = if cl.abs() < ratio * sh.abs() {
-                TRANSFORM
-            } else if cl > 0.0 {
-                CONVERGENT
-            } else {
-                DIVERGENT
-            };
-            closing[c] = cl.clamp(-RATE_LIMIT_MM_YR, RATE_LIMIT_MM_YR);
-            shear[c] = sh.clamp(-RATE_LIMIT_MM_YR, RATE_LIMIT_MM_YR);
-            others[c] = other;
-        }
-    }
+        },
+    );
     Boundaries {
-        kind,
-        closing,
-        shear,
-        other: others,
+        kind: cells.iter().map(|c| c.0).collect(),
+        closing: cells.iter().map(|c| c.1).collect(),
+        shear: cells.iter().map(|c| c.2).collect(),
+        other: cells.iter().map(|c| c.3).collect(),
     }
 }
 
@@ -1285,6 +2776,7 @@ mod tests {
     fn fragment_mask(seed: u64, amplitude_frac: f64) -> (Vec<bool>, usize) {
         let world = WorldParams {
             metres_per_block: 50.0,
+            blocks_per_cell: 8,
             size_min_blocks: 16384,
             size_max_blocks: 16384,
             ..WorldParams::default()
@@ -1322,6 +2814,265 @@ mod tests {
         coast as f64 / area.sqrt()
     }
 
+    /// A plate of continental cells over columns `cols` and rows `rows` of a 40-cell
+    /// grid, pivoting on `pivot`, moving at (vx, vz) mm/yr and omega rad/Myr.
+    fn block_plate(
+        rank: u8,
+        cols: std::ops::Range<usize>,
+        rows: std::ops::Range<usize>,
+        pivot: (f64, f64),
+        (vx, vz, omega): (f64, f64, f64),
+    ) -> Plate {
+        let cells: Vec<Cell> = rows
+            .flat_map(|j| cols.clone().map(move |i| (i, j)))
+            .map(|(i, j)| Cell {
+                i,
+                j,
+                crust_type: CONTINENTAL,
+                thickness: 35_000.0,
+                birth: -1000.0,
+            })
+            .collect();
+        let mut plate = Plate::new(rank, pivot, 40, &cells);
+        (plate.vx, plate.vz, plate.omega) = (vx, vz, omega);
+        plate
+    }
+
+    const KM: f64 = 4.0;
+
+    fn close(a: (f64, f64), b: (f64, f64)) -> bool {
+        (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9
+    }
+
+    /// Plates that all share one rigid motion define that motion as the frame:
+    /// every plate is at rest relative to it everywhere.
+    #[test]
+    fn nnr_frame_of_one_rigid_motion_is_that_motion() {
+        let motion = (12.0, -7.0, 0.004);
+        let pivot = (17.0, 23.0);
+        let plates = [
+            block_plate(0, 0..10, 0..40, pivot, motion),
+            block_plate(1, 10..35, 5..20, pivot, motion),
+            block_plate(2, 30..40, 25..40, pivot, motion),
+        ];
+        let frame = nnr_frame(&plates, KM);
+        assert!((frame.omega - motion.2).abs() < 1e-12, "{frame:?}");
+        for (x, z) in [(0.5, 0.5), (20.0, 31.0), (39.5, 2.5), (-10.0, 55.0)] {
+            let v = plates[0].velocity_at(x, z, KM);
+            assert!(close(frame.velocity_at(x, z, KM), v), "at ({x}, {z})");
+        }
+    }
+
+    /// The frame is the owned-cell-weighted mean: equal plates moving
+    /// oppositely cancel, and a plate three times larger pulls the mean three
+    /// times harder.
+    #[test]
+    fn nnr_frame_weights_plates_by_owned_cells() {
+        let equal = [
+            block_plate(0, 0..20, 0..40, (10.0, 20.0), (20.0, 0.0, 0.0)),
+            block_plate(1, 20..40, 0..40, (30.0, 20.0), (-20.0, 0.0, 0.0)),
+        ];
+        let frame = nnr_frame(&equal, KM);
+        assert!(
+            close(frame.velocity_at(3.0, 9.0, KM), (0.0, 0.0)),
+            "{frame:?}"
+        );
+        let weighted = [
+            block_plate(0, 0..30, 0..10, (15.0, 5.0), (0.0, 30.0, 0.0)),
+            block_plate(1, 30..40, 0..10, (35.0, 5.0), (0.0, -30.0, 0.0)),
+        ];
+        let frame = nnr_frame(&weighted, KM);
+        assert!(
+            close(frame.velocity_at(3.0, 9.0, KM), (0.0, 15.0)),
+            "{frame:?}"
+        );
+        // A spinning plate beside a resting one of equal size: half the spin.
+        let spin = [
+            block_plate(0, 0..20, 0..40, (10.0, 20.0), (0.0, 0.0, 0.01)),
+            block_plate(1, 20..40, 0..40, (30.0, 20.0), (0.0, 0.0, 0.0)),
+        ];
+        assert!((nnr_frame(&spin, KM).omega - 0.005).abs() < 1e-12);
+    }
+
+    /// A rift half counts from the step it moves: split from its parent it
+    /// shares the parent's motion and leaves the frame unchanged; once it
+    /// drifts, the frame moves by its share of the drift. A removed plate
+    /// weighs nothing.
+    #[test]
+    fn nnr_frame_counts_a_split_plate_from_the_step_it_moves() {
+        let mut plates = vec![
+            block_plate(0, 0..20, 0..40, (10.0, 20.0), (10.0, 0.0, 0.0)),
+            block_plate(1, 20..40, 0..40, (30.0, 20.0), (-10.0, 0.0, 0.0)),
+        ];
+        let before = nnr_frame(&plates, KM);
+        let child = plates[0]
+            .split(2, |bx, _| 10.0 - bx, 1)
+            .expect("split leaves both sides continental");
+        plates.push(child);
+        let welded = nnr_frame(&plates, KM);
+        assert!(close(
+            welded.velocity_at(5.0, 5.0, KM),
+            before.velocity_at(5.0, 5.0, KM)
+        ));
+        // The child (columns 0..10, a quarter of all cells) drifts at -40 mm/yr.
+        plates[2].vx = 10.0 - 40.0;
+        let drifting = nnr_frame(&plates, KM);
+        let (vx, _) = drifting.velocity_at(5.0, 5.0, KM);
+        assert!((vx - (before.vx - 10.0)).abs() < 1e-9, "{drifting:?}");
+        plates[1].removed = true;
+        let (vx, _) = nnr_frame(&plates, KM).velocity_at(5.0, 5.0, KM);
+        // Parent (columns 10..20) at +10 and child at -30, equal sizes.
+        assert!(
+            (vx - -10.0).abs() < 1e-9,
+            "removed plate still counts: {vx}"
+        );
+    }
+
+    /// The final composite of a straight margin (ocean west of column 10 going
+    /// down at 50 mm/yr under a continent, 5 km cells, the rules' test margin)
+    /// after `steps` subduction steps with the continent moving at `land_vx`
+    /// mm/yr (+x away from the trench), the back-arc band placed as `run`
+    /// places it.
+    fn margin_after(land_vx: f64, steps: usize) -> Composite {
+        const N: usize = 40;
+        let (mut ocean, mut land) = (Vec::new(), Vec::new());
+        for j in 0..N {
+            for i in 0..N {
+                let (crust_type, thickness, birth) = if i <= 9 {
+                    (OCEANIC, 7000.0, 50.0)
+                } else {
+                    (CONTINENTAL, 35_000.0, -500.0)
+                };
+                let cell = Cell {
+                    i,
+                    j,
+                    crust_type,
+                    thickness,
+                    birth,
+                };
+                if i <= 9 { &mut ocean } else { &mut land }.push(cell);
+            }
+        }
+        let mut plates = vec![
+            Plate::new(0, (5.0, 20.0), N, &ocean),
+            Plate::new(1, (25.0, 20.0), N, &land),
+        ];
+        plates[1].vx = land_vx;
+        let rule = GapRule {
+            edge_band: 0.0,
+            thickness: 7000.0,
+            birth_new: 0.0,
+            birth_edge: 0.0,
+            suture_thickness: 35_000.0,
+            suture_birth: -500.0,
+        };
+        let mut comp = composite(&mut plates, N, &rule);
+        let mut bounds = Boundaries {
+            kind: vec![INTERIOR; N * N],
+            closing: vec![0.0; N * N],
+            shear: vec![0.0; N * N],
+            other: vec![0; N * N],
+        };
+        for j in 0..N {
+            for (i, other) in [(9, 1), (10, 0)] {
+                bounds.kind[j * N + i] = CONVERGENT;
+                bounds.closing[j * N + i] = 50.0;
+                bounds.other[j * N + i] = other;
+            }
+        }
+        let arc = ArcParams {
+            distance_m: 50_000.0,
+            width_m: 10_000.0,
+            base_m: 35_000.0,
+            // About the 16384-block review domain's massif reach (0.66 x 100 km
+            // less the 10 km band half-width: 55 km).
+            massif_m: 50_000.0,
+            addition_m_per_myr: 400.0,
+            cap_m: 10_000.0,
+            retro: RetroArcParams {
+                coupling: CouplingParams {
+                    mean: 1.0,
+                    contrast: 0.0,
+                    wavelength_cells: 100.0,
+                    key: (1, (0, 0)),
+                },
+                inner_m: 40_000.0,
+                cap_m: 60_000.0,
+                tan_taper: libm::tan(6.0f64.to_radians()),
+                gain: 0.7,
+                max_m: 62_000.0,
+            },
+            regime: RegimeParams {
+                offset_mm_yr: 0.0,
+                neutral_mm_yr: 10.0,
+                extension_per_mm_yr: 0.0005,
+                // As `run` places it: the massif's inland edge (50 + 50 km),
+                // beyond the arc band's inland edge (60 km) plus
+                // `margin_taper_m` (24 km) and the upsampling reach (2.5 cells).
+                backarc_inner_m: (50_000.0f64 + 50_000.0).max(60_000.0 + 24_000.0 + 2.5 * 5000.0),
+                backarc_width_m: 40_000.0,
+                floor_m: 15_000.0,
+            },
+        };
+        let mut book = Episodes::default();
+        for k in 0..steps {
+            let ctx = StepCtx {
+                n: N,
+                cell_m: 5000.0,
+                t: 100.0 + 2.0 * k as f64,
+                dt: 2.0,
+            };
+            let frame = Frame::default();
+            let collided = vec![false; N * N];
+            rules::subduction(
+                &mut plates,
+                &comp,
+                &bounds,
+                &ctx,
+                &arc,
+                &frame,
+                &collided,
+                &mut book,
+            );
+            book.end_step(ctx.t + ctx.dt);
+            comp.refresh(&plates);
+        }
+        comp
+    }
+
+    /// KTD12 risk check: beside an extending margin's back-arc basin the arc
+    /// keeps its volcanic-front height. After margin collapse
+    /// (`taper_margins`, 24 km on 5 km cells) the excess thickness at the arc
+    /// front (column 19) on an extending margin (R = -30 mm/yr) is within 5
+    /// percent of the same arc's on a neutral margin (R = 0). The basin opens at
+    /// the arc massif's inland edge (KTD12), beyond one collapse reach behind
+    /// the arc band; opened right at the band's inland edge, it pulled the
+    /// front's excess down from 26 km to under 1 km (U12, before the massif's
+    /// finite budget, which now caps the front's excess at 10 km).
+    #[test]
+    fn the_arc_front_beside_a_back_arc_basin_keeps_its_height() {
+        let taper = 24_000.0 / 5000.0;
+        let front = 20 * 40 + 19;
+        let mut neutral = margin_after(0.0, 30);
+        let mut extending = margin_after(30.0, 30);
+        let basin = (20..40)
+            .map(|col| extending.thickness[20 * 40 + col])
+            .fold(f64::INFINITY, f64::min);
+        assert!(basin < 33_000.0, "no basin behind the arc: {basin}");
+        taper_margins(&mut neutral, 40, 35_000.0, taper);
+        taper_margins(&mut extending, 40, 35_000.0, taper);
+        let excess = |comp: &Composite| comp.thickness[front] - 35_000.0;
+        let (base, kept) = (excess(&neutral), excess(&extending));
+        println!(
+            "arc front excess: neutral {base:.0} m, extending {kept:.0} m; basin {basin:.0} m"
+        );
+        assert!(base > 5000.0, "arc did not grow: {base}");
+        assert!(
+            (kept - base).abs() <= 0.05 * base,
+            "neutral {base}, extending {kept}"
+        );
+    }
+
     /// Rule of three: fragment outlines are domain-warped with `noise::fbm`, so the
     /// initial continent is less compact than the plain ellipse union, on every
     /// seed 1..=8.
@@ -1337,5 +3088,420 @@ mod tests {
                 "seed {seed}: warped outline {b:.3} not rougher than plain {a:.3}"
             );
         }
+    }
+
+    /// Every coarse field and statistic of a world history, bit for bit.
+    fn world_bits(h: &WorldHistory) -> Vec<u64> {
+        let mut bits: Vec<u64> = Vec::new();
+        bits.extend(h.crust_type.iter().map(|&v| u64::from(v)));
+        bits.extend(h.plate_id.iter().map(|&v| u64::from(v)));
+        bits.extend(h.boundary_type.iter().map(|&v| u64::from(v)));
+        for field in [
+            &h.thickness,
+            &h.age,
+            &h.continental_fraction,
+            &h.plate_travel,
+        ] {
+            bits.extend(field.iter().map(|v| v.to_bits()));
+        }
+        bits.extend(
+            h.collisions
+                .iter()
+                .map(|&(a, b)| u64::from(a) << 8 | u64::from(b)),
+        );
+        bits.push(h.compression.to_bits());
+        for f in &h.features {
+            bits.extend([u64::from(f.id), f.kind as u64, u64::from(f.plate)]);
+            for v in [f.body.0, f.body.1, f.at.0, f.at.1, f.birth_myr, f.size_km] {
+                bits.push(v.to_bits());
+            }
+        }
+        bits
+    }
+
+    /// Also covers the feature list: bit-identical across runs and thread
+    /// counts, sorted by id.
+    #[test]
+    fn a_world_history_is_bit_identical_across_runs_and_thread_counts() {
+        let p = TectonicsParams::default();
+        crate::par::set_threads(1);
+        let one = run_world(31, 160, &p);
+        crate::par::set_threads(8);
+        let eight = run_world(31, 160, &p);
+        crate::par::set_threads(1);
+        assert!(one.steps > 0 && one.crust_type.contains(&CONTINENTAL));
+        assert_eq!(world_bits(&one), world_bits(&eight));
+        // The feature list is sorted by its stable key, the creation id.
+        assert!(!one.features.is_empty());
+        assert!(one.features.windows(2).all(|p| p[0].id < p[1].id));
+    }
+
+    /// Two continents on a 96-cell torus, 20 cells apart, heading at each
+    /// other at speed_max over an ocean plate at rest; steps run at
+    /// `step_cells` until the first step after which their crust touches.
+    /// Returns that step and the collision episodes the rules logged.
+    fn head_on(step_cells: f64) -> (usize, usize) {
+        let n = 96;
+        let p = TectonicsParams::default();
+        let block = |x0: usize| {
+            move |i: usize, j: usize| (x0..x0 + 16).contains(&i) && (40..56).contains(&j)
+        };
+        let (west, east) = (block(20), block(56));
+        let mut cells: Vec<Vec<Cell>> = vec![Vec::new(), Vec::new(), Vec::new()];
+        for c in 0..n * n {
+            let (i, j) = (c % n, c / n);
+            let (k, crust, thickness) = if west(i, j) {
+                (0, CONTINENTAL, 35_000.0)
+            } else if east(i, j) {
+                (1, CONTINENTAL, 35_000.0)
+            } else {
+                (2, OCEANIC, 7000.0)
+            };
+            cells[k].push(Cell {
+                i,
+                j,
+                crust_type: crust,
+                thickness,
+                birth: -100.0,
+            });
+        }
+        let mut plates: Vec<Plate> = cells
+            .iter()
+            .enumerate()
+            .map(|(k, cells)| Plate::new_wrapped(k as u8, n, cells))
+            .collect();
+        plates[0].vx = 60.0;
+        plates[1].vx = -60.0;
+        let cell_m = 4800.0;
+        let set = step_rules(&p, (n as f64 * cell_m, cell_m), (1, (0, 0)), 0.0);
+        let mut book = Episodes::default();
+        let mut travel = vec![0.0; plates.len()];
+        let mut last = None;
+        let mut touched = None;
+        for step in 0..100 {
+            let dt = f64::from(p.step_myr);
+            let ctx = StepCtx {
+                n,
+                cell_m,
+                t: step as f64 * dt,
+                dt,
+            };
+            let (comp, _) = world_step(
+                &mut plates,
+                &set,
+                &ctx,
+                &p,
+                last.as_ref(),
+                (
+                    &mut book,
+                    &mut travel,
+                    &mut [],
+                    &mut Features::new(0, n, cell_m, Vec::new()),
+                ),
+                step_cells,
+            );
+            let mut pairs = std::collections::BTreeSet::new();
+            continental_contacts(&comp, n, &mut pairs);
+            if touched.is_none() && pairs.contains(&(0, 1)) {
+                touched = Some(step);
+            }
+            last = Some(comp);
+        }
+        let collisions = book
+            .into_events()
+            .iter()
+            .filter(|e| e.kind == EventKind::Collision && e.plates == (0, 1))
+            .count();
+        (touched.expect("the continents meet"), collisions)
+    }
+
+    /// Four 100-cell continents at growing distance from the planned window
+    /// centre on a 90-cell domain (a 60-cell window, 4/9 of the domain): the
+    /// nearest two hold 200 of the 400 continental cells, as near the
+    /// window's 178-cell share as whole plates allow, and head for the window
+    /// attractor; the third, though inside the window, and the fourth, out in
+    /// the cropped area, head for the outside attractor.
+    #[test]
+    fn the_window_gathers_its_share_of_continents_nearest_its_centre() {
+        let n = 90;
+        let square = |x0: usize, z0: usize| {
+            move |i: usize, j: usize| (x0..x0 + 10).contains(&i) && (z0..z0 + 10).contains(&j)
+        };
+        let shapes = [square(40, 40), square(55, 40), square(40, 60), square(0, 0)];
+        let mut cells: Vec<Vec<Cell>> = (0..5).map(|_| Vec::new()).collect();
+        for j in 0..n {
+            for i in 0..n {
+                let owner = shapes.iter().position(|inside| inside(i, j));
+                let (k, crust_type) = owner.map_or((4, OCEANIC), |k| (k, CONTINENTAL));
+                cells[k].push(Cell {
+                    i,
+                    j,
+                    crust_type,
+                    thickness: 35_000.0,
+                    birth: -100.0,
+                });
+            }
+        }
+        let plates: Vec<Plate> = cells
+            .iter()
+            .enumerate()
+            .map(|(k, cells)| Plate::new_wrapped(k as u8, n, cells))
+            .collect();
+        let (inner, outer) = ((45.0, 45.0), (0.0, 0.0));
+        let targets = assign_attractors(&plates, &[inner, outer], inner, n);
+        assert_eq!(
+            targets,
+            vec![Some(inner), Some(inner), Some(outer), Some(outer), None]
+        );
+    }
+
+    #[test]
+    fn a_head_on_collision_fires_at_two_cells_a_step_as_at_one() {
+        let (one, logged_one) = head_on(1.0);
+        let (two, logged_two) = head_on(2.0);
+        // The 20-cell gap closes by 2 or 4 cells a step: contact after the
+        // same distance (10 steps or 5; `head_on` counts from 0), with no
+        // continent passing through the other, and the collision is logged.
+        assert_eq!((one + 1, two + 1), (10, 5), "steps at 1 and 2 cells");
+        assert!(
+            logged_one >= 1 && logged_two >= 1,
+            "{logged_one} {logged_two}"
+        );
+    }
+
+    /// Plates meeting only across the seam: plate 0 on columns 0..8 moving
+    /// east, plate 1 on columns 8..16 at rest.
+    fn seam_bounds(wrapped: bool) -> Boundaries {
+        let n = 16;
+        let plate_id: Vec<u8> = (0..n * n).map(|c| u8::from(c % n >= 8)).collect();
+        let velocity = |id: u8, _: f64, _: f64| if id == 0 { (50.0, 0.0) } else { (0.0, 0.0) };
+        classify(n, &plate_id, &TectonicsParams::default(), wrapped, velocity)
+    }
+
+    #[test]
+    fn world_boundaries_are_classified_across_the_seam() {
+        let n = 16;
+        let (boxed, wrapped) = (seam_bounds(false), seam_bounds(true));
+        for j in 0..n {
+            let (west, east) = (j * n, j * n + n - 1);
+            assert_eq!(boxed.kind[west], INTERIOR, "row {j}");
+            assert_eq!(boxed.kind[east], INTERIOR, "row {j}");
+            // Plate 0 pulls away from the seam and runs into plate 1 at column 8.
+            assert_eq!(wrapped.kind[west], DIVERGENT, "row {j}");
+            assert_eq!(wrapped.kind[east], DIVERGENT, "row {j}");
+            assert_eq!(wrapped.other[west], 1, "row {j}");
+            assert_eq!(wrapped.other[east], 0, "row {j}");
+            assert_eq!(wrapped.kind[j * n + 8], CONVERGENT, "row {j}");
+            assert_eq!(boxed.kind[j * n + 8], CONVERGENT, "row {j}");
+        }
+    }
+
+    /// 20 world plates on the default 1,536-cell domain: wrapped Voronoi cells
+    /// around hashed seeds (ties to the lower index), the first six carrying a
+    /// continent of radius 90 cells around their seed, moving at 20-60 mm/yr
+    /// with a slow spin.
+    fn world_plates(n: usize) -> Vec<Plate> {
+        const PLATES: usize = 20;
+        let unit = |salt: u64, k: usize| f64::from(unit_f32(hash(7, salt, 0, 0, k as u64)));
+        let seeds: Vec<(f64, f64)> = (0..PLATES)
+            .map(|k| (unit(1, k) * n as f64, unit(2, k) * n as f64))
+            .collect();
+        let w = n as f64;
+        let mut cells: Vec<Vec<Cell>> = (0..PLATES).map(|_| Vec::new()).collect();
+        for c in 0..n * n {
+            let (x, z) = ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5);
+            let (mut best, mut d_best) = (0, f64::INFINITY);
+            for (k, &(sx, sz)) in seeds.iter().enumerate() {
+                let (dx, dz) = (
+                    crate::torus::wrap_offset(sx, x, w),
+                    crate::torus::wrap_offset(sz, z, w),
+                );
+                let d = dx * dx + dz * dz;
+                if d < d_best {
+                    (best, d_best) = (k, d);
+                }
+            }
+            let land = best < 6 && d_best < 90.0 * 90.0;
+            cells[best].push(Cell {
+                i: c % n,
+                j: c / n,
+                crust_type: if land { CONTINENTAL } else { OCEANIC },
+                thickness: if land { 35_000.0 } else { 7000.0 },
+                birth: if land { -CONTINENTAL_AGE_MYR } else { -60.0 },
+            });
+        }
+        cells
+            .iter()
+            .enumerate()
+            .map(|(k, cells)| {
+                let mut plate = Plate::new_wrapped(k as u8, n, cells);
+                let speed = 20.0 + 40.0 * unit(3, k);
+                let angle = std::f64::consts::TAU * unit(4, k);
+                plate.vx = speed * libm::cos(angle);
+                plate.vz = speed * libm::sin(angle);
+                plate.omega = 0.002 * (unit(5, k) - 0.5);
+                plate
+            })
+            .collect()
+    }
+
+    /// The baseline for the world tectonics speed budget: one world history
+    /// step on the default 1,536-cell domain with 20 plates, timed. Run with
+    /// `--ignored --nocapture` to see the time.
+    #[test]
+    #[ignore = "timing baseline; run explicitly"]
+    // Wall-clock for the printed timing only; never read by the history.
+    #[allow(clippy::disallowed_methods)]
+    fn one_world_step_at_the_default_domain_is_timed() {
+        let n = 1536;
+        let cell_m = 4800.0;
+        let p = TectonicsParams::default();
+        let mut plates = world_plates(n);
+        let set = step_rules(&p, (n as f64 * cell_m, cell_m), (7, (0, 0)), 0.0);
+        let mut book = Episodes::default();
+        let mut last = None;
+        for step in 0..3 {
+            let ctx = StepCtx {
+                n,
+                cell_m,
+                t: f64::from(step) * f64::from(p.step_myr),
+                dt: f64::from(p.step_myr),
+            };
+            let started = std::time::Instant::now();
+            let mut travel = vec![0.0; plates.len()];
+            let (comp, f) = world_step(
+                &mut plates,
+                &set,
+                &ctx,
+                &p,
+                last.as_ref(),
+                (
+                    &mut book,
+                    &mut travel,
+                    &mut [],
+                    &mut Features::new(0, n, cell_m, Vec::new()),
+                ),
+                WORLD_STEP_CELLS,
+            );
+            let elapsed = started.elapsed();
+            eprintln!(
+                "world step {step} at {n}^2 with 20 plates: {elapsed:.2?} (compression {f:.3})"
+            );
+            assert!(
+                comp.local
+                    .iter()
+                    .all(|&l| l != super::super::plates::NO_CELL)
+            );
+            assert!(comp.crust_type.contains(&CONTINENTAL));
+            last = Some(comp);
+        }
+    }
+
+    /// A world of one square continent of about 1.1 million km² in an ocean
+    /// on a 320-cell torus, both plates at rest.
+    fn continent_world() -> (usize, Vec<Plate>) {
+        let n = 320;
+        let land = |i: usize, j: usize| (50..270).contains(&i) && (50..270).contains(&j);
+        let mut cells: Vec<Vec<Cell>> = vec![Vec::new(), Vec::new()];
+        for c in 0..n * n {
+            let (i, j) = (c % n, c / n);
+            let (k, crust_type, thickness) = if land(i, j) {
+                (1, CONTINENTAL, 35_000.0)
+            } else {
+                (0, OCEANIC, 7000.0)
+            };
+            cells[k].push(Cell {
+                i,
+                j,
+                crust_type,
+                thickness,
+                birth: -100.0,
+            });
+        }
+        let plates = cells
+            .iter()
+            .enumerate()
+            .map(|(k, cells)| Plate::new_wrapped(k as u8, n, cells))
+            .collect();
+        (n, plates)
+    }
+
+    /// R8 rifted pieces: a microcontinent rift on a large continent thins
+    /// its line to breakup, and the sliver it tears off drifts away as a
+    /// microcontinent of its own, 10,000-200,000 km², with no continental
+    /// contact left with its parent.
+    #[test]
+    fn a_rift_tears_a_microcontinent_off_a_large_continent() {
+        let (n, mut plates) = continent_world();
+        let p = TectonicsParams {
+            step_myr: 1.0,
+            ..TectonicsParams::default()
+        };
+        let cell_m = 4800.0;
+        let cell_km2 = 4.8 * 4.8;
+        let draw = MicroRiftDraw {
+            salt: 7,
+            index: 0,
+            t: 0.0,
+        };
+        let w = micro_rift(&mut plates, &draw, &p, n, cell_m).expect("the continent rifts");
+        assert_eq!((w.rift.parent, w.rift.child), (1, 2));
+        let sliver_km2 = plates[2].continental_cells().len() as f64 * cell_km2;
+        assert!(
+            (10_000.0..=200_000.0).contains(&sliver_km2),
+            "sliver {sliver_km2:.0} km2"
+        );
+        let set = step_rules(&p, (f64::INFINITY, cell_m), (7, (0, 0)), 0.0);
+        let mut book = Episodes::with_cap(MAX_WORLD_EVENTS);
+        let mut travel = vec![0.0; plates.len()];
+        let mut rifts = vec![w];
+        let mut last = None;
+        // Breakup comes before step 20 on this seed; the sliver then drifts 2 cells
+        // a step, and stops well short of the far side of the 100-cell ocean.
+        for step in 0..50 {
+            apply_rift_motions(&mut plates, rifts.iter().map(|w| &w.rift), cell_m / 1000.0);
+            let ctx = StepCtx {
+                n,
+                cell_m,
+                t: f64::from(step),
+                dt: 1.0,
+            };
+            let (comp, _) = world_step(
+                &mut plates,
+                &set,
+                &ctx,
+                &p,
+                last.as_ref(),
+                (
+                    &mut book,
+                    &mut travel,
+                    &mut rifts,
+                    &mut Features::new(0, n, cell_m, Vec::new()),
+                ),
+                WORLD_STEP_CELLS,
+            );
+            last = Some(comp);
+        }
+        assert_eq!(rifts[0].rift.state, RiftState::Drifting, "no breakup");
+        let comp = last.expect("steps ran");
+        let continental =
+            |c: usize, plate: u8| comp.plate_id[c] == plate && comp.crust_type[c] == CONTINENTAL;
+        let sliver = (0..n * n).filter(|&c| continental(c, 2)).count() as f64 * cell_km2;
+        assert!(
+            (10_000.0..=200_000.0).contains(&sliver),
+            "present sliver {sliver:.0} km2"
+        );
+        let mut pairs = std::collections::BTreeSet::new();
+        continental_contacts(&comp, n, &mut pairs);
+        assert!(
+            !pairs.contains(&(1, 2)),
+            "the sliver still touches its parent"
+        );
+        assert!(
+            book.into_world_events()
+                .iter()
+                .any(|e| e.kind == EventKind::Rift && e.plates == (1, 2)),
+            "no rift episode logged"
+        );
     }
 }

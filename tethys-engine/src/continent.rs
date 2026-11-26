@@ -10,9 +10,6 @@ use crate::hash::{hash, unit_f32};
 use crate::params::WorldParams;
 use crate::{ENGINE_VERSION, SCHEMA_VERSION};
 
-/// Blocks along one side of a simulation cell.
-pub const BLOCKS_PER_CELL: i64 = 8;
-
 const SALT_SIZE: u64 = 0x5349_5a45; // "SIZE"
 const SALT_JITTER: u64 = 0x4a49_5454; // "JITT"
 const SALT_SHAPE: u64 = 0x5348_4150; // "SHAP"
@@ -23,13 +20,15 @@ const SALT_CLIMATE: u64 = 0x434c_494d; // "CLIM"
 pub struct ContinentSpec {
     pub seed: u64,
     pub k: (i32, i32),
-    /// Side of the square simulated domain, a multiple of `BLOCKS_PER_CELL`.
+    /// Side of the square simulated domain, a multiple of `blocks_per_cell`.
     pub size_blocks: i64,
     /// North-west corner of the domain.
     pub origin_x: i64,
     pub origin_z: i64,
     pub width_cells: u32,
     pub height_cells: u32,
+    /// Blocks along one side of a simulation cell.
+    pub blocks_per_cell: i64,
     pub metres_per_cell: f64,
     pub sea_level_m: f32,
     pub shape_seed: u64,
@@ -43,11 +42,12 @@ pub struct ContinentSpec {
 pub fn continent_spec(seed: u64, k: (i32, i32), world: &WorldParams) -> ContinentSpec {
     let (cx, cz) = k;
     let spacing = world.spacing_blocks;
+    let bpc = world.blocks_per_cell;
 
-    let steps = (world.size_max_blocks - world.size_min_blocks) / BLOCKS_PER_CELL;
+    let steps = (world.size_max_blocks - world.size_min_blocks) / bpc;
     let u_size = f64::from(unit_f32(hash(seed, SALT_SIZE, cx, cz, 0)));
     let pick = ((u_size * (steps + 1) as f64) as i64).min(steps);
-    let size = world.size_min_blocks + BLOCKS_PER_CELL * pick;
+    let size = world.size_min_blocks + bpc * pick;
 
     let slack = (spacing - size) / 2;
     let jitter = |i: u64| -> i64 {
@@ -57,7 +57,7 @@ pub fn continent_spec(seed: u64, k: (i32, i32), world: &WorldParams) -> Continen
     let origin_x = i64::from(cx) * spacing + spacing / 2 + jitter(0) - size / 2;
     let origin_z = i64::from(cz) * spacing + spacing / 2 + jitter(1) - size / 2;
 
-    let cells = (size / BLOCKS_PER_CELL) as u32;
+    let cells = (size / bpc) as u32;
     ContinentSpec {
         seed,
         k,
@@ -66,7 +66,8 @@ pub fn continent_spec(seed: u64, k: (i32, i32), world: &WorldParams) -> Continen
         origin_z,
         width_cells: cells,
         height_cells: cells,
-        metres_per_cell: world.metres_per_block * BLOCKS_PER_CELL as f64,
+        blocks_per_cell: bpc,
+        metres_per_cell: world.metres_per_block * bpc as f64,
         sea_level_m: world.sea_level_m,
         shape_seed: hash(seed, SALT_SHAPE, cx, cz, 0),
         climate_band: unit_f32(hash(seed, SALT_CLIMATE, cx, cz, 0)),
@@ -93,7 +94,7 @@ impl ContinentSpec {
             "origin_z": self.origin_z,
             "width_cells": self.width_cells,
             "height_cells": self.height_cells,
-            "blocks_per_cell": BLOCKS_PER_CELL,
+            "blocks_per_cell": self.blocks_per_cell,
             "metres_per_cell": self.metres_per_cell,
             "sea_level_m": self.sea_level_m,
             "shape_seed": format!("{:016x}", self.shape_seed),
@@ -127,8 +128,9 @@ mod tests {
                 (w.size_min_blocks..=w.size_max_blocks).contains(&s.size_blocks),
                 "{s:?}"
             );
-            assert_eq!(s.size_blocks % BLOCKS_PER_CELL, 0, "{s:?}");
-            assert_eq!(i64::from(s.width_cells) * BLOCKS_PER_CELL, s.size_blocks);
+            assert_eq!(s.blocks_per_cell, w.blocks_per_cell, "{s:?}");
+            assert_eq!(s.size_blocks % s.blocks_per_cell, 0, "{s:?}");
+            assert_eq!(i64::from(s.width_cells) * s.blocks_per_cell, s.size_blocks);
             for (origin, c) in [(s.origin_x, k.0), (s.origin_z, k.1)] {
                 let cell_lo = i64::from(c) * sp;
                 assert!(origin - cell_lo >= 1, "west/north gap {s:?}");
@@ -168,5 +170,80 @@ mod tests {
             .collect();
         reverse.reverse();
         assert_eq!(forward, reverse);
+    }
+
+    #[test]
+    fn default_continents_are_400_m_cells_and_at_least_8192_blocks_wide() {
+        let w = WorldParams::default();
+        for seed in 1..=3 {
+            let s = continent_spec(seed, (0, 0), &w);
+            assert_eq!(s.metres_per_cell, 400.0, "seed {seed}");
+            assert_eq!(s.blocks_per_cell, 16, "seed {seed}");
+            assert!(s.size_blocks >= 8192, "seed {seed}: {s:?}");
+        }
+    }
+
+    #[test]
+    fn old_scale_reproduces_the_50_m_per_block_specs() {
+        // 50 m blocks, 8 blocks per cell and the 4096-16384 block bounds on a 20480
+        // block grid: the scale before blocks per cell became a world parameter.
+        let w = WorldParams {
+            metres_per_block: 50.0,
+            blocks_per_cell: 8,
+            size_min_blocks: 4096,
+            size_max_blocks: 16384,
+            spacing_blocks: 20480,
+            ..WorldParams::default()
+        };
+        // (seed, k, width in cells, origin_x, origin_z), recorded from that scale.
+        let recorded = [
+            (1, (0, 0), 755, 4663, 1900),
+            (2, (0, 0), 800, 2063, 2839),
+            (3, (0, 0), 1410, 5756, 5151),
+            (42, (-1, 2), 1188, -14753, 42497),
+        ];
+        for (seed, k, cells, origin_x, origin_z) in recorded {
+            let s = continent_spec(seed, k, &w);
+            assert_eq!(
+                (s.width_cells, s.height_cells, s.origin_x, s.origin_z),
+                (cells, cells, origin_x, origin_z),
+                "seed {seed}"
+            );
+            assert_eq!(s.metres_per_cell, 400.0, "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn largest_continent_is_2048_cells_and_fits_a_map_file() {
+        let w = WorldParams {
+            size_min_blocks: 32768,
+            size_max_blocks: 32768,
+            ..WorldParams::default()
+        };
+        assert_eq!(w.validate(), Ok(()));
+        let s = continent_spec(1, (0, 0), &w);
+        assert_eq!((s.width_cells, s.height_cells), (2048, 2048));
+        let file = crate::mapfile::MapFile {
+            header: crate::mapfile::Header {
+                schema_version: crate::SCHEMA_VERSION,
+                engine_version: ENGINE_VERSION.to_owned(),
+                stage: "size".to_owned(),
+                stage_code_version: 1,
+                seed: s.seed,
+                k: s.k,
+                metres_per_cell: s.metres_per_cell,
+                origin_x: s.origin_x,
+                origin_z: s.origin_z,
+                width: s.width_cells,
+                height: s.height_cells,
+                param_hash: [0; 32],
+                cache_key: [0; 32],
+                inputs: Vec::new(),
+                world: None,
+            },
+            layers: Vec::new(),
+        };
+        let bytes = crate::mapfile::encode(&file, &[]).expect("2048 cells fit a map file");
+        assert_eq!(crate::mapfile::decode(&bytes).expect("decodes"), file);
     }
 }

@@ -1,13 +1,14 @@
-//! The column rule on a generated 4096-block continent (COL-01).
+//! The column rule on a generated 8192-block continent at the default scale
+//! (25 m blocks, 16 blocks per 400 m cell) (COL-01).
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use tethys_engine::column::{
     Column, ColumnSettings, ContinentColumns, Material, SAND_FLOOR_M, VERTICAL_M_PER_BLOCK_DEFAULT,
-    column_at, covering_continent, find_spawn, ocean_column,
+    column_at, covering_continent, find_spawn, monotone_cubic, ocean_column,
 };
-use tethys_engine::continent::{BLOCKS_PER_CELL, ContinentSpec};
+use tethys_engine::continent::ContinentSpec;
 use tethys_engine::mapfile::{self, LayerData};
 use tethys_engine::params::{Overrides, WorldParams};
 use tethys_engine::pipeline::{Request, generate};
@@ -28,8 +29,13 @@ fn fixture() -> &'static Fixture {
         let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("column");
         let _ = std::fs::remove_dir_all(&out);
         let mut overrides = Overrides::default();
-        for field in ["world.size_min_blocks", "world.size_max_blocks"] {
-            overrides.set(field, "4096").expect("valid override");
+        for (field, value) in [
+            ("world.size_min_blocks", "8192"),
+            ("world.size_max_blocks", "8192"),
+            ("world.metres_per_block", "25"),
+            ("world.blocks_per_cell", "16"),
+        ] {
+            overrides.set(field, value).expect("valid override");
         }
         let columns =
             ContinentColumns::load(SEED, (0, 0), &overrides, &out).expect("column load succeeds");
@@ -89,8 +95,9 @@ fn expected_column(h_m: f64, sea_level_m: f64, s: &ColumnSettings) -> Column {
 }
 
 /// The first cell (row-major) whose height and the heights of its right, lower and
-/// diagonal neighbours all satisfy `pick`, as (column, row). The centre block of
-/// such a cell samples only those four cells, so the band holds at the block.
+/// diagonal neighbours all satisfy `pick`, as (column, row). Blocks from the
+/// centre of such a cell to the centre of its diagonal neighbour take values within
+/// those four cells (the interpolant does not overshoot), so the band holds there.
 fn first_cell(heights: &[f32], width: usize, pick: impl Fn(f32) -> bool) -> (usize, usize) {
     let rows = heights.len() / width;
     (0..rows - 1)
@@ -103,24 +110,23 @@ fn first_cell(heights: &[f32], width: usize, pick: impl Fn(f32) -> bool) -> (usi
         .expect("a cell matching the height band exists")
 }
 
-/// The relief height at block `(x, z)`, restating the sampling rule (D-06):
-/// cell-centre coordinates `u = (x - origin_x + 0.5) / 8 - 0.5`, bilinear mix.
+/// The relief height at block `(x, z)`, restating the block-to-sample mapping
+/// (D-06): cell-centre coordinates `u = (x - origin_x + 0.5) / blocks_per_cell - 0.5`
+/// over the independently read heights. The interpolant itself is pinned by the
+/// synthetic-grid tests below.
 fn height_at_block(fx: &Fixture, x: i64, z: i64) -> f64 {
     let width = fx.spec.width_cells as usize;
-    let cell = BLOCKS_PER_CELL as f64;
+    let rows = fx.spec.height_cells as usize;
+    let cell = fx.spec.blocks_per_cell as f64;
     let coord = |block: i64, origin: i64| ((block - origin) as f64 + 0.5) / cell - 0.5;
     let (u, v) = (coord(x, fx.spec.origin_x), coord(z, fx.spec.origin_z));
-    let (i, j) = (u.floor() as usize, v.floor() as usize);
-    let (du, dv) = (u - i as f64, v - j as f64);
-    let at = |a: usize, b: usize| f64::from(fx.heights[b * width + a]);
-    let top = at(i, j) * (1.0 - du) + at(i + 1, j) * du;
-    let bottom = at(i, j + 1) * (1.0 - du) + at(i + 1, j + 1) * du;
-    top * (1.0 - dv) + bottom * dv
+    monotone_cubic(&fx.heights, width, rows, u, v)
 }
 
 #[test]
-fn column_matches_relief_height_at_cell_centres() {
+fn column_matches_relief_height_between_cell_centres() {
     let fx = fixture();
+    assert_eq!(fx.spec.blocks_per_cell, 16);
     let s = ColumnSettings::default();
     let width = fx.spec.width_cells as usize;
     let sea = f64::from(fx.spec.sea_level_m);
@@ -133,13 +139,22 @@ fn column_matches_relief_height_at_cell_centres() {
         ),
     ];
     let mut materials = Vec::new();
+    let bpc = fx.spec.blocks_per_cell;
     for (name, (i, j)) in cells {
-        let x = fx.spec.origin_x + BLOCKS_PER_CELL * i64::try_from(i).expect("cell index") + 4;
-        let z = fx.spec.origin_z + BLOCKS_PER_CELL * i64::try_from(j).expect("cell index") + 4;
-        let got = column_at(&fx.columns, x, z, &s);
-        let want = expected_column(height_at_block(fx, x, z), sea, &s);
-        assert_eq!(got, want, "{name} cell ({i}, {j})");
-        materials.push(got.material);
+        let x0 = fx.spec.origin_x + bpc * i64::try_from(i).expect("cell index");
+        let z0 = fx.spec.origin_z + bpc * i64::try_from(j).expect("cell index");
+        // With an even blocks per cell no block sits on a cell centre: offsets
+        // bpc/2..bpc/2+bpc run from just past this centre to just before the next.
+        for dz in bpc / 2..bpc / 2 + bpc {
+            for dx in bpc / 2..bpc / 2 + bpc {
+                let (x, z) = (x0 + dx, z0 + dz);
+                let got = column_at(&fx.columns, x, z, &s);
+                let want = expected_column(height_at_block(fx, x, z), sea, &s);
+                assert_eq!(got, want, "{name} cell ({i}, {j}) offset ({dx}, {dz})");
+            }
+        }
+        let centre = column_at(&fx.columns, x0 + bpc / 2, z0 + bpc / 2, &s);
+        materials.push(centre.material);
     }
     assert_eq!(
         materials,
@@ -149,11 +164,13 @@ fn column_matches_relief_height_at_cell_centres() {
     assert_eq!(VERTICAL_M_PER_BLOCK_DEFAULT, 7.0);
 }
 
-/// World parameters matching the fixture's 4096-block continents.
-fn world_4096() -> WorldParams {
+/// World parameters matching the fixture's 8192-block continents.
+fn world_8192() -> WorldParams {
     WorldParams {
-        size_min_blocks: 4096,
-        size_max_blocks: 4096,
+        metres_per_block: 25.0,
+        blocks_per_cell: 16,
+        size_min_blocks: 8192,
+        size_max_blocks: 8192,
         ..WorldParams::default()
     }
 }
@@ -177,7 +194,7 @@ fn outside_domain_is_open_ocean_without_simulation() {
 #[test]
 fn domain_edge_is_half_open() {
     let spec = &fixture().spec;
-    let world = world_4096();
+    let world = world_8192();
     let (ox, oz, size) = (spec.origin_x, spec.origin_z, spec.size_blocks);
     let at = |x, z| covering_continent(SEED, x, z, &world);
     assert_eq!(at(ox, oz), Some((0, 0)));
@@ -232,35 +249,182 @@ fn columns_are_continuous_across_chunk_borders() {
     let fx = fixture();
     let s = ColumnSettings::default();
     let width = fx.spec.width_cells as usize;
+    let bpc = fx.spec.blocks_per_cell;
     // Largest height step between horizontally adjacent cells, in metres.
     let max_cell_step = fx
         .heights
         .chunks(width)
         .flat_map(|row| row.windows(2).map(|w| f64::from((w[1] - w[0]).abs())))
         .fold(0.0_f64, f64::max);
-    let per_block = max_cell_step / BLOCKS_PER_CELL as f64 / s.vertical_m_per_block;
-    let allowed = per_block.ceil() as i32 + 1;
+    // Along x each row's monotone cubic has slope at most twice its cell step (knot
+    // slopes are capped at twice the smaller adjacent step). The pass along z moves
+    // by at most (1 + 2 * 4/27 * 4) times the largest change of its four row values:
+    // the value weights sum to one, each slope weight is at most 4/27 and each knot
+    // slope moves by at most 4 times an input change.
+    let per_block_m = (1.0 + 32.0 / 27.0) * 2.0 * max_cell_step / bpc as f64;
+    let allowed = (per_block_m / s.vertical_m_per_block).ceil() as i32 + 1;
     let z = fx.spec.origin_z + fx.spec.size_blocks / 2;
-    let surfaces: Vec<i32> = (fx.spec.origin_x..fx.spec.origin_x + fx.spec.size_blocks)
+    let xs = fx.spec.origin_x..fx.spec.origin_x + fx.spec.size_blocks;
+    let surfaces: Vec<i32> = xs
+        .clone()
         .map(|x| column_at(&fx.columns, x, z, &s).surface_y)
         .collect();
-    assert_eq!(surfaces.len(), 4096);
+    assert_eq!(surfaces.len(), 8192);
     let worst = surfaces
         .windows(2)
         .map(|w| (w[1] - w[0]).abs())
         .max()
-        .expect("a 4096-block row");
+        .expect("an 8192-block row");
     assert!(worst <= allowed, "step {worst} exceeds allowed {allowed}");
+
+    // The per-block slope changes smoothly: next to a cell centre it bends no more
+    // than twice the most it bends inside a cell. Straight-line sampling bends only
+    // at cell centres and would fail this.
+    let heights: Vec<f64> = xs.map(|x| height_at_block(fx, x, z)).collect();
+    let slopes: Vec<f64> = heights.windows(2).map(|p| p[1] - p[0]).collect();
+    let (mut at_centres, mut inside) = (0.0_f64, 0.0_f64);
+    for (i, pair) in slopes.windows(2).enumerate() {
+        let bend = (pair[1] - pair[0]).abs();
+        // The bend centred on block i + 1 spans blocks i ..= i + 2; a cell centre
+        // lies between blocks bpc/2 - 1 and bpc/2 of each cell.
+        let block = (i as i64 + 1) % bpc;
+        if block == bpc / 2 - 1 || block == bpc / 2 {
+            at_centres = at_centres.max(bend);
+        } else {
+            inside = inside.max(bend);
+        }
+    }
+    assert!(inside > 0.0, "the row is not flat");
+    assert!(
+        at_centres <= 2.0 * inside,
+        "slope bends {at_centres} m at cell centres against {inside} m inside cells"
+    );
 }
 
 #[test]
 fn find_spawn_is_dry_land_and_repeatable() {
     let fx = fixture();
     let s = ColumnSettings::default();
-    let spawn = find_spawn(&fx.columns, &s).expect("a 4096-block continent has dry land");
+    let spawn = find_spawn(&fx.columns, &s).expect("seed 1 at the default scale has dry land");
     assert_eq!(find_spawn(&fx.columns, &s), Some(spawn));
     let column = column_at(&fx.columns, spawn.x, spawn.z, &s);
     assert_eq!(column.material, Material::Soil);
     assert_eq!(column.water_y, column.surface_y);
     assert_eq!(spawn.y, column.surface_y + 1);
+}
+
+/// `monotone_cubic` sampled every 1/16 cell over a `w` x `h` field, as
+/// `(x, z, value)` triples.
+fn sample_grid(values: &[f32], w: usize, h: usize) -> Vec<(f64, f64, f64)> {
+    let steps = |n: usize| (0..=(n - 1) * 16).map(|s| s as f64 / 16.0);
+    steps(h)
+        .flat_map(|z| steps(w).map(move |x| (x, z)))
+        .map(|(x, z)| (x, z, monotone_cubic(values, w, h, x, z)))
+        .collect()
+}
+
+#[test]
+fn interpolant_equals_the_cell_value_at_every_cell_centre() {
+    let (w, h) = (7, 5);
+    // Irregular values, deterministic.
+    let values: Vec<f32> = (0..w * h)
+        .map(|i| ((i * 7919) % 613) as f32 * 3.25 - 900.0)
+        .collect();
+    for j in 0..h {
+        for i in 0..w {
+            let got = monotone_cubic(&values, w, h, i as f64, j as f64);
+            assert_eq!(got, f64::from(values[j * w + i]), "cell ({i}, {j})");
+        }
+    }
+}
+
+#[test]
+fn interpolant_stays_within_the_corner_cells_on_a_sharp_step() {
+    // A 1000 m cliff along x = 3 and z = 2: the quadrant x >= 3, z >= 2 is high,
+    // plus a gentle run on the high side so slopes differ around each cell.
+    let (w, h) = (8, 6);
+    let values: Vec<f32> = (0..w * h)
+        .map(|n| {
+            let (i, j) = (n % w, n / w);
+            if i >= 3 && j >= 2 {
+                1000.0 + 5.0 * i as f32
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    for (x, z, got) in sample_grid(&values, w, h) {
+        let (i, j) = (
+            (x.floor() as usize).min(w - 2),
+            (z.floor() as usize).min(h - 2),
+        );
+        let corners = [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)]
+            .map(|(a, b)| f64::from(values[b * w + a]));
+        let lo = corners.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = corners.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            (lo..=hi).contains(&got),
+            "({x}, {z}) = {got} outside corner range {lo}..={hi}"
+        );
+    }
+}
+
+#[test]
+fn interpolant_keeps_a_single_cell_peak_at_full_height_on_its_centre() {
+    let (w, h) = (7, 7);
+    let mut values = vec![0.0_f32; w * h];
+    values[3 * w + 3] = 500.0;
+    let samples = sample_grid(&values, w, h);
+    let (x, z, top) = samples
+        .iter()
+        .copied()
+        .fold((0.0, 0.0, f64::NEG_INFINITY), |best, s| {
+            if s.2 > best.2 { s } else { best }
+        });
+    assert_eq!(top, 500.0, "peak is not shaved");
+    assert_eq!((x, z), (3.0, 3.0), "maximum sits on the peak cell centre");
+    assert!(
+        samples.iter().all(|s| s.2 >= 0.0),
+        "no undershoot around the peak"
+    );
+}
+
+#[test]
+fn per_block_slope_has_no_kink_at_cell_boundaries() {
+    // A slope that steepens cell by cell (10 m * i^2): bilinear sampling bends
+    // by the change in cell step at every cell centre it crosses.
+    let (w, h, bpc) = (8, 3, 16_i64);
+    let values: Vec<f32> = (0..w * h)
+        .map(|n| {
+            let i = (n % w) as f32;
+            10.0 * i * i
+        })
+        .collect();
+    // Block-centre coordinate as `column_at` computes it.
+    let u = |b: i64| (b as f64 + 0.5) / bpc as f64 - 0.5;
+    // Straight-line interpolation along the middle row, for comparison.
+    let linear = |b: i64| {
+        let (x, i) = (u(b), u(b).floor() as usize);
+        let (a, c) = (f64::from(values[w + i]), f64::from(values[w + i + 1]));
+        a + (c - a) * (x - i as f64)
+    };
+    let cubic = |b: i64| monotone_cubic(&values, w, h, u(b), 1.0);
+    // Blocks from the centre of cell 1 to the centre of cell 6 keep clear of the
+    // clamped edges.
+    let blocks: Vec<i64> = (bpc + bpc / 2..6 * bpc + bpc / 2).collect();
+    let largest_kink = |f: &dyn Fn(i64) -> f64| {
+        let slopes: Vec<f64> = blocks.windows(2).map(|p| f(p[1]) - f(p[0])).collect();
+        slopes
+            .windows(2)
+            .map(|s| (s[1] - s[0]).abs())
+            .fold(0.0_f64, f64::max)
+    };
+    let (kink, bilinear_kink) = (largest_kink(&cubic), largest_kink(&linear));
+    // Each cell centre sits halfway between two block centres, so the 20 m growth
+    // in cell step bends the straight-line slope by 20 / 16 / 2 m twice.
+    assert!((bilinear_kink - 0.625).abs() < 1e-9, "{bilinear_kink}");
+    assert!(
+        kink <= bilinear_kink / 3.0,
+        "largest per-block slope change {kink} m against bilinear's {bilinear_kink} m"
+    );
 }

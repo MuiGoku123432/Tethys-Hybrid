@@ -1,13 +1,23 @@
 //! The generate entry point: resolves parameters, places the continent, writes its
 //! versioned metadata under `{out}/{seed}/k{X}_{Z}/`, then runs the stages of
 //! [`PIPELINE`] in order, each writing one keyed map file (D-04, D-05, D-06).
+//!
+//! It also holds the finite world's specs, keys and files: [`WorldSpec`],
+//! [`BroadSpec`] and [`RegionSpec`], the [`Grid`] abstraction they share with
+//! [`ContinentSpec`], the world and region keys, keyed sidecar files and the world
+//! cache directory. None of it touches the per-tile bytes or keys.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::continent::{ContinentSpec, continent_spec};
+use crate::hash::hash;
 use crate::mapfile::{self, DType, Header, InputRef, Layer, LayerData, MapFile, MapFileError};
-use crate::params::{Overrides, ParamError, WorldParams, resolve_section};
+use crate::params::{
+    COARSE_CELL_BLOCKS, DETAIL_CELL_BLOCKS, Overrides, ParamError, REGION_CORE_BLOCKS,
+    REGION_CORE_CELLS, REGION_MARGIN_CELLS, WORLD_METRES_PER_BLOCK, WorldGeometry, WorldParams,
+    resolve_section,
+};
 use crate::stages::PIPELINE;
 use crate::{ENGINE_VERSION, SCHEMA_VERSION, hex, write_atomic};
 
@@ -122,7 +132,7 @@ impl Inputs<'_> {
     pub fn f32(&self, stage: &str, layer: &str) -> &[f32] {
         match &self.get(stage, layer).data {
             LayerData::F32(v) => v,
-            LayerData::U8(_) => panic!("input {stage}/{layer} is not f32"),
+            LayerData::U8(_) | LayerData::U16(_) => panic!("input {stage}/{layer} is not f32"),
         }
     }
 
@@ -130,7 +140,7 @@ impl Inputs<'_> {
     pub fn u8(&self, stage: &str, layer: &str) -> &[u8] {
         match &self.get(stage, layer).data {
             LayerData::U8(v) => v,
-            LayerData::F32(_) => panic!("input {stage}/{layer} is not u8"),
+            LayerData::F32(_) | LayerData::U16(_) => panic!("input {stage}/{layer} is not u8"),
         }
     }
 
@@ -286,6 +296,7 @@ pub fn generate(req: &Request) -> Result<Run, EngineError> {
                 param_hash: stage_param_hash(&world_bytes, params),
                 cache_key: key,
                 inputs: input_refs,
+                world: None,
             },
             layers,
         };
@@ -383,4 +394,406 @@ fn continent_key(world_bytes: &[u8], seed: u64, k: (i32, i32)) -> blake3::Hash {
     h.update(&k.0.to_le_bytes());
     h.update(&k.1.to_le_bytes());
     h.finalize()
+}
+
+/// How a grid's noise and identity are keyed: per tile by `(seed, k)`, or across
+/// the finite world by world coordinates under the world salt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GridMode {
+    Tile { seed: u64, k: (i32, i32) },
+    World { salt: u64 },
+}
+
+/// A rectangular grid of square cells placed in block coordinates: what a stage's
+/// computation needs to know about the area it covers, on either path.
+pub trait Grid {
+    fn mode(&self) -> GridMode;
+    /// Side of one cell, in blocks.
+    fn cell_blocks(&self) -> i64;
+    fn metres_per_cell(&self) -> f64;
+    /// North-west corner of the grid, in blocks.
+    fn origin_blocks(&self) -> (i64, i64);
+    fn width_cells(&self) -> u32;
+    fn height_cells(&self) -> u32;
+}
+
+impl Grid for ContinentSpec {
+    fn mode(&self) -> GridMode {
+        GridMode::Tile {
+            seed: self.seed,
+            k: self.k,
+        }
+    }
+    fn cell_blocks(&self) -> i64 {
+        self.blocks_per_cell
+    }
+    fn metres_per_cell(&self) -> f64 {
+        self.metres_per_cell
+    }
+    fn origin_blocks(&self) -> (i64, i64) {
+        (self.origin_x, self.origin_z)
+    }
+    fn width_cells(&self) -> u32 {
+        self.width_cells
+    }
+    fn height_cells(&self) -> u32 {
+        self.height_cells
+    }
+}
+
+const SALT_WORLD: u64 = 0x5752_4c44; // "WRLD"
+
+/// Broad cells the broad grid extends beyond the playable edge on every side.
+pub const BROAD_APRON_CELLS: i64 = 128;
+
+/// One finite world. Block coordinates put the playable square's north-west
+/// corner at (0, 0), x east and z south.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorldSpec {
+    pub seed: u64,
+    pub geometry: WorldGeometry,
+    /// Keys every world-coordinate noise site, so the world path never shares
+    /// noise with the per-tile path.
+    pub salt: u64,
+}
+
+impl WorldSpec {
+    pub fn new(seed: u64, geometry: WorldGeometry) -> Self {
+        Self {
+            seed,
+            geometry,
+            salt: hash(seed, SALT_WORLD, 0, 0, 0),
+        }
+    }
+
+    /// The region at `index` (column, row) of the region grid.
+    pub fn region(&self, index: (u32, u32)) -> RegionSpec {
+        let core = i64::from(REGION_CORE_CELLS);
+        RegionSpec {
+            index,
+            salt: self.salt,
+            core_x0: i64::from(index.0) * core,
+            core_z0: i64::from(index.1) * core,
+            core_cells: REGION_CORE_CELLS,
+            margin_cells: REGION_MARGIN_CELLS,
+        }
+    }
+
+    /// Every region, row by row from the north-west.
+    pub fn regions(&self) -> Vec<RegionSpec> {
+        let n = self.geometry.regions_per_side();
+        (0..n)
+            .flat_map(|z| (0..n).map(move |x| (x, z)))
+            .map(|index| self.region(index))
+            .collect()
+    }
+
+    /// The broad grid: the playable world plus its apron, at the broad cell.
+    pub fn broad(&self) -> BroadSpec {
+        let cell = self.geometry.broad_cell_blocks;
+        BroadSpec {
+            salt: self.salt,
+            cell_blocks: cell,
+            origin: -BROAD_APRON_CELLS * cell,
+            cells: (self.geometry.broad_cells() + 2 * BROAD_APRON_CELLS) as u32,
+        }
+    }
+}
+
+/// One region: a core of detail cells computed with a margin around it, then
+/// cropped to the core. Windows are in world detail cells.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegionSpec {
+    pub index: (u32, u32),
+    pub salt: u64,
+    /// North-west corner of the core.
+    pub core_x0: i64,
+    pub core_z0: i64,
+    pub core_cells: u32,
+    pub margin_cells: u32,
+}
+
+impl Grid for RegionSpec {
+    fn mode(&self) -> GridMode {
+        GridMode::World { salt: self.salt }
+    }
+    fn cell_blocks(&self) -> i64 {
+        DETAIL_CELL_BLOCKS
+    }
+    fn metres_per_cell(&self) -> f64 {
+        WORLD_METRES_PER_BLOCK * DETAIL_CELL_BLOCKS as f64
+    }
+    /// The whole computed window, margin included.
+    fn origin_blocks(&self) -> (i64, i64) {
+        let m = i64::from(self.margin_cells);
+        (
+            (self.core_x0 - m) * DETAIL_CELL_BLOCKS,
+            (self.core_z0 - m) * DETAIL_CELL_BLOCKS,
+        )
+    }
+    fn width_cells(&self) -> u32 {
+        self.core_cells + 2 * self.margin_cells
+    }
+    fn height_cells(&self) -> u32 {
+        self.core_cells + 2 * self.margin_cells
+    }
+}
+
+/// The broad grid, square, stored as tiles of [`mapfile::TILE_CELLS`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BroadSpec {
+    pub salt: u64,
+    pub cell_blocks: i64,
+    /// North-west corner on both axes, in blocks (negative: the apron).
+    pub origin: i64,
+    /// Cells along each side, apron included.
+    pub cells: u32,
+}
+
+impl BroadSpec {
+    /// Stored tiles along each side.
+    pub fn tiles_per_side(&self) -> u32 {
+        mapfile::tiles_per_side(self.cells)
+    }
+}
+
+impl Grid for BroadSpec {
+    fn mode(&self) -> GridMode {
+        GridMode::World { salt: self.salt }
+    }
+    fn cell_blocks(&self) -> i64 {
+        self.cell_blocks
+    }
+    fn metres_per_cell(&self) -> f64 {
+        WORLD_METRES_PER_BLOCK * self.cell_blocks as f64
+    }
+    fn origin_blocks(&self) -> (i64, i64) {
+        (self.origin, self.origin)
+    }
+    fn width_cells(&self) -> u32 {
+        self.cells
+    }
+    fn height_cells(&self) -> u32 {
+        self.cells
+    }
+}
+
+/// One world stage's identity in the world key.
+#[derive(Debug, Clone, Copy)]
+pub struct WorldStageKey<'a> {
+    pub name: &'a str,
+    pub code_version: u32,
+    /// Canonical bytes of the stage's resolved parameters.
+    pub params: &'a [u8],
+}
+
+/// The world key: blake3 over a domain tag, the schema version, the seed, the
+/// snapped geometry and the fixed grid sizes, the `world_map` section bytes, and
+/// each world stage's name, code version and parameter bytes, all length-prefixed.
+pub fn world_key(
+    seed: u64,
+    geometry: &WorldGeometry,
+    world_map_bytes: &[u8],
+    stages: &[WorldStageKey],
+) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(b"tethys-world-v1");
+    h.update(&SCHEMA_VERSION.to_le_bytes());
+    h.update(&seed.to_le_bytes());
+    for v in [
+        geometry.playable_blocks,
+        geometry.domain_blocks,
+        geometry.broad_cell_blocks,
+        COARSE_CELL_BLOCKS,
+        DETAIL_CELL_BLOCKS,
+        REGION_CORE_BLOCKS,
+        i64::from(REGION_MARGIN_CELLS),
+    ] {
+        h.update(&v.to_le_bytes());
+    }
+    put(&mut h, world_map_bytes);
+    h.update(&(stages.len() as u64).to_le_bytes());
+    for stage in stages {
+        put(&mut h, stage.name.as_bytes());
+        h.update(&stage.code_version.to_le_bytes());
+        put(&mut h, stage.params);
+    }
+    *h.finalize().as_bytes()
+}
+
+/// The region key: blake3 over a domain tag, the world key, the region index,
+/// each named world sidecar's file hash and each broad tile under the region's
+/// window with its file hash, all in the caller's fixed order. A region's bytes
+/// depend only on what this key covers.
+pub fn region_key(
+    world_key: &[u8; 32],
+    index: (u32, u32),
+    sidecars: &[(&str, [u8; 32])],
+    broad_tiles: &[((u32, u32), [u8; 32])],
+) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(b"tethys-region-v1");
+    h.update(world_key);
+    h.update(&index.0.to_le_bytes());
+    h.update(&index.1.to_le_bytes());
+    h.update(&(sidecars.len() as u64).to_le_bytes());
+    for (name, file_hash) in sidecars {
+        put(&mut h, name.as_bytes());
+        h.update(file_hash);
+    }
+    h.update(&(broad_tiles.len() as u64).to_le_bytes());
+    for (tile, file_hash) in broad_tiles {
+        h.update(&tile.0.to_le_bytes());
+        h.update(&tile.1.to_le_bytes());
+        h.update(file_hash);
+    }
+    *h.finalize().as_bytes()
+}
+
+pub const SIDECAR_MAGIC: [u8; 8] = *b"TETHYSSC";
+
+/// A world output that is not a grid (feature lists, the event log, per-event
+/// tables, the crop offset). Its file's blake3 is chained into later keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sidecar {
+    pub name: String,
+    /// Key of the world that produced it.
+    pub key: [u8; 32],
+    pub payload: Vec<u8>,
+}
+
+/// Sidecar bytes, little-endian: magic `TETHYSSC`, schema u32, name (u16 length
+/// then UTF-8), key [u8; 32], payload length u64, payload.
+pub fn encode_sidecar(sidecar: &Sidecar) -> Result<Vec<u8>, MapFileError> {
+    let name = sidecar.name.as_bytes();
+    let name_len = u16::try_from(name.len())
+        .map_err(|_| MapFileError::BadHeader("sidecar name too long".to_owned()))?;
+    let mut out = Vec::with_capacity(8 + 4 + 2 + name.len() + 32 + 8 + sidecar.payload.len());
+    out.extend_from_slice(&SIDECAR_MAGIC);
+    out.extend_from_slice(&SCHEMA_VERSION.to_le_bytes());
+    out.extend_from_slice(&name_len.to_le_bytes());
+    out.extend_from_slice(name);
+    out.extend_from_slice(&sidecar.key);
+    out.extend_from_slice(&(sidecar.payload.len() as u64).to_le_bytes());
+    out.extend_from_slice(&sidecar.payload);
+    Ok(out)
+}
+
+/// Decodes sidecar bytes; truncated or trailing bytes are an error.
+pub fn decode_sidecar(bytes: &[u8]) -> Result<Sidecar, MapFileError> {
+    let mut pos: usize = 0;
+    let mut take = |n: usize| -> Result<&[u8], MapFileError> {
+        let end = pos.checked_add(n).ok_or(MapFileError::Truncated)?;
+        let slice = bytes.get(pos..end).ok_or(MapFileError::Truncated)?;
+        pos = end;
+        Ok(slice)
+    };
+    if take(8)? != SIDECAR_MAGIC {
+        return Err(MapFileError::BadMagic);
+    }
+    let schema = u32::from_le_bytes(take(4)?.try_into().unwrap_or_default());
+    if schema != SCHEMA_VERSION {
+        return Err(MapFileError::BadSchema(schema));
+    }
+    let name_len = usize::from(u16::from_le_bytes(take(2)?.try_into().unwrap_or_default()));
+    let name = String::from_utf8(take(name_len)?.to_vec())
+        .map_err(|_| MapFileError::BadHeader("sidecar name is not UTF-8".to_owned()))?;
+    let key: [u8; 32] = take(32)?.try_into().unwrap_or_default();
+    let len = u64::from_le_bytes(take(8)?.try_into().unwrap_or_default());
+    let len = usize::try_from(len).map_err(|_| MapFileError::Truncated)?;
+    let payload = take(len)?.to_vec();
+    if pos != bytes.len() {
+        return Err(MapFileError::BadHeader(
+            "trailing bytes after sidecar payload".to_owned(),
+        ));
+    }
+    Ok(Sidecar { name, key, payload })
+}
+
+/// Writes a sidecar through the temp-then-rename helper, returning the blake3 of
+/// the bytes written.
+pub fn write_sidecar(path: &Path, sidecar: &Sidecar) -> Result<[u8; 32], MapFileError> {
+    let bytes = encode_sidecar(sidecar)?;
+    write_atomic(path, &bytes)?;
+    Ok(*blake3::hash(&bytes).as_bytes())
+}
+
+/// Reads and decodes the sidecar at `path`.
+pub fn read_sidecar(path: &Path) -> Result<Sidecar, MapFileError> {
+    decode_sidecar(&std::fs::read(path)?)
+}
+
+/// The cache directory of one world: `{out}/worlds/{seed}/{key16}/` holding
+/// `world/` (sidecars and coarse files), `broad/` (broad tiles) and `regions/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorldDirs {
+    pub root: PathBuf,
+    pub world: PathBuf,
+    pub broad: PathBuf,
+    pub regions: PathBuf,
+}
+
+impl WorldDirs {
+    pub fn new(out: &Path, seed: u64, world_key: &[u8; 32]) -> Self {
+        let root = out
+            .join("worlds")
+            .join(seed.to_string())
+            .join(&hex(world_key)[..16]);
+        Self {
+            world: root.join("world"),
+            broad: root.join("broad"),
+            regions: root.join("regions"),
+            root,
+        }
+    }
+
+    /// Creates the three subdirectories.
+    pub fn create(&self) -> std::io::Result<()> {
+        for dir in [&self.world, &self.broad, &self.regions] {
+            std::fs::create_dir_all(dir)?;
+        }
+        Ok(())
+    }
+
+    /// `world/{name}-{key16}.bin`.
+    pub fn sidecar_path(&self, name: &str, key: &[u8; 32]) -> PathBuf {
+        self.world.join(format!("{name}-{}.bin", &hex(key)[..16]))
+    }
+
+    /// `broad/{stage}-t{x}_{z}-{key16}.tmap`.
+    pub fn broad_tile_path(&self, stage: &str, tile: (u32, u32), key: &[u8; 32]) -> PathBuf {
+        self.broad.join(format!(
+            "{stage}-t{}_{}-{}.tmap",
+            tile.0,
+            tile.1,
+            &hex(key)[..16]
+        ))
+    }
+
+    /// `regions/r{x}_{z}-{key16}.tmap`.
+    pub fn region_path(&self, index: (u32, u32), key: &[u8; 32]) -> PathBuf {
+        self.regions
+            .join(format!("r{}_{}-{}.tmap", index.0, index.1, &hex(key)[..16]))
+    }
+}
+
+/// Removes the temp files that the temp-then-rename helper leaves behind when
+/// a process dies between write and rename (`{name}.tmp-{pid}-{n}`) from
+/// `dir`, not recursing. Returns how many it removed; a missing `dir` holds
+/// none. Run it on start, before any writer in `dir` is running.
+pub fn sweep_tmp(dir: &Path) -> std::io::Result<u64> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    let mut removed = 0;
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().contains(".tmp-") && entry.file_type()?.is_file() {
+            std::fs::remove_file(entry.path())?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
 }

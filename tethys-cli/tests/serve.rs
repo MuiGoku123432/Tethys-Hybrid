@@ -9,8 +9,8 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 
 use serde_json::Value;
 
-/// Pins the continent to 4096 blocks, inside the default size range (D-17).
-const SIZE_4096: &str = "p.world.size_min_blocks=4096&p.world.size_max_blocks=4096";
+/// Pins the continent to 8192 blocks, inside the default size range (D-17).
+const SIZE_8192: &str = "p.world.size_min_blocks=8192&p.world.size_max_blocks=8192";
 
 const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self'";
 
@@ -150,7 +150,7 @@ fn png_size(bytes: &[u8]) -> (u32, u32) {
 #[test]
 fn root_and_cell_answer_json_without_accept() {
     let server = Server::start("json-default");
-    let resp = server.get(&format!("/?seed=42&{SIZE_4096}"), &[]);
+    let resp = server.get(&format!("/?seed=42&{SIZE_8192}"), &[]);
     assert_eq!(resp.status, 200, "{}", resp.text());
     assert!(
         resp.header("content-type")
@@ -162,7 +162,7 @@ fn root_and_cell_answer_json_without_accept() {
     assert_eq!(resp.header("content-security-policy"), Some(CSP));
     assert_eq!(resp.header("x-content-type-options"), Some("nosniff"));
     assert_eq!(resp.header("vary"), Some("Accept"));
-    let cell = server.get(&format!("/cell?seed=42&{SIZE_4096}&x=10&z=20"), &[]);
+    let cell = server.get(&format!("/cell?seed=42&{SIZE_8192}&x=10&z=20"), &[]);
     assert_eq!(cell.status, 200, "{}", cell.text());
     assert!(
         cell.header("content-type")
@@ -185,7 +185,7 @@ fn root_and_cell_answer_json_without_accept() {
 #[test]
 fn json_twin_has_string_seed_and_dimensions() {
     let server = Server::start("twin");
-    let resp = server.get_json(&format!("/?seed=42&{SIZE_4096}"));
+    let resp = server.get_json(&format!("/?seed=42&{SIZE_8192}"));
     assert_eq!(resp.status, 200, "{}", resp.text());
     assert!(
         resp.header("content-type")
@@ -216,7 +216,7 @@ fn json_twin_has_string_seed_and_dimensions() {
 #[test]
 fn map_png_matches_twin_dimensions_and_has_json_sidecar() {
     let server = Server::start("map");
-    let twin = server.get_json(&format!("/?seed=42&{SIZE_4096}")).json();
+    let twin = server.get_json(&format!("/?seed=42&{SIZE_8192}")).json();
     let map_url = twin["map_url"].as_str().expect("map_url");
     let resp = server.get(map_url, &[]);
     assert_eq!(resp.status, 200, "{}", resp.text());
@@ -261,7 +261,7 @@ fn foreign_host_or_wrong_port_gets_421() {
 fn cross_site_requests_get_403_and_generate_nothing() {
     let server = Server::start("cross-site");
     let own = format!("http://127.0.0.1:{}", server.port);
-    let target = format!("/map.png?seed=44&{SIZE_4096}");
+    let target = format!("/map.png?seed=44&{SIZE_8192}");
     for extra in [
         [("Sec-Fetch-Site", "cross-site")],
         [("Sec-Fetch-Site", "same-site")],
@@ -347,7 +347,7 @@ fn catalogue_lists_stages_and_page_url_reproduces_the_view() {
     let server = Server::start("roundtrip");
     let twin = server
         .get_json(&format!(
-            "/?seed=42&k=0,0&stage=uplift&layer=uplift_rate&{SIZE_4096}"
+            "/?seed=42&k=0,0&stage=uplift&layer=uplift_rate&{SIZE_8192}"
         ))
         .json();
     let names: Vec<&str> = twin["catalogue"]["stages"]
@@ -367,16 +367,16 @@ fn catalogue_lists_stages_and_page_url_reproduces_the_view() {
 #[test]
 fn twin_carries_sorted_overrides_flat_and_canonical_urls() {
     let server = Server::start("canonical");
-    let twin = server.get_json(&format!("/?{SIZE_4096}&seed=42")).json();
+    let twin = server.get_json(&format!("/?{SIZE_8192}&seed=42")).json();
     assert_eq!(
         twin["overrides_flat"],
         serde_json::json!([
-            ["world.size_max_blocks", "4096"],
-            ["world.size_min_blocks", "4096"]
+            ["world.size_max_blocks", "8192"],
+            ["world.size_min_blocks", "8192"]
         ])
     );
     let query = "seed=42&k=0,0&stage=relief&layer=height\
-                 &p.world.size_max_blocks=4096&p.world.size_min_blocks=4096";
+                 &p.world.size_max_blocks=8192&p.world.size_min_blocks=8192";
     assert_eq!(twin["page_url"], format!("/?{query}"));
     assert_eq!(twin["map_url"], format!("/map.png?{query}"));
 }
@@ -384,7 +384,7 @@ fn twin_carries_sorted_overrides_flat_and_canonical_urls() {
 #[test]
 fn concurrent_map_requests_return_identical_png_and_one_cache_file() {
     let server = Server::start("concurrent");
-    let target = format!("/map.png?seed=43&{SIZE_4096}");
+    let target = format!("/map.png?seed=43&{SIZE_8192}");
     let host = server.host();
     let (a, b) = std::thread::scope(|scope| {
         let first = scope.spawn(|| get_with_host(server.port, &host, &target, &[]));
@@ -422,9 +422,9 @@ fn concurrent_map_requests_return_identical_png_and_one_cache_file() {
 
 // ---- VWR-04: cell inspector ----
 
-/// The JSON twin of the default 4096-block view for seed 42.
+/// The JSON twin of the default 8192-block view for seed 42.
 fn twin_42(server: &Server) -> Value {
-    server.get_json(&format!("/?seed=42&{SIZE_4096}")).json()
+    server.get_json(&format!("/?seed=42&{SIZE_8192}")).json()
 }
 
 #[test]
@@ -432,7 +432,7 @@ fn cell_json_lists_stages_and_layers_in_catalogue_order() {
     let server = Server::start("cell-json");
     let twin = twin_42(&server);
     let cell = server
-        .get_json(&format!("/cell?seed=42&{SIZE_4096}&x=10&z=20"))
+        .get_json(&format!("/cell?seed=42&{SIZE_8192}&x=10&z=20"))
         .json();
     assert_eq!(cell["seed"], "42");
     assert_eq!(
@@ -485,7 +485,7 @@ fn cell_accepts_last_column_and_rejects_one_past_naming_the_axis() {
         twin["width"].as_u64().unwrap(),
         twin["height"].as_u64().unwrap(),
     );
-    let base = format!("/cell?seed=42&{SIZE_4096}");
+    let base = format!("/cell?seed=42&{SIZE_8192}");
     let last = server.get_json(&format!("{base}&x={}&z={}", w - 1, h - 1));
     assert_eq!(last.status, 200, "{}", last.text());
     for (query, field) in [(format!("x={w}&z=0"), "x"), (format!("x=0&z={h}"), "z")] {
@@ -508,7 +508,7 @@ fn cell_missing_or_malformed_coordinates_return_400_naming_the_field() {
         ("x=1&x=2&z=1", "x"),
     ];
     for (query, field) in cases {
-        let resp = server.get_json(&format!("/cell?seed=42&{SIZE_4096}&{query}"));
+        let resp = server.get_json(&format!("/cell?seed=42&{SIZE_8192}&{query}"));
         assert_eq!(resp.status, 400, "{query}: {}", resp.text());
         assert_eq!(resp.json()["field"], field, "{query}");
     }
@@ -520,7 +520,7 @@ fn cell_missing_or_malformed_coordinates_return_400_naming_the_field() {
 fn log_scale_on_signed_height_is_refused_naming_log() {
     let server = Server::start("log-refused");
     let resp = server.get_json(&format!(
-        "/map.png?seed=42&{SIZE_4096}&stage=relief&layer=height&log=1"
+        "/map.png?seed=42&{SIZE_8192}&stage=relief&layer=height&log=1"
     ));
     assert_eq!(resp.status, 400, "{}", resp.text());
     let body = resp.json();
@@ -532,7 +532,7 @@ fn log_scale_on_signed_height_is_refused_naming_log() {
 #[test]
 fn range_colour_map_and_hillshade_reach_the_sidecar() {
     let server = Server::start("render-opts");
-    let base = format!("/map.png?seed=42&{SIZE_4096}&stage=relief&layer=height");
+    let base = format!("/map.png?seed=42&{SIZE_8192}&stage=relief&layer=height");
     let ranged = server.get_json(&format!("{base}&min=-100&max=100"));
     assert_eq!(ranged.status, 200, "{}", ranged.text());
     assert_eq!(ranged.json()["range"], serde_json::json!([-100.0, 100.0]));
@@ -551,7 +551,7 @@ fn range_colour_map_and_hillshade_reach_the_sidecar() {
 #[test]
 fn bad_render_options_return_400_naming_the_field() {
     let server = Server::start("render-bad");
-    let base = format!("/map.png?seed=42&{SIZE_4096}&stage=relief&layer=height");
+    let base = format!("/map.png?seed=42&{SIZE_8192}&stage=relief&layer=height");
     let cases = [
         ("min=-100", "max"),
         ("max=100", "min"),
@@ -591,18 +591,18 @@ fn view_keys_in_any_order_give_the_same_twin_with_canonical_urls() {
     let server = Server::start("order");
     let forward = server
         .get_json(&format!(
-            "/?seed=42&k=0,0&stage=relief&layer=height&cmap=vik&hs=0&{SIZE_4096}"
+            "/?seed=42&k=0,0&stage=relief&layer=height&cmap=vik&hs=0&{SIZE_8192}"
         ))
         .json();
     let reverse = server
         .get_json(
-            "/?p.world.size_min_blocks=4096&p.world.size_max_blocks=4096\
+            "/?p.world.size_min_blocks=8192&p.world.size_max_blocks=8192\
              &hs=0&cmap=vik&layer=height&stage=relief&k=0,0&seed=42",
         )
         .json();
     assert_eq!(forward, reverse);
     let query = "seed=42&k=0,0&stage=relief&layer=height&cmap=vik&hs=0\
-                 &p.world.size_max_blocks=4096&p.world.size_min_blocks=4096";
+                 &p.world.size_max_blocks=8192&p.world.size_min_blocks=8192";
     assert_eq!(forward["page_url"], format!("/?{query}"));
     assert_eq!(forward["map_url"], format!("/map.png?{query}"));
     assert_eq!(forward["legend_url"], format!("/legend.png?{query}"));
@@ -612,20 +612,20 @@ fn view_keys_in_any_order_give_the_same_twin_with_canonical_urls() {
     assert!(forward["render"]["range"].is_array());
     let ranged = server
         .get_json(&format!(
-            "/?max=50&min=-50&log=0&hs=1&seed=42&stage=relief&{SIZE_4096}"
+            "/?max=50&min=-50&log=0&hs=1&seed=42&stage=relief&{SIZE_8192}"
         ))
         .json();
     assert_eq!(
         ranged["page_url"],
         "/?seed=42&k=0,0&stage=relief&layer=height&min=-50&max=50\
-         &p.world.size_max_blocks=4096&p.world.size_min_blocks=4096"
+         &p.world.size_max_blocks=8192&p.world.size_min_blocks=8192"
     );
 }
 
 #[test]
 fn noise_override_changes_relief_key_but_not_crust_or_uplift() {
     let server = Server::start("override");
-    let plain = format!("seed=42&{SIZE_4096}");
+    let plain = format!("seed=42&{SIZE_8192}");
     let quiet = format!("{plain}&p.relief.noise_amplitude_m=0");
     let twin_plain = server.get_json(&format!("/?{plain}")).json();
     let twin_quiet = server.get_json(&format!("/?{quiet}")).json();

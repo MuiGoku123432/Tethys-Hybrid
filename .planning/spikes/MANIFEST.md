@@ -13,9 +13,11 @@ support stays deferred until a phase takes it on.
 - Distant Horizons only; Voxy has no supported ingest API on NeoForge 1.21.1.
 - Use the `API_DATA_SOURCES` / `generateLod` path (DH API 4.0.0 or newer; the pack's DH 3.3.2 has it).
 - Data-point Y must be relative to the level's min build height.
+- Features come from DH's regular features path (no structures), applied after the Rust terrain; the user accepted that on 2026-11-22.
 
 ## Spikes
 
 | # | Idea | Name | Type | Validates | Verdict | Tags |
 |---|------|------|------|-----------|---------|------|
 | 001 | dh-rust-lod | dh-rust-lod | standard | Given DH 3.3.3 and Tethys on NeoForge 1.21.1, when an override fills DH data sources from the Rust column function, then DH stores them without vanilla chunk generation, faster than its default path | PARTIAL | distant-horizons, lod, jni, neoforge, DEC-D01 |
+| 002 | dh-rust-lod | dh-hybrid-features | standard | Given the 001 override, when Rust tiles are flagged for regeneration and repeat requests go to DH's own generator, then terrain appears from Rust first and DH's features pass replaces it afterwards, nearest first | PARTIAL | distant-horizons, lod, hybrid, features, internal-api, DEC-D01 |

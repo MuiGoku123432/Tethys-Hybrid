@@ -13,7 +13,8 @@ import org.slf4j.Logger;
 /**
  * Spike 001 (throwaway): registers a Distant Horizons world-generator override on every Tethys
  * server level, so far LODs come from the Rust column function and not from vanilla chunk generation.
- * {@code -Dtethys.dhspike.mode=vanilla} leaves DH on its default path, as the baseline.
+ * {@code -Dtethys.dhspike.mode=vanilla} leaves DH on its default path, as the baseline;
+ * {@code hybrid} answers from Rust first and hands DH's repeat requests to DH's own generator.
  */
 @Mod("tethys_dh_spike")
 public final class DhSpike {
@@ -23,7 +24,7 @@ public final class DhSpike {
         String mode = System.getProperty("tethys.dhspike.mode", "override");
         LOGGER.info("[dhspike] mode={} DH={} API={}.{}.{}", mode, DhApi.getModVersion(),
                 DhApi.getApiMajorVersion(), DhApi.getApiMinorVersion(), DhApi.getApiPatchVersion());
-        if (mode.equals("override")) {
+        if (mode.equals("override") || mode.equals("hybrid")) {
             DhApi.events.bind(DhApiLevelLoadEvent.class, new OnLevelLoad());
         }
     }
