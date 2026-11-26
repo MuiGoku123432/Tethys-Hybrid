@@ -9,8 +9,8 @@ use tethys_engine::determinism::check_world_determinism;
 use tethys_engine::params::WORLD_METRES_PER_BLOCK;
 use tethys_engine::report::world::CONTINENT_KM2;
 use tethys_engine::report::world::{
-    HYPSOMETRY_EDGES_M, SEAM_FACTOR, SEAM_SLACK_M, SWAP_MAX_M, SWAP_MEAN_M, SWAP_WINDOW_M,
-    WorldReport, world_report,
+    HYPSOMETRY_EDGES_M, RANGE_MIN_ELONGATION, RANGE_MIN_KM2, RANGE_MIN_LENGTH_KM, SEAM_FACTOR,
+    SEAM_SLACK_M, SWAP_MAX_M, SWAP_MEAN_M, SWAP_WINDOW_M, Upland, WorldReport, world_report,
 };
 use tethys_engine::world;
 use tethys_render as render;
@@ -173,6 +173,26 @@ fn print_report(r: &WorldReport) {
         "hypsometry: {} [share of broad cells by height {over}]",
         bands.join(", ")
     );
+    // An empty `sum` of f64 is -0.0, which would print as "-0".
+    let total =
+        |uplands: &[Upland], of: fn(&Upland) -> f64| uplands.iter().fold(0.0, |t, u| t + of(u));
+    for s in &r.ranges {
+        println!(
+            "ranges at {} m: {}, total {:.0} km, longest {:.0} km, area {:.0} km2; massifs {}, \
+             area {:.0} km2 [components of broad height at or above {} m {over}, 4-connected, at \
+             least {RANGE_MIN_KM2:.0} km2; range: principal-axis length at least \
+             {RANGE_MIN_LENGTH_KM:.0} km and length over mean width at least \
+             {RANGE_MIN_ELONGATION}; else massif]",
+            s.threshold_m,
+            s.ranges.len(),
+            total(&s.ranges, |u| u.length_km),
+            s.ranges.first().map_or(0.0, |u| u.length_km),
+            total(&s.ranges, |u| u.area_km2),
+            s.massifs.len(),
+            total(&s.massifs, |u| u.area_km2),
+            s.threshold_m,
+        );
+    }
     let s = &r.seams;
     println!(
         "seams: {} shared edges, {} over the bar; excess max {:.1} m, mean {:.2} m [per shared \
