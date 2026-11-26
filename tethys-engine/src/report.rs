@@ -1985,14 +1985,13 @@ fn contour_lengths(sdf: &[f64], label: &[u32], count: usize, n: usize) -> Vec<f6
             let (i1, j1) = ((i + 1) % n, (j + 1) % n);
             let corners = [j * n + i, j * n + i1, j1 * n + i1, j1 * n + i];
             let v = corners.map(|c| sdf[c]);
-            // Corner positions around the square, in order.
-            let at = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+            let square_corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
             let mut points: Vec<(f64, f64)> = Vec::with_capacity(4);
             for e in 0..4 {
                 let (a, b) = (v[e], v[(e + 1) % 4]);
                 if (a < 0.0) != (b < 0.0) {
                     let t = a / (a - b);
-                    let (pa, pb) = (at[e], at[(e + 1) % 4]);
+                    let (pa, pb) = (square_corners[e], square_corners[(e + 1) % 4]);
                     points.push((pa.0 + t * (pb.0 - pa.0), pa.1 + t * (pb.1 - pa.1)));
                 }
             }

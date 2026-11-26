@@ -212,8 +212,7 @@ pub const MAX_COARSE_CELLS: u64 = 512;
 /// Most coarse cells per side of the world's wrapped domain: the widest world
 /// (393,216 blocks playable) simulates a 3,072-cell domain.
 pub const MAX_WORLD_COARSE_CELLS: u64 = 3072;
-/// Most plates on the world path: plate ids stay u8 codes, now over their full
-/// range.
+/// Most plates on the world path: plate ids stay u8 codes.
 pub const MAX_WORLD_PLATES: usize = 255;
 const _: () = assert!(world_layout::WORLD_PLATES_MAX <= MAX_WORLD_PLATES);
 

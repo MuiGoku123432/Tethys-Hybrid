@@ -337,7 +337,6 @@ pub(crate) fn relief_height(
             } else {
                 0.0
             };
-            // Zero amplitude skips the noise term.
             let noise = if p.noise_amplitude_m > 0.0 {
                 let n = fbm(
                     f.seed,

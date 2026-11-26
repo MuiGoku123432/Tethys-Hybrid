@@ -755,6 +755,13 @@ impl Plate {
             .collect()
     }
 
+    /// Number of owned continental cells: the length of `continental_cells`.
+    pub(super) fn continental_cell_count(&self) -> usize {
+        (0..self.local.owned.len())
+            .filter(|&l| self.local.owned[l] && self.local.crust_type[l] == CONTINENTAL)
+            .count()
+    }
+
     /// Raster index of the owned cell of this world plate under the centre of
     /// world cell `c` of the n x n torus (the lowest index if several images
     /// land on owned cells), or `NO_CELL`.

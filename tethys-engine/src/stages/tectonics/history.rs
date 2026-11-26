@@ -1289,7 +1289,7 @@ fn world_step(
     let cell_km2 = km_per_cell * km_per_cell;
     let walled: Vec<bool> = plates
         .iter()
-        .map(|pl| pl.continental && pl.continental_cells().len() as f64 * cell_km2 >= WALL_MIN_KM2)
+        .map(|pl| pl.continental && pl.continental_cell_count() as f64 * cell_km2 >= WALL_MIN_KM2)
         .collect();
     // Plates are independent here, so they are split across threads.
     let scales = |assumed: &[f64]| -> Vec<f64> {

@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use tethys_engine::column::{
     Column, ColumnSettings, ContinentColumns, Material, SAND_FLOOR_M, VERTICAL_M_PER_BLOCK_DEFAULT,
-    column_at, covering_continent, find_spawn, monotone_cubic, ocean_column,
+    column_at, column_from_height, covering_continent, find_spawn, monotone_cubic, ocean_column,
 };
 use tethys_engine::continent::ContinentSpec;
 use tethys_engine::mapfile::{self, LayerData};
@@ -203,6 +203,13 @@ fn domain_edge_is_half_open() {
     assert_eq!(at(ox, oz - 1), None);
     assert_eq!(at(ox + size, oz), None);
     assert_eq!(at(ox, oz + size), None);
+}
+
+#[test]
+fn default_settings_put_sea_level_at_y_63_and_5_m_per_block() {
+    let s = ColumnSettings::default();
+    assert_eq!(column_from_height(0.0, &s).surface_y, 63);
+    assert_eq!(column_from_height(700.0, &s).surface_y, 203);
 }
 
 #[test]

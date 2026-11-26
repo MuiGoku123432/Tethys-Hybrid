@@ -15,9 +15,9 @@ use tethys_engine::report::world::{
 use tethys_engine::world;
 use tethys_render as render;
 
-use crate::{OverrideArgs, ReportArgs, build_overrides, set_threads};
+use crate::{OverrideArgs, ReportArgs, build_options, build_overrides, set_threads};
 
-const GIB: f64 = (1u64 << 30) as f64;
+pub(crate) const GIB: f64 = (1u64 << 30) as f64;
 const MIB: f64 = (1u64 << 20) as f64;
 
 fn memory() -> String {
@@ -28,7 +28,7 @@ fn memory() -> String {
 }
 
 /// Prints the pauses, resumes and failures of a build.
-fn print_event(e: &world::BuildEvent) {
+pub(crate) fn print_event(e: &world::BuildEvent) {
     match e {
         world::BuildEvent::Paused { free, need } => println!(
             "paused: {:.1} GiB free on the cache's disk, below {:.1} GiB; waiting for space",
@@ -87,11 +87,7 @@ fn report(args: &ReportArgs) -> Result<bool, String> {
     set_threads(0, args.workers);
     let centre = world.config.spec.geometry.playable_blocks / 2;
     let control = world::BuildControl::new((centre, centre));
-    let opts = world::BuildOptions {
-        workers: args.workers,
-        min_free_bytes: args.min_free_gb.saturating_mul(1 << 30),
-        ..world::BuildOptions::default()
-    };
+    let opts = build_options(args.workers, args.min_free_gb);
     let all = world::WorldRegions::new(&world);
     let only = world::OnlyRegions::new(&all, &args.only);
     let jobs: &dyn world::RegionJobs = if args.only.is_empty() { &all } else { &only };

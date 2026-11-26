@@ -409,15 +409,14 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
     let apron = (-broad.spec.origin / cb) as usize;
     let n = geometry.broad_cells() as usize;
 
-    // The playable square at the broad cell.
-    let heights: Vec<f32> = (apron..apron + n)
+    let playable_heights: Vec<f32> = (apron..apron + n)
         .flat_map(|z| {
             broad.height[z * cells + apron..z * cells + apron + n]
                 .iter()
                 .copied()
         })
         .collect();
-    let land: Vec<bool> = heights.iter().map(|&v| v > SEA_LEVEL_M).collect();
+    let land: Vec<bool> = playable_heights.iter().map(|&v| v > SEA_LEVEL_M).collect();
     let land_share = land.iter().filter(|&&l| l).count() as f64 / land.len().max(1) as f64;
 
     // The coarse history cell under each broad cell's centre.
@@ -467,8 +466,8 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
         rifted: &rifted,
         volcanoes: &volcanoes,
     });
-    let hypsometry = hypsometry(heights.iter().copied());
-    drop((heights, land, continental, rifted));
+    let hypsometry = hypsometry(playable_heights.iter().copied());
+    drop((playable_heights, land, continental, rifted));
 
     // Regions: the ocean-only count, then every built region's edges and swap
     // windows, one file at a time.
@@ -721,7 +720,6 @@ mod tests {
         assert_eq!(offset.seams, 2, "{offset:?}");
         assert!(offset.max_excess_m > 30.0, "{offset:?}");
         assert!(offset.mean_excess_m > 0.0, "{offset:?}");
-        // An unbuilt neighbour has no shared edge.
         let mut partial = two_by_two(16, 40.0);
         partial[1] = None;
         assert_eq!(seams(2, &partial).edges, 2);

@@ -970,6 +970,21 @@ Human gate before merge: the user flies over the review seed and several random 
 
 These entries are review items left for the author. They do not block implementation.
 
+### From the simplify pass (2026-11-25)
+
+Each of these keeps output bytes identical, but needs its own change and benchmark, so none were applied in the clean-up. Creation runs 260-320 s against a 240 s budget.
+
+- **Reuse history composites.** `plates.rs` `gather` and `history.rs` `world_step` allocate about 15 n² buffers every step, and the composite is reallocated about 2,300 times. Reusing them or ping-ponging two composites would cut time and the ~6 GB peak.
+- **Faster candidate sweep.** `plates.rs` `world_candidates` tests `cols.contains` against every row image for each cell. An active-list sweep along the row, kept in the original order, would avoid that.
+- **Shared sampling in region building.** `region.rs` `core` samples about 14 fields with B-spline taps and weights recomputed for each. The taps are separable, so they can be computed once per row and column.
+- **Smaller per-step buffers.** `history.rs` `crust_root` and the `Ahead` buffers could use u16 indices. `par::map_ranges` concatenates per-thread vectors, which doubles the peak for `world_candidates`.
+- **Structure work:**
+  - split the world-tectonics diagnostic and its PNG helpers out of `tethys-cli/src/main.rs`;
+  - move `feature_transform_periodic` from `rules.rs` into `torus.rs` to end the two-way import;
+  - optionally replace the bare `wrapped: bool` with a topology enum;
+  - share an `X,Z` pair parser between `parse_index`, `parse_focus` and `parse_k`;
+  - flatten the repeated `--workers` / `--only` / `--min-free-gb` clap flags.
+
 ### From the user's U13 flyover (2026-11-25)
 
 The user reviewed U13 in the viewer (review seed and seed 1): "seed 1 actually looks really good", the shapes look decent, and "for now this looks solid". Remaining items, all user-directed:

@@ -11,7 +11,7 @@ use clap::{Args, Parser, Subcommand};
 use tethys_engine::column::ColumnSettings;
 use tethys_engine::determinism::{GRID, check_determinism, hash_tree};
 use tethys_engine::hex;
-use tethys_engine::params::{DETAIL_CELL_BLOCKS, REGION_CORE_CELLS};
+use tethys_engine::params::{DETAIL_CELL_BLOCKS, REGION_CORE_CELLS, WORLD_METRES_PER_BLOCK};
 use tethys_engine::params::{Overrides, WorldMapParams, resolve_section};
 use tethys_engine::pipeline::{
     BROAD_APRON_CELLS, Request, WorldDirs, WorldSpec, continent_dir, generate,
@@ -519,6 +519,16 @@ fn set_threads(threads: usize, workers: usize) {
     tethys_engine::par::set_threads(threads.max(1));
 }
 
+/// Region build options with `workers` workers that pause below `min_free_gb`
+/// GiB free.
+fn build_options(workers: usize, min_free_gb: u64) -> world::BuildOptions {
+    world::BuildOptions {
+        workers,
+        min_free_bytes: min_free_gb.saturating_mul(1 << 30),
+        ..world::BuildOptions::default()
+    }
+}
+
 /// Creates the world of `args` and prints its directory, time and region counts.
 fn run_world_generate(args: &WorldGenerateArgs) -> Result<world::World, String> {
     set_threads(args.threads, 1);
@@ -545,35 +555,16 @@ fn run_world_regions(args: &WorldRegionsArgs) -> Result<bool, String> {
     let side = world.config.spec.geometry.regions_per_side();
     let centre = world.config.spec.geometry.playable_blocks / 2;
     let control = world::BuildControl::new(args.focus.unwrap_or((centre, centre)));
-    let opts = world::BuildOptions {
-        workers: args.workers,
-        min_free_bytes: args.min_free_gb.saturating_mul(1 << 30),
-        ..world::BuildOptions::default()
-    };
+    let opts = build_options(args.workers, args.min_free_gb);
     let started = std::time::Instant::now();
     let events = |e: &world::BuildEvent| match e {
-        world::BuildEvent::Paused { free, need } => println!(
-            "paused: {:.1} GiB free on the cache's disk, below {:.1} GiB; waiting for space",
-            *free as f64 / (1u64 << 30) as f64,
-            *need as f64 / (1u64 << 30) as f64
-        ),
-        world::BuildEvent::Resumed { free } => println!(
-            "resumed: {:.1} GiB free",
-            *free as f64 / (1u64 << 30) as f64
-        ),
-        world::BuildEvent::SpaceUnknown { reason } => {
-            println!("free space not checked: {reason}");
-        }
-        world::BuildEvent::Started { .. } => {}
         world::BuildEvent::Built { index, .. } => println!(
             "region ({}, {}) built at {:.1} s",
             index.0,
             index.1,
             started.elapsed().as_secs_f64()
         ),
-        world::BuildEvent::Failed { index, error } => {
-            println!("region ({}, {}) failed: {error}", index.0, index.1);
-        }
+        _ => world_report::print_event(e),
     };
     let all = world::WorldRegions::new(&world);
     let only = world::OnlyRegions::new(&all, &args.only);
@@ -627,8 +618,6 @@ fn run_cache(cmd: &CacheCmd) -> Result<(), String> {
     Ok(())
 }
 
-/// Runs the world history, writes its PNG and prints the gate statistics; returns
-/// whether the gate passed.
 /// Which regions `world-tectonics --regions` builds.
 #[derive(Debug, Clone, Copy)]
 enum RegionSelection {
@@ -652,6 +641,8 @@ fn parse_regions(s: &str) -> Result<RegionSelection, String> {
     }
 }
 
+/// Runs the world history, writes its PNG and prints the gate statistics; returns
+/// whether the gate passed.
 fn run_world_tectonics(args: &WorldTectonicsArgs) -> Result<bool, String> {
     let overrides = build_overrides(&args.overrides)?;
     let (map, map_bytes): (WorldMapParams, _) =
@@ -664,31 +655,21 @@ fn run_world_tectonics(args: &WorldTectonicsArgs) -> Result<bool, String> {
         eprintln!("note: {note}");
     }
     let spec = WorldSpec::new(args.seed, geometry);
-    let threads = match args.threads {
-        0 => std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
-        k => k,
-    };
-    tethys_engine::par::set_threads(threads);
+    set_threads(args.threads, 1);
     let started = std::time::Instant::now();
     let h = world_history(&spec, &tectonics).map_err(|e| e.to_string())?;
     let elapsed = started.elapsed();
     let gate = report::world_gate(&h);
-    let png = render::encode_png(&world_image(&h)).map_err(|e| e.to_string())?;
-    std::fs::write(&args.out, png)
-        .map_err(|e| format!("cannot write {}: {e}", args.out.display()))?;
+    write_png(&args.out, &world_image(&h))?;
     if let Some(path) = &args.seafloor_out {
-        let png = render::encode_png(&seafloor_image(&h)).map_err(|e| e.to_string())?;
-        std::fs::write(path, png).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        write_png(path, &seafloor_image(&h))?;
     }
     if let Some(path) = &args.crop_out {
         let crop = Crop::from_history(&h, &spec.geometry);
-        let png = render::encode_png(&crop_image(
-            &h,
-            &crop,
-            spec.geometry.coarse_cells() as usize,
-        ))
-        .map_err(|e| e.to_string())?;
-        std::fs::write(path, png).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        write_png(
+            path,
+            &crop_image(&h, &crop, spec.geometry.coarse_cells() as usize),
+        )?;
         let planned = planned_offset_blocks(spec.salt, &spec.geometry);
         println!(
             "crop offset ({}, {}) blocks (planned ({}, {})), band continental {:.0} km2 of \
@@ -804,8 +785,7 @@ fn run_world_tectonics(args: &WorldTectonicsArgs) -> Result<bool, String> {
         let started = std::time::Instant::now();
         let broad = broad_pass(&spec, &h, &crop, &broad_params).map_err(|e| e.to_string())?;
         let seconds = started.elapsed().as_secs_f64();
-        let png = render::encode_png(&broad_image(&broad, &spec)).map_err(|e| e.to_string())?;
-        std::fs::write(path, png).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        write_png(path, &broad_image(&broad, &spec))?;
         let land =
             broad.height.iter().filter(|&&v| v >= 0.0).count() as f64 / broad.height.len() as f64;
         println!(
@@ -936,16 +916,14 @@ fn build_regions(
             broad.height[(apron + dz / per) * cells + apron + dx / per]
         })
         .collect();
-    let mpc = DETAIL_CELL_BLOCKS as f64 * 25.0;
+    let mpc = DETAIL_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK;
     if let Some(path) = &args.regions_out {
         for (v, b) in mosaic.iter_mut().zip(&broad_under) {
             if v.is_nan() {
                 *v = *b;
             }
         }
-        let png = render::encode_png(&shaded_image(&mosaic, w, h, mpc, (0, 0, w, h)))
-            .map_err(|e| e.to_string())?;
-        std::fs::write(path, png).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        write_png(path, &shaded_image(&mosaic, w, h, mpc, (0, 0, w, h)))?;
     }
     if let Some(path) = &args.regions_broad_out {
         // Shade at the broad cell so the slopes read as the broad pass's.
@@ -953,7 +931,7 @@ fn build_regions(
             &broad.height,
             cells,
             cells,
-            broad.spec.cell_blocks as f64 * 25.0,
+            broad.spec.cell_blocks as f64 * WORLD_METRES_PER_BLOCK,
             (
                 apron + x0 as usize * core / per,
                 apron + z0 as usize * core / per,
@@ -962,10 +940,15 @@ fn build_regions(
             ),
         );
         shaded = scale_image(&shaded, per);
-        let png = render::encode_png(&shaded).map_err(|e| e.to_string())?;
-        std::fs::write(path, png).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        write_png(path, &shaded)?;
     }
     Ok(())
+}
+
+/// Encodes `image` as a PNG and writes it to `path`.
+fn write_png(path: &Path, image: &render::Rgba) -> Result<(), String> {
+    let png = render::encode_png(image).map_err(|e| e.to_string())?;
+    std::fs::write(path, png).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 /// `image` with every pixel drawn as `k` x `k` pixels.
@@ -991,7 +974,7 @@ fn broad_image(broad: &Broad, spec: &WorldSpec) -> render::Rgba {
     let cells = broad.spec.cells as usize;
     let apron = BROAD_APRON_CELLS as usize;
     let side = spec.geometry.broad_cells() as usize;
-    let mpc = broad.spec.cell_blocks as f64 * 25.0;
+    let mpc = broad.spec.cell_blocks as f64 * WORLD_METRES_PER_BLOCK;
     shaded_image(&broad.height, cells, cells, mpc, (apron, apron, side, side))
 }
 
@@ -1021,15 +1004,6 @@ fn shaded_image(
         (3000.0, [30.0, 80.0, 160.0]),
         (6000.0, [10.0, 25.0, 80.0]),
     ];
-    let ramp = |stops: &[(f64, [f64; 3])], v: f64| {
-        let k = stops.iter().rposition(|s| s.0 <= v).unwrap_or(0);
-        if k + 1 == stops.len() {
-            return stops[k].1;
-        }
-        let (a, b) = (stops[k], stops[k + 1]);
-        let f = ((v - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
-        [0, 1, 2].map(|c| a.1[c] + f * (b.1[c] - a.1[c]))
-    };
     let mut pixels = Vec::with_capacity(rw * rh * 4);
     for z in rz..rz + rh {
         for x in rx..rx + rw {
@@ -1038,7 +1012,6 @@ fn shaded_image(
             let (rgb, light) = if v >= 0.0 {
                 (ramp(&LAND, v), f64::from(shade[i]))
             } else {
-                // Shade the sea floor more softly than the land.
                 (ramp(&SEA, -v), 0.6 + 0.4 * f64::from(shade[i]))
             };
             for c in rgb {
@@ -1052,6 +1025,18 @@ fn shaded_image(
         height: rh as u32,
         pixels,
     }
+}
+
+/// The colour at `v` on the piecewise-linear ramp `stops` (ascending keys),
+/// held at the end colours outside them.
+fn ramp(stops: &[(f64, [f64; 3])], v: f64) -> [f64; 3] {
+    let k = stops.iter().rposition(|s| s.0 <= v).unwrap_or(0);
+    if k + 1 == stops.len() {
+        return stops[k].1;
+    }
+    let (a, b) = (stops[k], stops[k + 1]);
+    let f = ((v - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
+    [0, 1, 2].map(|c| a.1[c] + f * (b.1[c] - a.1[c]))
 }
 
 /// The coarse world map: ocean blue, deeper with age; continental crust from
@@ -1135,11 +1120,7 @@ fn seafloor_image(h: &WorldHistory) -> render::Rgba {
         let rgb = if h.crust_type[c] == CONTINENTAL {
             [128.0, 128.0, 128.0]
         } else {
-            let age = h.age[c].clamp(0.0, 200.0);
-            let k = STOPS.iter().rposition(|s| s.0 <= age).unwrap_or(0).min(3);
-            let (a, b) = (STOPS[k], STOPS[k + 1]);
-            let f = (age - a.0) / (b.0 - a.0);
-            [0, 1, 2].map(|i| a.1[i] + f * (b.1[i] - a.1[i]))
+            ramp(&STOPS, h.age[c].clamp(0.0, 200.0))
         };
         pixels.extend_from_slice(&[
             rgb[0].round() as u8,
