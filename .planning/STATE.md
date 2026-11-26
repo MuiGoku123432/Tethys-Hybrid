@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "02.2"
 current_phase_name: Finite World
 status: executing
-stopped_at: Finite World plan U1-U9 committed (ecd20de); U10 background builder and cache tools in progress
-last_updated: "2026-11-26T06:45:29.225Z"
+stopped_at: Completed 02.2-01-PLAN.md (U14 iteration 0)
+last_updated: "2026-11-26T07:59:52.921Z"
 last_activity: 2026-11-25
 last_activity_desc: Phase 02.2 U9 region detail pass committed; GSD records synced with Compound Engineering work
-state_head: 95b35f47741aaad011ab00fdba84c33c9ea13fd5
+state_head: 8ad6762a99a13814094b1ed70fdfa2af1d170071
 progress:
   total_phases: 12
   completed_phases: 3
   total_plans: 45
-  completed_plans: 41
+  completed_plans: 42
 milestone_name: POC
 ---
 
@@ -31,6 +31,7 @@ See: .planning/PROJECT.md (updated 2026-11-21)
 Phase: 02.2 (Finite World) — READY TO EXECUTE
 Plan: units U1–U9 of 13 committed (U4 world-tectonics gate passed, 02.2-SURVEY.md); U10 in progress (uncommitted); U11 viewer LOD, U12 report/determinism/ENG-08, U13 survey and records remain
 Status: Executing. Phase gate is the user's viewer flyover of several seeds (criterion 1)
+U14 (more mountain ranges): plan 02.2-01 (iteration 0, range metric and baselines) complete; plans 02.2-02..04 remain
 Last activity: 2026-11-25 — U9 region detail pass committed (ecd20de)
 
 Open behind this phase:
@@ -106,6 +107,7 @@ Progress: [████░░░░░░] 40%
 | Phase 02 P07 | ~40min | 3 tasks | 4 files |
 | Phase 02 P08 | 40min | 2 tasks | 7 files |
 | Phase 02 P09 | n/a | 3 tasks | 2 files |
+| Phase 02.2 P01 | 72 min | 3 tasks | 4 files |
 
 ## Accumulated Context
 
@@ -217,6 +219,7 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 02.1]: 2026-11-24 (user): skip the U17–U20 walk; per-continent tiles look round and small, so rethink layout first. `feat/terrain-quality-02.1` stays unmerged; Phase 02.2 builds on it
 - [Phase 02.2]: Finite world settled with the user 2026-11-24: one finite world per seed, width default 200k blocks (100k–400k configurable); tectonics on a wrapped domain; playable world ringed by ocean (in-game wrap after POC); one supercontinent cycle seeds the history; 800 m whole-world broad pass, 400 m regions refined in the background, nearest first
 - [Phase 02.2]: Deferred until after the finite world (user wants both): world height to about y 2031; inland seas occasional, not on most big continents; islands and coasts refinement
+- [Phase 02.2]: 02.2-01: range thresholds fixed for plans 02..04 (500/1000/1500/2000 m, 2,000 km2 floor, 100 km length, elongation 3, headline 1000 m); CLI world report test re-pointed to regions 6,1 and 6,2
 
 ### Pending Todos
 
@@ -259,6 +262,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-25
-Stopped at: Phase 02.2 Finite World — U1–U9 committed, U10 in progress
-Resume file: docs/plans/2026-11-24-1428-feat-finite-world-plan.md (continue at U10, then U11–U13)
+Last session: 2026-11-26T07:59:52.584Z
+Stopped at: Completed 02.2-01-PLAN.md (U14 iteration 0)
+Resume file: None
