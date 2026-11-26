@@ -632,7 +632,10 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
         continent: &continent,
         setting: &setting,
     };
-    let ranges = vec![ranges(&range_grid, RANGE_HEADLINE_M)];
+    let ranges = RANGE_THRESHOLDS_M
+        .iter()
+        .map(|&t| ranges(&range_grid, t))
+        .collect();
     drop((
         playable_heights,
         land,
@@ -801,6 +804,34 @@ mod tests {
         );
         assert_eq!(c.islands.total(), 1);
         assert_eq!(c.islands.other, 1);
+    }
+
+    #[test]
+    fn census_labelled_names_each_continent_cell_by_its_sorted_index() {
+        // The grid of the first test, 50 km cells: continents of 300,000
+        // and 50,000 km2 and a 2 x 2 island.
+        let (w, h) = (40, 40);
+        let mut land = vec![false; w * h];
+        rect(&mut land, w, (1, 11), (1, 11));
+        rect(&mut land, w, (15, 27), (2, 12));
+        rect(&mut land, w, (5, 14), (20, 31));
+        rect(&mut land, w, (30, 34), (20, 25));
+        rect(&mut land, w, (30, 32), (30, 32));
+        let none = vec![false; w * h];
+        let (c, label) = census_labelled(&CensusGrid {
+            w,
+            h,
+            cell_blocks: 2000,
+            land: &land,
+            continental: &none,
+            rifted: &none,
+            volcanoes: &[],
+        });
+        assert_eq!(c.continents.len(), 4);
+        assert_eq!(label[2 * w + 16], 0, "the 12 x 10 landmass is the largest");
+        assert_eq!(label[22 * w + 31], 3, "the 4 x 5 landmass is the smallest");
+        assert_eq!(label[30 * w + 30], u32::MAX, "the island");
+        assert_eq!(label[0], u32::MAX, "sea");
     }
 
     #[test]

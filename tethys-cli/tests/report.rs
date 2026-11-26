@@ -273,7 +273,7 @@ fn the_world_report_prints_every_number_with_its_filter_and_the_world_renders() 
     let width = "world_map.world_width_blocks=100000";
     let output = Command::new(env!("CARGO_BIN_EXE_tethys"))
         .args(["report", "--world", "--seed", "1", "--set", width])
-        .args(["--only", "3,3", "--only", "4,3", "--workers", "2", "--out"])
+        .args(["--only", "6,1", "--only", "6,2", "--workers", "2", "--out"])
         .arg(&out)
         .output()
         .expect("spawn tethys report --world");
@@ -295,7 +295,18 @@ fn the_world_report_prints_every_number_with_its_filter_and_the_world_renders() 
         line("regions: 64 (2 selected): 2 built").contains("ocean-only"),
         "{stdout}"
     );
-    for prefix in ["land share: ", "continents: ", "islands: ", "hypsometry: "] {
+    for prefix in [
+        "land share: ",
+        "continents: ",
+        "islands: ",
+        "hypsometry: ",
+        "ranges at 500 m: ",
+        "ranges at 1000 m: ",
+        "ranges at 1500 m: ",
+        "ranges at 2000 m: ",
+        "land hypsometry: ",
+        "upland by last setting at 1000 m: ",
+    ] {
         assert!(line(prefix).ends_with(']'), "{prefix}: {stdout}");
     }
     assert!(line("seams: 1 shared edges").ends_with(']'), "{stdout}");
@@ -308,7 +319,7 @@ fn the_world_report_prints_every_number_with_its_filter_and_the_world_renders() 
         // 3,072 broad cells a side, two to an overview pixel.
         (&[][..], (1536, 1536)),
         (&["--tile", "1,0"][..], (1024, 1024)),
-        (&["--region", "4,3"][..], (768, 768)),
+        (&["--region", "6,2"][..], (768, 768)),
     ] {
         let render = Command::new(env!("CARGO_BIN_EXE_tethys"))
             .args([

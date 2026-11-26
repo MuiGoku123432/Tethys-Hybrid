@@ -6,12 +6,14 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use tethys_engine::determinism::check_world_determinism;
-use tethys_engine::params::WORLD_METRES_PER_BLOCK;
+use tethys_engine::params::{COARSE_CELL_BLOCKS, WORLD_METRES_PER_BLOCK};
 use tethys_engine::report::world::CONTINENT_KM2;
 use tethys_engine::report::world::{
-    HYPSOMETRY_EDGES_M, RANGE_MIN_ELONGATION, RANGE_MIN_KM2, RANGE_MIN_LENGTH_KM, SEAM_FACTOR,
-    SEAM_SLACK_M, SWAP_MAX_M, SWAP_MEAN_M, SWAP_WINDOW_M, Upland, WorldReport, world_report,
+    HYPSOMETRY_EDGES_M, RANGE_HEADLINE_M, RANGE_MIN_ELONGATION, RANGE_MIN_KM2, RANGE_MIN_LENGTH_KM,
+    SEA_LEVEL_M, SEAM_FACTOR, SEAM_SLACK_M, SWAP_MAX_M, SWAP_MEAN_M, SWAP_WINDOW_M, Upland,
+    WorldReport, world_report,
 };
+use tethys_engine::stages::tectonics::history::{EventKind, RETRO_ARC_CODE};
 use tethys_engine::world;
 use tethys_render as render;
 
@@ -158,17 +160,19 @@ fn print_report(r: &WorldReport) {
         i.other,
         CONTINENT_KM2
     );
-    let mut bands = Vec::with_capacity(r.hypsometry.len());
-    for (k, share) in r.hypsometry.iter().enumerate() {
-        let label = match k {
-            0 => format!("below {} m", HYPSOMETRY_EDGES_M[0]),
-            k if k == HYPSOMETRY_EDGES_M.len() => {
-                format!("above {} m", HYPSOMETRY_EDGES_M[k - 1])
-            }
-            k => format!("{}..{} m", HYPSOMETRY_EDGES_M[k - 1], HYPSOMETRY_EDGES_M[k]),
-        };
-        bands.push(format!("{label} {:.1} %", 100.0 * share));
-    }
+    let band_label = |k: usize| match k {
+        0 => format!("below {} m", HYPSOMETRY_EDGES_M[0]),
+        k if k == HYPSOMETRY_EDGES_M.len() => {
+            format!("above {} m", HYPSOMETRY_EDGES_M[k - 1])
+        }
+        k => format!("{}..{} m", HYPSOMETRY_EDGES_M[k - 1], HYPSOMETRY_EDGES_M[k]),
+    };
+    let bands: Vec<String> = r
+        .hypsometry
+        .iter()
+        .enumerate()
+        .map(|(k, share)| format!("{} {:.1} %", band_label(k), 100.0 * share))
+        .collect();
     println!(
         "hypsometry: {} [share of broad cells by height {over}]",
         bands.join(", ")
@@ -193,6 +197,60 @@ fn print_report(r: &WorldReport) {
             s.threshold_m,
         );
     }
+    if let Some(headline) = r.ranges.iter().find(|s| s.threshold_m == RANGE_HEADLINE_M) {
+        for k in 0..r.census.continents.len() {
+            let on = |u: &&Upland| u.continent == Some(k);
+            let ranges: Vec<&Upland> = headline.ranges.iter().filter(on).collect();
+            let massifs = headline.massifs.iter().filter(on).count();
+            if ranges.is_empty() && massifs == 0 {
+                continue;
+            }
+            println!(
+                "continent {} ranges at {RANGE_HEADLINE_M} m: {}, total {:.0} km, longest {:.0} km; \
+                 massifs {massifs}",
+                k + 1,
+                ranges.len(),
+                ranges.iter().fold(0.0, |t, u| t + u.length_km),
+                ranges.first().map_or(0.0, |u| u.length_km),
+            );
+        }
+        let by_setting: Vec<String> = [
+            EventKind::Collision,
+            EventKind::Subduction,
+            EventKind::Rift,
+            EventKind::Transform,
+            EventKind::Accretion,
+        ]
+        .iter()
+        .map(|kind| (kind.as_str(), kind.code()))
+        .chain([("retro-arc", RETRO_ARC_CODE), ("none", 0)])
+        .map(|(name, code)| {
+            format!(
+                "{name} {:.1} %",
+                100.0 * headline.by_setting[usize::from(code)]
+            )
+        })
+        .collect();
+        println!(
+            "upland by last setting at {RANGE_HEADLINE_M} m: {} [share of broad cells at or above \
+             {RANGE_HEADLINE_M} m by the orogeny type of the {:.1} km history cell under each \
+             cell's centre (history orogeny_type, last episode)]",
+            by_setting.join(", "),
+            COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK / 1000.0
+        );
+    }
+    let land_bands: Vec<String> = r
+        .land_hypsometry
+        .iter()
+        .enumerate()
+        .skip_while(|&(k, _)| k < HYPSOMETRY_EDGES_M.partition_point(|&e| e <= SEA_LEVEL_M))
+        .map(|(k, share)| format!("{} {:.1} %", band_label(k), 100.0 * share))
+        .collect();
+    println!(
+        "land hypsometry: {} [share of land cells (broad height above {SEA_LEVEL_M} m) by height \
+         {over}]",
+        land_bands.join(", ")
+    );
     let s = &r.seams;
     println!(
         "seams: {} shared edges, {} over the bar; excess max {:.1} m, mean {:.2} m [per shared \
