@@ -309,3 +309,186 @@ fn a_world_profile_samples_the_drawn_heights_block_by_block() {
     assert_eq!(src.cell(900, 10).1, None);
     assert!((p.length_m - 890.0 * 16.0 * 25.0).abs() < 1e-9);
 }
+
+#[test]
+fn each_stage_lists_its_stored_layers_and_the_default_is_region_height() {
+    use tethys_render::world::{WorldStage, WorldView};
+    let names = |s: WorldStage| s.layers().iter().map(|l| l.name).collect::<Vec<_>>();
+    assert_eq!(
+        names(WorldStage::Broad),
+        [
+            "elevation",
+            "low_cause",
+            "zone_depth_m",
+            "height",
+            "base_elevation"
+        ]
+    );
+    assert_eq!(
+        names(WorldStage::Region),
+        ["height", "orogeny_type", "orogeny_age", "fold_relief"]
+    );
+    let view = WorldView::default();
+    assert_eq!(
+        (view.stage, view.spec().name),
+        (WorldStage::Region, "height")
+    );
+    // Switching stage keeps a layer of the same name, else falls to height.
+    let broad = view.with_stage(WorldStage::Broad);
+    assert_eq!(broad.spec().name, "height");
+    let zone = WorldView::new(WorldStage::Broad, 2);
+    assert_eq!(zone.with_stage(WorldStage::Region).spec().name, "height");
+}
+
+#[test]
+fn unbuilt_regions_fall_back_by_stage_and_layer() {
+    use tethys_render::world::{Fallback, WorldStage, WorldView};
+    for i in 0..WorldStage::Broad.layers().len() {
+        let view = WorldView::new(WorldStage::Broad, i);
+        assert_eq!(view.fallback(), Fallback::BroadLayer, "broad layer {i}");
+        assert_eq!(view.region_layer(), None);
+    }
+    let height = WorldView::new(WorldStage::Region, 0);
+    assert_eq!(height.fallback(), Fallback::BroadHeight);
+    assert_eq!(height.region_layer(), None);
+    for (i, name) in [(1, "orogeny_type"), (2, "orogeny_age"), (3, "fold_relief")] {
+        let view = WorldView::new(WorldStage::Region, i);
+        assert_eq!(view.fallback(), Fallback::GreyedHeight, "{name}");
+        assert_eq!(view.region_layer(), Some(name));
+    }
+    // Hillshade only on the height-like layers; nearest sampling on codes.
+    let shaded: Vec<_> = (0..5)
+        .filter(|&i| WorldView::new(WorldStage::Broad, i).shaded())
+        .collect();
+    assert_eq!(shaded, [0, 3, 4]);
+    assert!(WorldView::new(WorldStage::Broad, 1).nearest());
+    assert!(!WorldView::new(WorldStage::Broad, 2).nearest());
+}
+
+#[test]
+fn a_broad_layer_at_detail_zoom_is_nearest_for_codes_and_bilinear_otherwise() {
+    use tethys_render::world::BroadGrid;
+    let layout = WorldLayout::new(&geometry(100_000));
+    let broad = broad_of(&layout);
+    let cells = layout.broad_grid_cells() as usize;
+    // Codes 0..3 that change every broad cell.
+    let codes: Vec<f32> = (0..cells * cells)
+        .map(|i| ((i % cells + i / cells) % 4) as f32)
+        .collect();
+    let nearest = BroadGrid::new(&layout, &codes, true);
+    let (a, per) = (i64::from(layout.broad_apron), i64::from(layout.per));
+    for (dx, dz) in [(0i64, 0i64), (per - 1, 0), (per, 3 * per + 1), (777, 1234)] {
+        let want = nearest.grid(a + dx.div_euclid(per), a + dz.div_euclid(per));
+        assert_eq!(nearest.detail(dx, dz), want, "({dx}, {dz})");
+        // Never a blend of two codes.
+        assert_eq!(nearest.detail(dx, dz).fract(), 0.0);
+    }
+    // A continuous layer samples exactly as the broad height does.
+    let smooth = BroadGrid::new(&layout, &broad.height, false);
+    for (dx, dz) in [(0i64, 0i64), (1, 0), (777, 1234), (6143, 6143)] {
+        assert_eq!(smooth.detail(dx, dz), broad.detail(dx, dz));
+    }
+    // And between two broad cell centres it blends them.
+    let left = smooth.grid(a + 10, a + 10);
+    let right = smooth.grid(a + 11, a + 10);
+    let mid = smooth.detail(10 * per + per - 1, 10 * per + per / 2);
+    assert!(mid > left.min(right) && mid < left.max(right));
+}
+
+#[test]
+fn the_colour_range_comes_from_the_chosen_layer_over_the_playable_square() {
+    use tethys_render::Cmap;
+    use tethys_render::world::{BroadGrid, WorldStage, WorldView, resolve_world_view};
+    let layout = WorldLayout::new(&geometry(100_000));
+    let broad = broad_of(&layout);
+    let cells = layout.broad_grid_cells() as usize;
+    let (a, n) = (layout.broad_apron as usize, layout.broad_cells as usize);
+    // Depths 0..n across the playable square, a huge value in the apron.
+    let depth: Vec<f32> = (0..cells * cells)
+        .map(|i| {
+            let (x, z) = (i % cells, i / cells);
+            if (a..a + n).contains(&x) && (a..a + n).contains(&z) {
+                (x - a) as f32
+            } else {
+                1.0e7
+            }
+        })
+        .collect();
+    let zone = WorldView::new(WorldStage::Broad, 2);
+    let grid = BroadGrid::new(&layout, &depth, zone.nearest());
+    let r = resolve_world_view(&layout, zone, grid, &opts(false)).unwrap();
+    assert_eq!(r.cmap, Cmap::Viridis);
+    assert_eq!(r.range, (0.0, (n - 1) as f32));
+
+    // A code layer defaults to categorical.
+    let codes: Vec<f32> = vec![2.0; cells * cells];
+    let low = WorldView::new(WorldStage::Broad, 1);
+    let r = resolve_world_view(
+        &layout,
+        low,
+        BroadGrid::new(&layout, &codes, true),
+        &opts(false),
+    )
+    .unwrap();
+    assert_eq!(r.cmap, Cmap::Categorical);
+
+    // Region height keeps today's colours exactly.
+    let today = resolve_world(&layout, &broad, &opts(true)).unwrap();
+    let region = resolve_world_view(&layout, WorldView::default(), broad.as_grid(), &opts(true));
+    assert_eq!(region.unwrap(), today);
+
+    // A region layer that is not loaded everywhere takes its declared range,
+    // the same for every tile.
+    let age = WorldView::new(WorldStage::Region, 2);
+    let r = resolve_world_view(&layout, age, broad.as_grid(), &opts(false)).unwrap();
+    assert_eq!(r.range, (0.0, 4000.0));
+}
+
+#[test]
+fn greyed_fallback_and_region_layer_tiles_draw() {
+    use tethys_render::world::{BroadGrid, Paint, chunk_tile_of, region_layer_tile};
+    let layout = WorldLayout::new(&geometry(100_000));
+    let broad = broad_of(&layout);
+    let r = resolve_world(&layout, &broad, &opts(false)).unwrap();
+    let grid = broad.as_grid();
+    let colour = chunk_tile_of(&layout, grid, (1, 1), 2048, Paint::new(&r, false, false));
+    let grey = chunk_tile_of(&layout, grid, (1, 1), 2048, Paint::new(&r, false, true));
+    assert_eq!(colour, chunk_tile(&layout, &broad, (1, 1), 2048, &r));
+    for (c, g) in colour
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(grey.pixels.as_chunks::<4>().0)
+    {
+        assert!(g[0] == g[1] && g[1] == g[2], "a grey pixel");
+        assert!(g[0] <= c[0].max(c[1]).max(c[2]), "dimmed");
+    }
+    let _ = BroadGrid::new(&layout, &broad.height, false);
+
+    // A region layer tile: its core where loaded, its own edge in the apron
+    // toward an unloaded neighbour.
+    let mut regions = BTreeMap::new();
+    let ages: Vec<f32> = (0..CORE * CORE).map(|i| (i % CORE) as f32).collect();
+    regions.insert((2, 3), ages);
+    let ar = tethys_render::resolve(
+        &tethys_engine::stages::region::REGION_LAYERS[2],
+        &tethys_engine::mapfile::LayerData::F32(vec![0.0, CORE as f32]),
+        &opts(false),
+    )
+    .unwrap();
+    let tile = region_layer_tile(&layout, &regions, (2, 3), &ar).expect("a loaded region");
+    assert_eq!(
+        (tile.width, tile.height),
+        (CORE as u32 + 2, CORE as u32 + 2)
+    );
+    let px = |x: usize, z: usize| {
+        let i = (z * tile.width as usize + x) * 4;
+        tile.pixels[i..i + 3].to_vec()
+    };
+    // West apron repeats the west edge, east apron the east edge.
+    assert_eq!(px(0, 5), px(1, 5));
+    assert_eq!(px(CORE + 1, 5), px(CORE, 5));
+    assert_ne!(px(1, 5), px(CORE, 5));
+    assert!(region_layer_tile(&layout, &regions, (0, 0), &ar).is_none());
+}

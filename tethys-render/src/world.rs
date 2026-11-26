@@ -18,15 +18,15 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use tethys_engine::determinism::hash_tree;
-use tethys_engine::mapfile::{self, LayerData, MapFile};
+use tethys_engine::mapfile::{self, DType, LayerData, MapFile};
 use tethys_engine::params::{
     DETAIL_CELL_BLOCKS, REGION_CORE_CELLS, WORLD_METRES_PER_BLOCK, WorldGeometry,
 };
-use tethys_engine::pipeline::{BROAD_APRON_CELLS, EngineError, WorldDirs, WorldSpec};
+use tethys_engine::pipeline::{BROAD_APRON_CELLS, EngineError, LayerSpec, WorldDirs, WorldSpec};
 use tethys_engine::stages::broad::{
-    BAND_WIDTHS_SIDECAR, BROAD_STAGE, BroadFiles, OLDEST_WIDTHS_SIDECAR,
+    BAND_WIDTHS_SIDECAR, BROAD_LAYERS, BROAD_STAGE, BroadFiles, OLDEST_WIDTHS_SIDECAR,
 };
-use tethys_engine::stages::region::{REGION_LAYERS, region_key_of};
+use tethys_engine::stages::region::{REGION_LAYERS, REGION_STAGE, region_key_of};
 use tethys_engine::world::World;
 use tethys_engine::world::cut::CROP_SIDECAR;
 
@@ -164,18 +164,76 @@ impl BroadHeights {
         }
     }
 
+    /// The heights as a broad grid, sampled bilinearly.
+    pub fn as_grid(&self) -> BroadGrid<'_> {
+        BroadGrid {
+            cells: self.cells,
+            apron: self.apron,
+            per: self.per,
+            values: &self.height,
+            nearest: false,
+        }
+    }
+
     /// Height of grid cell (`gx`, `gz`), clamped to the grid.
     pub fn grid(&self, gx: i64, gz: i64) -> f32 {
-        let last = i64::from(self.cells) - 1;
-        let (x, z) = (gx.clamp(0, last) as usize, gz.clamp(0, last) as usize);
-        self.height[z * self.cells as usize + x]
+        self.as_grid().grid(gx, gz)
     }
 
     /// The broad height at the centre of world detail cell (`dx`, `dz`),
     /// bilinear between the broad cell centres around it.
     pub fn detail(&self, dx: i64, dz: i64) -> f32 {
-        let per = f64::from(self.per);
-        let apron = f64::from(self.apron);
+        self.as_grid().detail(dx, dz)
+    }
+}
+
+/// One broad layer over the whole broad grid, apron included, borrowed.
+#[derive(Debug, Clone, Copy)]
+pub struct BroadGrid<'a> {
+    /// Cells along the grid's side.
+    pub cells: u32,
+    pub apron: u32,
+    pub per: u32,
+    /// Row-major values.
+    pub values: &'a [f32],
+    /// Detail cells take the broad cell they lie in (code layers) rather
+    /// than a blend of the cells around them.
+    pub nearest: bool,
+}
+
+impl<'a> BroadGrid<'a> {
+    /// # Panics
+    ///
+    /// If `values` does not cover `layout`'s broad grid.
+    pub fn new(layout: &WorldLayout, values: &'a [f32], nearest: bool) -> BroadGrid<'a> {
+        let cells = layout.broad_grid_cells();
+        assert_eq!(values.len(), (cells as usize).pow(2), "broad grid");
+        BroadGrid {
+            cells,
+            apron: layout.broad_apron,
+            per: layout.per,
+            values,
+            nearest,
+        }
+    }
+
+    /// Value of grid cell (`gx`, `gz`), clamped to the grid.
+    pub fn grid(&self, gx: i64, gz: i64) -> f32 {
+        let last = i64::from(self.cells) - 1;
+        let (x, z) = (gx.clamp(0, last) as usize, gz.clamp(0, last) as usize);
+        self.values[z * self.cells as usize + x]
+    }
+
+    /// The value at the centre of world detail cell (`dx`, `dz`): the broad
+    /// cell holding it when nearest, else bilinear between the broad cell
+    /// centres around it.
+    pub fn detail(&self, dx: i64, dz: i64) -> f32 {
+        let per = i64::from(self.per);
+        let apron = i64::from(self.apron);
+        if self.nearest {
+            return self.grid(apron + dx.div_euclid(per), apron + dz.div_euclid(per));
+        }
+        let (per, apron) = (per as f64, apron as f64);
         let at = |d: i64| apron + (d as f64 + 0.5) / per - 0.5;
         let (u, v) = (at(dx), at(dz));
         let (x0, z0) = (u.floor(), v.floor());
@@ -185,6 +243,125 @@ impl BroadHeights {
         let north = h(x0, z0) * (1.0 - fx) + h(x0 + 1, z0) * fx;
         let south = h(x0, z0 + 1) * (1.0 - fx) + h(x0 + 1, z0 + 1) * fx;
         (north * (1.0 - fz) + south * fz) as f32
+    }
+
+    /// The playable square's values, row-major.
+    fn playable(&self, layout: &WorldLayout) -> Vec<f32> {
+        let (a, n) = (layout.broad_apron as usize, layout.broad_cells as usize);
+        let cells = self.cells as usize;
+        (a..a + n)
+            .flat_map(|z| {
+                self.values[z * cells + a..z * cells + a + n]
+                    .iter()
+                    .copied()
+            })
+            .collect()
+    }
+}
+
+/// The stages the world map can show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorldStage {
+    Broad,
+    Region,
+}
+
+impl WorldStage {
+    pub const ALL: [WorldStage; 2] = [WorldStage::Broad, WorldStage::Region];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            WorldStage::Broad => BROAD_STAGE,
+            WorldStage::Region => REGION_STAGE,
+        }
+    }
+
+    /// The layers the stage stores, in order.
+    pub fn layers(self) -> &'static [LayerSpec] {
+        match self {
+            WorldStage::Broad => BROAD_LAYERS,
+            WorldStage::Region => REGION_LAYERS,
+        }
+    }
+}
+
+/// What the map draws where there is no region data for the shown layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fallback {
+    /// The shown broad layer itself, at every zoom.
+    BroadLayer,
+    /// The broad height, coloured like the region height.
+    BroadHeight,
+    /// The broad height in dimmed grey: the region layer has no data there yet.
+    GreyedHeight,
+}
+
+/// The stage and layer the world map shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorldView {
+    pub stage: WorldStage,
+    /// Index into the stage's layers.
+    pub layer: usize,
+}
+
+impl Default for WorldView {
+    /// Region height, the map as it looks without a choice.
+    fn default() -> WorldView {
+        WorldView::new(WorldStage::Region, 0)
+    }
+}
+
+impl WorldView {
+    /// Layer `layer` of `stage`, clamped to its layers.
+    pub fn new(stage: WorldStage, layer: usize) -> WorldView {
+        WorldView {
+            stage,
+            layer: layer.min(stage.layers().len() - 1),
+        }
+    }
+
+    /// `stage`, at the layer of the same name or else its height.
+    pub fn with_stage(self, stage: WorldStage) -> WorldView {
+        let name = self.spec().name;
+        let find = |n: &str| stage.layers().iter().position(|l| l.name == n);
+        WorldView::new(stage, find(name).or_else(|| find("height")).unwrap_or(0))
+    }
+
+    pub fn spec(self) -> &'static LayerSpec {
+        &self.stage.layers()[self.layer]
+    }
+
+    fn is_height(self) -> bool {
+        self.spec().name == "height"
+    }
+
+    /// Whether hillshade applies: signed metre layers are surfaces.
+    pub fn shaded(self) -> bool {
+        let spec = self.spec();
+        spec.units == "m" && spec.signed
+    }
+
+    /// Whether the layer holds codes, sampled nearest and never blended.
+    pub fn nearest(self) -> bool {
+        self.spec().dtype == DType::U8
+    }
+
+    pub fn fallback(self) -> Fallback {
+        match self.stage {
+            WorldStage::Broad => Fallback::BroadLayer,
+            WorldStage::Region if self.is_height() => Fallback::BroadHeight,
+            WorldStage::Region => Fallback::GreyedHeight,
+        }
+    }
+
+    /// The region layer the map loads beside the heights, when it shows one.
+    pub fn region_layer(self) -> Option<&'static str> {
+        (self.stage == WorldStage::Region && !self.is_height()).then(|| self.spec().name)
+    }
+
+    /// The broad layer the map loads beside the heights, when it shows one.
+    pub fn broad_layer(self) -> Option<&'static str> {
+        (self.stage == WorldStage::Broad && !self.is_height()).then(|| self.spec().name)
     }
 }
 
@@ -260,23 +437,74 @@ pub fn resolve_world(
     broad: &BroadHeights,
     opts: &RenderOpts,
 ) -> Result<Resolved, RenderError> {
-    let (a, n) = (layout.broad_apron as usize, layout.broad_cells as usize);
-    let cells = broad.cells as usize;
-    let playable: Vec<f32> = (a..a + n)
-        .flat_map(|z| {
-            broad.height[z * cells + a..z * cells + a + n]
-                .iter()
-                .copied()
-        })
-        .collect();
-    resolve(&REGION_LAYERS[0], &LayerData::F32(playable), opts)
+    resolve_world_view(layout, WorldView::default(), broad.as_grid(), opts)
+}
+
+/// The colour range every tile shares for `view`: from `grid` (the shown broad
+/// layer, or the broad height for a region view) over the playable square, so
+/// tiles and levels agree. A region layer other than height is not loaded
+/// over the whole world, so it takes its declared valid range instead.
+pub fn resolve_world_view(
+    layout: &WorldLayout,
+    view: WorldView,
+    grid: BroadGrid,
+    opts: &RenderOpts,
+) -> Result<Resolved, RenderError> {
+    let spec = view.spec();
+    let values = match view.region_layer() {
+        Some(_) => vec![spec.valid.0, spec.valid.1],
+        None => grid.playable(layout),
+    };
+    let data = if view.nearest() {
+        // Code layers hold u8 codes stored as f32.
+        LayerData::U8(values.iter().map(|&v| v as u8).collect())
+    } else {
+        LayerData::F32(values)
+    };
+    resolve(spec, &data, opts)
+}
+
+/// How a tile is coloured: the resolved colours, whether hillshade may apply
+/// (it does when the colours ask for it too), and whether to show it as a
+/// dimmed grey, for a layer with no data there yet.
+#[derive(Debug, Clone, Copy)]
+pub struct Paint<'a> {
+    pub resolved: &'a Resolved,
+    pub shade: bool,
+    pub grey: bool,
+}
+
+impl<'a> Paint<'a> {
+    pub fn new(resolved: &'a Resolved, shade: bool, grey: bool) -> Paint<'a> {
+        Paint {
+            resolved,
+            shade,
+            grey,
+        }
+    }
+}
+
+/// Colours `values` (`w` x `h`) with `paint`, hillshaded from them at
+/// `metres` per cell when it applies.
+fn paint_values(values: Vec<f32>, w: u32, h: u32, metres: f64, paint: Paint) -> Rgba {
+    let r = paint.resolved;
+    let shade = (paint.shade && r.hillshade).then(|| hillshade(&values, w, h, metres));
+    let mut img = render_layer(&LayerData::F32(values), w, h, r, shade.as_deref());
+    if paint.grey {
+        for px in img.pixels.as_chunks_mut::<4>().0 {
+            let [r, g, b, _] = px.map(u32::from);
+            // Luminance at 55 %; at most 255 * 0.55, inside u8.
+            let v = ((299 * r + 587 * g + 114 * b) * 55 / 100_000) as u8;
+            px[..3].fill(v);
+        }
+    }
+    img
 }
 
 /// Colours `heights` (`w` x `h`) with `r`, hillshaded at `metres` per cell
 /// when `r` asks for it.
 fn shade_colour(heights: Vec<f32>, w: u32, h: u32, metres: f64, r: &Resolved) -> Rgba {
-    let shade = r.hillshade.then(|| hillshade(&heights, w, h, metres));
-    render_layer(&LayerData::F32(heights), w, h, r, shade.as_deref())
+    paint_values(heights, w, h, metres, Paint::new(r, true, false))
 }
 
 /// The `w` x `h` detail cells from `x0` with a one-cell apron on every side:
@@ -307,6 +535,68 @@ pub fn region_tile(src: &DetailSource, index: (u32, u32), r: &Resolved) -> Rgba 
         (n, n),
         r,
     )
+}
+
+/// Region `index` of a broad layer at the detail cell, with its apron:
+/// `grid` sampled at every detail cell (nearest or bilinear as it says).
+pub fn broad_region_tile(
+    layout: &WorldLayout,
+    grid: BroadGrid,
+    index: (u32, u32),
+    paint: Paint,
+) -> Rgba {
+    let core = i64::from(REGION_CORE_CELLS);
+    let side = REGION_CORE_CELLS + 2;
+    let (x0, z0) = (i64::from(index.0) * core - 1, i64::from(index.1) * core - 1);
+    let mut values = Vec::with_capacity((side as usize).pow(2));
+    for z in 0..i64::from(side) {
+        for x in 0..i64::from(side) {
+            values.push(grid.detail(x0 + x, z0 + z));
+        }
+    }
+    paint_values(values, side, side, layout.detail_metres, paint)
+}
+
+/// Region `index` of a region layer other than height, with its apron, or
+/// `None` when `regions` (region index to core values, row-major) lacks it.
+/// Apron cells come from a loaded neighbour, else repeat the region's own
+/// edge: there is no broad value in the layer's units to borrow.
+pub fn region_layer_tile(
+    layout: &WorldLayout,
+    regions: &BTreeMap<(u32, u32), Vec<f32>>,
+    index: (u32, u32),
+    r: &Resolved,
+) -> Option<Rgba> {
+    let own = regions.get(&index)?;
+    let core = i64::from(REGION_CORE_CELLS);
+    let n = i64::from(layout.detail_cells);
+    let side = REGION_CORE_CELLS + 2;
+    let (x0, z0) = (i64::from(index.0) * core, i64::from(index.1) * core);
+    let at = |values: &[f32], x: i64, z: i64| values[(z * core + x) as usize];
+    let mut values = Vec::with_capacity((side as usize).pow(2));
+    for z in z0 - 1..z0 + core + 1 {
+        for x in x0 - 1..x0 + core + 1 {
+            let inside = (0..n).contains(&x) && (0..n).contains(&z);
+            let neighbour = inside
+                .then(|| regions.get(&((x / core) as u32, (z / core) as u32)))
+                .flatten();
+            values.push(match neighbour {
+                Some(v) => at(v, x % core, z % core),
+                None => at(
+                    own,
+                    (x - x0).clamp(0, core - 1),
+                    (z - z0).clamp(0, core - 1),
+                ),
+            });
+        }
+    }
+    Some(paint_values(
+        values,
+        side,
+        side,
+        layout.detail_metres,
+        Paint::new(r, false, false),
+    ))
 }
 
 /// Region `index` without its apron, its edge cells hillshaded from its built
@@ -348,45 +638,78 @@ pub fn chunk_tile(
     max_side: u32,
     r: &Resolved,
 ) -> Rgba {
+    chunk_tile_of(
+        layout,
+        broad.as_grid(),
+        c,
+        max_side,
+        Paint::new(r, true, false),
+    )
+}
+
+/// Broad chunk `c` of `grid` with its apron, one pixel per broad cell.
+pub fn chunk_tile_of(
+    layout: &WorldLayout,
+    grid: BroadGrid,
+    c: (u32, u32),
+    max_side: u32,
+    paint: Paint,
+) -> Rgba {
     let (x0, z0, w, h) = layout.chunk_rect(c, max_side);
     let a = i64::from(layout.broad_apron);
     let (gx, gz) = (a + i64::from(x0) - 1, a + i64::from(z0) - 1);
-    let mut heights = Vec::with_capacity((w as usize + 2) * (h as usize + 2));
+    let mut values = Vec::with_capacity((w as usize + 2) * (h as usize + 2));
     for z in 0..i64::from(h) + 2 {
         for x in 0..i64::from(w) + 2 {
-            heights.push(broad.grid(gx + x, gz + z));
+            values.push(grid.grid(gx + x, gz + z));
         }
     }
-    shade_colour(heights, w + 2, h + 2, layout.broad_metres, r)
+    paint_values(values, w + 2, h + 2, layout.broad_metres, paint)
 }
 
 /// The whole playable world in one texture of at most `max_side` (and
 /// [`OVERVIEW_MAX_SIDE`]) pixels a side, each pixel the mean of the broad
 /// cells it covers.
 pub fn overview(layout: &WorldLayout, broad: &BroadHeights, max_side: u32, r: &Resolved) -> Rgba {
+    overview_of(
+        layout,
+        broad.as_grid(),
+        max_side,
+        Paint::new(r, true, false),
+    )
+}
+
+/// The overview of `grid`: each pixel the mean of the broad cells it covers,
+/// or for a code layer the code at its middle.
+pub fn overview_of(layout: &WorldLayout, grid: BroadGrid, max_side: u32, paint: Paint) -> Rgba {
     let k = layout.overview_factor(max_side) as usize;
     let side = layout.overview_side(max_side) as usize;
     let (a, n) = (layout.broad_apron as usize, layout.broad_cells as usize);
-    let cells = broad.cells as usize;
-    let mut heights = Vec::with_capacity(side * side);
+    let cells = grid.cells as usize;
+    let at = |x: usize, z: usize| grid.values[(a + z) * cells + a + x];
+    let mut values = Vec::with_capacity(side * side);
     for oz in 0..side {
         for ox in 0..side {
+            if grid.nearest {
+                values.push(at((ox * k + k / 2).min(n - 1), (oz * k + k / 2).min(n - 1)));
+                continue;
+            }
             let (mut sum, mut count) = (0.0f64, 0u32);
             for z in oz * k..((oz + 1) * k).min(n) {
                 for x in ox * k..((ox + 1) * k).min(n) {
-                    sum += f64::from(broad.height[(a + z) * cells + a + x]);
+                    sum += f64::from(at(x, z));
                     count += 1;
                 }
             }
-            heights.push((sum / f64::from(count.max(1))) as f32);
+            values.push((sum / f64::from(count.max(1))) as f32);
         }
     }
-    shade_colour(
-        heights,
+    paint_values(
+        values,
         side as u32,
         side as u32,
         layout.broad_metres * k as f64,
-        r,
+        paint,
     )
 }
 
@@ -507,20 +830,28 @@ impl WorldFiles {
 
     /// The broad pass's height, assembled from its tiles.
     pub fn load_broad_heights(&self) -> Result<BroadHeights, EngineError> {
-        let layout = self.layout();
-        let cells = layout.broad_grid_cells();
-        let mut height = vec![0.0f32; (cells as usize).pow(2)];
+        Ok(BroadHeights::new(
+            &self.layout(),
+            self.load_broad_layer("height")?,
+        ))
+    }
+
+    /// Broad layer `name` over the whole broad grid, assembled from its tiles;
+    /// codes become f32.
+    pub fn load_broad_layer(&self, name: &str) -> Result<Vec<f32>, EngineError> {
+        let cells = self.layout().broad_grid_cells();
+        let mut grid = vec![0.0f32; (cells as usize).pow(2)];
         for (tile, path, _) in &self.broad.tiles {
             let file = mapfile::read(path)?;
-            let values = f32_layer(&file, "height")?;
+            let values = layer_values(&file, name)?;
             let (x0, z0, w, h) = mapfile::tile_rect(cells, cells, *tile);
             for row in 0..h as usize {
                 let dst = (z0 as usize + row) * cells as usize + x0 as usize;
-                height[dst..dst + w as usize]
+                grid[dst..dst + w as usize]
                     .copy_from_slice(&values[row * w as usize..(row + 1) * w as usize]);
             }
         }
-        Ok(BroadHeights::new(&layout, height))
+        Ok(grid)
     }
 
     /// Region `index`'s file, or `None` when it is not built.
@@ -536,10 +867,20 @@ impl WorldFiles {
 
     /// Region `index`'s core heights, or `None` when it is not built.
     pub fn load_region_height(&self, index: (u32, u32)) -> Result<Option<Vec<f32>>, EngineError> {
+        self.load_region_layer(index, "height")
+    }
+
+    /// Region `index`'s core values of layer `name` (codes as f32), or `None`
+    /// when it is not built.
+    pub fn load_region_layer(
+        &self,
+        index: (u32, u32),
+        name: &str,
+    ) -> Result<Option<Vec<f32>>, EngineError> {
         let Some(file) = self.read_region(index)? else {
             return Ok(None);
         };
-        Ok(Some(f32_layer(&file, "height")?.to_vec()))
+        Ok(Some(layer_values(&file, name)?))
     }
 
     /// The broad tile holding broad grid cell (`gx`, `gz`).
@@ -556,13 +897,15 @@ impl WorldFiles {
     }
 }
 
-/// Layer `name` of `file` as f32 values.
-fn f32_layer<'f>(file: &'f MapFile, name: &str) -> Result<&'f [f32], EngineError> {
+/// Layer `name` of `file` as f32 values, codes converted.
+fn layer_values(file: &MapFile, name: &str) -> Result<Vec<f32>, EngineError> {
     match file.layers.iter().find(|l| l.name == name).map(|l| &l.data) {
-        Some(LayerData::F32(v)) => Ok(v),
-        _ => Err(EngineError::Stage {
+        Some(LayerData::F32(v)) => Ok(v.clone()),
+        Some(LayerData::U8(v)) => Ok(v.iter().map(|&b| f32::from(b)).collect()),
+        Some(LayerData::U16(v)) => Ok(v.iter().map(|&b| f32::from(b)).collect()),
+        None => Err(EngineError::Stage {
             stage: "world",
-            message: format!("{} file lacks an f32 {name} layer", file.header.stage),
+            message: format!("{} file lacks a {name} layer", file.header.stage),
         }),
     }
 }

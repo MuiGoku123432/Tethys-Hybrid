@@ -16,9 +16,10 @@ use tethys_engine::params::{DETAIL_CELL_BLOCKS, REGION_CORE_CELLS};
 use tethys_engine::world::{BuildEvent, RegionState, WorldConfig};
 use tethys_render::cell::WorldCellValues;
 use tethys_render::profile::{Profile, VERTICAL_M_PER_BLOCK_DEFAULT, vertical_exaggeration};
-use tethys_render::world::{Level, WorldFiles, WorldLayout};
+use tethys_render::world::{Level, WorldFiles, WorldLayout, WorldStage, WorldView};
 use tethys_render::{RenderOpts, Resolved};
 
+use crate::app::panel::{cmap_combo, stepped_combo};
 use crate::params::ParamForm;
 use crate::view::random_seed;
 use crate::worker::FieldError;
@@ -26,7 +27,7 @@ use crate::world::{
     RenderJob, RenderOutcome, STAGES, Session, SessionEvent, TileId, WorldStatus, progress,
     spawn_renderer,
 };
-use crate::{inspector, section};
+use crate::{inspector, legend, section};
 
 /// A region tile fades in over this long when it first appears.
 const FADE: Duration = Duration::from_millis(300);
@@ -74,6 +75,8 @@ pub struct WorldApp {
     in_flight: BTreeSet<TileId>,
     scene_rect: egui::Rect,
     opts: RenderOpts,
+    /// The stage and layer the map shows.
+    view: WorldView,
     overlay: bool,
     /// Heights shown as Minecraft block y beside metres (display only).
     block_units: bool,
@@ -136,6 +139,7 @@ impl WorldApp {
                 log: false,
                 hillshade: true,
             },
+            view: WorldView::default(),
             overlay: true,
             max_side: 2048,
             focus: None,
@@ -221,10 +225,23 @@ impl WorldApp {
         }
     }
 
-    /// New colours: every tile is drawn again; the old ones stay until then.
-    fn restyle(&mut self) {
+    /// New colours or layer: every tile is drawn again; the old ones stay
+    /// until then. A stage change drops the region tiles that the new stage
+    /// does not draw.
+    fn restyle(&mut self, stage_changed: bool) {
         if self.shown.is_none() {
             return;
+        }
+        if stage_changed {
+            let gone: Vec<(u32, u32)> = self
+                .regions
+                .keys()
+                .copied()
+                .filter(|&r| !self.draws_region(r))
+                .collect();
+            for r in gone {
+                self.regions.remove(&r);
+            }
         }
         self.generation += 1;
         self.in_flight.clear();
@@ -235,6 +252,7 @@ impl WorldApp {
             .extend(self.regions.keys().map(|&r| TileId::Region(r)));
         let job = RenderJob::Restyle {
             generation: self.generation,
+            view: self.view,
             opts: self.opts,
         };
         self.send(job);
@@ -258,6 +276,7 @@ impl WorldApp {
                 let job = RenderJob::Open {
                     generation: self.generation,
                     files,
+                    view: self.view,
                     opts: self.opts,
                 };
                 self.send(job);
@@ -366,6 +385,12 @@ impl WorldApp {
         }
     }
 
+    /// Whether the map draws a detail tile for region `index`: every region
+    /// for a broad layer, built ones for a region layer.
+    fn draws_region(&self, index: (u32, u32)) -> bool {
+        self.view.stage == WorldStage::Broad || self.region_done(index)
+    }
+
     fn request_cell(&mut self, block: (i64, i64)) {
         self.next_id += 1;
         self.latest_cell = self.next_id;
@@ -414,7 +439,8 @@ impl WorldApp {
         });
         ui.separator();
         ui.heading("Display");
-        let restyle = ui.checkbox(&mut self.opts.hillshade, "hillshade").changed();
+        let (restyle, stage_changed) = self.layer_controls(ui);
+        let restyle = ui.checkbox(&mut self.opts.hillshade, "hillshade").changed() || restyle;
         ui.checkbox(&mut self.overlay, "region states");
         ui.checkbox(&mut self.block_units, "Minecraft units")
             .on_hover_text("Show heights as block y (25 m blocks, 5 m per block up, sea at y 64, floor y -512).");
@@ -427,7 +453,7 @@ impl WorldApp {
             );
         }
         if restyle {
-            self.restyle();
+            self.restyle(stage_changed);
         }
         ui.horizontal(|ui| {
             ui.toggle_value(&mut self.section_tool, "Cross-section")
@@ -442,6 +468,44 @@ impl WorldApp {
             );
             self.form.ui(ui);
         });
+    }
+
+    /// The stage, layer and colour map dropdowns. Returns whether the map
+    /// must be drawn again and whether the stage changed.
+    fn layer_controls(&mut self, ui: &mut egui::Ui) -> (bool, bool) {
+        ui.label("stage");
+        let mut stage = WorldStage::ALL
+            .iter()
+            .position(|s| *s == self.view.stage)
+            .unwrap_or(0);
+        let names = WorldStage::ALL.map(WorldStage::name);
+        let stage_changed = stepped_combo(ui, "world-stage", &mut stage, &names);
+        if stage_changed {
+            self.view = self.view.with_stage(WorldStage::ALL[stage]);
+        }
+        ui.label("layer");
+        let mut layer = self.view.layer;
+        let names: Vec<&str> = self.view.stage.layers().iter().map(|l| l.name).collect();
+        let layer_changed = stepped_combo(ui, "world-layer", &mut layer, &names);
+        if layer_changed {
+            self.view = WorldView::new(self.view.stage, layer);
+        }
+        if stage_changed || layer_changed {
+            // A new layer starts from its own default colours.
+            self.opts.cmap = None;
+        }
+        ui.label(egui::RichText::new(self.view.spec().meaning).small().weak());
+        if self.view.region_layer().is_some() {
+            ui.label(
+                egui::RichText::new("Grey: region not built yet (broad height shown).").small(),
+            );
+        }
+        ui.label("colour");
+        let cmap_changed = cmap_combo(ui, "world-cmap", &mut self.opts.cmap);
+        (
+            stage_changed || layer_changed || cmap_changed,
+            stage_changed,
+        )
     }
 
     fn progress_group(&self, ui: &mut egui::Ui) {
@@ -744,7 +808,7 @@ impl WorldApp {
                         egui::pos2(x as f32 * core, z as f32 * core),
                         egui::vec2(core, core),
                     );
-                    if rect.intersects(view) && self.region_done((x, z)) {
+                    if rect.intersects(view) && self.draws_region((x, z)) {
                         regions.push(((x, z), rect));
                     }
                 }
@@ -915,12 +979,16 @@ impl eframe::App for WorldApp {
                 .default_size(300.0)
                 .show(ui, |ui| {
                     egui::ScrollArea::vertical().show(ui, |ui| {
+                        if let Some(r) = self.shown.as_ref().and_then(|s| s.resolved.as_ref()) {
+                            legend::show(ui, r, self.view.spec(), self.view.stage.name());
+                        }
                         inspector::show_world(
                             ui,
                             self.selected,
                             self.inspected.as_ref(),
                             self.cell_loading,
                             self.block_units,
+                            (self.view.stage.name(), self.view.spec().name),
                         );
                     });
                 });

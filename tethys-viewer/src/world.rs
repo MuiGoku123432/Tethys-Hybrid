@@ -28,8 +28,9 @@ use tethys_engine::world::{
 use tethys_render::cell::{CellError, WorldCellValues, read_world_cell};
 use tethys_render::profile::{Profile, read_world_profile};
 use tethys_render::world::{
-    BroadHeights, DetailSource, WorldFiles, WorldLayout, chunk_tile, overview, region_tile,
-    resolve_world,
+    BroadGrid, BroadHeights, DetailSource, Fallback, Paint, WorldFiles, WorldLayout, WorldStage,
+    WorldView, broad_region_tile, chunk_tile_of, overview_of, region_layer_tile, region_tile,
+    resolve_world_view,
 };
 use tethys_render::{RenderOpts, Resolved, Rgba};
 
@@ -393,14 +394,19 @@ pub enum TileId {
 }
 
 pub enum RenderJob {
-    /// Draw world `files` from now on, coloured by `opts`.
+    /// Draw layer `view` of world `files` from now on, coloured by `opts`.
     Open {
         generation: u64,
         files: Arc<WorldFiles>,
+        view: WorldView,
         opts: RenderOpts,
     },
-    /// New colours for the same world.
-    Restyle { generation: u64, opts: RenderOpts },
+    /// A new layer or new colours for the same world.
+    Restyle {
+        generation: u64,
+        view: WorldView,
+        opts: RenderOpts,
+    },
     Tile {
         generation: u64,
         tile: TileId,
@@ -441,36 +447,47 @@ pub enum RenderOutcome {
     },
 }
 
-/// Region cores kept loaded on the render thread.
+/// Region cores kept loaded on the render thread, per loaded layer.
 const LOADED_REGIONS: usize = 32;
 
-struct Drawn {
-    generation: u64,
-    files: Arc<WorldFiles>,
-    layout: WorldLayout,
-    broad: BroadHeights,
-    resolved: Resolved,
-    regions: BTreeMap<(u32, u32), Vec<f32>>,
+/// One region layer's cores loaded near the view, least recently used
+/// unloaded beyond the budget.
+struct RegionCache {
+    layer: &'static str,
+    loaded: BTreeMap<(u32, u32), Vec<f32>>,
     used: BTreeMap<(u32, u32), u64>,
     tick: u64,
 }
 
-impl Drawn {
+impl RegionCache {
+    fn new(layer: &'static str) -> RegionCache {
+        RegionCache {
+            layer,
+            loaded: BTreeMap::new(),
+            used: BTreeMap::new(),
+            tick: 0,
+        }
+    }
+
     /// Loads every built region of `want` not loaded yet, then unloads the
     /// least recently used beyond the budget (never one of `want`).
-    fn ensure(&mut self, want: &BTreeSet<(u32, u32)>) -> Result<(), EngineError> {
+    fn ensure(
+        &mut self,
+        files: &WorldFiles,
+        want: &BTreeSet<(u32, u32)>,
+    ) -> Result<(), EngineError> {
         self.tick += 1;
         for &index in want {
-            if !self.regions.contains_key(&index)
-                && let Some(height) = self.files.load_region_height(index)?
+            if !self.loaded.contains_key(&index)
+                && let Some(values) = files.load_region_layer(index, self.layer)?
             {
-                self.regions.insert(index, height);
+                self.loaded.insert(index, values);
             }
-            if self.regions.contains_key(&index) {
+            if self.loaded.contains_key(&index) {
                 self.used.insert(index, self.tick);
             }
         }
-        while self.regions.len() > LOADED_REGIONS.max(want.len()) {
+        while self.loaded.len() > LOADED_REGIONS.max(want.len()) {
             let Some((&oldest, _)) = self
                 .used
                 .iter()
@@ -480,8 +497,77 @@ impl Drawn {
                 break;
             };
             self.used.remove(&oldest);
-            self.regions.remove(&oldest);
+            self.loaded.remove(&oldest);
         }
+        Ok(())
+    }
+}
+
+struct Drawn {
+    generation: u64,
+    files: Arc<WorldFiles>,
+    layout: WorldLayout,
+    broad: BroadHeights,
+    view: WorldView,
+    /// The shown broad layer when it is not the height.
+    broad_layer: Option<(&'static str, Vec<f32>)>,
+    /// Colours of the shown layer.
+    resolved: Resolved,
+    /// Colours of the broad height under a region layer with no data yet.
+    height_resolved: Resolved,
+    heights: RegionCache,
+    /// The shown region layer when it is not the height.
+    layer: Option<RegionCache>,
+}
+
+impl Drawn {
+    /// The broad grid the overview and chunks draw: the shown broad layer,
+    /// else the broad height.
+    fn grid(&self) -> BroadGrid<'_> {
+        match &self.broad_layer {
+            Some((_, values)) => BroadGrid::new(&self.layout, values, self.view.nearest()),
+            None => self.broad.as_grid(),
+        }
+    }
+
+    /// How the broad grid is coloured for the shown layer.
+    fn broad_paint(&self) -> Paint<'_> {
+        match self.view.fallback() {
+            Fallback::BroadLayer => Paint::new(&self.resolved, self.view.shaded(), false),
+            Fallback::BroadHeight => Paint::new(&self.resolved, true, false),
+            Fallback::GreyedHeight => Paint::new(&self.height_resolved, true, true),
+        }
+    }
+
+    /// Shows `view` coloured by `opts`: loads its broad layer or starts its
+    /// region cache when they change, and resolves the shared colours.
+    fn style(&mut self, view: WorldView, opts: &RenderOpts) -> Result<(), FieldError> {
+        let want = view.broad_layer();
+        if want != self.broad_layer.as_ref().map(|(n, _)| *n) {
+            self.broad_layer = None;
+            if let Some(name) = want {
+                let values = self.files.load_broad_layer(name).map_err(|e| engine(&e))?;
+                self.broad_layer = Some((name, values));
+            }
+        }
+        let want = view.region_layer();
+        if want != self.layer.as_ref().map(|c| c.layer) {
+            self.layer = want.map(RegionCache::new);
+        }
+        self.view = view;
+        let fail = |e: tethys_render::RenderError| message(&e.to_string());
+        self.resolved = resolve_world_view(&self.layout, view, self.grid(), opts).map_err(fail)?;
+        let height_opts = RenderOpts {
+            cmap: None,
+            ..*opts
+        };
+        self.height_resolved = resolve_world_view(
+            &self.layout,
+            WorldView::default(),
+            self.broad.as_grid(),
+            &height_opts,
+        )
+        .map_err(fail)?;
         Ok(())
     }
 
@@ -537,14 +623,19 @@ fn render_loop(jobs: &Receiver<RenderJob>, out: &Sender<RenderOutcome>, ctx: &eg
                 RenderJob::Open {
                     generation,
                     files,
+                    view,
                     opts,
                 } => {
-                    let result = open(&mut drawn, generation, files, &opts);
+                    let result = guarded(|| open(&mut drawn, generation, files, view, &opts));
                     RenderOutcome::Opened { generation, result }
                 }
-                RenderJob::Restyle { generation, opts } => {
+                RenderJob::Restyle {
+                    generation,
+                    view,
+                    opts,
+                } => {
                     let result = match drawn.as_mut() {
-                        Some(d) => restyle(d, generation, &opts),
+                        Some(d) => guarded(|| restyle(d, generation, view, &opts)),
                         None => Err(message("no world to draw")),
                     };
                     RenderOutcome::Opened { generation, result }
@@ -624,27 +715,39 @@ fn open(
     drawn: &mut Option<Drawn>,
     generation: u64,
     files: Arc<WorldFiles>,
+    view: WorldView,
     opts: &RenderOpts,
 ) -> Result<Opened, FieldError> {
     *drawn = None;
     let layout = files.layout();
     let broad = files.load_broad_heights().map_err(|e| engine(&e))?;
-    let resolved = resolve_world(&layout, &broad, opts).map_err(|e| message(&e.to_string()))?;
-    *drawn = Some(Drawn {
+    let placeholder = resolve_world_view(&layout, WorldView::default(), broad.as_grid(), opts)
+        .map_err(|e| message(&e.to_string()))?;
+    let mut d = Drawn {
         generation,
         files,
         layout: layout.clone(),
         broad,
-        resolved,
-        regions: BTreeMap::new(),
-        used: BTreeMap::new(),
-        tick: 0,
-    });
+        view: WorldView::default(),
+        broad_layer: None,
+        resolved: placeholder,
+        height_resolved: placeholder,
+        heights: RegionCache::new("height"),
+        layer: None,
+    };
+    d.style(view, opts)?;
+    let resolved = d.resolved;
+    *drawn = Some(d);
     Ok(Opened { layout, resolved })
 }
 
-fn restyle(d: &mut Drawn, generation: u64, opts: &RenderOpts) -> Result<Opened, FieldError> {
-    d.resolved = resolve_world(&d.layout, &d.broad, opts).map_err(|e| message(&e.to_string()))?;
+fn restyle(
+    d: &mut Drawn,
+    generation: u64,
+    view: WorldView,
+    opts: &RenderOpts,
+) -> Result<Opened, FieldError> {
+    d.style(view, opts)?;
     d.generation = generation;
     Ok(Opened {
         layout: d.layout.clone(),
@@ -658,19 +761,28 @@ fn to_image(img: &Rgba) -> egui::ColorImage {
 
 fn tile_image(d: &mut Drawn, tile: TileId, max_side: u32) -> Result<egui::ColorImage, FieldError> {
     let img = match tile {
-        TileId::Overview => overview(&d.layout, &d.broad, max_side, &d.resolved),
-        TileId::Chunk(c) => chunk_tile(&d.layout, &d.broad, c, max_side, &d.resolved),
+        TileId::Overview => overview_of(&d.layout, d.grid(), max_side, d.broad_paint()),
+        TileId::Chunk(c) => chunk_tile_of(&d.layout, d.grid(), c, max_side, d.broad_paint()),
+        TileId::Region(index) if d.view.stage == WorldStage::Broad => {
+            broad_region_tile(&d.layout, d.grid(), index, d.broad_paint())
+        }
         TileId::Region(index) => {
             let around = d.around(index);
-            d.ensure(&around).map_err(|e| engine(&e))?;
-            if !d.regions.contains_key(&index) {
-                return Err(message(&format!(
-                    "region ({}, {}) is not built",
-                    index.0, index.1
-                )));
+            let not_built = || message(&format!("region ({}, {}) is not built", index.0, index.1));
+            if let Some(cache) = d.layer.as_mut() {
+                cache.ensure(&d.files, &around).map_err(|e| engine(&e))?;
+                region_layer_tile(&d.layout, &cache.loaded, index, &d.resolved)
+                    .ok_or_else(not_built)?
+            } else {
+                d.heights
+                    .ensure(&d.files, &around)
+                    .map_err(|e| engine(&e))?;
+                if !d.heights.loaded.contains_key(&index) {
+                    return Err(not_built());
+                }
+                let src = DetailSource::new(&d.layout, &d.broad, &d.heights.loaded);
+                region_tile(&src, index, &d.resolved)
             }
-            let src = DetailSource::new(&d.layout, &d.broad, &d.regions);
-            region_tile(&src, index, &d.resolved)
         }
     };
     Ok(to_image(&img))
@@ -686,8 +798,8 @@ fn world_profile(d: &mut Drawn, a: (i64, i64), b: (i64, i64)) -> Result<Profile,
         let index = d.region_of_block((t(a.0, b.0), t(a.1, b.1)));
         want.extend(d.around(index));
     }
-    d.ensure(&want).map_err(|e| engine(&e))?;
-    let src = DetailSource::new(&d.layout, &d.broad, &d.regions);
+    d.heights.ensure(&d.files, &want).map_err(|e| engine(&e))?;
+    let src = DetailSource::new(&d.layout, &d.broad, &d.heights.loaded);
     Ok(read_world_profile(&src, a, b, &ColumnSettings::default()))
 }
 

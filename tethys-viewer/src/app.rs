@@ -2,7 +2,7 @@
 //! left panel is in `app/panel.rs`). Every engine and render call happens on the
 //! worker; this side only sends jobs and shows results.
 
-mod panel;
+pub(crate) mod panel;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

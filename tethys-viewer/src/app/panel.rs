@@ -16,6 +16,46 @@ const CMAPS: [Option<Cmap>; 5] = [
     Some(Cmap::Cyclic),
 ];
 
+/// A dropdown of `names` with step buttons either side; true when `index` changed.
+pub(crate) fn stepped_combo(
+    ui: &mut egui::Ui,
+    id: &str,
+    index: &mut usize,
+    names: &[&str],
+) -> bool {
+    let before = *index;
+    ui.horizontal(|ui| {
+        if ui.button("◀").clicked() {
+            *index = step(*index, -1, names.len());
+        }
+        egui::ComboBox::from_id_salt(id)
+            .selected_text(names[*index])
+            .show_ui(ui, |ui| {
+                for (i, name) in names.iter().enumerate() {
+                    ui.selectable_value(index, i, *name);
+                }
+            });
+        if ui.button("▶").clicked() {
+            *index = step(*index, 1, names.len());
+        }
+    });
+    *index != before
+}
+
+/// The colour map dropdown, "auto" being the layer's default; true when it changed.
+pub(crate) fn cmap_combo(ui: &mut egui::Ui, id: &str, cmap: &mut Option<Cmap>) -> bool {
+    let label = |m: Option<Cmap>| m.map_or("auto", Cmap::as_str);
+    let before = *cmap;
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(label(*cmap))
+        .show_ui(ui, |ui| {
+            for m in CMAPS {
+                ui.selectable_value(cmap, m, label(m));
+            }
+        });
+    *cmap != before
+}
+
 /// The cross-section's vertical exaggeration with the scales it comes from, such as
 /// "x5.0 (25 m blocks / 5 m)" for 400 m cells of 16 blocks at 5 m per block.
 fn exaggeration_readout(
@@ -77,22 +117,8 @@ impl App {
         let c = &mut self.controls;
         ui.heading("Stage");
         let mut stage = c.stage;
-        ui.horizontal(|ui| {
-            if ui.button("◀").clicked() {
-                stage = step(stage, -1, PIPELINE.len());
-            }
-            egui::ComboBox::from_id_salt("stage")
-                .selected_text(PIPELINE[stage].name())
-                .show_ui(ui, |ui| {
-                    for (i, s) in PIPELINE.iter().enumerate() {
-                        ui.selectable_value(&mut stage, i, s.name());
-                    }
-                });
-            if ui.button("▶").clicked() {
-                stage = step(stage, 1, PIPELINE.len());
-            }
-        });
-        if stage != c.stage {
+        let names: Vec<&str> = PIPELINE.iter().map(|s| s.name()).collect();
+        if stepped_combo(ui, "stage", &mut stage, &names) {
             c.select_stage(stage);
             changed = true;
         }
@@ -102,22 +128,8 @@ impl App {
         ui.heading("Layer");
         let outputs = c.stage_def().outputs();
         let mut layer = c.layer;
-        ui.horizontal(|ui| {
-            if ui.button("◀").clicked() {
-                layer = step(layer, -1, outputs.len());
-            }
-            egui::ComboBox::from_id_salt("layer")
-                .selected_text(outputs[layer].name)
-                .show_ui(ui, |ui| {
-                    for (i, l) in outputs.iter().enumerate() {
-                        ui.selectable_value(&mut layer, i, l.name);
-                    }
-                });
-            if ui.button("▶").clicked() {
-                layer = step(layer, 1, outputs.len());
-            }
-        });
-        if layer != c.layer {
+        let names: Vec<&str> = outputs.iter().map(|l| l.name).collect();
+        if stepped_combo(ui, "layer", &mut layer, &names) {
             c.select_layer(layer);
             changed = true;
         }
@@ -127,19 +139,7 @@ impl App {
 
         let c = &mut self.controls;
         ui.heading("Colour");
-        let label = |m: Option<Cmap>| m.map_or("auto", Cmap::as_str);
-        let mut cmap = c.cmap;
-        egui::ComboBox::from_id_salt("cmap")
-            .selected_text(label(cmap))
-            .show_ui(ui, |ui| {
-                for m in CMAPS {
-                    ui.selectable_value(&mut cmap, m, label(m));
-                }
-            });
-        if cmap != c.cmap {
-            c.cmap = cmap;
-            changed = true;
-        }
+        changed |= cmap_combo(ui, "cmap", &mut c.cmap);
         egui::Grid::new("range").num_columns(2).show(ui, |ui| {
             ui.label("min");
             ui.add(egui::TextEdit::singleline(&mut c.min).hint_text("auto"));
