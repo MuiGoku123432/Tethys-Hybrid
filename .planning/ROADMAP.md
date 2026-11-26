@@ -24,7 +24,9 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 01.1: Native Viewer Application** (INSERTED) - A native Rust desktop viewer replaces the browser page as the human-facing UI; the HTTP JSON twin stays for agents (completed 2026-11-18)
 - [x] **Phase 01.2: Tectonic Continent Base** (INSERTED) - Research-grounded crust and uplift: plausible continent, plates and curving, tapering mountain belts before Phase 3 erosion is tuned on them (completed 2026-11-21)
 - [ ] **Phase 2: Native Bridge and First Chunks** - Sable-style packaged Rust natives, JNI, Tethys terrain in a NeoForge world up to y 1024, and the TerraBlender spike
-- [ ] **Phase 02.1: Terrain quality: relief shape, horizontal scale, and old versus young range distinction in game**
+- [ ] **Phase 02.1: Terrain quality: relief shape, horizontal scale, and old versus young range distinction in game** (INSERTED) - U1–U20 implemented; in-game walk (criterion 13) skipped by the user 2026-11-24, branch unmerged
+- [ ] **Phase 02.2: Finite World** (INSERTED) - One finite wrapped world per seed (200k blocks default): whole-world tectonics, an 800 m broad pass and 400 m regions refined in the background, judged by viewer flyover
+- [ ] **Phase 02.2.1: In-game world creation UI** (INSERTED, deferred) - Waits until the mod builds finite worlds in game
 - [ ] **Phase 3: Rivers Drain the Continent** - Lake-aware drainage and implicit erosion over rock strata, with leak and sink checks, tracing, tuning, reports and first measured speeds
 - [ ] **Phase 4: Climate and Coasts, Scenes Emerge** - Climate, glaciation, sea-level change and sediment produce Scene A and Scene C found by seed survey, with biomes in game
 - [ ] **Phase 5: Block-Scale World** - Explicit water, rock-strata blocks, sub-cell refinement and a cave water-safety mask hold at block resolution with 0 leaking river blocks
@@ -186,7 +188,7 @@ Plans:
 
 ### Phase 02.1: Terrain quality: relief shape, horizontal scale, and old versus young range distinction in game (INSERTED)
 
-**Existing detailed plan:** [Proportions and range age](../docs/plans/2026-11-22-2231-feat-terrain-quality-proportions-and-range-age-plan.md) (R1–R19, KTD1–KTD15, units U1–U16). The TBD fields below are the unreconciled GSD phase summary, not evidence that no plan exists. See the [vision register handoff](VISION-REGISTER.md#phase-21-folds-and-the-downstream-handoff) for boundaries with Phases 3 and 4; possible Phase 2.2 remains undecided.
+**Existing detailed plan:** [Proportions and range age](../docs/plans/2026-11-22-2231-feat-terrain-quality-proportions-and-range-age-plan.md) (R1–R19, KTD1–KTD15, units U1–U16). The TBD fields below are the unreconciled GSD phase summary, not evidence that no plan exists. See the [vision register handoff](VISION-REGISTER.md#phase-21-folds-and-the-downstream-handoff) for boundaries with Phases 3 and 4; Phase 2.2 (Finite World) was inserted on 2026-11-24 and builds on this phase's branch.
 
 **Goal:** A player walking the review seed finds room to breathe and can tell young ranges from old ones. The world is 25 m per block at 16 blocks per 400 m cell, so continents are twice as wide in blocks, and peaks stay below the build top with headroom (the y 700 target was dropped on 2026-11-23, DEC-P21-13). Upper-plate shortening is modelled separately from volcanism. After the first walk (2026-11-23): each subduction margin shortens, stays neutral or extends from plate motion; shortening builds a wedge attached to the arc that advances into foothills and a flexural foreland whose width follows plate stiffness; arcs stand on a finite-budget massif; extending margins open a back-arc basin. Fold structure enters height (D-12 restated), and age shapes form: young belts are sharp and folded, old belts lower, broader and gentler. Plateaus, swells, coasts and islands are out of scope (possible Phase 2.2).
 **Requirements**: Plan R1–R19 (no new REQUIREMENTS.md IDs)
@@ -213,6 +215,46 @@ Plans:
 
 Plans:
 - [x] [Proportions and range age](../docs/plans/2026-11-22-2231-feat-terrain-quality-proportions-and-range-age-plan.md) — U1–U20 implemented on feat/terrain-quality-02.1 (third survey recorded in 02.1-SURVEY.md); criterion 13 (in-game walk) open
+
+**Status (2026-11-24):** Work was planned and executed with Compound Engineering (ce-plan / ce-work), not GSD plan files. After the third survey the user skipped the walk of the U17–U20 jar and chose to rethink world layout first (per-continent tiles read as round, small blobs). `feat/terrain-quality-02.1` stays unmerged with no PR; Phase 02.2 builds on it. Criterion 13 is deferred, not passed: the walk happens on finite-world terrain once Minecraft plays those worlds. Height up to about y 2031 and inland seas as occasional are deferred to after Phase 02.2.
+
+### Phase 02.2: Finite World (INSERTED)
+
+**Existing detailed plan:** [Finite World](../docs/plans/2026-11-24-1428-feat-finite-world-plan.md) (R1–R18, units U1–U13, executed with Compound Engineering). Branch `feat/finite-world`, cut from `feat/terrain-quality-02.1` at `0cdf81a`. Gate results are in [02.2-SURVEY.md](phases/02.2-finite-world/02.2-SURVEY.md).
+
+**Goal:** Flying over a Tethys seed in the viewer feels like looking at a real world at a believable scale. One finite world per seed (default 200k blocks, accepted 100k–400k) is simulated whole: plates drift on a wrapped domain building continents of different sizes, island arcs, hotspot chains, rifted microcontinents and real ocean floor; a whole-world pass at about 800 m sets the broad landscape; 400 m regional detail is refined in the background, nearest first, and cached. The playable world has an ocean border; an in-game wrap and playing these worlds in Minecraft are out of scope (next phase).
+**Requirements**: Plan R1–R18 (no new REQUIREMENTS.md IDs)
+**Depends on:** Phase 02.1
+**Plans:** 1 plan (U1–U13)
+
+**Success Criteria** (what must be TRUE):
+  1. The user flies over several seeds in the viewer, including review seed 2444543505858278042 and random seeds, and judges them real and to scale (human gate).
+  2. A report over a fixed seed set records land share, continent count and sizes (R7, R16), count of each island type (R8), a seam statistic along region edges (R12), and creation time and peak memory per world width (R15).
+  3. A determinism check builds a world in two different region orders and compares every output (R2), alongside the ENG-08 hash check.
+  4. The U4 world-tectonics gate passes: continents keep sharp tectonic outlines, plates cross the world, and dispersed continents collide again.
+  5. World creation at the 200k default takes at most 10 minutes and 16 GB peak memory.
+
+Plans:
+- [ ] [Finite World](../docs/plans/2026-11-24-1428-feat-finite-world-plan.md) — U1–U9 committed on feat/finite-world (U4 gate passed, recorded in 02.2-SURVEY.md); U10 (background builder and cache tools) in progress; U11 viewer LOD, U12 report/determinism/ENG-08, U13 survey and records remain
+
+### Phase 02.2.1: In-game world creation UI (INSERTED)
+
+**Goal:** Creating a Tethys world in Minecraft feels designed: a clean, professional world settings screen with a live map preview, and world creation told as a story instead of a frozen loading bar. The player picks the Tethys preset, shapes the world with plain-language settings and presets while the preview updates, then watches the world being made (stages named as geology, the map filling in) and arrives only when the game is steady.
+**Requirements**: TBD (defined in discuss/plan; no REQUIREMENTS.md IDs yet)
+**Depends on:** Phase 02.2 (finite world, background region builder, world twin) and the mod building finite worlds in game (not yet owned by any phase)
+**Status:** Deferred 2026-11-25 (user) until the mod catches up: the mod's JNI still opens per-continent worlds only, so a creation screen would preview a world Create cannot build. First discuss pass saved as [02.2.1-ASSUMPTIONS-DRAFT.md](phases/02.2.1-in-game-world-creation-ui/02.2.1-ASSUMPTIONS-DRAFT.md).
+**Plans:** 0 plans
+
+**Inputs:**
+- UI/UX notes from Portolan in [portolan-approach-notes.md](research/portolan-approach-notes.md) (ideas only, no code): tabs with change markers, named setting groups, picture cards, plain word-step sliders, per-row reset, presets that become "Custom · from X", a tab-aware live preview (hover readout, stats, a load meter naming its cause), effect hints, a RAM check, share codes with undo; loading named as geology with the map filling from the centre and arrival held until frame rate is steady; and its list of things to avoid.
+- The user's FreeTerraForged fork at `~/repos/mine/JavaApps/freeTerraForged-Custom` (MIT, code reusable with attribution): preset editor pages, Preview2D/Preview3D, preset list, CreateWorldScreen mixins, preview request pool, cache and cancellation.
+
+**Design bar (user):** designed well, looks professional and feels clean. The UI phase (UI-SPEC) sets the design contract before planning.
+
+**Out of scope:** the in-game world map and minimap (later, only if wanted); playing finite worlds in Minecraft and an in-game wrap stay with the phase that owns them.
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 02.2.1 to break down)
 
 ### Phase 3: Rivers Drain the Continent
 **Goal**: On a simulated continent every river reaches the sea or a lake, lakes keep their outlets, rock hardness shapes the erosion, and the developer can trace, tune, compare and review all of it.
@@ -267,7 +309,7 @@ Plans:
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 3 → 4 → 5 → 6
+Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 2.1 → 2.2 → 2.2.1 → 3 → 4 → 5 → 6
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
@@ -275,6 +317,9 @@ Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 3 → 4 → 5 → 6
 | 01.1. Native Viewer Application (INSERTED) | 5/5 | Complete    | 2026-11-18 |
 | 01.2. Tectonic Continent Base (INSERTED) | 18/18 | Complete    | 2026-11-21 |
 | 2. Native Bridge and First Chunks | 9/9 | In Progress | - |
+| 02.1. Terrain Quality (INSERTED) | 1/1 (U1–U20) | Walk deferred | - |
+| 02.2. Finite World (INSERTED) | 0/1 (U1–U9 of 13) | In Progress | - |
+| 02.2.1. In-game World Creation UI (INSERTED) | 0/TBD | Deferred (waits for finite worlds in the mod) | - |
 | 3. Rivers Drain the Continent | 0/TBD | Not started | - |
 | 4. Climate and Coasts, Scenes Emerge | 0/TBD | Not started | - |
 | 5. Block-Scale World | 0/TBD | Not started | - |

@@ -17,7 +17,7 @@ This register preserves the v0.1 vision without expanding the current POC. It re
 
 When a family is both excluded from the POC and positively retained for later, use **deferred** and keep the POC exclusion in its rationale. Do not turn broad phrases such as “glaciation”, “sediment”, “ecology” or “coasts” into a commitment to their entire scientific catalogues. Composite source rows retain every original name; their boundary explains narrower commitments and exclusions.
 
-The substantive [Phase 2.1 plan](../docs/plans/2026-11-22-2231-feat-terrain-quality-proportions-and-range-age-plan.md) exists under `docs/plans` even though the working roadmap's phase detail still has TBD fields. Its existing R1–R12/KTD1–KTD7 contract is referenced here; this register neither creates new requirements nor marks that plan complete. Possible Phase 2.2 work is **not** an approved milestone insertion.
+The substantive [Phase 2.1 plan](../docs/plans/2026-11-22-2231-feat-terrain-quality-proportions-and-range-age-plan.md) exists under `docs/plans` even though the working roadmap's phase detail still has TBD fields. Its existing R1–R12/KTD1–KTD7 contract is referenced here; this register neither creates new requirements nor marks that plan complete. Possible Phase 2.2 work is **not** an approved milestone insertion. *Update 2026-11-24:* Phase 02.2 (Finite World) was inserted by user decision; see ROADMAP.md and the [finite world plan](../docs/plans/2026-11-24-1428-feat-finite-world-plan.md). It answers P03 and Q05 for the POC with one finite world per seed instead of isolated continent domains.
 
 ## Phase 2.1 folds and the downstream handoff
 
