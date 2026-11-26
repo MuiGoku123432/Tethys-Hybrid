@@ -226,7 +226,7 @@ Plans:
 **Goal:** Flying over a Tethys seed in the viewer feels like looking at a real world at a believable scale. One finite world per seed (default 200k blocks, accepted 100k–400k) is simulated whole: plates drift on a wrapped domain building continents of different sizes, island arcs, hotspot chains, rifted microcontinents and real ocean floor; a whole-world pass at about 800 m sets the broad landscape; 400 m regional detail is refined in the background, nearest first, and cached. The playable world has an ocean border; playing these worlds in Minecraft is Phase 02.3; an in-game wrap stays after the POC.
 **Requirements**: Plan R1–R18 (no new REQUIREMENTS.md IDs)
 **Depends on:** Phase 02.1
-**Plans:** 2/4 plans executed (U1–U13 in the Compound Engineering plan doc; U14 in 4 GSD plans)
+**Plans:** 2/5 plans executed (U1–U13 in the Compound Engineering plan doc; U14 in 4 GSD plans)
 
 **Success Criteria** (what must be TRUE):
   1. The user flies over several seeds in the viewer, including review seed 2444543505858278042 and random seeds, and judges them real and to scale (human gate).
@@ -244,9 +244,12 @@ Plans:
 - [x] 02.2-02-PLAN.md — U14 iteration 1: relict orogens seeded at t0 as logged Collision events; gate, survey, flyover
 
 **Wave 3** *(blocked on Wave 2 completion)*
-- [ ] 02.2-03-PLAN.md — U14 iteration 2: passive-margin rift shoulders and escarpments in the broad crust; survey, flyover
+- [ ] 02.2-05-PLAN.md — U14 grid smoothing: anti-aliased broad crust and smooth code boundaries; grid-step metric; survey, flyover
 
 **Wave 4** *(blocked on Wave 3 completion)*
+- [ ] 02.2-03-PLAN.md — U14 iteration 2: passive-margin rift shoulders and escarpments in the broad crust; survey, flyover (revise versions after 05: broad 7, region 6)
+
+**Wave 5** *(blocked on Wave 4 completion)*
 - [ ] 02.2-04-PLAN.md — U14 iteration 3: world-only upper-plate regime tuning; survey, flyover
 
 **Cross-cutting constraints:** <!-- gsd:generated -->
