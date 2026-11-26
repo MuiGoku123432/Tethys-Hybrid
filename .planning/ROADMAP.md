@@ -364,3 +364,15 @@ Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 2.1 → 2.2 → 2.2
 | 4. Climate and Coasts, Scenes Emerge | 0/TBD | Not started | - |
 | 5. Block-Scale World | 0/TBD | Not started | - |
 | 6. Blocky 3D View and POC Sign-off | 0/TBD | Not started | - |
+
+## Backlog
+
+### Phase 999.1: World tectonics layers in the world view (BACKLOG)
+
+**Goal:** [Captured for future planning] Save a coarse snapshot of the world tectonics history (`WorldHistory`: plate_id, crust_type, boundary_type, closing and shear rates, orogeny_type, event_id and the other tectonics layers) as a new world file beside the broad and region files. Add a "Tectonics" `WorldStage` in `tethys-render/src/world.rs` so the world view's stage dropdown shows plates and boundaries across the whole world, and expose it through the `/world` twin. Today only the per-tile view (`tethys-viewer --tile`) has these layers, because the finite-world run keeps the history in memory and never writes it.
+**Notes:** New file format and a world cache key bump (cached worlds regenerate). Also lets the mod reopen a world without replaying tectonics (see `02.2.1-ASSUMPTIONS-DRAFT.md` assumption 8).
+**Requirements:** TBD
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (promote with /gsd-review-backlog when ready)
