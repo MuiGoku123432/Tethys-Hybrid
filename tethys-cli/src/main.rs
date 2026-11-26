@@ -567,6 +567,7 @@ fn run_world_regions(args: &WorldRegionsArgs) -> Result<bool, String> {
         _ => world_report::print_event(e),
     };
     let all = world::WorldRegions::new(&world);
+    world::check_in_grid(&args.only, side).map_err(|e| format!("--only: {e}"))?;
     let only = world::OnlyRegions::new(&all, &args.only);
     let jobs: &dyn world::RegionJobs = if args.only.is_empty() { &all } else { &only };
     let summary =

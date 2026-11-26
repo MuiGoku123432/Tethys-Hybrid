@@ -264,6 +264,7 @@ pub fn check_world_determinism(
         let selected;
         let jobs: &dyn RegionJobs = match only {
             Some(only) => {
+                crate::world::check_in_grid(only, all.side())?;
                 selected = OnlyRegions::new(&all, only);
                 &selected
             }

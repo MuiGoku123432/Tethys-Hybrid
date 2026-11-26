@@ -205,6 +205,23 @@ impl<'a> OnlyRegions<'a> {
     }
 }
 
+/// Refuses a region selection with an index outside the `side` x `side` grid,
+/// which [`OnlyRegions`] would otherwise skip silently: a build of it would
+/// make nothing and still report success.
+///
+/// # Errors
+///
+/// [`EngineError::Param`] on field `only`, naming the first index off the grid.
+pub fn check_in_grid(only: &[(u32, u32)], side: u32) -> Result<(), EngineError> {
+    match only.iter().find(|&&(x, z)| x >= side || z >= side) {
+        Some(&(x, z)) => Err(EngineError::Param(crate::params::ParamError {
+            field: "only".to_owned(),
+            message: format!("region {x},{z} is outside the {side} x {side} region grid"),
+        })),
+        None => Ok(()),
+    }
+}
+
 impl RegionJobs for OnlyRegions<'_> {
     fn side(&self) -> u32 {
         self.inner.side()
@@ -722,4 +739,21 @@ pub fn prune_worlds(out: &Path) -> std::io::Result<Vec<CachedWorld>> {
         i = end;
     }
     Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_selection_off_the_region_grid_is_refused() {
+        assert!(check_in_grid(&[], 8).is_ok());
+        assert!(check_in_grid(&[(0, 0), (7, 7)], 8).is_ok());
+        let Err(EngineError::Param(e)) = check_in_grid(&[(1, 1), (12, 3)], 8) else {
+            panic!("an index past the grid must be refused");
+        };
+        assert_eq!(e.field, "only");
+        assert!(e.message.contains("12,3"), "{}", e.message);
+        assert!(check_in_grid(&[(3, 8)], 8).is_err());
+    }
 }

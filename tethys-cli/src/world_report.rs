@@ -89,6 +89,8 @@ fn report(args: &ReportArgs) -> Result<bool, String> {
     let control = world::BuildControl::new((centre, centre));
     let opts = build_options(args.workers, args.min_free_gb);
     let all = world::WorldRegions::new(&world);
+    world::check_in_grid(&args.only, world.config.spec.geometry.regions_per_side())
+        .map_err(|e| format!("--only: {e}"))?;
     let only = world::OnlyRegions::new(&all, &args.only);
     let jobs: &dyn world::RegionJobs = if args.only.is_empty() { &all } else { &only };
     let started = Instant::now();

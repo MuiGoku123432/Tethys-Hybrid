@@ -73,6 +73,9 @@ pub struct WorldApp {
     /// Tiles on screen that must be drawn again (a neighbour was built).
     stale: BTreeSet<TileId>,
     in_flight: BTreeSet<TileId>,
+    /// Tiles whose render failed in this generation; not asked for again
+    /// until the next restyle, reopen or region build.
+    failed: BTreeSet<TileId>,
     scene_rect: egui::Rect,
     opts: RenderOpts,
     /// The stage and layer the map shows.
@@ -132,6 +135,7 @@ impl WorldApp {
             regions: BTreeMap::new(),
             stale: BTreeSet::new(),
             in_flight: BTreeSet::new(),
+            failed: BTreeSet::new(),
             scene_rect: egui::Rect::ZERO,
             opts: RenderOpts {
                 cmap: None,
@@ -217,6 +221,7 @@ impl WorldApp {
         self.regions.clear();
         self.stale.clear();
         self.in_flight.clear();
+        self.failed.clear();
     }
 
     fn send(&mut self, job: RenderJob) {
@@ -245,6 +250,7 @@ impl WorldApp {
         }
         self.generation += 1;
         self.in_flight.clear();
+        self.failed.clear();
         self.stale.insert(TileId::Overview);
         self.stale
             .extend(self.chunks.keys().map(|&c| TileId::Chunk(c)));
@@ -282,6 +288,7 @@ impl WorldApp {
                 self.send(job);
             }
             SessionEvent::Build(BuildEvent::Built { index, .. }) => {
+                self.failed.clear();
                 // Its neighbours' aprons came from the broad pass: draw them again.
                 for dz in -1i64..=1 {
                     for dx in -1i64..=1 {
@@ -340,6 +347,7 @@ impl WorldApp {
                     Ok(image) => image,
                     Err(e) => {
                         self.error = Some(e.message);
+                        self.failed.insert(tile);
                         return;
                     }
                 };
@@ -686,6 +694,9 @@ impl WorldApp {
         for tile in wanted {
             if self.in_flight.len() >= IN_FLIGHT {
                 break;
+            }
+            if self.failed.contains(&tile) {
+                continue;
             }
             if self.in_flight.insert(tile) {
                 let job = RenderJob::Tile {

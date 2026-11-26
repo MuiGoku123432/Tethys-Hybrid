@@ -747,8 +747,10 @@ fn restyle(
     view: WorldView,
     opts: &RenderOpts,
 ) -> Result<Opened, FieldError> {
-    d.style(view, opts)?;
+    // The UI has moved to `generation` already: take it before the fallible
+    // style so a failed restyle still answers that generation's tile jobs.
     d.generation = generation;
+    d.style(view, opts)?;
     Ok(Opened {
         layout: d.layout.clone(),
         resolved: d.resolved,
