@@ -1300,7 +1300,9 @@ fn run_render(args: &RenderArgs) -> Result<(), String> {
 /// `render --world`: the height of a cached world as a hillshaded PNG in OUT,
 /// coloured on the whole world's range.
 fn run_render_world(args: &RenderArgs) -> Result<(), String> {
-    use render::world::{WorldFiles, chunk_tile, crop_apron, overview, region_tile, resolve_world};
+    use render::world::{
+        WorldFiles, chunk_tile, crop_apron, overview, region_image, resolve_world,
+    };
     let overrides = build_overrides(&args.overrides)?;
     let config = world::WorldConfig::resolve(args.seed, &overrides).map_err(|e| e.to_string())?;
     let files = WorldFiles::open(&args.cache, &config.spec, config.key())
@@ -1338,30 +1340,16 @@ fn run_render_world(args: &RenderArgs) -> Result<(), String> {
             if index.0 >= side || index.1 >= side {
                 return Err(format!("--region must be below {side},{side}"));
             }
-            // The region and its built neighbours, which give its edge cells
-            // their hillshade.
-            let mut regions = std::collections::BTreeMap::new();
-            for dz in -1i64..=1 {
-                for dx in -1i64..=1 {
-                    let (x, z) = (i64::from(index.0) + dx, i64::from(index.1) + dz);
-                    if !(0..i64::from(side)).contains(&x) || !(0..i64::from(side)).contains(&z) {
-                        continue;
-                    }
-                    let at = (x as u32, z as u32);
-                    if let Some(h) = files.load_region_height(at).map_err(|e| e.to_string())? {
-                        regions.insert(at, h);
-                    }
-                }
-            }
-            if !regions.contains_key(&index) {
-                return Err(format!(
-                    "region {},{} is not built (or is ocean-only)",
-                    index.0, index.1
-                ));
-            }
-            let src = render::world::DetailSource::new(&layout, &broad, &regions);
+            let img = region_image(&files, &layout, &broad, index, &resolved)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| {
+                    format!(
+                        "region {},{} is not built (or is ocean-only)",
+                        index.0, index.1
+                    )
+                })?;
             (
-                crop_apron(&region_tile(&src, index, &resolved)),
+                img,
                 format!("s{}_world_r{}_{}.png", args.seed, index.0, index.1),
             )
         }
