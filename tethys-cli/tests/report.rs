@@ -305,6 +305,7 @@ fn the_world_report_prints_every_number_with_its_filter_and_the_world_renders() 
         "ranges at 1500 m: ",
         "ranges at 2000 m: ",
         "land hypsometry: ",
+        "grid steps: ",
         "upland by last setting at 1000 m: ",
     ] {
         assert!(line(prefix).ends_with(']'), "{prefix}: {stdout}");

@@ -9,9 +9,9 @@ use tethys_engine::determinism::check_world_determinism;
 use tethys_engine::params::{COARSE_CELL_BLOCKS, WORLD_METRES_PER_BLOCK};
 use tethys_engine::report::world::CONTINENT_KM2;
 use tethys_engine::report::world::{
-    HYPSOMETRY_EDGES_M, RANGE_HEADLINE_M, RANGE_MIN_ELONGATION, RANGE_MIN_KM2, RANGE_MIN_LENGTH_KM,
-    SEA_LEVEL_M, SEAM_FACTOR, SEAM_SLACK_M, SWAP_MAX_M, SWAP_MEAN_M, SWAP_WINDOW_M, Upland,
-    WorldReport, world_report,
+    GRID_COAST_BAND_M, HYPSOMETRY_EDGES_M, RANGE_HEADLINE_M, RANGE_MIN_ELONGATION, RANGE_MIN_KM2,
+    RANGE_MIN_LENGTH_KM, SEA_LEVEL_M, SEAM_FACTOR, SEAM_SLACK_M, SWAP_MAX_M, SWAP_MEAN_M,
+    SWAP_WINDOW_M, Upland, WorldReport, world_report,
 };
 use tethys_engine::stages::tectonics::history::{EventKind, RETRO_ARC_CODE};
 use tethys_engine::world;
@@ -250,6 +250,19 @@ fn print_report(r: &WorldReport) {
         "land hypsometry: {} [share of land cells (broad height above {SEA_LEVEL_M} m) by height \
          {over}]",
         land_bands.join(", ")
+    );
+    println!(
+        "grid steps: land {:.2}, coast {:.2}; axis alignment: land {:.3}, coast {:.3} [land: \
+         height steps across a {:.1} km history cell boundary over those inside a cell, minus 1, \
+         on land-land edges of 4-adjacent broad cells; coast: share of land-water edges on those \
+         boundaries over the share of all edges, minus 1; axis alignment: slope-weighted cos 4 \
+         theta of the central-difference height gradient, 1 along the grid axes, 0 none, on land \
+         and within {GRID_COAST_BAND_M} m of sea level; {over}]",
+        r.grid.land_excess,
+        r.grid.coast_excess,
+        r.grid.land_axis,
+        r.grid.coast_axis,
+        COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK / 1000.0
     );
     let s = &r.seams;
     println!(

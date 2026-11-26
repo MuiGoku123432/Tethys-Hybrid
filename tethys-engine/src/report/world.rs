@@ -518,6 +518,118 @@ pub fn swap_stats(diffs: &[(f64, f64)]) -> SwapStats {
     }
 }
 
+/// Cells whose height is within this many metres of sea level are the coast
+/// band of the grid-axis statistic.
+pub const GRID_COAST_BAND_M: f32 = 200.0;
+
+/// How much of the terrain's shape is locked to the history's coarse grid:
+/// the 4.8 km cells the broad pass reconstructs its crust from. All four are
+/// 0 on terrain with no memory of the grid.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct GridSteps {
+    /// Mean absolute height difference of land-land neighbour pairs (4-adjacent
+    /// broad cells, both above `SEA_LEVEL_M`) that cross a history cell
+    /// boundary, over the mean of those that do not, minus 1. 0 when either set
+    /// is empty.
+    pub land_excess: f64,
+    /// Share of land-water neighbour pairs (exactly one cell above
+    /// `SEA_LEVEL_M`) that cross a history cell boundary, over the share of all
+    /// neighbour pairs that do, minus 1. 0 with no coast pair.
+    pub coast_excess: f64,
+    /// Slope-weighted cos 4 theta of the central-difference height gradient
+    /// over land cells: 1 when every slope runs along a grid axis, 0 with no
+    /// preferred direction, -1 when all slopes are diagonal.
+    pub land_axis: f64,
+    /// The same over cells within `GRID_COAST_BAND_M` of sea level.
+    pub coast_axis: f64,
+}
+
+/// The grid-lock statistics of an `n` x `n` row-major broad height grid.
+/// `boundary_x[x]` (for x below `n - 1`) is true when broad cells `x` and
+/// `x + 1` of a row lie under different history cells; `boundary_z[z]` is the
+/// same for rows `z` and `z + 1`.
+fn grid_steps(height: &[f32], n: usize, boundary_x: &[bool], boundary_z: &[bool]) -> GridSteps {
+    // Land-land steps and coast pairs, over every 4-adjacent pair.
+    let (mut cross_sum, mut cross_n) = (0.0f64, 0usize);
+    let (mut inside_sum, mut inside_n) = (0.0f64, 0usize);
+    let (mut coast_cross, mut coast_all) = (0usize, 0usize);
+    let (mut pairs_cross, mut pairs_all) = (0usize, 0usize);
+    let mut visit = |a: f32, b: f32, crosses: bool| {
+        pairs_all += 1;
+        pairs_cross += usize::from(crosses);
+        let (a_land, b_land) = (a > SEA_LEVEL_M, b > SEA_LEVEL_M);
+        if a_land && b_land {
+            let step = f64::from((a - b).abs());
+            if crosses {
+                cross_sum += step;
+                cross_n += 1;
+            } else {
+                inside_sum += step;
+                inside_n += 1;
+            }
+        } else if a_land != b_land {
+            coast_all += 1;
+            coast_cross += usize::from(crosses);
+        }
+    };
+    for z in 0..n {
+        for x in 0..n {
+            let a = height[z * n + x];
+            if x + 1 < n {
+                visit(a, height[z * n + x + 1], boundary_x[x]);
+            }
+            if z + 1 < n {
+                visit(a, height[(z + 1) * n + x], boundary_z[z]);
+            }
+        }
+    }
+    // The inside mean has a floor of 1 m so perfectly flat ground inside a
+    // cell keeps the ratio finite; real terrain's mean is tens of metres.
+    let land_excess = if cross_n == 0 || inside_n == 0 {
+        0.0
+    } else {
+        (cross_sum / cross_n as f64) / (inside_sum / inside_n as f64).max(1.0) - 1.0
+    };
+    let coast_excess = if coast_all == 0 || pairs_cross == 0 {
+        0.0
+    } else {
+        (coast_cross as f64 / coast_all as f64) / (pairs_cross as f64 / pairs_all as f64) - 1.0
+    };
+
+    // Axis alignment: sum of (gx^4 - 6 gx^2 gz^2 + gz^4) / (gx^2 + gz^2) over
+    // the weights gx^2 + gz^2, on interior cells.
+    let (mut land_num, mut land_den) = (0.0f64, 0.0f64);
+    let (mut coast_num, mut coast_den) = (0.0f64, 0.0f64);
+    for z in 1..n.saturating_sub(1) {
+        for x in 1..n.saturating_sub(1) {
+            let at = |x: usize, z: usize| f64::from(height[z * n + x]);
+            let gx = at(x + 1, z) - at(x - 1, z);
+            let gz = at(x, z + 1) - at(x, z - 1);
+            let w = gx * gx + gz * gz;
+            if w == 0.0 {
+                continue;
+            }
+            let num = (gx * gx * gx * gx - 6.0 * gx * gx * gz * gz + gz * gz * gz * gz) / w;
+            let h = height[z * n + x];
+            if h > SEA_LEVEL_M {
+                land_num += num;
+                land_den += w;
+            }
+            if (h - SEA_LEVEL_M).abs() <= GRID_COAST_BAND_M {
+                coast_num += num;
+                coast_den += w;
+            }
+        }
+    }
+    let ratio = |num: f64, den: f64| if den > 0.0 { num / den } else { 0.0 };
+    GridSteps {
+        land_excess,
+        coast_excess,
+        land_axis: ratio(land_num, land_den),
+        coast_axis: ratio(coast_num, coast_den),
+    }
+}
+
 /// The world report of one created world.
 #[derive(Debug, Clone)]
 pub struct WorldReport {
@@ -539,6 +651,8 @@ pub struct WorldReport {
     pub land_hypsometry: Vec<f64>,
     /// The uplands at each `RANGE_THRESHOLDS_M` height, in that order.
     pub ranges: Vec<RangeStats>,
+    /// How much terrain is locked to the history's 4.8 km grid.
+    pub grid: GridSteps,
     pub seams: SeamStats,
     pub swap: SwapStats,
     /// Bytes on disk of the world sidecars and broad tiles, and of the
@@ -576,6 +690,13 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
         let block = c as i64 * cb + cb / 2 + offset;
         (block.rem_euclid(domain) / COARSE_CELL_BLOCKS) as usize
     };
+    let boundary_x: Vec<bool> = (0..n.saturating_sub(1))
+        .map(|x| coarse(x, ox) != coarse(x + 1, ox))
+        .collect();
+    let boundary_z: Vec<bool> = (0..n.saturating_sub(1))
+        .map(|z| coarse(z, oz) != coarse(z + 1, oz))
+        .collect();
+    let steps = grid_steps(&playable_heights, n, &boundary_x, &boundary_z);
     let mut continental = vec![false; n * n];
     let mut rifted = vec![false; n * n];
     let mut setting = vec![0u8; n * n];
@@ -709,6 +830,7 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
         hypsometry,
         land_hypsometry,
         ranges,
+        grid: steps,
         seams: seams(side as usize, &edges),
         swap: swap_stats(&diffs),
         broad_bytes: dir_bytes(&world.dirs.world)? + dir_bytes(&world.dirs.broad)?,
@@ -1007,6 +1129,47 @@ mod tests {
         let diffs = swap_windows(&area, &grid, &lambert);
         assert_eq!(diffs.len(), 4, "two 8 km windows a side");
         swap_stats(&diffs)
+    }
+
+    /// Grid-step statistics of a 96 x 96 grid with a history boundary every 6
+    /// cells on both axes, heights from `f(x, z)`.
+    fn steps_of(f: impl Fn(usize, usize) -> f32) -> GridSteps {
+        let n = 96;
+        let height: Vec<f32> = (0..n * n).map(|i| f(i % n, i / n)).collect();
+        let boundary: Vec<bool> = (0..n - 1).map(|k| k / 6 != (k + 1) / 6).collect();
+        grid_steps(&height, n, &boundary, &boundary)
+    }
+
+    #[test]
+    fn grid_steps_flag_steps_on_the_history_grid_and_pass_smooth_ground() {
+        // (a) Terraces whose risers sit on the boundaries.
+        let terraces = steps_of(|x, _| 100.0 + 50.0 * (x / 6) as f32);
+        assert!(terraces.land_excess > 1.0, "{terraces:?}");
+        assert!(terraces.land_axis > 0.9, "{terraces:?}");
+
+        // (b) A smooth cone has no preferred direction and no steps. It runs
+        // out to a flat plain at radius 45 rather than a cliff or the square
+        // grid's corners: both put more cells at the diagonals.
+        let cone = steps_of(|x, z| {
+            let (dx, dz) = (x as f32 - 48.0, z as f32 - 48.0);
+            1000.0 - 10.0 * (dx * dx + dz * dz).sqrt().min(45.0)
+        });
+        assert!(cone.land_excess.abs() < 0.1, "{cone:?}");
+        assert!(cone.land_axis.abs() < 0.05, "{cone:?}");
+
+        // (c) A coast running along the boundaries, against a round island.
+        let staircase = steps_of(|x, z| if x / 6 + z / 6 < 8 { 50.0 } else { -50.0 });
+        assert!(staircase.coast_excess > 1.0, "{staircase:?}");
+        assert!(staircase.coast_axis > 0.5, "{staircase:?}");
+        let island = steps_of(|x, z| {
+            let (dx, dz) = (x as f32 - 48.0, z as f32 - 48.0);
+            if (dx * dx + dz * dz).sqrt() <= 30.0 {
+                50.0
+            } else {
+                -50.0
+            }
+        });
+        assert!(island.coast_excess.abs() < 0.3, "{island:?}");
     }
 
     #[test]
