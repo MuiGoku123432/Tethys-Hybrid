@@ -329,6 +329,24 @@ const CODE_WARP_CELLS: f64 = 0.45;
 /// (the finest is half a coarse cell).
 const CODE_WARP_WAVELENGTH_CELLS: f64 = 2.0;
 const CODE_WARP_OCTAVES: u32 = 3;
+const SALT_FIELD_WARP_U: u64 = 0x5446_5755; // "TFWU"
+const SALT_FIELD_WARP_V: u64 = 0x5446_5756; // "TFWV"
+/// Scale of the field warp in coarse cells: the world sampler reads every
+/// continuous field and every code at a coordinate displaced by this times a
+/// normalised gradient noise (typically 1 to 1.5 cells), clamped to
+/// `FIELD_WARP_MAX_CELLS`. The history is a raster of coarse cells, and a long
+/// straight run of cell edges (a coast, a belt edge, a plate edge) stays
+/// straight and axis-aligned however smoothly it is interpolated; displacing
+/// the sample point bends every such run into a meander of about a cell.
+const FIELD_WARP_CELLS: f64 = 3.0;
+/// Largest displacement of the field warp per axis, in coarse cells.
+const FIELD_WARP_MAX_CELLS: f64 = 2.0;
+/// Base wavelength of the field warp in coarse cells, and its octaves. Long
+/// enough that the warp's slope stays well under 1 (no folds: the sampled
+/// topology of the history is kept), short enough that a run of a dozen cells
+/// is bent.
+const FIELD_WARP_WAVELENGTH_CELLS: f64 = 10.0;
+const FIELD_WARP_OCTAVES: u32 = 2;
 
 /// Plate history parameters. Lengths are metres, times Myr, speeds mm/yr.
 ///
@@ -886,10 +904,12 @@ pub fn world_history(spec: &WorldSpec, p: &TectonicsParams) -> Result<WorldHisto
 /// crop). Continuous fields take the wrapped cubic B-spline
 /// (`torus::sample_bspline`), axial angles the doubled-angle form of it, and
 /// codes one coarse cell picked by a weighted vote (`WorldSampler::code_cell`)
-/// of the 4 x 4 B-spline taps at a coordinate displaced by the same
-/// band-limited warp as the per-tile `code_index`, keyed by the world salt at
-/// playable coordinates. A sample depends only on its world position, so the
-/// broad grid and every region read the same tectonics where they meet.
+/// of the 4 x 4 B-spline taps; every sample is read at a coordinate displaced
+/// by the field warp (`FIELD_WARP_CELLS`), codes by a second, finer
+/// band-limited warp as well (the one of the per-tile `code_index`), all keyed
+/// by the world salt at playable coordinates. A sample depends only on its
+/// world position, so the broad grid and every region read the same
+/// tectonics where they meet.
 pub struct WorldSampler {
     n: usize,
     salt: u64,
@@ -915,10 +935,35 @@ impl WorldSampler {
         )
     }
 
-    /// A continuous coarse field at playable block (`x`, `z`).
+    /// The field warp at playable block (`x`, `z`): the displacement in
+    /// coarse cells (u, v) that every sample is read at, at most
+    /// `FIELD_WARP_MAX_CELLS` per axis.
+    fn field_warp(&self, x: f64, z: f64) -> (f64, f64) {
+        let cell = COARSE_CELL_BLOCKS as f64;
+        let (u, v) = (x / cell, z / cell);
+        let warp = |salt: u64| {
+            let d = noise::fbm(
+                self.salt,
+                salt,
+                (0, 0),
+                FIELD_WARP_OCTAVES,
+                2.0,
+                0.5,
+                u / FIELD_WARP_WAVELENGTH_CELLS,
+                v / FIELD_WARP_WAVELENGTH_CELLS,
+            );
+            (FIELD_WARP_CELLS * d).clamp(-FIELD_WARP_MAX_CELLS, FIELD_WARP_MAX_CELLS)
+        };
+        (warp(SALT_FIELD_WARP_U), warp(SALT_FIELD_WARP_V))
+    }
+
+    /// A continuous coarse field at playable block (`x`, `z`), read at the
+    /// field-warped position.
     pub fn continuous(&self, field: &[f64], x: f64, z: f64) -> f64 {
+        let cell = COARSE_CELL_BLOCKS as f64;
         let (dx, dz) = self.domain(x, z);
-        crate::torus::sample_bspline(field, self.n, COARSE_CELL_BLOCKS as f64, dx, dz)
+        let (wu, wv) = self.field_warp(x, z);
+        crate::torus::sample_bspline(field, self.n, cell, dx + wu * cell, dz + wv * cell)
     }
 
     /// An axial angle field (degrees, [0, 180)) at playable block (`x`, `z`),
@@ -929,8 +974,8 @@ impl WorldSampler {
     }
 
     /// The warped coarse coordinate of playable block (`x`, `z`) in cells
-    /// (not wrapped): the domain position plus a band-limited displacement of
-    /// at most `CODE_WARP_CELLS` per axis.
+    /// (not wrapped): the domain position plus the field warp and a finer
+    /// band-limited displacement of at most `CODE_WARP_CELLS` per axis.
     fn warped(&self, x: f64, z: f64) -> (f64, f64) {
         let cell = COARSE_CELL_BLOCKS as f64;
         let (u, v) = (x / cell, z / cell);
@@ -948,9 +993,10 @@ impl WorldSampler {
             (CODE_WARP_CELLS * d).clamp(-CODE_WARP_CELLS, CODE_WARP_CELLS)
         };
         let (dx, dz) = self.domain(x, z);
+        let (wu, wv) = self.field_warp(x, z);
         (
-            dx / cell + warp(SALT_CODE_WARP_U),
-            dz / cell + warp(SALT_CODE_WARP_V),
+            dx / cell + wu + warp(SALT_CODE_WARP_U),
+            dz / cell + wv + warp(SALT_CODE_WARP_V),
         )
     }
 
@@ -966,11 +1012,19 @@ impl WorldSampler {
     /// does (ties to the first in tap order). Code boundaries so become
     /// iso-lines of a B-spline indicator, smooth
     /// curves rather than cell edges. A one-cell strip survives (its indicator
-    /// peaks at 2/3, and stays above 1/2 for a warp of up to 0.45 cells); a
+    /// peaks at 2/3, and stays above 1/2 within 0.45 cells of its centre line,
+    /// which the sample point never leaves except by the warp, a smooth
+    /// displacement that bends the strip but does not cut it); a
     /// lone cell inside one other key does not (at most 4/9).
     pub fn code_cell(&self, keys: &[u32], x: f64, z: f64) -> usize {
-        let n = self.n as i64;
         let (pu, pv) = self.warped(x, z);
+        self.vote(keys, pu, pv)
+    }
+
+    /// The vote of `code_cell` at warped coarse coordinate (`pu`, `pv`) in
+    /// cells.
+    fn vote(&self, keys: &[u32], pu: f64, pv: f64) -> usize {
+        let n = self.n as i64;
         let nearest = {
             let i = (pu.floor() as i64).rem_euclid(n);
             let j = (pv.floor() as i64).rem_euclid(n);
@@ -1346,26 +1400,68 @@ mod tests {
             }
         }
 
-        // One column of key 1 (column 8) in key 0: a sample at its centre line
-        // returns it, whatever the warp does (at most 0.45 cells), and one two
-        // columns or more away does not.
+        // One column of key 1 (column 8) in key 0: a warped coordinate within
+        // 0.45 cells of its centre line returns it, and one two columns or more
+        // away does not.
         let column: Vec<u32> = (0..n * n).map(|c| u32::from(c % n == 8)).collect();
-        for &z in &fine {
-            let hit = sampler.code_cell(&column, 8.5 * cell, z);
-            assert_eq!(column[hit], 1, "z = {z}");
-            for &x in fine.iter().filter(|&&x| (x / cell - 8.5).abs() >= 2.0) {
-                assert_eq!(column[sampler.code_cell(&column, x, z)], 0, "({x}, {z})");
+        let along: Vec<f64> = fine.iter().map(|&b| b / cell).collect();
+        for &pv in &along {
+            for step in -9..=9 {
+                let pu = 8.5 + f64::from(step) * 0.05;
+                assert_eq!(column[sampler.vote(&column, pu, pv)], 1, "({pu}, {pv})");
+            }
+            for &pu in along.iter().filter(|&&p| (p - 8.5).abs() >= 2.0) {
+                assert_eq!(column[sampler.vote(&column, pu, pv)], 0, "({pu}, {pv})");
             }
         }
 
         // A lone cell of key 1 in key 0 is outvoted everywhere.
         let mut lone = vec![0u32; n * n];
         lone[8 * n + 8] = 1;
+        for &pv in &along {
+            for &pu in &along {
+                assert_eq!(lone[sampler.vote(&lone, pu, pv)], 0, "({pu}, {pv})");
+            }
+        }
         for &z in &fine {
             for &x in &fine {
                 assert_eq!(lone[sampler.code_cell(&lone, x, z)], 0, "({x}, {z})");
             }
         }
+    }
+
+    #[test]
+    fn the_field_warp_is_bounded_bends_runs_and_does_not_fold() {
+        let n = 64;
+        let sampler = WorldSampler::new(n, 7, (0, 0), n as i64 * COARSE_CELL_BLOCKS);
+        let cell = COARSE_CELL_BLOCKS as f64;
+        let step = 0.25;
+        let side = 400;
+        let at =
+            |i: usize, j: usize| sampler.field_warp(i as f64 * step * cell, j as f64 * step * cell);
+        let (mut biggest, mut slope, mut spread) = (0.0f64, 0.0f64, 0.0f64);
+        for j in 0..side {
+            for i in 0..side {
+                let (u, v) = at(i, j);
+                biggest = biggest.max(u.abs()).max(v.abs());
+                spread = spread.max(u.abs());
+                let (u1, v1) = at(i + 1, j);
+                let (u2, v2) = at(i, j + 1);
+                for d in [u1 - u, v1 - v, u2 - u, v2 - v] {
+                    slope = slope.max(d.abs() / step);
+                }
+            }
+        }
+        println!("field warp: reaches {biggest:.2} cells, steepest slope {slope:.2}");
+        assert!(biggest <= FIELD_WARP_MAX_CELLS, "{biggest}");
+        assert!(
+            spread > 0.5,
+            "the warp reaches {spread} cells: it bends nothing"
+        );
+        assert!(slope < 0.9, "a slope of {slope} folds the field");
+        // A constant field stays constant under the warp.
+        let flat = vec![3.25; n * n];
+        assert!((sampler.continuous(&flat, 12_345.0, 6_789.0) - 3.25).abs() < 1e-12);
     }
 
     #[test]
