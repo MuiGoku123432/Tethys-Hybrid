@@ -14,7 +14,7 @@ use crate::pipeline::{EngineError, Request, generate};
 use crate::stages::crust;
 
 /// Default D-18 vertical scale: metres of real height per Minecraft block.
-pub const VERTICAL_M_PER_BLOCK_DEFAULT: f64 = 7.0;
+pub const VERTICAL_M_PER_BLOCK_DEFAULT: f64 = 5.0;
 
 /// Sea floor at or above this height relative to sea level is sand (the shelf
 /// D-09 keeps real); deeper floor is gravel.
@@ -35,13 +35,14 @@ pub struct ColumnSettings {
 }
 
 impl Default for ColumnSettings {
-    /// Dimension y -64 ..= 1023 (height 1088) with the sea surface at y 64.
+    /// Dimension y -512 ..= 2031 (height 2544) with the vanilla sea surface at
+    /// y 64: 576 blocks below sea level, 1,967 above.
     fn default() -> Self {
         Self {
             vertical_m_per_block: VERTICAL_M_PER_BLOCK_DEFAULT,
             sea_level_y: 64,
-            min_y: -64,
-            max_y: 1023,
+            min_y: -512,
+            max_y: 2031,
         }
     }
 }

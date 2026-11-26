@@ -17,7 +17,7 @@ const CMAPS: [Option<Cmap>; 5] = [
 ];
 
 /// The cross-section's vertical exaggeration with the scales it comes from, such as
-/// "x3.6 (25 m blocks / 7 m)" for 400 m cells of 16 blocks at 7 m per block.
+/// "x5.0 (25 m blocks / 5 m)" for 400 m cells of 16 blocks at 5 m per block.
 fn exaggeration_readout(
     metres_per_cell: f64,
     blocks_per_cell: i64,

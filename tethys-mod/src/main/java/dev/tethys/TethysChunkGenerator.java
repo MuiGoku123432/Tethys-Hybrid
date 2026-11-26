@@ -37,7 +37,7 @@ import net.minecraft.world.level.levelgen.blending.Blender;
  */
 public final class TethysChunkGenerator extends NoiseBasedChunkGenerator {
     /** Metres of terrain per block of height unless the world says otherwise. */
-    public static final double DEFAULT_VERTICAL_M_PER_BLOCK = 7.0;
+    public static final double DEFAULT_VERTICAL_M_PER_BLOCK = 5.0;
 
     /** Written to level.dat: the four fields are the per-world chunk-time settings (D-08). */
     public static final MapCodec<TethysChunkGenerator> CODEC = RecordCodecBuilder.mapCodec(instance -> instance

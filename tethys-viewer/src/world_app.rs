@@ -417,7 +417,7 @@ impl WorldApp {
         let restyle = ui.checkbox(&mut self.opts.hillshade, "hillshade").changed();
         ui.checkbox(&mut self.overlay, "region states");
         ui.checkbox(&mut self.block_units, "Minecraft units")
-            .on_hover_text("Show heights as block y (25 m blocks, 7 m per block up, sea at y 64).");
+            .on_hover_text("Show heights as block y (25 m blocks, 5 m per block up, sea at y 64, floor y -512).");
         if self.overlay {
             ui.label(
                 egui::RichText::new(

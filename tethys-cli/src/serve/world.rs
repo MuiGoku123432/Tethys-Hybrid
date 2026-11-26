@@ -295,10 +295,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn surface_y_puts_sea_level_at_63_and_7_m_per_block() {
+    fn surface_y_puts_sea_level_at_63_and_5_m_per_block() {
         let s = ColumnSettings::default();
         assert_eq!(surface_y(0.0, &s), 63);
-        assert_eq!(surface_y(700.0, &s), 163);
+        assert_eq!(surface_y(700.0, &s), 203);
     }
 
     #[test]

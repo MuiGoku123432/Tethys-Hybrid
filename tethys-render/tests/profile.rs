@@ -137,13 +137,12 @@ fn long_profile_caps_at_evenly_spaced_blocks_and_matches_chunk_columns() {
 }
 
 #[test]
-fn default_vertical_exaggeration_is_25_m_blocks_over_7_m() {
+fn default_vertical_exaggeration_is_25_m_blocks_over_5_m() {
     let spec = continent_spec(SEED, (0, 0), &WorldParams::default());
     let got = vertical_exaggeration(
         spec.metres_per_cell,
         spec.blocks_per_cell,
         VERTICAL_M_PER_BLOCK_DEFAULT,
     );
-    assert_eq!(got, 25.0 / 7.0);
-    assert!((got - 3.6).abs() < 0.05, "{got}");
+    assert_eq!(got, 25.0 / 5.0);
 }
