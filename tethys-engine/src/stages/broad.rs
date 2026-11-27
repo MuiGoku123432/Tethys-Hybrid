@@ -46,7 +46,7 @@ use crate::{ENGINE_VERSION, grid::WindowSums};
 
 /// Code version of the broad pass, its stage entry in the world key. It
 /// changes when broad tiles or tables change for the same inputs.
-pub const BROAD_CODE_VERSION: u32 = 9;
+pub const BROAD_CODE_VERSION: u32 = 10;
 /// Name of the broad pass in the world key and in its tiles' headers.
 pub const BROAD_STAGE: &str = "broad";
 /// Names of the per-event table sidecars: each band's half-width (uplift) and
@@ -109,12 +109,13 @@ pub const BROAD_LAYERS: &[LayerSpec] = &[
     LayerSpec {
         name: "plateau",
         units: "1",
-        meaning: "platform plateau strength: the share of the full platform-plateau lift the \
-                  broad crust adds at the cell (inland of the coast, away from convergent \
-                  boundaries, where the low-frequency selector picks); a pure function of the \
-                  world salt, the position and the shore and convergent distances, so it can \
-                  be recomputed; where flat-lying sediment cover was lifted (the Phase 3 hint \
-                  for flat strata and canyons)",
+        meaning: "platform plateau strength: the share of its shortfall to the target plateau \
+                  top (1.5 to 2 km, varying with the seed) that the broad crust lifts the ground \
+                  by at the cell (inland of the coast, away from convergent boundaries, where \
+                  the low-frequency selector picks); a pure function of the world salt, the \
+                  position and the shore and convergent distances, so it can be recomputed; \
+                  where flat-lying sediment cover was lifted (the Phase 3 hint for flat strata \
+                  and canyons)",
         valid: (0.0, 1.0),
         dtype: DType::F32,
         signed: false,
