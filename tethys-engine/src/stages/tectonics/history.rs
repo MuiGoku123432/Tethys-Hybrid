@@ -1537,6 +1537,26 @@ impl PresentFields {
 /// old, worn and low.
 pub const WORLD_HISTORY_SHARE: f64 = 0.3;
 
+/// The world path shifts the shared `regime_offset_mm_yr` by this many mm/yr
+/// (the shared default stays 20, which pins the per-tile cache keys), so
+/// `--set tectonics.regime_offset_mm_yr` still steers the world relative to
+/// the default. A lower offset raises R = Vup + 0.5 Vsub - offset, so more
+/// subduction margins shorten their upper plate into retro-arc fold-thrust
+/// belts and fewer stretch it into back-arc basins (RESEARCH Finding 5: at the
+/// shared 20, extension covered as much continental crust as shortening). The
+/// survey's iteration 3 sweep at 98,304 blocks ranked world offsets of 0, 10
+/// and 20; 10 is the one that keeps every hard check (an offset of 0 tripped
+/// the 98,304 seam test by 0.9 m at one edge).
+const WORLD_REGIME_OFFSET_DELTA_MM_YR: f32 = -10.0;
+
+/// The world path shifts the shared `regime_neutral_mm_yr` (half-width of the
+/// neutral band around R = 0) by this many mm/yr, floored at 0 when added, so
+/// `--set tectonics.regime_neutral_mm_yr` still steers the world relative to
+/// the default. A narrower band turns neutral margins into shortening or
+/// extension; see `WORLD_REGIME_OFFSET_DELTA_MM_YR` and the survey's iteration
+/// 3 sweep.
+const WORLD_REGIME_NEUTRAL_DELTA_MM_YR: f32 = -5.0;
+
 /// Steps of a world history on an n-cell domain (`WORLD_TRAVEL_WIDTHS`).
 pub fn world_steps(n: usize) -> usize {
     (WORLD_TRAVEL_WIDTHS * n as f64 / WORLD_STEP_CELLS).ceil() as usize
@@ -1564,6 +1584,8 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
     // The rules read the step length from the parameters (`relax`).
     let wp = TectonicsParams {
         step_myr: dt as f32,
+        regime_offset_mm_yr: p.regime_offset_mm_yr + WORLD_REGIME_OFFSET_DELTA_MM_YR,
+        regime_neutral_mm_yr: (p.regime_neutral_mm_yr + WORLD_REGIME_NEUTRAL_DELTA_MM_YR).max(0.0),
         ..p.clone()
     };
     // The side-fraction bounds on band widths keep a small per-tile domain's
