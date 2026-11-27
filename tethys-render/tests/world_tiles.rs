@@ -219,6 +219,7 @@ fn synthetic_world(out: &Path) -> (WorldSpec, [u8; 32], BroadHeights) {
         zone_depth_m: vec![0.0; cells],
         height: heights.height.clone(),
         base_elevation: heights.height.clone(),
+        plateau: vec![0.0; cells],
         band_widths_m: Vec::new(),
         oldest_widths_m: Vec::new(),
     };
@@ -321,7 +322,8 @@ fn each_stage_lists_its_stored_layers_and_the_default_is_region_height() {
             "low_cause",
             "zone_depth_m",
             "height",
-            "base_elevation"
+            "base_elevation",
+            "plateau"
         ]
     );
     assert_eq!(

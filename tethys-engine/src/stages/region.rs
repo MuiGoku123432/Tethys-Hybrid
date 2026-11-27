@@ -43,7 +43,7 @@ use crate::{ENGINE_VERSION, grid::WindowSums};
 
 /// Code version of the region pass, its stage entry in the world key. It
 /// changes when region files change for the same inputs.
-pub const REGION_CODE_VERSION: u32 = 7;
+pub const REGION_CODE_VERSION: u32 = 8;
 /// Name of the region pass in the world key and in its files' headers.
 pub const REGION_STAGE: &str = "region";
 /// A region whose core holds broad height at or above this (metres) is not

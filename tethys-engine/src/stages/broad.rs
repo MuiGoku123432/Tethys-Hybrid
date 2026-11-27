@@ -46,7 +46,7 @@ use crate::{ENGINE_VERSION, grid::WindowSums};
 
 /// Code version of the broad pass, its stage entry in the world key. It
 /// changes when broad tiles or tables change for the same inputs.
-pub const BROAD_CODE_VERSION: u32 = 8;
+pub const BROAD_CODE_VERSION: u32 = 9;
 /// Name of the broad pass in the world key and in its tiles' headers.
 pub const BROAD_STAGE: &str = "broad";
 /// Names of the per-event table sidecars: each band's half-width (uplift) and
@@ -106,6 +106,19 @@ pub const BROAD_LAYERS: &[LayerSpec] = &[
         dtype: DType::F32,
         signed: true,
     },
+    LayerSpec {
+        name: "plateau",
+        units: "1",
+        meaning: "platform plateau strength: the share of the full platform-plateau lift the \
+                  broad crust adds at the cell (inland of the coast, away from convergent \
+                  boundaries, where the low-frequency selector picks); a pure function of the \
+                  world salt, the position and the shore and convergent distances, so it can \
+                  be recomputed; where flat-lying sediment cover was lifted (the Phase 3 hint \
+                  for flat strata and canyons)",
+        valid: (0.0, 1.0),
+        dtype: DType::F32,
+        signed: false,
+    },
 ];
 
 /// The resolved parameters of the stages the broad pass runs, with their
@@ -161,6 +174,9 @@ pub struct Broad {
     pub height: Vec<f32>,
     /// The elevation before the island edifices are drawn.
     pub base_elevation: Vec<f32>,
+    /// The platform-plateau strength of each cell, 0 to 1 (see the `plateau`
+    /// layer spec).
+    pub plateau: Vec<f32>,
     /// Half-width of each uplift band in metres, by `zone_slot`.
     pub band_widths_m: Vec<f64>,
     /// Smoothing width of each belt's oldest land cell in metres, by event id.
@@ -240,7 +256,7 @@ pub fn broad_pass_tiled(
         border_taper(world.geometry.playable_blocks, at.x(x), at.z(z)) as f32
     });
 
-    let (mut elevation, low_cause) = {
+    let (mut elevation, low_cause, plateau) = {
         let boundary = codes(&h.boundary_type);
         drop(code);
         // The continental share, thickness and seafloor age come from smoothed
@@ -328,6 +344,7 @@ pub fn broad_pass_tiled(
         zone_depth_m,
         height,
         base_elevation,
+        plateau,
         band_widths_m,
         oldest_widths_m,
     })
@@ -921,6 +938,10 @@ pub fn write_broad(
         Layer {
             name: BROAD_LAYERS[4].name.to_owned(),
             data: LayerData::F32(broad.base_elevation.clone()),
+        },
+        Layer {
+            name: BROAD_LAYERS[5].name.to_owned(),
+            data: LayerData::F32(broad.plateau.clone()),
         },
     ];
     let param_hash = *blake3::hash(&p.bytes).as_bytes();

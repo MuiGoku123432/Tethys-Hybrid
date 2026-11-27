@@ -1470,6 +1470,88 @@ fn passive_margin_shoulder_m(
     MARGIN_SHOULDER_UP_M * passive * along * profile
 }
 
+const SALT_PLATFORM_PLATEAU: u64 = 0x5050_4c54; // "PPLT"
+/// Lift of a platform plateau at full strength: interior platform ground of
+/// the review seed stands at a median of about 830 m before the lift (the
+/// calibration run's median over the cells that reach full strength), so 900 m
+/// puts the top at about 1.5 to 2.0 km, the plateau top the user asked for.
+/// Raising it lifts every plateau by the same amount; the ground keeps its own
+/// relief, so the top stays as flat as the platform was.
+const PLATFORM_PLATEAU_UP_M: f64 = 900.0;
+/// Distance from the shore at which the lift is full (zero at the shore), so
+/// no coastline moves and a plateau starts well inland.
+const PLATFORM_PLATEAU_SHORE_M: f64 = 100_000.0;
+/// Distance from the nearest convergent boundary below which there is no lift
+/// and beyond which it is full: past the arc and today's 150 km retro-arc
+/// wedge, so these are platform plateaus and do not swallow active-margin
+/// ranges. Plan 02.2-06's first guess, 300 to 500 km, left no cell above
+/// strength 0.5 on the review seed: 86 % of the land lies within 300 km of a
+/// convergent boundary, because plates and continents are small.
+const PLATFORM_PLATEAU_ACTIVE_M: (f64, f64) = (150_000.0, 250_000.0);
+/// Wavelength of the low-frequency selector that picks where plateaus stand.
+/// A larger value makes fewer, wider plateaus.
+const PLATFORM_PLATEAU_WAVELENGTH_M: f64 = 1_200_000.0;
+/// Doubled-noise values at which the selector starts and reaches full weight;
+/// shifting both up makes plateaus rarer, and the width of the band sets the
+/// width of the escarpment. With the eligible ground this small, the selector
+/// picks about half of it (the first guess, 0.30 to 0.45, picked a tenth).
+const PLATFORM_PLATEAU_NOISE: (f64, f64) = (0.0, 0.2);
+
+/// Platform-plateau strength, 0 to 1, at (`x_m`, `z_m`) world metres for land
+/// at elevation `e`, `shore_m` metres from the nearest water and `active_m`
+/// metres from the nearest convergent boundary. The broad crust lifts the
+/// ground by `PLATFORM_PLATEAU_UP_M` times this: a Colorado-type plateau,
+/// interior platform ground raised as a block by mantle-frame uplift without
+/// crustal thickening, so flat-lying cover is lifted with its bedding intact
+/// (PLATEAU-RESEARCH Dossier #3; Spencer 1996, Roy et al. 2009).
+///
+/// The strength is `inland * stable * select`: `inland` rises by a smoothstep
+/// to full at `PLATFORM_PLATEAU_SHORE_M`; `stable` is zero within the first of
+/// `PLATFORM_PLATEAU_ACTIVE_M` of a convergent boundary and full beyond the
+/// second; `select` rises from 0 to 1 over `PLATFORM_PLATEAU_NOISE` of two
+/// octaves of low-frequency noise keyed by the world salt, so a plateau covers
+/// part of the eligible ground only. Zero at sea.
+///
+/// It is a pure function of the world salt, the world position, the shore and
+/// convergent distances and the sign of the elevation, so Phase 3 can
+/// recompute where flat-lying strata were lifted (the hint for canyons cut
+/// into lifted cover; the broad `plateau` layer stores it).
+// note: siblings `continental_swell_m` and `passive_margin_shoulder_m` share
+// the gate-plus-noise-selector shape but differ in profile, eligibility and
+// constants (three uses: a shared helper would carry a parameter per
+// difference), so this stays a separate function.
+fn platform_plateau_weight(
+    salt: u64,
+    (x_m, z_m): (f64, f64),
+    shore_m: f64,
+    active_m: f64,
+    e: f64,
+) -> f64 {
+    if e <= 0.0 || shore_m <= 0.0 {
+        return 0.0;
+    }
+    let inland = smoothstep(shore_m / PLATFORM_PLATEAU_SHORE_M);
+    let (lo, hi) = PLATFORM_PLATEAU_ACTIVE_M;
+    let stable = smoothstep((active_m - lo) / (hi - lo));
+    if inland == 0.0 || stable == 0.0 {
+        return 0.0;
+    }
+    let scale = 1.0 / PLATFORM_PLATEAU_WAVELENGTH_M;
+    let n = fbm(
+        salt,
+        SALT_PLATFORM_PLATEAU,
+        (0, 0),
+        2,
+        COAST_LACUNARITY,
+        COAST_GAIN,
+        x_m * scale,
+        z_m * scale,
+    );
+    let n = (2.0 * n).clamp(-1.0, 1.0);
+    let (a, b) = PLATFORM_PLATEAU_NOISE;
+    inland * stable * smoothstep((n - a) / (b - a))
+}
+
 /// Wavelength of the world path's change of shelf width along a coast, and
 /// the natural log of the largest factor it widens or narrows the shelf by
 /// (about four times either way).
@@ -1516,12 +1598,13 @@ fn world_shelf_width_at(seed: u64, p: &CrustParams, active_m: f64, x_m: f64, z_m
 /// patches take a cause or are filled as on the per-tile path, except that one
 /// of at least `INLAND_SEA_MIN_KM2` stays an inland sea
 /// (`LOW_CAUSE_INLAND_SEA`). The open sea below each coast is filled to a
-/// shelf and slope, faded by the taper. Returns elevation and `low_cause`.
+/// shelf and slope, faded by the taper. Returns elevation, `low_cause` and
+/// the platform-plateau strength of each cell (`platform_plateau_weight`).
 pub(crate) fn broad_crust(
     t: &BroadCrustInputs,
     g: &WorldGrid,
     p: &CrustParams,
-) -> (Vec<f32>, Vec<u8>) {
+) -> (Vec<f32>, Vec<u8>, Vec<f32>) {
     let w = g.cells;
     let mpc = g.metres_per_cell;
     // Structural elevation: isostasy, flexure with its moats filled, and
@@ -1559,7 +1642,7 @@ pub(crate) fn broad_crust(
     drop(convergent);
     let octaves = coast_octaves(p, mpc);
     let swell_wavelength = f64::from(p.swell_wavelength_m);
-    let mut elevation: Vec<f32> = crate::par::map_ranges(w, |rows| {
+    let (mut elevation, plateau): (Vec<f32>, Vec<f32>) = crate::par::map_ranges(w, |rows| {
         let mut out = Vec::with_capacity(rows.len() * w);
         for z in rows {
             let z_m = g.centre_m(z);
@@ -1576,13 +1659,23 @@ pub(crate) fn broad_crust(
                     active_dist[i] * mpc,
                     e,
                 );
+                let lift = platform_plateau_weight(
+                    g.salt,
+                    (x_m, z_m),
+                    shore[i] * mpc,
+                    active_dist[i] * mpc,
+                    e,
+                );
+                e += PLATFORM_PLATEAU_UP_M * lift;
                 e += coast_roughness_m(g.salt, p, octaves, x_m, z_m, e);
                 e += (-ABYSS_DEPTH_M - e) * f64::from(t.taper[i]);
-                out.push(e as f32);
+                out.push((e as f32, lift as f32));
             }
         }
         out
-    });
+    })
+    .into_iter()
+    .unzip();
     drop(shore);
     drop(structural);
     let rift: Vec<bool> = t.orogeny_type.iter().map(|&o| o == OROGENY_RIFT).collect();
@@ -1622,7 +1715,7 @@ pub(crate) fn broad_crust(
         |i| f64::from(t.taper[i]),
         shelf_width,
     );
-    (elevation, low_cause)
+    (elevation, low_cause, plateau)
 }
 
 /// Summit of a young volcano above sea level is this plus `EDIFICE_SUMMIT_PER_KM_M`
@@ -2551,7 +2644,9 @@ mod tests {
                 correction: &self.zeros,
                 taper: &self.zeros,
             };
-            broad_crust(&inputs, &grid(cells), &CrustParams::default())
+            let (elevation, low_cause, _) =
+                broad_crust(&inputs, &grid(cells), &CrustParams::default());
+            (elevation, low_cause)
         }
     }
 
@@ -2620,6 +2715,50 @@ mod tests {
             (0.2..=0.7).contains(&share),
             "shoulder covers {share} of the coast"
         );
+    }
+
+    /// The platform plateau is zero at sea, at the shore and within
+    /// `PLATFORM_PLATEAU_ACTIVE_M.0` of a convergent boundary, never leaves 0
+    /// to 1, never falls as the shore distance or the convergent distance
+    /// grows, covers part of the eligible ground only, and where it is 1 lifts
+    /// the ground by exactly `PLATFORM_PLATEAU_UP_M` (a constant: flat).
+    #[test]
+    fn the_platform_plateau_lifts_inland_stable_ground_flat_on_part_of_the_land() {
+        let (lo, hi) = PLATFORM_PLATEAU_ACTIVE_M;
+        let at = |k: usize| (k as f64 * 37_000.0, 12_345.0 + k as f64 * 1_000.0);
+        let weight = |k: usize, shore: f64, active: f64, e: f64| {
+            platform_plateau_weight(1, at(k), shore, active, e)
+        };
+        let (mut picked, mut full) = (0u32, 0u32);
+        for k in 0..400 {
+            assert_eq!(weight(k, PLATFORM_PLATEAU_SHORE_M, hi, 0.0), 0.0);
+            assert_eq!(weight(k, PLATFORM_PLATEAU_SHORE_M, hi, -50.0), 0.0);
+            assert_eq!(weight(k, 0.0, hi, 300.0), 0.0);
+            assert_eq!(weight(k, PLATFORM_PLATEAU_SHORE_M, lo, 300.0), 0.0);
+            assert_eq!(weight(k, PLATFORM_PLATEAU_SHORE_M, 0.0, 300.0), 0.0);
+            let (mut by_shore, mut by_active) = (0.0, 0.0);
+            for step in 0..=8 {
+                let f = f64::from(step) / 4.0;
+                let a = weight(k, f * PLATFORM_PLATEAU_SHORE_M, hi, 300.0);
+                let b = weight(k, PLATFORM_PLATEAU_SHORE_M, f * hi, 300.0);
+                assert!(a >= by_shore, "position {k}: shore step {step}: {a}");
+                assert!(b >= by_active, "position {k}: active step {step}: {b}");
+                (by_shore, by_active) = (a, b);
+            }
+            let w = weight(k, PLATFORM_PLATEAU_SHORE_M, hi, 300.0);
+            assert!((0.0..=1.0).contains(&w), "{w}");
+            picked += u32::from(w >= 0.5);
+            if w == 1.0 {
+                full += 1;
+                assert_eq!(PLATFORM_PLATEAU_UP_M * w, PLATFORM_PLATEAU_UP_M);
+            }
+        }
+        let share = f64::from(picked) / 400.0;
+        assert!(
+            (0.1..=0.6).contains(&share),
+            "plateaus cover {share} of the eligible ground"
+        );
+        assert!(full > 0, "no position reaches full strength");
     }
 
     /// Open sea is the water connected to the grid's edge, and its margin is
@@ -2711,7 +2850,7 @@ mod tests {
             correction: &correction,
             taper: &quiet.zeros,
         };
-        let (elevation, low_cause) = broad_crust(&inputs, &grid(cells), &CrustParams::default());
+        let (elevation, low_cause, _) = broad_crust(&inputs, &grid(cells), &CrustParams::default());
         let centre = 200 * cells + 230;
         assert_eq!(low_cause[centre], LOW_CAUSE_FORELAND);
         assert!(

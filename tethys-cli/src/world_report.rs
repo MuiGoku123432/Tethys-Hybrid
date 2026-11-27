@@ -9,9 +9,11 @@ use tethys_engine::determinism::check_world_determinism;
 use tethys_engine::params::{COARSE_CELL_BLOCKS, WORLD_METRES_PER_BLOCK};
 use tethys_engine::report::world::CONTINENT_KM2;
 use tethys_engine::report::world::{
-    GRID_COAST_BAND_M, HYPSOMETRY_EDGES_M, RANGE_HEADLINE_M, RANGE_MIN_ELONGATION, RANGE_MIN_KM2,
-    RANGE_MIN_LENGTH_KM, SEA_LEVEL_M, SEAM_FACTOR, SEAM_SLACK_M, SWAP_MAX_M, SWAP_MEAN_M,
-    SWAP_WINDOW_M, Upland, WorldReport, world_report,
+    BeltHeights, GRID_COAST_BAND_M, HEADROOM_BELT_MIN_M, HEADROOM_EDGES_M, HYPSOMETRY_EDGES_M,
+    LEVEL_UPLAND_HALF_WINDOW_M, LEVEL_UPLAND_HEIGHTS_M, LEVEL_UPLAND_RELIEF_M,
+    PLATEAU_STRENGTH_MIN, PLATEAU_TOP_STRENGTH, RANGE_HEADLINE_M, RANGE_MIN_ELONGATION,
+    RANGE_MIN_KM2, RANGE_MIN_LENGTH_KM, SEA_LEVEL_M, SEAM_FACTOR, SEAM_SLACK_M, SWAP_MAX_M,
+    SWAP_MEAN_M, SWAP_WINDOW_M, Upland, WorldReport, world_report,
 };
 use tethys_engine::stages::tectonics::history::{EventKind, RETRO_ARC_CODE};
 use tethys_engine::world;
@@ -247,6 +249,55 @@ fn print_report(r: &WorldReport) {
          {:.1} km history cell under each cell's centre (nearest subduction front within reach; \
          none beyond it)]",
         COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK / 1000.0
+    );
+    let side_km = r.playable_blocks as f64 * WORLD_METRES_PER_BLOCK / 1000.0;
+    let land_km2 = (r.land_share * side_km * side_km).max(f64::MIN_POSITIVE);
+    let [at_low, at_mid, at_high] = r.level_upland_km2;
+    let [low_m, mid_m, high_m] = LEVEL_UPLAND_HEIGHTS_M;
+    println!(
+        "level upland: {at_low:.0} km2 ({:.1} % of land) at or above {low_m:.0} m, {at_mid:.0} km2 \
+         at or above {mid_m:.0} m, {at_high:.0} km2 at or above {high_m:.0} m; retro-arc \
+         {:.0} km2 at or above {low_m:.0} m [land broad cells of the playable square whose broad \
+         height range in the window of about {:.0} km around the cell (clipped at the square's \
+         edge) is at most {LEVEL_UPLAND_RELIEF_M:.0} m; retro-arc by the history setting under \
+         the cell]",
+        100.0 * at_low / land_km2,
+        r.level_upland_retro_arc_km2,
+        2.0 * LEVEL_UPLAND_HALF_WINDOW_M / 1000.0
+    );
+    println!(
+        "plateau: {:.0} km2 ({:.1} % of land) at strength {PLATEAU_STRENGTH_MIN} or more, median \
+         height {} m where strength is {PLATEAU_TOP_STRENGTH} or more [land broad cells of the \
+         playable square by the broad plateau layer]",
+        r.plateau_km2,
+        100.0 * r.plateau_km2 / land_km2,
+        r.plateau_top_median_m
+            .map_or("-".to_owned(), |m| format!("{m:.0}")),
+    );
+    let bands: Vec<String> = r
+        .headroom_km2
+        .iter()
+        .zip(HEADROOM_EDGES_M)
+        .enumerate()
+        .map(|(k, (km2, from))| match HEADROOM_EDGES_M.get(k + 1) {
+            Some(to) => format!("{from:.0}..{to:.0} m {km2:.0} km2"),
+            None => format!("above {from:.0} m {km2:.0} km2"),
+        })
+        .collect();
+    let [collision, retro_arc] = r.belt_heights;
+    let belt = |name: &str, b: &BeltHeights| {
+        format!(
+            "{name} {:.0} km2 median {:.0} m, 99th percentile {:.0} m, max {:.0} m",
+            b.area_km2, b.median_m, b.p99_m, b.max_m
+        )
+    };
+    println!(
+        "headroom: land by height {}; belt ground at or above {HEADROOM_BELT_MIN_M:.0} m: {}; {} \
+         [land broad cells of the playable square; belt ground by the history setting under the \
+         cell]",
+        bands.join(", "),
+        belt("collision", &collision),
+        belt("retro-arc", &retro_arc)
     );
     let land_bands: Vec<String> = r
         .land_hypsometry

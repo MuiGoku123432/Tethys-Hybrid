@@ -18,7 +18,7 @@ use crate::params::{
 };
 use crate::pipeline::EngineError;
 use crate::stages::tectonics::features::FeatureKind;
-use crate::stages::tectonics::history::{CONTINENTAL, REGIME_EXTENDING};
+use crate::stages::tectonics::history::{CONTINENTAL, EventKind, REGIME_EXTENDING, RETRO_ARC_CODE};
 use crate::torus::wrap_period;
 use crate::world::{RegionJobs, World, WorldRegions};
 
@@ -49,6 +49,28 @@ pub const SWAP_MAX_M: f64 = 150.0;
 /// `SEAM_SLACK_M`.
 pub const SEAM_FACTOR: f64 = 1.1;
 pub const SEAM_SLACK_M: f64 = 1.0;
+/// The level-upland line counts land at or above each of these broad heights,
+/// in metres.
+pub const LEVEL_UPLAND_HEIGHTS_M: [f32; 3] = [1200.0, 2000.0, 3000.0];
+/// Half side of the level-upland window in metres: the window is the square
+/// of about 10 km around the cell, clipped at the playable square's edge.
+pub const LEVEL_UPLAND_HALF_WINDOW_M: f64 = 5000.0;
+/// A cell is level when the broad height range (highest minus lowest) in its
+/// window is at most this many metres.
+pub const LEVEL_UPLAND_RELIEF_M: f32 = 300.0;
+/// The plateau line counts land cells whose broad `plateau` strength is at
+/// least this.
+pub const PLATEAU_STRENGTH_MIN: f32 = 0.5;
+/// The plateau top height is the median broad height of land cells whose
+/// `plateau` strength is at least this.
+pub const PLATEAU_TOP_STRENGTH: f32 = 0.9;
+/// Lower edges in metres of the headroom bands of the high-land share: land
+/// at or above 3000 m is split at each of these (plan 02.2-07's evidence for
+/// how far peaks stand above an Altiplano-height plateau).
+pub const HEADROOM_EDGES_M: [f32; 4] = [3000.0, 4000.0, 5000.0, 6000.0];
+/// The headroom line gives the height of belt ground at or above this, in
+/// metres, by history setting.
+pub const HEADROOM_BELT_MIN_M: f32 = 1000.0;
 
 /// Hillshades a `w` x `h` row-major height grid at the given metres per cell,
 /// returning one shade per cell.
@@ -630,6 +652,75 @@ fn grid_steps(height: &[f32], n: usize, boundary_x: &[bool], boundary_z: &[bool]
     }
 }
 
+/// Whether the `n` x `n` row-major `height` grid is level at each cell: the
+/// height range (highest minus lowest) over the square window of `half`
+/// cells either side, clipped at the grid's edge, is at most `relief_m`.
+/// Separable running extremes: along rows, then along columns.
+// note: the sibling `world::cut::sliding_min` is private, start-indexed, f64
+// and wraps; the playable square does not wrap and needs a centred, clipped
+// window, so this stays a separate helper (two uses).
+fn level_cells(height: &[f32], n: usize, half: usize, relief_m: f32) -> Vec<bool> {
+    let mut row_max = vec![0f32; n * n];
+    let mut row_min = vec![0f32; n * n];
+    for z in 0..n {
+        let row = &height[z * n..(z + 1) * n];
+        for x in 0..n {
+            let window = &row[x.saturating_sub(half)..=(x + half).min(n - 1)];
+            let (mut hi, mut lo) = (f32::MIN, f32::MAX);
+            for &v in window {
+                hi = hi.max(v);
+                lo = lo.min(v);
+            }
+            row_max[z * n + x] = hi;
+            row_min[z * n + x] = lo;
+        }
+    }
+    let mut level = vec![false; n * n];
+    let mut hi = vec![0f32; n];
+    let mut lo = vec![0f32; n];
+    for z in 0..n {
+        let (first, last) = (z.saturating_sub(half), (z + half).min(n - 1));
+        hi.copy_from_slice(&row_max[first * n..(first + 1) * n]);
+        lo.copy_from_slice(&row_min[first * n..(first + 1) * n]);
+        for k in first + 1..=last {
+            for x in 0..n {
+                hi[x] = hi[x].max(row_max[k * n + x]);
+                lo[x] = lo[x].min(row_min[k * n + x]);
+            }
+        }
+        for x in 0..n {
+            level[z * n + x] = hi[x] - lo[x] <= relief_m;
+        }
+    }
+    level
+}
+
+/// The broad heights of the belt ground (at or above `HEADROOM_BELT_MIN_M`)
+/// of one history setting.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct BeltHeights {
+    pub area_km2: f64,
+    pub median_m: f64,
+    pub p99_m: f64,
+    pub max_m: f64,
+}
+
+/// The summary of `heights` (sorted in place) over cells of `cell_km2`.
+fn belt_heights(heights: &mut [f32], cell_km2: f64) -> BeltHeights {
+    heights.sort_by(f32::total_cmp);
+    let at = |q: f64| {
+        heights
+            .get(((heights.len() as f64 - 1.0) * q).round() as usize)
+            .map_or(0.0, |&v| f64::from(v))
+    };
+    BeltHeights {
+        area_km2: heights.len() as f64 * cell_km2,
+        median_m: at(0.5),
+        p99_m: at(0.99),
+        max_m: at(1.0),
+    }
+}
+
 /// The world report of one created world.
 #[derive(Debug, Clone)]
 pub struct WorldReport {
@@ -656,6 +747,27 @@ pub struct WorldReport {
     /// centre, indexed by `REGIME_*` code (0 none, 1 shortening, 2 neutral,
     /// 3 extending; codes above 3 count under 0).
     pub regime_km2: [f64; 4],
+    /// Area in km2 of land broad cells of the playable square that are level
+    /// (`level_cells`: height range in the window of about 10 km at most
+    /// `LEVEL_UPLAND_RELIEF_M`) and at or above each `LEVEL_UPLAND_HEIGHTS_M`
+    /// height, in that order.
+    pub level_upland_km2: [f64; 3],
+    /// Of the level land at or above the first `LEVEL_UPLAND_HEIGHTS_M`
+    /// height, the area in km2 whose history setting is a retro-arc belt.
+    pub level_upland_retro_arc_km2: f64,
+    /// Area in km2 of land broad cells of the playable square whose `plateau`
+    /// strength is at least `PLATEAU_STRENGTH_MIN`.
+    pub plateau_km2: f64,
+    /// Median broad height in metres of land cells whose `plateau` strength is
+    /// at least `PLATEAU_TOP_STRENGTH`; `None` when there are none.
+    pub plateau_top_median_m: Option<f64>,
+    /// Area in km2 of land in each `HEADROOM_EDGES_M` band: band i from edge
+    /// i up to edge i + 1, the last from its edge up.
+    pub headroom_km2: [f64; 4],
+    /// Heights of collision belt ground and of retro-arc belt ground (history
+    /// setting under the cell; broad height at or above `HEADROOM_BELT_MIN_M`),
+    /// in that order.
+    pub belt_heights: [BeltHeights; 2],
     /// How much terrain is locked to the history's 4.8 km grid.
     pub grid: GridSteps,
     pub seams: SeamStats,
@@ -757,6 +869,63 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
             .filter(|&v| v > SEA_LEVEL_M),
     );
     let hypsometry = hypsometry(playable_heights.iter().copied());
+    let half = (LEVEL_UPLAND_HALF_WINDOW_M / (cb as f64 * WORLD_METRES_PER_BLOCK)).round() as usize;
+    let level = level_cells(&playable_heights, n, half, LEVEL_UPLAND_RELIEF_M);
+    let mut level_upland_cells = [0usize; 3];
+    let mut level_retro_arc_cells = 0usize;
+    for ((&v, &is_level), &code) in playable_heights.iter().zip(&level).zip(&setting) {
+        if !is_level || v <= SEA_LEVEL_M {
+            continue;
+        }
+        for (count, &at) in level_upland_cells.iter_mut().zip(&LEVEL_UPLAND_HEIGHTS_M) {
+            *count += usize::from(v >= at);
+        }
+        level_retro_arc_cells +=
+            usize::from(v >= LEVEL_UPLAND_HEIGHTS_M[0] && code == RETRO_ARC_CODE);
+    }
+    drop(level);
+    let mut plateau_cells = 0usize;
+    let mut plateau_tops: Vec<f32> = Vec::new();
+    for (z, row) in playable_heights.chunks_exact(n).enumerate() {
+        let strength = &broad.plateau[(apron + z) * cells + apron..][..n];
+        for (&v, &s) in row.iter().zip(strength) {
+            if v <= SEA_LEVEL_M {
+                continue;
+            }
+            plateau_cells += usize::from(s >= PLATEAU_STRENGTH_MIN);
+            if s >= PLATEAU_TOP_STRENGTH {
+                plateau_tops.push(v);
+            }
+        }
+    }
+    let mut headroom_cells = [0usize; 4];
+    let mut collision_heights: Vec<f32> = Vec::new();
+    let mut retro_arc_heights: Vec<f32> = Vec::new();
+    for (&v, &code) in playable_heights.iter().zip(&setting) {
+        for (count, edges) in headroom_cells.iter_mut().zip(HEADROOM_EDGES_M.windows(2)) {
+            *count += usize::from(v >= edges[0] && v < edges[1]);
+        }
+        headroom_cells[3] += usize::from(v >= HEADROOM_EDGES_M[3]);
+        if v >= HEADROOM_BELT_MIN_M {
+            match code {
+                c if c == EventKind::Collision.code() => collision_heights.push(v),
+                RETRO_ARC_CODE => retro_arc_heights.push(v),
+                _ => {}
+            }
+        }
+    }
+    let belts = [
+        belt_heights(&mut collision_heights, cell_km2),
+        belt_heights(&mut retro_arc_heights, cell_km2),
+    ];
+    drop((collision_heights, retro_arc_heights));
+    plateau_tops.sort_by(f32::total_cmp);
+    let plateau_top_median_m = match plateau_tops.len() {
+        0 => None,
+        k if k % 2 == 1 => Some(f64::from(plateau_tops[k / 2])),
+        k => Some(0.5 * (f64::from(plateau_tops[k / 2 - 1]) + f64::from(plateau_tops[k / 2]))),
+    };
+    drop(plateau_tops);
     let range_grid = RangeGrid {
         w: n,
         h: n,
@@ -843,6 +1012,12 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
         land_hypsometry,
         ranges,
         regime_km2: regime_cells.map(|c| c as f64 * cell_km2),
+        level_upland_km2: level_upland_cells.map(|c| c as f64 * cell_km2),
+        level_upland_retro_arc_km2: level_retro_arc_cells as f64 * cell_km2,
+        plateau_km2: plateau_cells as f64 * cell_km2,
+        plateau_top_median_m,
+        headroom_km2: headroom_cells.map(|c| c as f64 * cell_km2),
+        belt_heights: belts,
         grid: steps,
         seams: seams(side as usize, &edges),
         swap: swap_stats(&diffs),
@@ -893,6 +1068,39 @@ mod tests {
                 mask[z * w + x] = true;
             }
         }
+    }
+
+    #[test]
+    fn level_cells_mark_flat_high_ground_and_clip_the_window_at_the_edge() {
+        // 12 x 12 at 1000 m, with a 400 m step along x = 8 (cells 8 and up
+        // stand at 1400 m) and a 100 m ripple on the left half.
+        let n = 12;
+        let mut height = vec![1000.0f32; n * n];
+        for z in 0..n {
+            for x in 0..n {
+                if x >= 8 {
+                    height[z * n + x] = 1400.0;
+                } else if (x + z) % 2 == 0 {
+                    height[z * n + x] += 100.0;
+                }
+            }
+        }
+        let level = level_cells(&height, n, 2, 300.0);
+        // A window of 2 cells either side reaches the step from x = 6 to 9.
+        for z in 0..n {
+            for x in 0..n {
+                let near_step = (6..10).contains(&x);
+                assert_eq!(level[z * n + x], !near_step, "cell ({x}, {z})");
+            }
+        }
+        // The window is clipped at the edge: a corner cell sees 3 x 3 cells.
+        let flat = vec![500.0f32; n * n];
+        assert!(level_cells(&flat, n, 6, 0.0).iter().all(|&l| l));
+        let mut spike = flat.clone();
+        spike[n * n - 1] = 900.0;
+        let level = level_cells(&spike, n, 2, 300.0);
+        assert!(!level[(n - 3) * n + (n - 3)], "inside the spike's window");
+        assert!(level[0], "outside it, in the opposite corner");
     }
 
     #[test]
