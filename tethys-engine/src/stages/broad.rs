@@ -254,8 +254,6 @@ pub fn broad_pass_tiled(
     let orogeny = codes(&present.orogeny_type);
     let event: Vec<u16> = code.iter().map(|&c| present.event_id[c as usize]).collect();
     let orogeny_age = sample(&sampler, &at, whole, &present.orogeny_age);
-    let wedge = sample(&sampler, &at, whole, &present.wedge_position);
-    let deform_age = sample(&sampler, &at, whole, &present.deform_age);
     let taper: Vec<f32> = map_cells(whole, |x, z| {
         border_taper(world.geometry.playable_blocks, at.x(x), at.z(z)) as f32
     });
@@ -297,12 +295,14 @@ pub fn broad_pass_tiled(
     crust::draw_edifices(&mut elevation, &grid, &edifices, &taper);
     drop(taper);
 
+    let wedge = sample(&sampler, &at, whole, &present.wedge_position);
     let (zone_depth_m, band_widths_m) =
         uplift::world_zones(&orogeny, &orogeny_age, &wedge, &event, cells, mpc);
     // Back-arc plateau interiors count as plateau where their folds fade.
     for ((strength, &code), &depth) in plateau.iter_mut().zip(&orogeny).zip(&zone_depth_m) {
         *strength = strength.max(1.0 - retro_arc_fold_taper(code, depth));
     }
+    let deform_age = sample(&sampler, &at, whole, &present.deform_age);
     let oldest_widths_m = relief::oldest_widths(
         &elevation,
         &orogeny,

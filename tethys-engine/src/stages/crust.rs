@@ -1609,23 +1609,13 @@ fn platform_plateau_lift_m(strength: f64, top_m: f64, ground_m: f64) -> f64 {
 // the two stay separate (two uses).
 fn land_ground_m(e: &[f32], w: usize, radius: usize) -> Vec<f32> {
     let window = |i: usize| (i.saturating_sub(radius), (i + radius + 1).min(w));
-    let mut row_sum = vec![0f32; w * w];
-    let mut row_count = vec![0u16; w * w];
+    // The incoming row is added before the outgoing one is removed. Keep one
+    // extra slot so both are available in the same floating-point order.
+    let rows = w.min(radius.saturating_mul(2).saturating_add(2));
+    let mut row_sum = vec![0f32; rows * w];
+    let mut row_count = vec![0u16; rows * w];
     let mut prefix_sum = vec![0f64; w + 1];
     let mut prefix_count = vec![0u32; w + 1];
-    for z in 0..w {
-        for x in 0..w {
-            let v = e[z * w + x];
-            let land = v > 0.0;
-            prefix_sum[x + 1] = prefix_sum[x] + if land { f64::from(v) } else { 0.0 };
-            prefix_count[x + 1] = prefix_count[x] + u32::from(land);
-        }
-        for x in 0..w {
-            let (lo, hi) = window(x);
-            row_sum[z * w + x] = (prefix_sum[hi] - prefix_sum[lo]) as f32;
-            row_count[z * w + x] = (prefix_count[hi] - prefix_count[lo]) as u16;
-        }
-    }
     let mut out = vec![0f32; w * w];
     let mut sum = vec![0f64; w];
     let mut count = vec![0u32; w];
@@ -1633,16 +1623,27 @@ fn land_ground_m(e: &[f32], w: usize, radius: usize) -> Vec<f32> {
     for z in 0..w {
         let (lo, hi) = window(z);
         while end < hi {
+            let slot = (end % rows) * w;
             for x in 0..w {
-                sum[x] += f64::from(row_sum[end * w + x]);
-                count[x] += u32::from(row_count[end * w + x]);
+                let v = e[end * w + x];
+                let land = v > 0.0;
+                prefix_sum[x + 1] = prefix_sum[x] + if land { f64::from(v) } else { 0.0 };
+                prefix_count[x + 1] = prefix_count[x] + u32::from(land);
+            }
+            for x in 0..w {
+                let (left, right) = window(x);
+                row_sum[slot + x] = (prefix_sum[right] - prefix_sum[left]) as f32;
+                row_count[slot + x] = (prefix_count[right] - prefix_count[left]) as u16;
+                sum[x] += f64::from(row_sum[slot + x]);
+                count[x] += u32::from(row_count[slot + x]);
             }
             end += 1;
         }
         while first < lo {
+            let slot = (first % rows) * w;
             for x in 0..w {
-                sum[x] -= f64::from(row_sum[first * w + x]);
-                count[x] -= u32::from(row_count[first * w + x]);
+                sum[x] -= f64::from(row_sum[slot + x]);
+                count[x] -= u32::from(row_count[slot + x]);
             }
             first += 1;
         }
