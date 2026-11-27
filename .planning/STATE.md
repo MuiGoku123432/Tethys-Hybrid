@@ -4,11 +4,11 @@ milestone: v1.0
 current_phase: "02.2"
 current_phase_name: Finite World
 status: executing
-stopped_at: 02.2-03 at checkpoint Task 3 (user flyover, awaiting)
-last_updated: "2026-11-26T22:44:31.230Z"
+stopped_at: Completed 02.2-03-PLAN.md (flyover approved)
+last_updated: "2026-11-27T00:07:23.816Z"
 last_activity: 2026-11-25
 last_activity_desc: Phase 02.2 U9 region detail pass committed; GSD records synced with Compound Engineering work
-state_head: 27f181345dbb74ccdd55a6bb4a91566b3d426666
+state_head: 45e8bdd3da2b4dc7aa3081e23c54a1a85ef01ccc
 progress:
   total_phases: 12
   completed_phases: 3
@@ -109,6 +109,7 @@ Progress: [████░░░░░░] 40%
 | Phase 02 P09 | n/a | 3 tasks | 2 files |
 | Phase 02.2 P01 | 72 min | 3 tasks | 4 files |
 | Phase 02.2 P02 | 104 min | 3 tasks | 10 files |
+| Phase 02.2 P03 | 85 min | 3 tasks | 4 files |
 
 ## Accumulated Context
 
@@ -223,6 +224,7 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 02.2]: 02.2-01: range thresholds fixed for plans 02..04 (500/1000/1500/2000 m, 2,000 km2 floor, 100 km length, elongation 3, headline 1000 m); CLI world report test re-pointed to regions 6,1 and 6,2
 - [Phase 02.2]: U14 iteration 1: relict orogens approved at the flyover; RELICT_CURL_RAD 0.015 per cell (0.15 spirals belts)
 - [Phase 02.2]: Plan 02.2-05 (grid-artifact smoothing, from the user's flyover note) runs before 02.2-03 and 02.2-04
+- [Phase 02.2]: Plan 02.2-03: rift shoulders approved at the plan constants (1,200 m crest, 40 km, 150 km fall); plateaus to be researched and planned after plan 04, more mountains deferred
 
 ### Pending Todos
 
@@ -265,6 +267,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-26T22:44:30.538Z
-Stopped at: 02.2-03 at checkpoint Task 3 (user flyover, awaiting)
-Resume file: .planning/phases/02.2-finite-world/02.2-03-SUMMARY.md
+Last session: 2026-11-27T00:07:23.440Z
+Stopped at: Completed 02.2-03-PLAN.md (flyover approved)
+Resume file: None
