@@ -1482,7 +1482,9 @@ fn the_world_determinism_check_passes_and_catches_an_altered_region_file() {
         .set("world_map.world_width_blocks", "100000")
         .expect("valid override");
     let work = fresh_dir("world-determinism");
-    let only = [(3, 3), (4, 3), (3, 4)];
+    // Land-holding regions on seed 1 at this width since the 02.2 tuning
+    // (the same picks as the ENG-08 script); 3,3 / 4,3 / 3,4 are ocean-only now.
+    let only = [(3, 2), (4, 4), (3, 5)];
     let report = check_world_determinism(1, &overrides, &work, 4, Some(&only), &no_events)
         .expect("runs the check");
     assert!(report.differences.is_empty(), "{:?}", report.differences);
