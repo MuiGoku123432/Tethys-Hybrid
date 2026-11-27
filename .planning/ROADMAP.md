@@ -80,7 +80,7 @@ Plans:
 **Requirements**: VWR-02, VWR-03, VWR-04 (refined for the human-facing native UI)
 **Depends on:** Phase 1, including the continent-base gap closure from 01-UAT.md
 **UI hint**: yes
-**Plans:** 5/5 plans complete
+**Plans:** 5/7 plans complete
 
 Plans:
 **Wave 1**
@@ -226,7 +226,7 @@ Plans:
 **Goal:** Flying over a Tethys seed in the viewer feels like looking at a real world at a believable scale. One finite world per seed (default 200k blocks, accepted 100k–400k) is simulated whole: plates drift on a wrapped domain building continents of different sizes, island arcs, hotspot chains, rifted microcontinents and real ocean floor; a whole-world pass at about 800 m sets the broad landscape; 400 m regional detail is refined in the background, nearest first, and cached. The playable world has an ocean border; playing these worlds in Minecraft is Phase 02.3; an in-game wrap stays after the POC.
 **Requirements**: Plan R1–R18 (no new REQUIREMENTS.md IDs)
 **Depends on:** Phase 02.1
-**Plans:** 5/5 plans executed (U1–U13 in the Compound Engineering plan doc; U14 in 4 GSD plans)
+**Plans:** 5/7 plans executed (U1–U13 in the Compound Engineering plan doc; U14 in 4 GSD plans)
 
 **Success Criteria** (what must be TRUE):
   1. The user flies over several seeds in the viewer, including review seed 2444543505858278042 and random seeds, and judges them real and to scale (human gate).
@@ -251,6 +251,12 @@ Plans:
 
 **Wave 5** *(blocked on Wave 4 completion)*
 - [x] 02.2-04-PLAN.md — U14 iteration 3: world-only upper-plate regime tuning; survey, flyover
+
+**Wave 6** *(blocked on Wave 5 completion)*
+- [ ] 02.2-06-PLAN.md — U14 plateaus (Colorado type): platform plateaus in broad_crust, viewer `plateau` layer, level-upland report line, world key from the run parameters; survey, flyover
+
+**Wave 7** *(blocked on Wave 6 approval)*
+- [ ] 02.2-07-PLAN.md — U14 plateaus (Altiplano type): wider back-arc wedge with tapered interior folds (history change); gate, survey, flyover
 
 **Cross-cutting constraints:** <!-- gsd:generated -->
 - World creation at 196,608 blocks takes at most 600 s and at most 16,000,000,000 bytes resident on each gate seed (criterion 5)
@@ -300,6 +306,7 @@ Plans:
 **Goal**: On a simulated continent every river reaches the sea or a lake, lakes keep their outlets, rock hardness shapes the erosion, and the developer can trace, tune, compare and review all of it.
 **Depends on**: Phase 1 and Phase 01.2 (erosion is tuned on the tectonic base; sequenced after Phase 2 to retire native and biome risk first; no technical dependency on Phase 2)
 **Requirements**: GEO-01, WAT-01, WAT-02, WAT-03, WAT-04, PERF-01, VWR-05, VWR-06, VWR-07, VWR-08, VWR-09
+**Scope note (2026-11-26, user decision; 02.2-CONTEXT.md "Plateaus"):** canyons cut into the Phase 02.2 plateaus (Colorado-type platform plateaus from plan 02.2-06, Altiplano-type back-arc plateaus from plan 02.2-07) are an explicit Phase 3 goal. The broad `plateau` layer and the history's `cover_thickness` mark where lifted flat-lying strata sit (02.2-PLATEAU-RESEARCH.md "What Phase 3 needs"). Phase 3 planning must also read the finite world's fields, since this section still describes one continent.
 **Success Criteria** (what must be TRUE):
   1. In the viewer the water layers show lakes with a recorded level and outlet, and rivers cut into the land branching from headwaters to the sea or a lake; a lake sets the level of rivers passing through it, and a closed basin ends in a terminal lake rather than disappearing.
   2. `tethys report` for a continent shows 0 leaking rivers and every river ending at the sea or a lake (terminal lakes in closed basins count), with a river and lake inventory; any failure appears as check-overlay markers at its location.

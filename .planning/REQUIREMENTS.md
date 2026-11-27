@@ -98,7 +98,7 @@ These are not v1 requirements and have no IDs. Promoting any of them needs an ex
 |---------|--------|
 | Karst, dunes, volcanoes, reefs, periglacial landforms | Decided out of POC scope (DEC-05); slot in later as new stages |
 | Custom caves | Decided out of POC scope (DEC-05); POC keeps vanilla-style caves plus the water-safety mask |
-| Plateaus (Example B), desert basins (Example D), tropical karst (Example E) | Decided out of POC scope; Scenes A and C only |
+| Desert basins (Example D), tropical karst (Example E) | Decided out of POC scope; Scenes A and C only. Plateaus (Example B) left this row on 2026-11-26 by user decision (02.2-CONTEXT.md "Plateaus"): plateau bases are built in Phase 02.2 (plan 02.2-06 Colorado-type, plan 02.2-07 Altiplano-type) and canyons cut into them are an explicit Phase 3 goal; mesas, buttes, slot canyons, volcanic plateaus and tepuis stay out |
 | Oxbow-level river detail | Decided out of POC scope (DEC-05) |
 | Structures and structure compatibility | "No structures and no compatibility work yet" (DEC-05) |
 | A hundreds-entry landform library as explicit generators | Scope risk; most landforms should emerge from a few processes (DEC-A13) |
