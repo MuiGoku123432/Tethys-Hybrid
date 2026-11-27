@@ -219,7 +219,7 @@ const _: () = assert!(world_layout::WORLD_PLATES_MAX <= MAX_WORLD_PLATES);
 /// Code version of the world tectonics history, the `world_tectonics` stage
 /// of the world key. It changes when world history bytes change; the
 /// per-tile stage keeps its own `code_version`.
-pub const WORLD_CODE_VERSION: u32 = 7;
+pub const WORLD_CODE_VERSION: u32 = 8;
 
 /// The world's `event_id` layer: a world history logs more than the 255
 /// episodes a per-tile u8 layer can name, so world files store it as u16.

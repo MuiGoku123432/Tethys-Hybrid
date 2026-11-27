@@ -1557,9 +1557,27 @@ const WORLD_REGIME_OFFSET_DELTA_MM_YR: f32 = -10.0;
 /// 3 sweep.
 const WORLD_REGIME_NEUTRAL_DELTA_MM_YR: f32 = -5.0;
 
+/// The world path shifts the shared `wedge_taper_deg` by this many degrees,
+/// clamped to at least 1.0, so `--set tectonics.wedge_taper_deg` still steers
+/// the world relative to the shared 7.0 (which pins the per-tile cache keys).
+/// `wedge_width_m` (rules.rs) is `WEDGE_WIDTH_COMPRESSION` x sqrt(2 S h / tan
+/// taper), so a lower taper widens every retro-arc wedge: at 1.1 degrees (a
+/// widen factor of 2.5) each wedge is 2.5 times as wide, and the level inner
+/// half the wedge builds at the crust ceiling (PLATEAU-RESEARCH Finding 3)
+/// reaches back-arc plateau size. Picked from the survey's Altiplano widening
+/// sweep; it is a history change (world tectonics 8).
+const WORLD_WEDGE_TAPER_DELTA_DEG: f32 = -5.9;
+
+/// The world path shifts the shared `wedge_max_width_m` by this many metres,
+/// floored at 10,000 when added, so `--set tectonics.wedge_max_width_m` still
+/// steers the world relative to the shared 150 km. The cap moves with the taper
+/// (see `WORLD_WEDGE_TAPER_DELTA_DEG`): at the shared 150 km it would cut the
+/// widened wedges back. 375 km is the widen factor 2.5 cap.
+const WORLD_WEDGE_MAX_WIDTH_DELTA_M: f32 = 225_000.0;
+
 /// The tectonics parameters the world history runs with: the shared
 /// parameters `p` with every world-only delta applied (the two
-/// `WORLD_REGIME_*` shifts today). This is the single place world-only tuning
+/// `WORLD_REGIME_*` shifts and the two `WORLD_WEDGE_*` shifts today). This is the single place world-only tuning
 /// is applied: `run_world` runs on its output, and `WorldConfig::resolve`
 /// serialises it into the bytes the world key hashes, so a change to any delta
 /// moves the world key with no version bump. Add every new world-only delta
@@ -1569,6 +1587,8 @@ pub fn world_params(p: &TectonicsParams) -> TectonicsParams {
     TectonicsParams {
         regime_offset_mm_yr: p.regime_offset_mm_yr + WORLD_REGIME_OFFSET_DELTA_MM_YR,
         regime_neutral_mm_yr: (p.regime_neutral_mm_yr + WORLD_REGIME_NEUTRAL_DELTA_MM_YR).max(0.0),
+        wedge_taper_deg: (p.wedge_taper_deg + WORLD_WEDGE_TAPER_DELTA_DEG).max(1.0),
+        wedge_max_width_m: (p.wedge_max_width_m + WORLD_WEDGE_MAX_WIDTH_DELTA_M).max(10_000.0),
         ..p.clone()
     }
 }
@@ -3635,5 +3655,28 @@ mod tests {
                 .any(|e| e.kind == EventKind::Rift && e.plates == (1, 2)),
             "no rift episode logged"
         );
+    }
+
+    #[test]
+    fn world_params_widen_the_wedge_and_clamp_to_valid_values() {
+        let shared = TectonicsParams::default();
+        assert_eq!(shared.wedge_taper_deg, 7.0);
+        assert_eq!(shared.wedge_max_width_m, 150_000.0);
+        let world = world_params(&shared);
+        assert!(
+            (world.wedge_taper_deg - 1.1).abs() < 1e-5,
+            "{}",
+            world.wedge_taper_deg
+        );
+        assert!((world.wedge_max_width_m - 375_000.0).abs() < 1e-3);
+        // A shared value steered low is clamped to a valid taper and width.
+        let low = TectonicsParams {
+            wedge_taper_deg: 2.0,
+            wedge_max_width_m: 12_000.0,
+            ..TectonicsParams::default()
+        };
+        let clamped = world_params(&low);
+        assert_eq!(clamped.wedge_taper_deg, 1.0);
+        assert!(clamped.wedge_max_width_m >= 10_000.0);
     }
 }
