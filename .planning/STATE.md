@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "02.2"
 current_phase_name: Finite World
 status: executing
-stopped_at: Completed 02.2-06-PLAN.md (second flyover approved, scaled lift); plan 02.2-07 next
-last_updated: "2026-11-27T18:44:43.836Z"
+stopped_at: Completed 02.2-07-PLAN.md (flyover approved)
+last_updated: "2026-11-27T20:30:05.999Z"
 last_activity: 2026-11-25
 last_activity_desc: Phase 02.2 U9 region detail pass committed; GSD records synced with Compound Engineering work
-state_head: ff1471cdc63d118d488cb4b0531e23c086b32c04
+state_head: bebd4912e88b075cec501ef20cb93983063e093e
 progress:
   total_phases: 12
   completed_phases: 3
   total_plans: 48
-  completed_plans: 47
+  completed_plans: 48
 milestone_name: POC
 ---
 
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-11-21)
 Phase: 02.2 (Finite World) — READY TO EXECUTE
 Plan: units U1–U9 of 13 committed (U4 world-tectonics gate passed, 02.2-SURVEY.md); U10 in progress (uncommitted); U11 viewer LOD, U12 report/determinism/ENG-08, U13 survey and records remain
 Status: Executing. Phase gate is the user's viewer flyover of several seeds (criterion 1)
-U14 (more mountain ranges): plans 02.2-01 to 02.2-05 and 02.2-06 (Colorado platform plateaus, scaled lift to a 1.5-2 km target top, broad 10, region 9, world key fix; flyover approved 2026-11-27) complete; plan 02.2-07 (Altiplano, decides top height A or B from measured headroom) runs next
+U14 (more mountain ranges): plans 02.2-01 to 02.2-07 complete. 02.2-06 (Colorado platform plateaus, scaled lift to a 1.5-2 km target top, world key fix) and 02.2-07 (Altiplano: choice A, wedge widened 2.5 times via world_params, fold taper in wide retro-arc belts; world 8, broad 11, region 10) both had their flyovers approved on 2026-11-27. Next: Phase 02.2 close-out (verification)
 Last activity: 2026-11-25 — U9 region detail pass committed (ecd20de)
 
 Open behind this phase:
@@ -112,6 +112,7 @@ Progress: [████░░░░░░] 40%
 | Phase 02.2 P03 | 85 min | 3 tasks | 4 files |
 | Phase 02.2 P04 | 2h45m | 2 tasks | 6 files |
 | Phase 02.2 P06 | about 3.5 h working (17 h wall clock) | 4 tasks | 12 files |
+| Phase 02.2 P07 | 2.5h | 3 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -229,6 +230,7 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 02.2]: Plan 02.2-03: rift shoulders approved at the plan constants (1,200 m crest, 40 km, 150 km fall); plateaus to be researched and planned after plan 04, more mountains deferred
 - [Phase 02.2]: U14 iteration 3: world regime offset 10, neutral 5 (deltas -10, -5 on the world path); rule pick offset 0 tripped the 98,304 seam test by 0.9 m
 - [Phase 02.2]: 02.2-06: plateau lift scaled to a 1.5-2 km target top over smooth land-only local ground; convergent band 180-280 km; world key hashes world_params
+- [Phase 02.2]: 02.2-07: Altiplano choice A (shared crust ceiling kept), wedge widen factor 2.5 via world_params deltas (taper 1.1, cap 375 km), fold taper in world-only uplift_relief; world 8, broad 11, region 10; user approved the flyover
 
 ### Pending Todos
 
@@ -271,6 +273,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-27T18:44:43.468Z
-Stopped at: Completed 02.2-06-PLAN.md (second flyover approved, scaled lift); plan 02.2-07 next
+Last session: 2026-11-27T20:30:05.637Z
+Stopped at: Completed 02.2-07-PLAN.md (flyover approved)
 Resume file: None
