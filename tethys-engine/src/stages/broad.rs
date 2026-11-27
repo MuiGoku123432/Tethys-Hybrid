@@ -37,7 +37,7 @@ use crate::stages::crust::{
 use crate::stages::region::{REGION_CODE_VERSION, REGION_STAGE};
 use crate::stages::relief::{self, ReliefInputs, ReliefParams};
 use crate::stages::tectonics::features::FeatureKind;
-use crate::stages::tectonics::history::{CONTINENTAL, PresentFields, WorldHistory};
+use crate::stages::tectonics::history::{CONTINENTAL, PresentFields, RETRO_ARC_CODE, WorldHistory};
 use crate::stages::tectonics::{WORLD_CODE_VERSION, WorldSampler, axial_components, code_keys};
 use crate::stages::uplift::{self, CellFrame, UpliftInputs, UpliftParams, Zones};
 use crate::torus;
@@ -46,7 +46,7 @@ use crate::{ENGINE_VERSION, grid::WindowSums};
 
 /// Code version of the broad pass, its stage entry in the world key. It
 /// changes when broad tiles or tables change for the same inputs.
-pub const BROAD_CODE_VERSION: u32 = 10;
+pub const BROAD_CODE_VERSION: u32 = 11;
 /// Name of the broad pass in the world key and in its tiles' headers.
 pub const BROAD_STAGE: &str = "broad";
 /// Names of the per-event table sidecars: each band's half-width (uplift) and
@@ -109,13 +109,16 @@ pub const BROAD_LAYERS: &[LayerSpec] = &[
     LayerSpec {
         name: "plateau",
         units: "1",
-        meaning: "platform plateau strength: the share of its shortfall to the target plateau \
-                  top (1.5 to 2 km, varying with the seed) that the broad crust lifts the ground \
-                  by at the cell (inland of the coast, away from convergent boundaries, where \
-                  the low-frequency selector picks); a pure function of the world salt, the \
-                  position and the shore and convergent distances, so it can be recomputed; \
-                  where flat-lying sediment cover was lifted (the Phase 3 hint for flat strata \
-                  and canyons)",
+        meaning: "plateau strength, two kinds. Platform plateaus: the share of its shortfall \
+                  to the target plateau top (1.5 to 2 km, varying with the seed) that the broad \
+                  crust lifts the ground by at the cell (inland of the coast, away from \
+                  convergent boundaries, where the low-frequency selector picks); where \
+                  flat-lying sediment cover was lifted (the Phase 3 hint for flat strata and \
+                  canyons). Back-arc plateau interiors: one minus the fold taper on retro-arc \
+                  cells (orogeny code 6, folded rock) more than 50 km inside a wide belt, \
+                  where fold ridges fade to nothing by 100 km; orogeny_type tells the two \
+                  kinds apart. Both are pure functions of existing fields, so they can be \
+                  recomputed",
         valid: (0.0, 1.0),
         dtype: DType::F32,
         signed: false,
@@ -257,7 +260,7 @@ pub fn broad_pass_tiled(
         border_taper(world.geometry.playable_blocks, at.x(x), at.z(z)) as f32
     });
 
-    let (mut elevation, low_cause, plateau) = {
+    let (mut elevation, low_cause, mut plateau) = {
         let boundary = codes(&h.boundary_type);
         drop(code);
         // The continental share, thickness and seafloor age come from smoothed
@@ -296,6 +299,10 @@ pub fn broad_pass_tiled(
 
     let (zone_depth_m, band_widths_m) =
         uplift::world_zones(&orogeny, &orogeny_age, &wedge, &event, cells, mpc);
+    // Back-arc plateau interiors count as plateau where their folds fade.
+    for ((strength, &code), &depth) in plateau.iter_mut().zip(&orogeny).zip(&zone_depth_m) {
+        *strength = strength.max(1.0 - retro_arc_fold_taper(code, depth));
+    }
     let oldest_widths_m = relief::oldest_widths(
         &elevation,
         &orogeny,
@@ -773,10 +780,31 @@ pub(crate) struct Tables<'a> {
     pub oldest_widths_m: &'a [f64],
 }
 
+/// Orogen-zone depth in metres (distance to the zone's edge) over which the
+/// fold relief of a retro-arc cell fades: full folds within the first depth,
+/// none beyond the second.
+const RETRO_ARC_FOLD_TAPER_DEPTH_M: (f64, f64) = (50_000.0, 100_000.0);
+
+/// How much of its fold relief a cell keeps, 0 to 1. Retro-arc cells (orogeny
+/// code `RETRO_ARC_CODE`) deep inside a wide belt lose their fold ridges, so a
+/// back-arc plateau reads flat between its fold-thrust flanks (the Altiplano
+/// between the Western and Eastern Cordilleras; PLATEAU-RESEARCH Dossier #2).
+/// Narrow belts, whose zone depth stays under 50 km, and every other code keep
+/// their folds. It is smooth in the depth, so there is no step at a code
+/// boundary.
+pub(crate) fn retro_arc_fold_taper(code: u8, zone_depth_m: f32) -> f32 {
+    if code != RETRO_ARC_CODE {
+        return 1.0;
+    }
+    let (lo, hi) = RETRO_ARC_FOLD_TAPER_DEPTH_M;
+    (1.0 - crate::noise::smoothstep((f64::from(zone_depth_m) - lo) / (hi - lo))) as f32
+}
+
 /// Uplift then relief over one window of the world at its frame's cell,
 /// reading the zone depth and the per-event tables instead of measuring the
 /// window: its fold relief and its height. The broad tiles and the regions
-/// share it, so both run the same rules.
+/// share it, so both run the same rules. The fold relief is tapered inside
+/// wide retro-arc belts (`retro_arc_fold_taper`) before relief reads it.
 pub(crate) fn uplift_relief(
     l: &WindowLayers,
     frame: &CellFrame,
@@ -807,7 +835,10 @@ pub(crate) fn uplift_relief(
         belt_fill: &l.belt_fill,
         orogeny: &l.orogeny,
     };
-    let [_, _, _, fold_relief] = uplift::uplift_layers(&inputs, frame, Some(zones), &p.uplift);
+    let [_, _, _, mut fold_relief] = uplift::uplift_layers(&inputs, frame, Some(zones), &p.uplift);
+    for ((fold, &code), &depth) in fold_relief.iter_mut().zip(&l.orogeny).zip(&l.zone_depth_m) {
+        *fold *= retro_arc_fold_taper(code, depth);
+    }
     let height = relief::relief_height(
         &ReliefInputs {
             elevation: &l.elevation,
@@ -1030,5 +1061,34 @@ mod tests {
             assert!((crust.thickness_ocean[c] - thickness[c]).abs() < 1e-9);
             assert!((crust.age_ocean[c] - age[c]).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn retro_arc_folds_fade_into_wide_belt_interiors_and_nothing_else_changes() {
+        // Every other code keeps its folds at any depth.
+        for code in (0..=7u8).filter(|&c| c != RETRO_ARC_CODE) {
+            for depth in [0.0f32, 49_000.0, 75_000.0, 100_000.0, 400_000.0] {
+                assert_eq!(retro_arc_fold_taper(code, depth), 1.0, "code {code}");
+            }
+        }
+        // Retro-arc cells: full folds to 50 km, none from 100 km, never rising.
+        assert_eq!(retro_arc_fold_taper(RETRO_ARC_CODE, 0.0), 1.0);
+        assert_eq!(retro_arc_fold_taper(RETRO_ARC_CODE, 50_000.0), 1.0);
+        assert_eq!(retro_arc_fold_taper(RETRO_ARC_CODE, 100_000.0), 0.0);
+        assert_eq!(retro_arc_fold_taper(RETRO_ARC_CODE, 250_000.0), 0.0);
+        let mut last = 1.0f32;
+        for step in 0..=300 {
+            let t = retro_arc_fold_taper(RETRO_ARC_CODE, step as f32 * 500.0);
+            assert!((0.0..=1.0).contains(&t), "step {step}: {t}");
+            assert!(t <= last, "step {step}: {t} rose above {last}");
+            last = t;
+        }
+        let mid = retro_arc_fold_taper(RETRO_ARC_CODE, 75_000.0);
+        assert!(mid > 0.4 && mid < 0.6, "mid {mid}");
+        // A fold scaled by a taper of zero is exactly zero, which relief skips.
+        assert_eq!(
+            1234.5f32 * retro_arc_fold_taper(RETRO_ARC_CODE, 120_000.0),
+            0.0
+        );
     }
 }
