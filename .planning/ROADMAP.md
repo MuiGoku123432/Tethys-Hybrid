@@ -303,7 +303,7 @@ Plans:
 - [ ] TBD (run /gsd-plan-phase 02.3 to break down)
 
 ### Phase 3: Rivers Drain the Continent
-**Goal**: On a simulated continent every river reaches the sea or a lake, lakes keep their outlets, rock hardness shapes the erosion, and the developer can trace, tune, compare and review all of it.
+**Goal**: Rivers evolve with the finite world’s terrain and exposed rock. Headwaters join into trunks, rivers incise valleys and plateaus, and each system reaches the sea or a lake. The viewer and report show how the network formed and how its water levels connect.
 **Depends on**: Phase 1 and Phase 01.2 (erosion is tuned on the tectonic base; sequenced after Phase 2 to retire native and biome risk first; no technical dependency on Phase 2)
 **Requirements**: GEO-01, WAT-01, WAT-02, WAT-03, WAT-04, PERF-01, VWR-05, VWR-06, VWR-07, VWR-08, VWR-09
 **Scope note (2026-11-26, user decision; 02.2-CONTEXT.md "Plateaus"):** canyons cut into the Phase 02.2 plateaus (Colorado-type platform plateaus from plan 02.2-06, Altiplano-type back-arc plateaus from plan 02.2-07) are an explicit Phase 3 goal. The broad `plateau` layer and the history's `cover_thickness` mark where lifted flat-lying strata sit (02.2-PLATEAU-RESEARCH.md "What Phase 3 needs"). Phase 3 planning must also read the finite world's fields, since this section still describes one continent.
@@ -314,11 +314,16 @@ Plans:
 - **Comparison before changing defaults:** today's terrain, erosion without direct fold height, and the same with uniform erodibility, plus a young belt as a control. Compare ridge continuity, river crossings and the broad profile.
 - **Constraints:** relief.rs and uplift.rs are shared with the per-tile pipeline, which is why this waits for Phase 3. Removing fold height without erosion would just flatten the ranges.
 **Success Criteria** (what must be TRUE):
-  1. In the viewer the water layers show lakes with a recorded level and outlet, and rivers cut into the land branching from headwaters to the sea or a lake; a lake sets the level of rivers passing through it, and a closed basin ends in a terminal lake rather than disappearing.
-  2. `tethys report` for a continent shows 0 leaking rivers and every river ending at the sea or a lake (terminal lakes in closed basins count), with a river and lake inventory; any failure appears as check-overlay markers at its location.
-  3. The exposed-rock hardness layer is visible per cell and erosion depth is visibly lower on hard rock, so hard bands stand as ridges and headlands.
+  1. In the viewer, trace a river from its headwaters and inspect bed elevation, water-surface elevation and discharge along the route. The channel is cut into the land. Its water surface stays level or falls downstream, tributaries meet at a shared water elevation, and each lake meets its inflows and any active outlet at its recorded level. The trace continues through an overflowing lake, ends in a terminal lake in a closed basin, or reaches the sea at sea level.
+  2. After each height-changing stage, `tethys report` includes the river and lake inventory and shows zero leaking rivers, broken routes, or water-profile violations (WAT-04). Any failure has a location on the check overlay.
+  3. The viewer shows exposed-rock hardness. Under equal discharge, channel slope and uplift, hard rock incises more slowly. On a natural basin, compare the relief and continuity of resistant ridges and the gaps where rivers cut through them.
   4. The user clicks any cell and sees its downhill trace, changes a stage parameter, reruns from that stage, and compares before and after with a swipe and a difference map, with no special-case patch involved; `tethys diff runA runB` gives the same comparison as stat deltas, difference heat maps and changed features for an agent.
   5. Wall-clock time and peak memory for one continent at 4k, 8k and 16k (cores noted) are recorded by a repeatable command with no pass threshold, and the speed target is then set from those numbers.
+
+  6. Review river quality on seeds held out from tuning. Compare surveyed Tethys basins with FTF Uplift, Rolling Highlands and field examples at comparable scales. Record where each produces the more plausible river and where evidence is inconclusive. Compare channel and valley profiles, junctions, and lake outlets using the [Phase 3 comparison protocol](research/phase-3-erosion-sources.md#how-to-judge-tethys-rivers). Include a river crossing a regional boundary and check that its outlet, discharge and water elevation agree from either side.
+
+**Handoff to Minecraft.** Phase 5 samples the recorded river route, bed and water surface when placing blocks (COL-04 and COL-05). The downstream link also gives a direction through flat reaches and bends if gameplay currents are added later. Boat forces and flow particles are optional gameplay work.
+
 **Plans**: TBD
 **UI hint**: yes
 
