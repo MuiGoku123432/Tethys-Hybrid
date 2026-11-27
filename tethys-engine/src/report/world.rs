@@ -18,7 +18,7 @@ use crate::params::{
 };
 use crate::pipeline::EngineError;
 use crate::stages::tectonics::features::FeatureKind;
-use crate::stages::tectonics::history::CONTINENTAL;
+use crate::stages::tectonics::history::{CONTINENTAL, REGIME_EXTENDING};
 use crate::torus::wrap_period;
 use crate::world::{RegionJobs, World, WorldRegions};
 
@@ -651,6 +651,11 @@ pub struct WorldReport {
     pub land_hypsometry: Vec<f64>,
     /// The uplands at each `RANGE_THRESHOLDS_M` height, in that order.
     pub ranges: Vec<RangeStats>,
+    /// Area in km2 of the continental broad cells of the playable square by
+    /// the present upper-plate regime of the history cell under each cell's
+    /// centre, indexed by `REGIME_*` code (0 none, 1 shortening, 2 neutral,
+    /// 3 extending; codes above 3 count under 0).
+    pub regime_km2: [f64; 4],
     /// How much terrain is locked to the history's 4.8 km grid.
     pub grid: GridSteps,
     pub seams: SeamStats,
@@ -697,14 +702,21 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
         .map(|z| coarse(z, oz) != coarse(z + 1, oz))
         .collect();
     let steps = grid_steps(&playable_heights, n, &boundary_x, &boundary_z);
+    let cell_km = cb as f64 * WORLD_METRES_PER_BLOCK / 1000.0;
+    let cell_km2 = cell_km * cell_km;
     let mut continental = vec![false; n * n];
     let mut rifted = vec![false; n * n];
     let mut setting = vec![0u8; n * n];
+    let mut regime_cells = [0usize; 4];
     for z in 0..n {
         let row = coarse(z, oz) * h.n;
         for x in 0..n {
             let c = row + coarse(x, ox);
             continental[z * n + x] = h.crust_type[c] == CONTINENTAL;
+            if continental[z * n + x] {
+                let code = h.present.upper_plate_regime[c];
+                regime_cells[usize::from(if code > REGIME_EXTENDING { 0 } else { code })] += 1;
+            }
             rifted[z * n + x] = h.rifted.contains(&h.plate_id[c]);
             setting[z * n + x] = h.orogeny_type[c];
         }
@@ -830,6 +842,7 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
         hypsometry,
         land_hypsometry,
         ranges,
+        regime_km2: regime_cells.map(|c| c as f64 * cell_km2),
         grid: steps,
         seams: seams(side as usize, &edges),
         swap: swap_stats(&diffs),

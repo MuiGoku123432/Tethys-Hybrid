@@ -307,6 +307,7 @@ fn the_world_report_prints_every_number_with_its_filter_and_the_world_renders() 
         "land hypsometry: ",
         "grid steps: ",
         "upland by last setting at 1000 m: ",
+        "upper-plate regime on continental crust: ",
     ] {
         assert!(line(prefix).ends_with(']'), "{prefix}: {stdout}");
     }

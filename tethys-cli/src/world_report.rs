@@ -239,6 +239,15 @@ fn print_report(r: &WorldReport) {
             COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK / 1000.0
         );
     }
+    let [none, shortening, neutral, extending] = r.regime_km2;
+    println!(
+        "upper-plate regime on continental crust: shortening {shortening:.0} km2, neutral \
+         {neutral:.0} km2, extending {extending:.0} km2, none {none:.0} km2 [continental broad \
+         cells of the playable square at the broad cell by the present upper-plate regime of the \
+         {:.1} km history cell under each cell's centre (nearest subduction front within reach; \
+         none beyond it)]",
+        COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK / 1000.0
+    );
     let land_bands: Vec<String> = r
         .land_hypsometry
         .iter()
