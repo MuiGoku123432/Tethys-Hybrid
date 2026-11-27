@@ -1558,22 +1558,45 @@ const WORLD_REGIME_OFFSET_DELTA_MM_YR: f32 = -10.0;
 /// 3 sweep.
 const WORLD_REGIME_NEUTRAL_DELTA_MM_YR: f32 = -5.0;
 
-/// The world path shifts the shared `wedge_taper_deg` by this many degrees,
-/// clamped to at least 1.0, so `--set tectonics.wedge_taper_deg` still steers
-/// the world relative to the shared 7.0 (which pins the per-tile cache keys).
+/// The shared `wedge_taper_deg` default, the point the world taper map is
+/// anchored at (it pins the per-tile cache keys, so it must match
+/// `TectonicsParams::default`; a test checks that).
+const WORLD_WEDGE_TAPER_SHARED_DEG: f32 = 7.0;
+
+/// The world path shifts the shared `wedge_taper_deg` by this many degrees at
+/// the shared default, so the default world taper is
+/// `WORLD_WEDGE_TAPER_SHARED_DEG + WORLD_WEDGE_TAPER_DELTA_DEG`, 1.1 degrees.
 /// `wedge_width_m` (rules.rs) is `WEDGE_WIDTH_COMPRESSION` x sqrt(2 S h / tan
 /// taper), so a lower taper widens every retro-arc wedge: at 1.1 degrees (a
 /// widen factor of 2.5) each wedge is 2.5 times as wide, and the level inner
 /// half the wedge builds at the crust ceiling (PLATEAU-RESEARCH Finding 3)
 /// reaches back-arc plateau size. Picked from the survey's Altiplano widening
 /// sweep; it is a history change (world tectonics 8).
+///
+/// A user override still steers: `world_params` maps the validated range
+/// `[1, 20]` linearly through (shared 7.0 -> 1.1) and (1.0 -> 1.0), so every
+/// value stays distinct and the world taper never reaches the floor early. A
+/// plain additive delta (7.0 - 5.9) floored at 1.0, and a plain scale (p x
+/// 1.1 / 7.0) floored at 1.0, both collapse every shared value below 6.9
+/// (respectively 6.4) to the same world, since the default sits only 0.1 above
+/// the floor. The default stays `7.0 - 5.9` computed in f32, one ulp below the
+/// literal 1.1, because the world key hashes it.
 const WORLD_WEDGE_TAPER_DELTA_DEG: f32 = -5.9;
+
+/// World taper in degrees per shared degree: the slope of the line from
+/// (the lowest valid taper -> itself) to (shared default -> world default).
+const WORLD_WEDGE_TAPER_SLOPE: f32 = (WORLD_WEDGE_TAPER_SHARED_DEG + WORLD_WEDGE_TAPER_DELTA_DEG
+    - WEDGE_TAPER_DEG_BOUNDS.0)
+    / (WORLD_WEDGE_TAPER_SHARED_DEG - WEDGE_TAPER_DEG_BOUNDS.0);
 
 /// The world path shifts the shared `wedge_max_width_m` by this many metres,
 /// clamped to its validated range when added, so `--set tectonics.wedge_max_width_m` still
 /// steers the world relative to the shared 150 km. The cap moves with the taper
 /// (see `WORLD_WEDGE_TAPER_DELTA_DEG`): at the shared 150 km it would cut the
 /// widened wedges back. 375 km is the widen factor 2.5 cap.
+/// The delta is additive: the floor is unreachable (the shared minimum 10 km
+/// gives 235 km), so no low override collapses, and only shared values above
+/// 375 km meet the 600 km validated limit.
 const WORLD_WEDGE_MAX_WIDTH_DELTA_M: f32 = 225_000.0;
 
 /// The tectonics parameters the world history runs with: the shared
@@ -1594,9 +1617,13 @@ pub fn world_params(p: &TectonicsParams) -> TectonicsParams {
             REGIME_NEUTRAL_MM_YR_BOUNDS,
             p.regime_neutral_mm_yr + WORLD_REGIME_NEUTRAL_DELTA_MM_YR,
         ),
+        // The deviation from the shared default is scaled, not the value: at
+        // the default it is exactly 0.0 x slope, so the result is the default
+        // world taper to the bit.
         wedge_taper_deg: clamp_to(
             WEDGE_TAPER_DEG_BOUNDS,
-            p.wedge_taper_deg + WORLD_WEDGE_TAPER_DELTA_DEG,
+            (WORLD_WEDGE_TAPER_SHARED_DEG + WORLD_WEDGE_TAPER_DELTA_DEG)
+                + (p.wedge_taper_deg - WORLD_WEDGE_TAPER_SHARED_DEG) * WORLD_WEDGE_TAPER_SLOPE,
         ),
         wedge_max_width_m: clamp_to(
             WEDGE_MAX_WIDTH_M_BOUNDS,
@@ -3688,15 +3715,53 @@ mod tests {
             world.wedge_taper_deg
         );
         assert!((world.wedge_max_width_m - 375_000.0).abs() < 1e-3);
-        // A shared value steered low is clamped to a valid taper and width.
+        // The anchor is the shared default.
+        assert_eq!(WORLD_WEDGE_TAPER_SHARED_DEG, shared.wedge_taper_deg);
+        // The lowest valid shared taper maps to the lowest valid world taper
+        // (to within the f32 rounding of the slope).
         let low = TectonicsParams {
-            wedge_taper_deg: 2.0,
+            wedge_taper_deg: 1.0,
             wedge_max_width_m: 12_000.0,
             ..TectonicsParams::default()
         };
         let clamped = world_params(&low);
-        assert_eq!(clamped.wedge_taper_deg, 1.0);
+        assert!((clamped.wedge_taper_deg - 1.0).abs() < 1e-6);
         assert!(clamped.wedge_max_width_m >= 10_000.0);
+    }
+
+    /// A user override of `wedge_taper_deg` always steers: a wider shared
+    /// taper gives a strictly wider world taper across the whole valid range,
+    /// and no two shared values collapse to one world (the additive floor used
+    /// to flatten everything below 6.9 to 1.0).
+    #[test]
+    fn world_taper_overrides_steer_across_the_valid_range() {
+        let world_taper = |t: f32| {
+            world_params(&TectonicsParams {
+                wedge_taper_deg: t,
+                ..TectonicsParams::default()
+            })
+            .wedge_taper_deg
+        };
+        let shared: Vec<f32> = (0..=38).map(|i| 1.0 + 0.5 * i as f32).collect();
+        for pair in shared.windows(2) {
+            let (a, b) = (world_taper(pair[0]), world_taper(pair[1]));
+            assert!(
+                a < b,
+                "shared {} -> {a}, shared {} -> {b}",
+                pair[0],
+                pair[1]
+            );
+        }
+        for t in &shared {
+            let w = world_taper(*t);
+            assert!(
+                (WEDGE_TAPER_DEG_BOUNDS.0..=WEDGE_TAPER_DEG_BOUNDS.1).contains(&w),
+                "shared {t} -> {w}"
+            );
+        }
+        // Spot values: 6.0 sits just below the default, 10.0 above it.
+        assert!(world_taper(6.0) < world_taper(7.0));
+        assert!(world_taper(7.0) < world_taper(10.0));
     }
 
     /// The world key hashes these four values, so the shared defaults must
