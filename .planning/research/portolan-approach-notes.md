@@ -106,3 +106,28 @@ Studied 2026-11-25 from Portolan 0.2.1-alpha (NeoForge 1.21.1). The user checked
   - Shadows are a blurred top-down footprint pushed along the sun direction.
   - Spinning Create parts are recorded once and spun on the client from their rpm. Train tracks are meshed by tile.
   - "Autonomy": using a clock on a ship keeps its chunks loaded so its physics keeps running, and loads the chunks ahead of it. Lag watchdog, stops near the map edge, parks after 15 min idle.
+
+## Springs and cave water (sixth pass)
+- **Every true river source gets a spring.** Confluences and lake outlets don't. Source channels start narrow (half-width about 0.8) and reach full width over 72 blocks.
+  - Cold heads, and heads with dry ground at least 2 blocks above them, get a gravel bed strip.
+  - A head with dry ground above and no cave gets a short slot cut under an overhang that the water comes out of.
+- **Lowland wetland heads become seeps:** branching wet arms 27–36 blocks long ending in pools, with a mud margin. Kept only if large enough.
+- **Spring caves, planned uphill from the head and validated before carving:**
+  - *Grotto:* a curved tunnel 22–30 blocks into the hill ending in a lobed lake chamber, with checks for roof thickness, dry rock all around, and connectivity.
+  - *Flooded upwelling* (when no grotto fits): a flooded tube whose ceiling is below the water line, rising to a pool at the river head, with a 3-block keep-out shell.
+  - Each grotto's chamber also seeds a whole cave system, so the spring is that system's outlet. Cave seep streams are routed into grottos, which reads like a karst resurgence.
+- **No water table, no aquifers, no sea-level flooding.** Vanilla carvers and aquifers are off, so deep caves stay dry unless water was planned there. No sinkholes or losing streams.
+- **Underground lakes:** about 76% of halls try for one. Each water cell must have enough rock above it, no passage dipping to the water line, and four safe neighbours, and the lake needs ≥180 sealed cells.
+  - Depth is 6–16 blocks, with branching arms and smooth banks, a clay bed, and a calcite "old high-water" band 5–12 blocks above the water.
+  - Lava replaces water when the surface above is higher than about 230 and the lake is below sea level.
+- **Underground streams,** fitted in priority order: lake to lower lake (2–75 blocks lower, within 440 blocks), then seeps into lakes and grottos, then tributaries, then *dry fossil channels* about 7 blocks above some trunks.
+  - Drop is at most 0.4 × the horizontal run. Noise concentrates the drop into cascades between flat pools, and the water level never rises downstream.
+  - Strict checks: rock above, a solid floor, no void beside the water, and water levels that match.
+- **Fluids:** everything is placed already settled, with still sources in pools and falling columns at cascades. Leaks are prevented at planning time, not repaired afterwards. An optional single fluid update runs only at chosen spots.
+- **For Tethys (where it can beat them):**
+  - the spring type follows the rock (limestone resurgence, confined upwelling, clay seep, fracture spring);
+  - watertightness checks that use real rock permeability;
+  - cascades at real bedding planes and resistant layers;
+  - fossil channels placed using uplift and base-level history;
+  - a real water table and sea-level flooding;
+  - sinkholes and losing streams.

@@ -292,7 +292,8 @@ pub enum Fallback {
     BroadLayer,
     /// The broad height, coloured like the region height.
     BroadHeight,
-    /// The broad height in dimmed grey: the region layer has no data there yet.
+    /// The region layer sampled on the broad grid, over the broad height in
+    /// dimmed grey where its region is not built.
     GreyedHeight,
 }
 
@@ -441,9 +442,9 @@ pub fn resolve_world(
 }
 
 /// The colour range every tile shares for `view`: from `grid` (the shown broad
-/// layer, or the broad height for a region view) over the playable square, so
-/// tiles and levels agree. A region layer other than height is not loaded
-/// over the whole world, so it takes its declared valid range instead.
+/// layer, the broad height for the region height, or [`region_layer_grid`] for
+/// another region layer) over the playable square, so tiles and levels agree.
+/// NaN cells (regions not built) are left out of the range.
 pub fn resolve_world_view(
     layout: &WorldLayout,
     view: WorldView,
@@ -451,9 +452,18 @@ pub fn resolve_world_view(
     opts: &RenderOpts,
 ) -> Result<Resolved, RenderError> {
     let spec = view.spec();
-    let values = match view.region_layer() {
-        Some(_) => vec![spec.valid.0, spec.valid.1],
-        None => grid.playable(layout),
+    let values = grid.playable(layout);
+    let ages;
+    let opts = match view.region_layer() {
+        Some(_) if opts.range.is_none() && !opts.log && spec.units == "Myr" => {
+            ages = RenderOpts {
+                range: Some(age_range(&values)),
+                log: true,
+                ..*opts
+            };
+            &ages
+        }
+        _ => opts,
     };
     let data = if view.nearest() {
         // Code layers hold u8 codes stored as f32.
@@ -462,6 +472,19 @@ pub fn resolve_world_view(
         LayerData::F32(values)
     };
     resolve(spec, &data, opts)
+}
+
+/// An age layer's colour range on a log scale: from 1 Myr to its oldest
+/// value. Ages mix young belts (tens of Myr) with old relict belts (hundreds),
+/// which a linear scale squashes into one end; younger than 1 Myr (and 0, no
+/// orogeny) takes the first colour.
+fn age_range(values: &[f32]) -> (f32, f32) {
+    let oldest = values
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold(0.0f32, f32::max);
+    (1.0, oldest.max(10.0))
 }
 
 /// How a tile is coloured: the resolved colours, whether hillshade may apply
@@ -496,6 +519,36 @@ fn paint_values(values: Vec<f32>, w: u32, h: u32, metres: f64, paint: Paint) -> 
             // Luminance at 55 %; at most 255 * 0.55, inside u8.
             let v = ((299 * r + 587 * g + 114 * b) * 55 / 100_000) as u8;
             px[..3].fill(v);
+        }
+    }
+    img
+}
+
+/// Colours `values` with `paint`, and where a value is NaN takes the pixel of
+/// `under` (the same cells coloured with its own paint) instead.
+fn paint_over(
+    values: Vec<f32>,
+    under: Option<(Vec<f32>, Paint)>,
+    (w, h): (u32, u32),
+    metres: f64,
+    paint: Paint,
+) -> Rgba {
+    let Some((below, below_paint)) = under else {
+        return paint_values(values, w, h, metres, paint);
+    };
+    let gaps: Vec<bool> = values.iter().map(|v| v.is_nan()).collect();
+    let mut img = paint_values(values, w, h, metres, paint);
+    let base = paint_values(below, w, h, metres, below_paint);
+    for ((px, b), gap) in img
+        .pixels
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(base.pixels.as_chunks::<4>().0)
+        .zip(gaps)
+    {
+        if gap {
+            *px = *b;
         }
     }
     img
@@ -655,16 +708,39 @@ pub fn chunk_tile_of(
     max_side: u32,
     paint: Paint,
 ) -> Rgba {
+    chunk_tile_over(layout, grid, c, max_side, paint, None)
+}
+
+/// [`chunk_tile_of`], with `under` (a grid and its paint) shown where `grid`
+/// is NaN.
+pub fn chunk_tile_over(
+    layout: &WorldLayout,
+    grid: BroadGrid,
+    c: (u32, u32),
+    max_side: u32,
+    paint: Paint,
+    under: Option<(BroadGrid, Paint)>,
+) -> Rgba {
     let (x0, z0, w, h) = layout.chunk_rect(c, max_side);
     let a = i64::from(layout.broad_apron);
     let (gx, gz) = (a + i64::from(x0) - 1, a + i64::from(z0) - 1);
-    let mut values = Vec::with_capacity((w as usize + 2) * (h as usize + 2));
-    for z in 0..i64::from(h) + 2 {
-        for x in 0..i64::from(w) + 2 {
-            values.push(grid.grid(gx + x, gz + z));
+    let values_of = |g: &BroadGrid| {
+        let mut values = Vec::with_capacity((w as usize + 2) * (h as usize + 2));
+        for z in 0..i64::from(h) + 2 {
+            for x in 0..i64::from(w) + 2 {
+                values.push(g.grid(gx + x, gz + z));
+            }
         }
-    }
-    paint_values(values, w + 2, h + 2, layout.broad_metres, paint)
+        values
+    };
+    let under = under.map(|(g, p)| (values_of(&g), p));
+    paint_over(
+        values_of(&grid),
+        under,
+        (w + 2, h + 2),
+        layout.broad_metres,
+        paint,
+    )
 }
 
 /// The whole playable world in one texture of at most `max_side` (and
@@ -682,35 +758,91 @@ pub fn overview(layout: &WorldLayout, broad: &BroadHeights, max_side: u32, r: &R
 /// The overview of `grid`: each pixel the mean of the broad cells it covers,
 /// or for a code layer the code at its middle.
 pub fn overview_of(layout: &WorldLayout, grid: BroadGrid, max_side: u32, paint: Paint) -> Rgba {
+    overview_over(layout, grid, max_side, paint, None)
+}
+
+/// [`overview_of`], with `under` (a grid and its paint) shown where `grid` is
+/// NaN. A pixel covering both built and unbuilt cells averages to NaN.
+pub fn overview_over(
+    layout: &WorldLayout,
+    grid: BroadGrid,
+    max_side: u32,
+    paint: Paint,
+    under: Option<(BroadGrid, Paint)>,
+) -> Rgba {
     let k = layout.overview_factor(max_side) as usize;
     let side = layout.overview_side(max_side) as usize;
     let (a, n) = (layout.broad_apron as usize, layout.broad_cells as usize);
-    let cells = grid.cells as usize;
-    let at = |x: usize, z: usize| grid.values[(a + z) * cells + a + x];
-    let mut values = Vec::with_capacity(side * side);
-    for oz in 0..side {
-        for ox in 0..side {
-            if grid.nearest {
-                values.push(at((ox * k + k / 2).min(n - 1), (oz * k + k / 2).min(n - 1)));
-                continue;
-            }
-            let (mut sum, mut count) = (0.0f64, 0u32);
-            for z in oz * k..((oz + 1) * k).min(n) {
-                for x in ox * k..((ox + 1) * k).min(n) {
-                    sum += f64::from(at(x, z));
-                    count += 1;
+    let values_of = |g: &BroadGrid| {
+        let cells = g.cells as usize;
+        let at = |x: usize, z: usize| g.values[(a + z) * cells + a + x];
+        let mut values = Vec::with_capacity(side * side);
+        for oz in 0..side {
+            for ox in 0..side {
+                if g.nearest {
+                    values.push(at((ox * k + k / 2).min(n - 1), (oz * k + k / 2).min(n - 1)));
+                    continue;
                 }
+                let (mut sum, mut count) = (0.0f64, 0u32);
+                for z in oz * k..((oz + 1) * k).min(n) {
+                    for x in ox * k..((ox + 1) * k).min(n) {
+                        sum += f64::from(at(x, z));
+                        count += 1;
+                    }
+                }
+                values.push((sum / f64::from(count.max(1))) as f32);
             }
-            values.push((sum / f64::from(count.max(1))) as f32);
         }
-    }
-    paint_values(
-        values,
-        side as u32,
-        side as u32,
+        values
+    };
+    let under = under.map(|(g, p)| (values_of(&g), p));
+    paint_over(
+        values_of(&grid),
+        under,
+        (side as u32, side as u32),
         layout.broad_metres * k as f64,
         paint,
     )
+}
+
+/// Region layer `name` over the whole broad grid, apron included: each broad
+/// cell takes the detail cell at its centre from its region's file, NaN where
+/// that region is not built (or is ocean-only) and in the apron. Reads every
+/// built region once, so the zoomed-out map and the colour range cover the
+/// whole world.
+pub fn region_layer_grid(
+    files: &WorldFiles,
+    layout: &WorldLayout,
+    name: &str,
+) -> Result<Vec<f32>, EngineError> {
+    let cells = layout.broad_grid_cells() as usize;
+    let mut out = vec![f32::NAN; cells * cells];
+    let (a, n) = (layout.broad_apron as usize, layout.broad_cells as usize);
+    let (per, core) = (layout.per as usize, REGION_CORE_CELLS as usize);
+    let side = layout.regions_per_side;
+    // The broad cells whose centre detail cell lies in [d0, d0 + core).
+    let span = |d0: usize| {
+        (d0 / per..=((d0 + core) / per).min(n.saturating_sub(1)))
+            .filter(move |b| (d0..d0 + core).contains(&(b * per + per / 2)))
+    };
+    for rz in 0..side {
+        for rx in 0..side {
+            let Some(values) = files.load_region_layer((rx, rz), name)? else {
+                continue;
+            };
+            let (d0x, d0z) = (rx as usize * core, rz as usize * core);
+            for bz in span(d0z) {
+                let dz = bz * per + per / 2 - d0z;
+                for bx in span(d0x) {
+                    let dx = bx * per + per / 2 - d0x;
+                    if let Some(&v) = values.get(dz * core + dx) {
+                        out[(a + bz) * cells + a + bx] = v;
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// `img` without its one-pixel apron.

@@ -439,11 +439,47 @@ fn the_colour_range_comes_from_the_chosen_layer_over_the_playable_square() {
     let region = resolve_world_view(&layout, WorldView::default(), broad.as_grid(), &opts(true));
     assert_eq!(region.unwrap(), today);
 
-    // A region layer that is not loaded everywhere takes its declared range,
-    // the same for every tile.
+    // A region layer takes its range from its whole-world grid, leaving out
+    // the NaN cells of regions not built (not its declared 0..4000 Myr); an
+    // age layer is coloured on a log scale from 1 Myr to the oldest age.
     let age = WorldView::new(WorldStage::Region, 2);
-    let r = resolve_world_view(&layout, age, broad.as_grid(), &opts(false)).unwrap();
-    assert_eq!(r.range, (0.0, 4000.0));
+    let ages: Vec<f32> = (0..cells * cells)
+        .map(|i| {
+            let (x, z) = (i % cells, i / cells);
+            if z == a + 1 && (a..a + 300).contains(&x) {
+                (x - a) as f32
+            } else {
+                f32::NAN
+            }
+        })
+        .collect();
+    let grid = BroadGrid::new(&layout, &ages, age.nearest());
+    let r = resolve_world_view(&layout, age, grid, &opts(false)).unwrap();
+    assert_eq!(r.range, (1.0, 299.0));
+    assert!(r.log);
+}
+
+#[test]
+fn nan_cells_show_the_grid_underneath() {
+    use tethys_render::world::{BroadGrid, Paint, chunk_tile_of, chunk_tile_over};
+    let layout = WorldLayout::new(&geometry(100_000));
+    let broad = broad_of(&layout);
+    let r = resolve_world(&layout, &broad, &opts(false)).unwrap();
+    let cells = layout.broad_grid_cells() as usize;
+    let gaps = vec![f32::NAN; cells * cells];
+    let under = Paint::new(&r, false, true);
+    let over = chunk_tile_over(
+        &layout,
+        BroadGrid::new(&layout, &gaps, false),
+        (1, 1),
+        2048,
+        Paint::new(&r, false, false),
+        Some((broad.as_grid(), under)),
+    );
+    assert_eq!(
+        over,
+        chunk_tile_of(&layout, broad.as_grid(), (1, 1), 2048, under)
+    );
 }
 
 #[test]

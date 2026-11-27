@@ -29,8 +29,8 @@ use tethys_render::cell::{CellError, WorldCellValues, read_world_cell};
 use tethys_render::profile::{Profile, read_world_profile};
 use tethys_render::world::{
     BroadGrid, BroadHeights, DetailSource, Fallback, Paint, WorldFiles, WorldLayout, WorldStage,
-    WorldView, broad_region_tile, chunk_tile_of, overview_of, region_layer_tile, region_tile,
-    resolve_world_view,
+    WorldView, broad_region_tile, chunk_tile_over, overview_over, region_layer_grid,
+    region_layer_tile, region_tile, resolve_world_view,
 };
 use tethys_render::{RenderOpts, Resolved, Rgba};
 
@@ -511,6 +511,9 @@ struct Drawn {
     view: WorldView,
     /// The shown broad layer when it is not the height.
     broad_layer: Option<(&'static str, Vec<f32>)>,
+    /// The shown region layer on the broad grid (NaN where not built), and
+    /// how many regions were built when it was read.
+    region_grid: Option<(&'static str, usize, Vec<f32>)>,
     /// Colours of the shown layer.
     resolved: Resolved,
     /// Colours of the broad height under a region layer with no data yet.
@@ -524,10 +527,30 @@ impl Drawn {
     /// The broad grid the overview and chunks draw: the shown broad layer,
     /// else the broad height.
     fn grid(&self) -> BroadGrid<'_> {
-        match &self.broad_layer {
-            Some((_, values)) => BroadGrid::new(&self.layout, values, self.view.nearest()),
-            None => self.broad.as_grid(),
+        match (&self.broad_layer, &self.region_grid) {
+            (Some((_, values)), _) | (None, Some((_, _, values))) => {
+                BroadGrid::new(&self.layout, values, self.view.nearest())
+            }
+            (None, None) => self.broad.as_grid(),
         }
+    }
+
+    /// What shows where the grid has no data: the broad height in dimmed
+    /// grey under a region layer.
+    fn under(&self) -> Option<(BroadGrid<'_>, Paint<'_>)> {
+        (self.view.fallback() == Fallback::GreyedHeight).then(|| {
+            (
+                self.broad.as_grid(),
+                Paint::new(&self.height_resolved, true, true),
+            )
+        })
+    }
+
+    fn built_regions(&self) -> usize {
+        let side = self.layout.regions_per_side;
+        (0..side * side)
+            .filter(|i| self.files.region_built((i % side, i / side)))
+            .count()
     }
 
     /// How the broad grid is coloured for the shown layer.
@@ -535,7 +558,7 @@ impl Drawn {
         match self.view.fallback() {
             Fallback::BroadLayer => Paint::new(&self.resolved, self.view.shaded(), false),
             Fallback::BroadHeight => Paint::new(&self.resolved, true, false),
-            Fallback::GreyedHeight => Paint::new(&self.height_resolved, true, true),
+            Fallback::GreyedHeight => Paint::new(&self.resolved, false, false),
         }
     }
 
@@ -553,6 +576,25 @@ impl Drawn {
         let want = view.region_layer();
         if want != self.layer.as_ref().map(|c| c.layer) {
             self.layer = want.map(RegionCache::new);
+        }
+        // Read again when the layer changes or more regions were built since.
+        let built = if want.is_some() {
+            self.built_regions()
+        } else {
+            0
+        };
+        if want != self.region_grid.as_ref().map(|(n, ..)| *n)
+            || self
+                .region_grid
+                .as_ref()
+                .is_some_and(|(_, b, _)| *b != built)
+        {
+            self.region_grid = None;
+            if let Some(name) = want {
+                let values =
+                    region_layer_grid(&self.files, &self.layout, name).map_err(|e| engine(&e))?;
+                self.region_grid = Some((name, built, values));
+            }
         }
         self.view = view;
         let fail = |e: tethys_render::RenderError| message(&e.to_string());
@@ -730,6 +772,7 @@ fn open(
         broad,
         view: WorldView::default(),
         broad_layer: None,
+        region_grid: None,
         resolved: placeholder,
         height_resolved: placeholder,
         heights: RegionCache::new("height"),
@@ -763,8 +806,12 @@ fn to_image(img: &Rgba) -> egui::ColorImage {
 
 fn tile_image(d: &mut Drawn, tile: TileId, max_side: u32) -> Result<egui::ColorImage, FieldError> {
     let img = match tile {
-        TileId::Overview => overview_of(&d.layout, d.grid(), max_side, d.broad_paint()),
-        TileId::Chunk(c) => chunk_tile_of(&d.layout, d.grid(), c, max_side, d.broad_paint()),
+        TileId::Overview => {
+            overview_over(&d.layout, d.grid(), max_side, d.broad_paint(), d.under())
+        }
+        TileId::Chunk(c) => {
+            chunk_tile_over(&d.layout, d.grid(), c, max_side, d.broad_paint(), d.under())
+        }
         TileId::Region(index) if d.view.stage == WorldStage::Broad => {
             broad_region_tile(&d.layout, d.grid(), index, d.broad_paint())
         }
