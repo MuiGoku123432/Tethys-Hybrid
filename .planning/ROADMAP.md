@@ -226,7 +226,7 @@ Plans:
 **Goal:** Flying over a Tethys seed in the viewer feels like looking at a real world at a believable scale. One finite world per seed (default 200k blocks, accepted 100k–400k) is simulated whole: plates drift on a wrapped domain building continents of different sizes, island arcs, hotspot chains, rifted microcontinents and real ocean floor; a whole-world pass at about 800 m sets the broad landscape; 400 m regional detail is refined in the background, nearest first, and cached. The playable world has an ocean border; playing these worlds in Minecraft is Phase 02.3; an in-game wrap stays after the POC.
 **Requirements**: Plan R1–R18 (no new REQUIREMENTS.md IDs)
 **Depends on:** Phase 02.1
-**Plans:** 4/5 plans executed (U1–U13 in the Compound Engineering plan doc; U14 in 4 GSD plans)
+**Plans:** 5/5 plans executed (U1–U13 in the Compound Engineering plan doc; U14 in 4 GSD plans)
 
 **Success Criteria** (what must be TRUE):
   1. The user flies over several seeds in the viewer, including review seed 2444543505858278042 and random seeds, and judges them real and to scale (human gate).
@@ -250,7 +250,7 @@ Plans:
 - [x] 02.2-03-PLAN.md — U14 iteration 2: passive-margin rift shoulders and escarpments in the broad crust; survey, flyover (versions revised after 05: broad 7 to 8, region 6 to 7)
 
 **Wave 5** *(blocked on Wave 4 completion)*
-- [ ] 02.2-04-PLAN.md — U14 iteration 3: world-only upper-plate regime tuning; survey, flyover
+- [x] 02.2-04-PLAN.md — U14 iteration 3: world-only upper-plate regime tuning; survey, flyover
 
 **Cross-cutting constraints:** <!-- gsd:generated -->
 - World creation at 196,608 blocks takes at most 600 s and at most 16,000,000,000 bytes resident on each gate seed (criterion 5)
@@ -359,7 +359,7 @@ Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 2.1 → 2.2 → 2.2
 | 01.2. Tectonic Continent Base (INSERTED) | 18/18 | Complete    | 2026-11-21 |
 | 2. Native Bridge and First Chunks | 9/9 | In Progress | - |
 | 02.1. Terrain Quality (INSERTED) | 1/1 (U1–U20) | Walk deferred | - |
-| 02.2. Finite World (INSERTED) | 4/5 | In Progress | - |
+| 02.2. Finite World (INSERTED) | 5/5 | In Progress | - |
 | 02.2.1. In-game World Creation UI (INSERTED) | 0/TBD | Deferred (waits for finite worlds in the mod) | - |
 | 3. Rivers Drain the Continent | 0/TBD | Not started | - |
 | 4. Climate and Coasts, Scenes Emerge | 0/TBD | Not started | - |

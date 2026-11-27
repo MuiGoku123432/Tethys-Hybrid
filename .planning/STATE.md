@@ -4,11 +4,11 @@ milestone: v1.0
 current_phase: "02.2"
 current_phase_name: Finite World
 status: executing
-stopped_at: Plan 02.2-04 at the iteration 3 flyover checkpoint (Task 3, blocking-human)
-last_updated: "2026-11-27T02:47:45.480Z"
+stopped_at: Completed 02.2-04-PLAN.md (flyover approved); plateau plans 02.2-06 and 02.2-07 next
+last_updated: "2026-11-27T03:18:11.630Z"
 last_activity: 2026-11-25
 last_activity_desc: Phase 02.2 U9 region detail pass committed; GSD records synced with Compound Engineering work
-state_head: 46cc1a7621343bf42177329c20a92882900aad88
+state_head: 24a795055ff90ae7cadffb8a77bd9537bfd14fe4
 progress:
   total_phases: 12
   completed_phases: 3
@@ -110,6 +110,7 @@ Progress: [████░░░░░░] 40%
 | Phase 02.2 P01 | 72 min | 3 tasks | 4 files |
 | Phase 02.2 P02 | 104 min | 3 tasks | 10 files |
 | Phase 02.2 P03 | 85 min | 3 tasks | 4 files |
+| Phase 02.2 P04 | 2h45m | 2 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -225,6 +226,7 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 02.2]: U14 iteration 1: relict orogens approved at the flyover; RELICT_CURL_RAD 0.015 per cell (0.15 spirals belts)
 - [Phase 02.2]: Plan 02.2-05 (grid-artifact smoothing, from the user's flyover note) runs before 02.2-03 and 02.2-04
 - [Phase 02.2]: Plan 02.2-03: rift shoulders approved at the plan constants (1,200 m crest, 40 km, 150 km fall); plateaus to be researched and planned after plan 04, more mountains deferred
+- [Phase 02.2]: U14 iteration 3: world regime offset 10, neutral 5 (deltas -10, -5 on the world path); rule pick offset 0 tripped the 98,304 seam test by 0.9 m
 
 ### Pending Todos
 
@@ -267,6 +269,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-27T02:47:44.796Z
-Stopped at: Plan 02.2-04 at the iteration 3 flyover checkpoint (Task 3, blocking-human)
-Resume file: .planning/phases/02.2-finite-world/02.2-04-SUMMARY.md
+Last session: 2026-11-27T03:18:11.266Z
+Stopped at: Completed 02.2-04-PLAN.md (flyover approved); plateau plans 02.2-06 and 02.2-07 next
+Resume file: None
