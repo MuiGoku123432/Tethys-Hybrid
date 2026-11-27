@@ -26,8 +26,9 @@ use super::rules::{
 };
 use super::world_layout::{self, RELICT_SPAN_MYR, Relict};
 use super::{
-    SPEED_LIMIT_MM_YR, TectonicsParams, arc_band_m_for, backarc_band_m_for, coarse_cells,
-    edge_band_m_for, massif_reach_m_for, wedge_band_m_for,
+    REGIME_NEUTRAL_MM_YR_BOUNDS, REGIME_OFFSET_MM_YR_BOUNDS, SPEED_LIMIT_MM_YR, TectonicsParams,
+    WEDGE_MAX_WIDTH_M_BOUNDS, WEDGE_TAPER_DEG_BOUNDS, arc_band_m_for, backarc_band_m_for,
+    coarse_cells, edge_band_m_for, massif_reach_m_for, wedge_band_m_for,
 };
 use crate::continent::ContinentSpec;
 use crate::hash::{hash, unit_f32};
@@ -1550,7 +1551,7 @@ pub const WORLD_HISTORY_SHARE: f64 = 0.3;
 const WORLD_REGIME_OFFSET_DELTA_MM_YR: f32 = -10.0;
 
 /// The world path shifts the shared `regime_neutral_mm_yr` (half-width of the
-/// neutral band around R = 0) by this many mm/yr, floored at 0 when added, so
+/// neutral band around R = 0) by this many mm/yr, clamped to its validated range when added, so
 /// `--set tectonics.regime_neutral_mm_yr` still steers the world relative to
 /// the default. A narrower band turns neutral margins into shortening or
 /// extension; see `WORLD_REGIME_OFFSET_DELTA_MM_YR` and the survey's iteration
@@ -1569,7 +1570,7 @@ const WORLD_REGIME_NEUTRAL_DELTA_MM_YR: f32 = -5.0;
 const WORLD_WEDGE_TAPER_DELTA_DEG: f32 = -5.9;
 
 /// The world path shifts the shared `wedge_max_width_m` by this many metres,
-/// floored at 10,000 when added, so `--set tectonics.wedge_max_width_m` still
+/// clamped to its validated range when added, so `--set tectonics.wedge_max_width_m` still
 /// steers the world relative to the shared 150 km. The cap moves with the taper
 /// (see `WORLD_WEDGE_TAPER_DELTA_DEG`): at the shared 150 km it would cut the
 /// widened wedges back. 375 km is the widen factor 2.5 cap.
@@ -1585,12 +1586,30 @@ const WORLD_WEDGE_MAX_WIDTH_DELTA_M: f32 = 225_000.0;
 /// from the domain size, which the key already carries through the geometry.
 pub fn world_params(p: &TectonicsParams) -> TectonicsParams {
     TectonicsParams {
-        regime_offset_mm_yr: p.regime_offset_mm_yr + WORLD_REGIME_OFFSET_DELTA_MM_YR,
-        regime_neutral_mm_yr: (p.regime_neutral_mm_yr + WORLD_REGIME_NEUTRAL_DELTA_MM_YR).max(0.0),
-        wedge_taper_deg: (p.wedge_taper_deg + WORLD_WEDGE_TAPER_DELTA_DEG).max(1.0),
-        wedge_max_width_m: (p.wedge_max_width_m + WORLD_WEDGE_MAX_WIDTH_DELTA_M).max(10_000.0),
+        regime_offset_mm_yr: clamp_to(
+            REGIME_OFFSET_MM_YR_BOUNDS,
+            p.regime_offset_mm_yr + WORLD_REGIME_OFFSET_DELTA_MM_YR,
+        ),
+        regime_neutral_mm_yr: clamp_to(
+            REGIME_NEUTRAL_MM_YR_BOUNDS,
+            p.regime_neutral_mm_yr + WORLD_REGIME_NEUTRAL_DELTA_MM_YR,
+        ),
+        wedge_taper_deg: clamp_to(
+            WEDGE_TAPER_DEG_BOUNDS,
+            p.wedge_taper_deg + WORLD_WEDGE_TAPER_DELTA_DEG,
+        ),
+        wedge_max_width_m: clamp_to(
+            WEDGE_MAX_WIDTH_M_BOUNDS,
+            p.wedge_max_width_m + WORLD_WEDGE_MAX_WIDTH_DELTA_M,
+        ),
         ..p.clone()
     }
+}
+
+/// `v` clamped into the inclusive `(lo, hi)` bounds `TectonicsParams::validate`
+/// enforces, so a world delta never takes a valid shared value out of range.
+fn clamp_to((lo, hi): (f32, f32), v: f32) -> f32 {
+    v.clamp(lo, hi)
 }
 
 /// Steps of a world history on an n-cell domain (`WORLD_TRAVEL_WIDTHS`).
@@ -3678,5 +3697,53 @@ mod tests {
         let clamped = world_params(&low);
         assert_eq!(clamped.wedge_taper_deg, 1.0);
         assert!(clamped.wedge_max_width_m >= 10_000.0);
+    }
+
+    /// The world key hashes these four values, so the shared defaults must
+    /// keep resolving to exactly these bits. 1.1 degrees is `7.0 - 5.9` in f32
+    /// (0x3f8ccccc), one ulp below the literal 1.1f32, so it is pinned by bits
+    /// and not by tolerance.
+    #[test]
+    fn world_params_of_the_defaults_are_bit_identical_to_the_pinned_values() {
+        let world = world_params(&TectonicsParams::default());
+        assert_eq!(world.regime_offset_mm_yr.to_bits(), 0x4120_0000); // 10.0
+        assert_eq!(world.regime_neutral_mm_yr.to_bits(), 0x40a0_0000); // 5.0
+        assert_eq!(world.wedge_taper_deg.to_bits(), 0x3f8c_cccc);
+        assert_eq!(
+            world.wedge_taper_deg.to_bits(),
+            (7.0_f32 - 5.9_f32).to_bits()
+        );
+        assert_eq!(world.wedge_max_width_m.to_bits(), 0x48b7_1b00); // 375,000.0
+    }
+
+    /// A shared value `validate` accepts must give a world value it accepts, at
+    /// both ends of every range the world deltas touch.
+    #[test]
+    fn world_params_stay_inside_the_validator_bounds_for_valid_shared_values() {
+        for (offset, neutral, taper, width) in [
+            (-100.0, 0.0, 1.0, 10_000.0),
+            (-95.0, 50.0, 20.0, 600_000.0),
+            (100.0, 25.0, 7.0, 500_000.0),
+        ] {
+            let shared = TectonicsParams {
+                regime_offset_mm_yr: offset,
+                regime_neutral_mm_yr: neutral,
+                wedge_taper_deg: taper,
+                wedge_max_width_m: width,
+                ..TectonicsParams::default()
+            };
+            shared.validate().expect("the shared values are valid");
+            world_params(&shared)
+                .validate()
+                .unwrap_or_else(|e| panic!("world_params({shared:?}) is invalid: {e}"));
+        }
+        let high = TectonicsParams {
+            regime_offset_mm_yr: -95.0,
+            wedge_max_width_m: 500_000.0,
+            ..TectonicsParams::default()
+        };
+        let world = world_params(&high);
+        assert_eq!(world.regime_offset_mm_yr, -100.0);
+        assert_eq!(world.wedge_max_width_m, 600_000.0);
     }
 }

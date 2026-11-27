@@ -653,6 +653,14 @@ impl Default for TectonicsParams {
     }
 }
 
+/// Inclusive `(lo, hi)` bounds `validate` enforces on the four parameters the
+/// world path shifts (`history::world_params`). Defined once so `validate`
+/// and the world clamp cannot drift apart.
+pub(crate) const REGIME_OFFSET_MM_YR_BOUNDS: (f32, f32) = (-100.0, 100.0);
+pub(crate) const REGIME_NEUTRAL_MM_YR_BOUNDS: (f32, f32) = (0.0, 50.0);
+pub(crate) const WEDGE_MAX_WIDTH_M_BOUNDS: (f32, f32) = (10_000.0, 600_000.0);
+pub(crate) const WEDGE_TAPER_DEG_BOUNDS: (f32, f32) = (1.0, 20.0);
+
 impl TectonicsParams {
     /// Range checks naming `tectonics.{field}`. NaN fails every range check.
     fn validate(&self) -> Result<(), ParamError> {
@@ -710,10 +718,15 @@ impl TectonicsParams {
             (
                 "regime_offset_mm_yr",
                 self.regime_offset_mm_yr,
-                -100.0,
-                100.0,
+                REGIME_OFFSET_MM_YR_BOUNDS.0,
+                REGIME_OFFSET_MM_YR_BOUNDS.1,
             ),
-            ("regime_neutral_mm_yr", self.regime_neutral_mm_yr, 0.0, 50.0),
+            (
+                "regime_neutral_mm_yr",
+                self.regime_neutral_mm_yr,
+                REGIME_NEUTRAL_MM_YR_BOUNDS.0,
+                REGIME_NEUTRAL_MM_YR_BOUNDS.1,
+            ),
             (
                 "backarc_extension_per_mm_yr",
                 self.backarc_extension_per_mm_yr,
@@ -742,11 +755,16 @@ impl TectonicsParams {
             (
                 "wedge_max_width_m",
                 self.wedge_max_width_m,
-                10_000.0,
-                600_000.0,
+                WEDGE_MAX_WIDTH_M_BOUNDS.0,
+                WEDGE_MAX_WIDTH_M_BOUNDS.1,
             ),
             ("wedge_cap_frac", self.wedge_cap_frac, 0.02, 0.3),
-            ("wedge_taper_deg", self.wedge_taper_deg, 1.0, 20.0),
+            (
+                "wedge_taper_deg",
+                self.wedge_taper_deg,
+                WEDGE_TAPER_DEG_BOUNDS.0,
+                WEDGE_TAPER_DEG_BOUNDS.1,
+            ),
             ("shortening_gain", self.shortening_gain, 0.0, 2.0),
             ("cover_max_m", self.cover_max_m, 500.0, 15_000.0),
             ("cover_growth_myr", self.cover_growth_myr, 10.0, 2000.0),
