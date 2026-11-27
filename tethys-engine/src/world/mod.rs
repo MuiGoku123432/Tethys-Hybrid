@@ -21,13 +21,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-use crate::params::{Overrides, REGION_CORE_BLOCKS, WorldMapParams, resolve_section};
+use crate::params::{Overrides, ParamError, REGION_CORE_BLOCKS, WorldMapParams, resolve_section};
 use crate::pipeline::{EngineError, WorldDirs, WorldSpec, sweep_tmp};
 use crate::stages::broad::{
     Broad, BroadFiles, BroadParams, broad_pass, broad_world_key, write_broad,
 };
 use crate::stages::region::{RegionWorld, region_key_of, write_region};
-use crate::stages::tectonics::history::WorldHistory;
+use crate::stages::tectonics::history::{WorldHistory, world_params};
 use crate::stages::tectonics::{TectonicsParams, world_history};
 use cut::Crop;
 
@@ -38,7 +38,9 @@ pub struct WorldConfig {
     /// Canonical bytes of the `world_map` section.
     pub map_bytes: Vec<u8>,
     pub tectonics: TectonicsParams,
-    /// Canonical bytes of the `tectonics` section.
+    /// Canonical bytes of the effective world tectonics parameters: the
+    /// `tectonics` section with the world-only deltas of `world_params`
+    /// applied; the world key hashes these.
     pub tectonics_bytes: Vec<u8>,
     pub broad: BroadParams,
 }
@@ -49,8 +51,13 @@ impl WorldConfig {
     pub fn resolve(seed: u64, overrides: &Overrides) -> Result<WorldConfig, EngineError> {
         let (map, map_bytes): (WorldMapParams, _) =
             resolve_section(overrides.section("world_map"), "world_map")?;
-        let (tectonics, tectonics_bytes): (TectonicsParams, _) =
+        let (tectonics, _): (TectonicsParams, _) =
             resolve_section(overrides.section("tectonics"), "tectonics")?;
+        let tectonics_bytes =
+            serde_json::to_vec(&world_params(&tectonics)).map_err(|e| ParamError {
+                field: "tectonics".to_owned(),
+                message: e.to_string(),
+            })?;
         let broad = BroadParams::resolve(overrides)?;
         Ok(WorldConfig {
             spec: WorldSpec::new(seed, map.geometry()?),

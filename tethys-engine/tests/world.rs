@@ -25,7 +25,7 @@ use tethys_engine::stages::region::{
     REGION_LAYERS, RegionWorld, SHALLOW_SEAFLOOR_M, region_key_of, write_region,
 };
 use tethys_engine::stages::tectonics::features::FeatureKind;
-use tethys_engine::stages::tectonics::history::{CONTINENTAL, WorldHistory};
+use tethys_engine::stages::tectonics::history::{CONTINENTAL, WorldHistory, world_params};
 use tethys_engine::stages::tectonics::{TectonicsParams, WorldSampler, code_keys, world_history};
 use tethys_engine::world::cut::{BORDER_BAND_BLOCKS, Crop, border_taper, submerge};
 use tethys_engine::world::{
@@ -377,6 +377,33 @@ fn world_key_covers_seed_geometry_section_bytes_and_stages() {
     let mut tuned = stages();
     tuned[0].params = br#"{"x":1}"#;
     assert_ne!(base, world_key(7, &world.geometry, map_bytes, &tuned));
+}
+
+#[test]
+fn the_world_key_hashes_the_tectonics_parameters_the_world_runs_with() {
+    let config = WorldConfig::resolve(1, &Overrides::default()).unwrap();
+    let running = world_params(&config.tectonics);
+    assert_eq!(
+        config.tectonics_bytes,
+        serde_json::to_vec(&running).unwrap(),
+        "the key hashes the parameters the history runs on"
+    );
+    // Holds while any world delta is non-zero (the regime deltas are -10 and
+    // -5 today): the deltas reach the key, which the shared section's bytes
+    // alone would miss.
+    assert_ne!(
+        config.tectonics_bytes,
+        serde_json::to_vec(&config.tectonics).unwrap()
+    );
+    // A world-only constant moving (here by one mm/yr) moves the key with no
+    // version bump.
+    let mut moved = running;
+    moved.regime_offset_mm_yr += 1.0;
+    let tuned = WorldConfig {
+        tectonics_bytes: serde_json::to_vec(&moved).unwrap(),
+        ..config.clone()
+    };
+    assert_ne!(config.key(), tuned.key());
 }
 
 #[test]

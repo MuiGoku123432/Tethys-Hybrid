@@ -1557,6 +1557,22 @@ const WORLD_REGIME_OFFSET_DELTA_MM_YR: f32 = -10.0;
 /// 3 sweep.
 const WORLD_REGIME_NEUTRAL_DELTA_MM_YR: f32 = -5.0;
 
+/// The tectonics parameters the world history runs with: the shared
+/// parameters `p` with every world-only delta applied (the two
+/// `WORLD_REGIME_*` shifts today). This is the single place world-only tuning
+/// is applied: `run_world` runs on its output, and `WorldConfig::resolve`
+/// serialises it into the bytes the world key hashes, so a change to any delta
+/// moves the world key with no version bump. Add every new world-only delta
+/// here and nowhere else. `step_myr` is not set here: `run_world` derives it
+/// from the domain size, which the key already carries through the geometry.
+pub fn world_params(p: &TectonicsParams) -> TectonicsParams {
+    TectonicsParams {
+        regime_offset_mm_yr: p.regime_offset_mm_yr + WORLD_REGIME_OFFSET_DELTA_MM_YR,
+        regime_neutral_mm_yr: (p.regime_neutral_mm_yr + WORLD_REGIME_NEUTRAL_DELTA_MM_YR).max(0.0),
+        ..p.clone()
+    }
+}
+
 /// Steps of a world history on an n-cell domain (`WORLD_TRAVEL_WIDTHS`).
 pub fn world_steps(n: usize) -> usize {
     (WORLD_TRAVEL_WIDTHS * n as f64 / WORLD_STEP_CELLS).ceil() as usize
@@ -1584,9 +1600,7 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
     // The rules read the step length from the parameters (`relax`).
     let wp = TectonicsParams {
         step_myr: dt as f32,
-        regime_offset_mm_yr: p.regime_offset_mm_yr + WORLD_REGIME_OFFSET_DELTA_MM_YR,
-        regime_neutral_mm_yr: (p.regime_neutral_mm_yr + WORLD_REGIME_NEUTRAL_DELTA_MM_YR).max(0.0),
-        ..p.clone()
+        ..world_params(p)
     };
     // The side-fraction bounds on band widths keep a small per-tile domain's
     // belts inside it; the world has no box to fit, so its bands take their

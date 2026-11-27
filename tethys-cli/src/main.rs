@@ -11,22 +11,20 @@ use clap::{Args, Parser, Subcommand};
 use tethys_engine::column::ColumnSettings;
 use tethys_engine::determinism::{GRID, check_determinism, hash_tree};
 use tethys_engine::hex;
+use tethys_engine::params::Overrides;
 use tethys_engine::params::{DETAIL_CELL_BLOCKS, REGION_CORE_CELLS, WORLD_METRES_PER_BLOCK};
-use tethys_engine::params::{Overrides, WorldMapParams, resolve_section};
 use tethys_engine::pipeline::{
     BROAD_APRON_CELLS, Request, WorldDirs, WorldSpec, continent_dir, generate,
 };
 use tethys_engine::report::{self, Check, Statistics};
 use tethys_engine::stages::PIPELINE;
-use tethys_engine::stages::broad::{
-    Broad, BroadFiles, BroadParams, broad_pass, broad_world_key, write_broad,
-};
+use tethys_engine::stages::broad::{Broad, BroadFiles, BroadParams, broad_pass, write_broad};
 use tethys_engine::stages::region::{RegionWorld, region_key_of, write_region};
 use tethys_engine::stages::tectonics::features::FeatureKind;
 use tethys_engine::stages::tectonics::history::{
     CONTINENTAL, CONVERGENT, DIVERGENT, EventKind, RETRO_ARC_CODE, TRANSFORM, WorldHistory,
 };
-use tethys_engine::stages::tectonics::{TectonicsParams, world_history};
+use tethys_engine::stages::tectonics::world_history;
 use tethys_engine::world;
 use tethys_engine::world::cut::{BORDER_BAND_BLOCKS, Crop, band_cells, planned_offset_blocks};
 use tethys_render as render;
@@ -646,16 +644,15 @@ fn parse_regions(s: &str) -> Result<RegionSelection, String> {
 /// whether the gate passed.
 fn run_world_tectonics(args: &WorldTectonicsArgs) -> Result<bool, String> {
     let overrides = build_overrides(&args.overrides)?;
-    let (map, map_bytes): (WorldMapParams, _) =
-        resolve_section(overrides.section("world_map"), "world_map").map_err(|e| e.to_string())?;
-    let (tectonics, tectonics_bytes): (TectonicsParams, _) =
-        resolve_section(overrides.section("tectonics"), "tectonics").map_err(|e| e.to_string())?;
-    let broad_params = BroadParams::resolve(&overrides).map_err(|e| e.to_string())?;
-    let geometry = map.geometry().map_err(|e| e.to_string())?;
-    if let Some(note) = geometry.correction() {
+    let config = world::WorldConfig::resolve(args.seed, &overrides).map_err(|e| e.to_string())?;
+    if let Some(note) = config.spec.geometry.correction() {
         eprintln!("note: {note}");
     }
-    let spec = WorldSpec::new(args.seed, geometry);
+    let (spec, tectonics, broad_params) = (
+        config.spec.clone(),
+        config.tectonics.clone(),
+        config.broad.clone(),
+    );
     set_threads(args.threads, 1);
     let started = std::time::Instant::now();
     let h = world_history(&spec, &tectonics).map_err(|e| e.to_string())?;
@@ -810,7 +807,7 @@ fn run_world_tectonics(args: &WorldTectonicsArgs) -> Result<bool, String> {
             broad.band_widths_m.len(),
             broad.oldest_widths_m.len()
         );
-        let key = broad_world_key(&spec, &map_bytes, &tectonics_bytes, &broad_params);
+        let key = config.key();
         let written = match &args.broad_dir {
             Some(dir) => {
                 let dirs = WorldDirs::new(dir, spec.seed, &key);
