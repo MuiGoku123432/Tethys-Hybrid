@@ -25,7 +25,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 01.2: Tectonic Continent Base** (INSERTED) - Research-grounded crust and uplift: plausible continent, plates and curving, tapering mountain belts before Phase 3 erosion is tuned on them (completed 2026-11-21)
 - [ ] **Phase 2: Native Bridge and First Chunks** - Sable-style packaged Rust natives, JNI, Tethys terrain in a NeoForge world up to y 1024, and the TerraBlender spike
 - [ ] **Phase 02.1: Terrain quality: relief shape, horizontal scale, and old versus young range distinction in game** (INSERTED) - U1–U20 implemented; in-game walk (criterion 13) skipped by the user 2026-11-24, branch unmerged
-- [ ] **Phase 02.2: Finite World** (INSERTED) - One finite wrapped world per seed (200k blocks default): whole-world tectonics, an 800 m broad pass and 400 m regions refined in the background, judged by viewer flyover
+- [x] **Phase 02.2: Finite World** (INSERTED) - One finite wrapped world per seed (200k blocks default): whole-world tectonics, an 800 m broad pass and 400 m regions refined in the background, judged by viewer flyover (completed 2026-11-27)
 - [ ] **Phase 02.2.1: In-game world creation UI** (INSERTED, deferred) - Waits until the mod builds finite worlds in game (Phase 02.3)
 - [ ] **Phase 02.3: Finite World in Game** (INSERTED) - The mod catches up: Minecraft builds the finite world (JNI, chunk generator, endless ocean past the edge, spawn, background regions, distant terrain)
 - [ ] **Phase 3: Rivers Drain the Continent** - Lake-aware drainage and implicit erosion over rock strata, with leak and sink checks, tracing, tuning, reports and first measured speeds
@@ -226,7 +226,7 @@ Plans:
 **Goal:** Flying over a Tethys seed in the viewer feels like looking at a real world at a believable scale. One finite world per seed (default 200k blocks, accepted 100k–400k) is simulated whole: plates drift on a wrapped domain building continents of different sizes, island arcs, hotspot chains, rifted microcontinents and real ocean floor; a whole-world pass at about 800 m sets the broad landscape; 400 m regional detail is refined in the background, nearest first, and cached. The playable world has an ocean border; playing these worlds in Minecraft is Phase 02.3; an in-game wrap stays after the POC.
 **Requirements**: Plan R1–R18 (no new REQUIREMENTS.md IDs)
 **Depends on:** Phase 02.1
-**Plans:** 7/7 plans executed (U1–U13 in the Compound Engineering plan doc; U14 in 4 GSD plans)
+**Plans:** 7/7 plans complete (U1–U13 in the Compound Engineering plan doc; U14 in 7 GSD plans)
 
 **Success Criteria** (what must be TRUE):
   1. The user flies over several seeds in the viewer, including review seed 2444543505858278042 and random seeds, and judges them real and to scale (human gate).
@@ -237,7 +237,7 @@ Plans:
 
 Plans:
 **Wave 1**
-- [ ] [Finite World](../docs/plans/2026-11-24-1428-feat-finite-world-plan.md) — U1–U13 committed and pushed on feat/finite-world (2026-11-25), plus world height y -512..2031 and code review fixes; waiting on the user's viewer flyover, then the PR; U14 (more mountain ranges from real processes) is next in this phase
+- [x] [Finite World](../docs/plans/2026-11-24-1428-feat-finite-world-plan.md) — U1–U13 committed and pushed on feat/finite-world (2026-11-25), plus world height y -512..2031 and code review fixes; U13 flyover passed; U14 done in GSD plans 02.2-01..07 (2026-11-27); PR waits on the user's review
 - [x] 02.2-01-PLAN.md — U14 iteration 0: range metric, land hypsometry and upland by last setting in the world report; baselines on seeds 1, 2, 2444543505858278042 (no behaviour change)
 
 **Wave 2** *(blocked on Wave 1 completion)*
@@ -377,7 +377,7 @@ Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 2.1 → 2.2 → 2.2
 | 01.2. Tectonic Continent Base (INSERTED) | 18/18 | Complete    | 2026-11-21 |
 | 2. Native Bridge and First Chunks | 9/9 | In Progress | - |
 | 02.1. Terrain Quality (INSERTED) | 1/1 (U1–U20) | Walk deferred | - |
-| 02.2. Finite World (INSERTED) | 7/7 | In Progress | - |
+| 02.2. Finite World (INSERTED) | 7/7 | Complete    | 2026-11-27 |
 | 02.2.1. In-game World Creation UI (INSERTED) | 0/TBD | Deferred (waits for finite worlds in the mod) | - |
 | 3. Rivers Drain the Continent | 0/TBD | Not started | - |
 | 4. Climate and Coasts, Scenes Emerge | 0/TBD | Not started | - |
