@@ -21,7 +21,7 @@
   },
   "workflow": {
     "research": true,
-    "plan_check": true,
+    "plan_check": false,
     "verifier": true,
     "nyquist_validation": false,
     "auto_advance": false,
@@ -145,8 +145,8 @@
     "source_grounding_authority": "grep"
   },
   "resolve_model_ids": "omit",
-  "mode": "interactive",
-  "granularity": "standard",
+  "mode": "yolo",
+  "granularity": "coarse",
   "agent_tools": {
     "*": [
       "mcp__gortex__*"

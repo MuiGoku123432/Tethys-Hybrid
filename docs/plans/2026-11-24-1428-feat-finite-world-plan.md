@@ -176,7 +176,7 @@ Each region reads only the finished whole-world results and its own margin, neve
   - chunk generation from the new world;
   - TethysVoxy previews.
 - A true in-game wrap, where walking off one edge brings you back on the other.
-- More world height, up to about y 2031, and the choice between a finer vertical scale and taller real mountains.
+- ~~More world height, up to about y 2031~~ Pulled into this phase on 2026-11-25 by the user: y -512..2031 at vanilla sea level, 5 m per block (commit bc634da).
 - Inland seas as occasional, not on every large continent (15 of 20 seeds have a flooded sea of 1,000 km² or more today).
 - Biomes and climate driven by real latitude.
 - The Phase 02.1 targets left short:
@@ -412,10 +412,10 @@ Grid geometry at the three supported anchor widths (KTD2, KTD3):
 
 - **Per-tile path, the mod and `world.pin`:**
   - These stay byte-stable (KTD1), so existing mod saves, the gradle tests and the per-tile ENG-08 set keep passing.
-  - `tethys-jni/src/engine.rs` and `tethys-engine/src/column.rs` are untouched in this phase. The next phase moves them to the world.
+  - `tethys-jni/src/engine.rs` is untouched in this phase; the next phase moves it to the world. `tethys-engine/src/column.rs` changed on 2026-11-25 for the user's world height decision: the ColumnSettings default became y -512..2031 at 5 m per block, with the mod's dimension, noise settings and world preset to match. The column rule runs at chunk time, so no cached output or ENG-08 bytes change. An existing mod save would generate new chunks at the new vertical scale beside its old ones; saves from before this phase are not carried forward.
 - **CLI:**
   - `generate`, `report`, `render` and `check-determinism` gain world forms (U10, U12).
-  - `serve` and `layers` stay per-tile in this phase. The agent-facing `serve` twin cannot see worlds until the next phase.
+  - `layers` stays per-tile in this phase. `serve` gained read-only world routes (`/world`, `/world/cell`, `/world/map.png`) on 2026-11-25; the user approved committing them. Handler tests for them are a follow-up.
   - `manifest` is layout-agnostic.
 - **Rendering and viewer:**
   - `tethys-render`'s `View`, `read_cell` and `read_profile` gain world positions (U11).
@@ -882,7 +882,7 @@ All engine paths are under `tethys-engine/src/` unless shown otherwise.
 - `tethys-engine/src/report.rs` (`tethys report --world`: land share, continent count and sizes, island count by type, seam statistic, hypsometry, swap tolerance, each printed with its filter)
 - `tethys-engine/src/determinism.rs` (build-order and worker-count check for regions)
 - `.github/scripts/eng08-fixed-set.sh`, `.github/workflows/ci.yml` (world fixed set beside the per-tile set; new expected file count)
-- `tethys-cli/src/main.rs` (report flags; `tethys render --world` for broad tiles and regions. `serve` and `layers` stay per-tile in this phase, as System-Wide Impact states)
+- `tethys-cli/src/main.rs` (report flags; `tethys render --world` for broad tiles and regions. `layers` stays per-tile in this phase; `serve`'s world routes are described in System-Wide Impact)
 - Tests: `tethys-engine/src/report.rs` unit tests, `tethys-cli/tests/report.rs`
 
 **Approach:**
@@ -970,6 +970,36 @@ Human gate before merge: the user flies over the review seed and several random 
 
 These entries are review items left for the author. They do not block implementation.
 
+### From the code review (2026-11-25)
+
+Verdict: ready with fixes. The three confirmed findings were fixed: the viewer restyle generation, the failed-tile retry loop, and the `--only` grid check. Remaining items, none blocking:
+
+- **Tests:**
+  - handler tests for `serve`'s `/world` routes;
+  - a test for a region build that fails under several workers;
+  - a test for `parse_regions`.
+- **Concurrent builds on one cache:** `sweep_tmp` removes every `.tmp-` file, so a CLI build alongside the viewer on the same seed can fail a region until restart. An advisory lock on the world root would fix it.
+- **Viewer session:** a panic outside `catch_unwind` (`WorldRegions::new`, `WorldFiles::from_world`) ends the session with no event; the UI should handle the closed channel.
+- **Write durability:** `write_atomic` does not fsync before rename, and a region file present at its key counts as cached.
+- **Low-disk check:** a `free_bytes()` error silently turns the check off.
+- **Name trap:** `rules::{distance,feature}_transform` (box) and `torus::{distance,feature}_transform` (wrapped) share names. Rename the torus pair `wrapped_*`.
+- **World key:** the broad pass relies on `BROAD_CODE_VERSION` being bumped whenever shared crust, uplift or relief code changes its output. Nothing enforces that.
+
+### From the simplify pass (2026-11-25)
+
+Each of these keeps output bytes identical, but needs its own change and benchmark, so none were applied in the clean-up. Creation runs 260-320 s against a 240 s budget.
+
+- **Reuse history composites.** `plates.rs` `gather` and `history.rs` `world_step` allocate about 15 n² buffers every step, and the composite is reallocated about 2,300 times. Reusing them or ping-ponging two composites would cut time and the ~6 GB peak.
+- **Faster candidate sweep.** `plates.rs` `world_candidates` tests `cols.contains` against every row image for each cell. An active-list sweep along the row, kept in the original order, would avoid that.
+- **Shared sampling in region building.** `region.rs` `core` samples about 14 fields with B-spline taps and weights recomputed for each. The taps are separable, so they can be computed once per row and column.
+- **Smaller per-step buffers.** `history.rs` `crust_root` and the `Ahead` buffers could use u16 indices. `par::map_ranges` concatenates per-thread vectors, which doubles the peak for `world_candidates`.
+- **Structure work:**
+  - split the world-tectonics diagnostic and its PNG helpers out of `tethys-cli/src/main.rs`;
+  - move `feature_transform_periodic` from `rules.rs` into `torus.rs` to end the two-way import;
+  - optionally replace the bare `wrapped: bool` with a topology enum;
+  - share an `X,Z` pair parser between `parse_index`, `parse_focus` and `parse_k`;
+  - flatten the repeated `--workers` / `--only` / `--min-free-gb` clap flags.
+
 ### From the user's U13 flyover (2026-11-25)
 
 The user reviewed U13 in the viewer (review seed and seed 1): "seed 1 actually looks really good", the shapes look decent, and "for now this looks solid". Remaining items, all user-directed:
@@ -983,6 +1013,14 @@ The user reviewed U13 in the viewer (review seed and seed 1): "seed 1 actually l
   - intraplate uplift far from plate edges.
   
   Measure it by range count and length per continent against the survey. Keep the tectonics gate bars.
+
+  **U14 is planned as GSD plans** (research and the user's process pick in `.planning/phases/02.2-finite-world/02.2-RESEARCH.md` and `02.2-CONTEXT.md`), one plan per iteration, each ending in the user's flyover before the next starts:
+  - `.planning/phases/02.2-finite-world/02.2-01-PLAN.md`: iteration 0, range metric, land hypsometry and upland by last setting in the world report; baselines (no behaviour change).
+  - `.planning/phases/02.2-finite-world/02.2-02-PLAN.md`: iteration 1, relict orogens seeded at t0 (world tectonics 6, broad 5, region 4).
+  - `.planning/phases/02.2-finite-world/02.2-03-PLAN.md`: iteration 2, passive-margin rift shoulders in the broad crust (broad 6, region 5).
+  - `.planning/phases/02.2-finite-world/02.2-04-PLAN.md`: iteration 3, world-only upper-plate regime tuning.
+
+  Uplifted blocks are held (design note in 02.2-RESEARCH.md); the high-tail height retune is decided after the flyovers.
 - **Land bridges** between mid-sized continents are fine occasionally, but need a look later. The 4-connected census also merges bridged pieces, so continent sizes should be measured split at narrow necks.
 - **Blocky range and coast outlines** (stair steps on the 4.8 km grid) are deferred: "good enough for now in the viewer".
 - **Outline gate:** the roundness limit (compactness 0.5) now applies only to continents of 500,000 km² and up (`GATE_COMPACTNESS_MAX_KM2`). Smaller continents may be rounder, and they still count toward the 0.35 median. The user approved this after seed 1's two continents of about 210,000 km² scored 0.565 and 0.52.

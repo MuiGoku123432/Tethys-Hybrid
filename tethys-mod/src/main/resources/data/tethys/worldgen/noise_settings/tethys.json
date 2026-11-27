@@ -12,8 +12,8 @@
   "disable_mob_generation": false,
   "legacy_random_source": false,
   "noise": {
-    "height": 1088,
-    "min_y": -64,
+    "height": 2544,
+    "min_y": -512,
     "size_horizontal": 1,
     "size_vertical": 2
   },

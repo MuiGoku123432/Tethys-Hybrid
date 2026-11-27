@@ -18,7 +18,7 @@ use crate::params::{
 };
 use crate::pipeline::EngineError;
 use crate::stages::tectonics::features::FeatureKind;
-use crate::stages::tectonics::history::CONTINENTAL;
+use crate::stages::tectonics::history::{CONTINENTAL, EventKind, REGIME_EXTENDING, RETRO_ARC_CODE};
 use crate::torus::wrap_period;
 use crate::world::{RegionJobs, World, WorldRegions};
 
@@ -49,6 +49,28 @@ pub const SWAP_MAX_M: f64 = 150.0;
 /// `SEAM_SLACK_M`.
 pub const SEAM_FACTOR: f64 = 1.1;
 pub const SEAM_SLACK_M: f64 = 1.0;
+/// The level-upland line counts land at or above each of these broad heights,
+/// in metres.
+pub const LEVEL_UPLAND_HEIGHTS_M: [f32; 3] = [1200.0, 2000.0, 3000.0];
+/// Half side of the level-upland window in metres: the window is the square
+/// of about 10 km around the cell, clipped at the playable square's edge.
+pub const LEVEL_UPLAND_HALF_WINDOW_M: f64 = 5000.0;
+/// A cell is level when the broad height range (highest minus lowest) in its
+/// window is at most this many metres.
+pub const LEVEL_UPLAND_RELIEF_M: f32 = 300.0;
+/// The plateau line counts land cells whose broad `plateau` strength is at
+/// least this.
+pub const PLATEAU_STRENGTH_MIN: f32 = 0.5;
+/// The plateau top height is the median broad height of land cells whose
+/// `plateau` strength is at least this.
+pub const PLATEAU_TOP_STRENGTH: f32 = 0.9;
+/// Lower edges in metres of the headroom bands of the high-land share: land
+/// at or above 3000 m is split at each of these (plan 02.2-07's evidence for
+/// how far peaks stand above an Altiplano-height plateau).
+pub const HEADROOM_EDGES_M: [f32; 4] = [3000.0, 4000.0, 5000.0, 6000.0];
+/// The headroom line gives the height of belt ground at or above this, in
+/// metres, by history setting.
+pub const HEADROOM_BELT_MIN_M: f32 = 1000.0;
 
 /// Hillshades a `w` x `h` row-major height grid at the given metres per cell,
 /// returning one shade per cell.
@@ -114,6 +136,12 @@ pub struct CensusGrid<'a> {
 /// (continental on a rifted plate a sliver, other continental a shelf island,
 /// oceanic other).
 pub fn census(g: &CensusGrid) -> Census {
+    census_labelled(g).0
+}
+
+/// [`census`] and, per cell, the index of its continent in
+/// `Census::continents` (`u32::MAX` for an island or sea cell).
+pub fn census_labelled(g: &CensusGrid) -> (Census, Vec<u32>) {
     let cell_km = g.cell_blocks as f64 * WORLD_METRES_PER_BLOCK / 1000.0;
     let found = components(g.land, g.w, g.h);
     let mut label = vec![u32::MAX; g.w * g.h];
@@ -133,6 +161,8 @@ pub fn census(g: &CensusGrid) -> Census {
         }
     }
     let mut out = Census::default();
+    // Each continent with the index of its component in `found`.
+    let mut continents: Vec<(usize, Landmass)> = Vec::new();
     for (l, c) in found.iter().enumerate() {
         let area_km2 = c.cells.len() as f64 * cell_km * cell_km;
         if area_km2 >= CONTINENT_KM2 {
@@ -142,10 +172,13 @@ pub fn census(g: &CensusGrid) -> Census {
                 (x0, x1, z0, z1) = (x0.min(x), x1.max(x), z0.min(z), z1.max(z));
             }
             let across = (x1 - x0).max(z1 - z0) + 1;
-            out.continents.push(Landmass {
-                area_km2,
-                across_blocks: across as i64 * g.cell_blocks,
-            });
+            continents.push((
+                l,
+                Landmass {
+                    area_km2,
+                    across_blocks: across as i64 * g.cell_blocks,
+                },
+            ));
             continue;
         }
         let continental = c.cells.iter().filter(|&&i| g.continental[i]).count();
@@ -169,9 +202,23 @@ pub fn census(g: &CensusGrid) -> Census {
             counts.other += 1;
         }
     }
-    out.continents
-        .sort_by(|a, b| b.area_km2.total_cmp(&a.area_km2));
-    out
+    continents.sort_by(|a, b| b.1.area_km2.total_cmp(&a.1.area_km2));
+    let mut rank_of = vec![u32::MAX; found.len()];
+    for (rank, &(l, _)) in continents.iter().enumerate() {
+        rank_of[l] = rank as u32;
+    }
+    out.continents = continents.into_iter().map(|(_, m)| m).collect();
+    let cells = label
+        .iter()
+        .map(|&l| {
+            if l == u32::MAX {
+                u32::MAX
+            } else {
+                rank_of[l as usize]
+            }
+        })
+        .collect();
+    (out, cells)
 }
 
 /// Share of `heights` in each hypsometry band (`HYPSOMETRY_EDGES_M`).
@@ -186,6 +233,125 @@ pub fn hypsometry(heights: impl IntoIterator<Item = f32>) -> Vec<f64> {
         .iter()
         .map(|&c| c as f64 / total.max(1) as f64)
         .collect()
+}
+
+/// The heights (m) the range metric is reported at.
+pub const RANGE_THRESHOLDS_M: [f32; 4] = [500.0, 1000.0, 1500.0, 2000.0];
+/// The threshold the per-continent range lines and the upland-by-setting
+/// line use.
+pub const RANGE_HEADLINE_M: f32 = 1000.0;
+/// An upland component smaller than this (km²) is dropped.
+pub const RANGE_MIN_KM2: f64 = 2000.0;
+/// A range has a principal-axis length of at least this many km, and a length
+/// over mean width of at least `RANGE_MIN_ELONGATION`; any other kept
+/// component is a massif.
+pub const RANGE_MIN_LENGTH_KM: f64 = 100.0;
+pub const RANGE_MIN_ELONGATION: f64 = 3.0;
+
+/// One connected upland: a range or a massif.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Upland {
+    pub area_km2: f64,
+    /// Principal-axis length: the length of the rectangle with the same area
+    /// and second moments.
+    pub length_km: f64,
+    /// Index into `Census::continents`; `None` on an island.
+    pub continent: Option<usize>,
+}
+
+/// The uplands of one height threshold.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RangeStats {
+    pub threshold_m: f32,
+    /// Longest first.
+    pub ranges: Vec<Upland>,
+    /// Longest first.
+    pub massifs: Vec<Upland>,
+    /// Share of all cells at or above the threshold (before the area floor)
+    /// by the orogeny type code of the history cell under them; shares sum
+    /// to 1, all 0 when no cell reaches the threshold.
+    pub by_setting: [f64; 7],
+}
+
+/// The per-cell inputs of the range metric over a `w` x `h` row-major grid.
+pub struct RangeGrid<'a> {
+    pub w: usize,
+    pub h: usize,
+    /// Side of a cell in blocks.
+    pub cell_blocks: i64,
+    pub height: &'a [f32],
+    /// The cell's continent index, `u32::MAX` off the continents.
+    pub continent: &'a [u32],
+    /// The orogeny type code of the history cell under the cell.
+    pub setting: &'a [u8],
+}
+
+/// Principal-axis length (km) of 4-connected `cells` of a `width`-wide grid
+/// of `cell_km` cells: the length of the uniform rectangle with the same
+/// second moments (a cell counts as a square, not a point).
+fn length_km(cells: &[usize], width: usize, cell_km: f64) -> f64 {
+    let m = cells.len() as f64;
+    let (mut sx, mut sz, mut sxx, mut szz, mut sxz) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    for &c in cells {
+        let (x, z) = ((c % width) as f64, (c / width) as f64);
+        sx += x;
+        sz += z;
+        sxx += x * x;
+        szz += z * z;
+        sxz += x * z;
+    }
+    let (mx, mz) = (sx / m, sz / m);
+    let a = sxx / m - mx * mx + 1.0 / 12.0;
+    let c = szz / m - mz * mz + 1.0 / 12.0;
+    let b = sxz / m - mx * mz;
+    let lambda_1 = (a + c) / 2.0 + (((a - c) / 2.0) * ((a - c) / 2.0) + b * b).sqrt();
+    (12.0 * lambda_1).sqrt() * cell_km
+}
+
+/// The uplands of `g` at `threshold_m`: 4-connected cells of height at or
+/// above it, not wrapping, of at least `RANGE_MIN_KM2`, each a range or a
+/// massif by its length and elongation.
+pub fn ranges(g: &RangeGrid, threshold_m: f32) -> RangeStats {
+    let cell_km = g.cell_blocks as f64 * WORLD_METRES_PER_BLOCK / 1000.0;
+    let upland: Vec<bool> = g.height.iter().map(|&v| v >= threshold_m).collect();
+    let mut counts = [0usize; 7];
+    for (_, &s) in upland.iter().zip(g.setting).filter(|&(&up, _)| up) {
+        let code = usize::from(s);
+        counts[if code < counts.len() { code } else { 0 }] += 1;
+    }
+    let total = counts.iter().sum::<usize>().max(1) as f64;
+    let mut out = RangeStats {
+        threshold_m,
+        ranges: Vec::new(),
+        massifs: Vec::new(),
+        by_setting: counts.map(|n| n as f64 / total),
+    };
+    for c in components(&upland, g.w, g.h) {
+        let area_km2 = c.cells.len() as f64 * cell_km * cell_km;
+        if area_km2 < RANGE_MIN_KM2 {
+            continue;
+        }
+        let length_km = length_km(&c.cells, g.w, cell_km);
+        // Every upland cell is land, so the component lies inside one landmass.
+        let continent = Some(g.continent[c.cells[0]] as usize).filter(|&k| k != u32::MAX as usize);
+        let found = Upland {
+            area_km2,
+            length_km,
+            continent,
+        };
+        // Length over mean width, where the mean width is area over length.
+        let elongation = length_km * length_km / area_km2;
+        if length_km >= RANGE_MIN_LENGTH_KM && elongation >= RANGE_MIN_ELONGATION {
+            out.ranges.push(found);
+        } else {
+            out.massifs.push(found);
+        }
+    }
+    out.ranges
+        .sort_by(|a, b| b.length_km.total_cmp(&a.length_km));
+    out.massifs
+        .sort_by(|a, b| b.length_km.total_cmp(&a.length_km));
+    out
 }
 
 /// The two outermost lines along each side of a region core: `[0]` is the
@@ -374,6 +540,187 @@ pub fn swap_stats(diffs: &[(f64, f64)]) -> SwapStats {
     }
 }
 
+/// Cells whose height is within this many metres of sea level are the coast
+/// band of the grid-axis statistic.
+pub const GRID_COAST_BAND_M: f32 = 200.0;
+
+/// How much of the terrain's shape is locked to the history's coarse grid:
+/// the 4.8 km cells the broad pass reconstructs its crust from. All four are
+/// 0 on terrain with no memory of the grid.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct GridSteps {
+    /// Mean absolute height difference of land-land neighbour pairs (4-adjacent
+    /// broad cells, both above `SEA_LEVEL_M`) that cross a history cell
+    /// boundary, over the mean of those that do not, minus 1. 0 when either set
+    /// is empty.
+    pub land_excess: f64,
+    /// Share of land-water neighbour pairs (exactly one cell above
+    /// `SEA_LEVEL_M`) that cross a history cell boundary, over the share of all
+    /// neighbour pairs that do, minus 1. 0 with no coast pair.
+    pub coast_excess: f64,
+    /// Slope-weighted cos 4 theta of the central-difference height gradient
+    /// over land cells: 1 when every slope runs along a grid axis, 0 with no
+    /// preferred direction, -1 when all slopes are diagonal.
+    pub land_axis: f64,
+    /// The same over cells within `GRID_COAST_BAND_M` of sea level.
+    pub coast_axis: f64,
+}
+
+/// The grid-lock statistics of an `n` x `n` row-major broad height grid.
+/// `boundary_x[x]` (for x below `n - 1`) is true when broad cells `x` and
+/// `x + 1` of a row lie under different history cells; `boundary_z[z]` is the
+/// same for rows `z` and `z + 1`.
+fn grid_steps(height: &[f32], n: usize, boundary_x: &[bool], boundary_z: &[bool]) -> GridSteps {
+    // Land-land steps and coast pairs, over every 4-adjacent pair.
+    let (mut cross_sum, mut cross_n) = (0.0f64, 0usize);
+    let (mut inside_sum, mut inside_n) = (0.0f64, 0usize);
+    let (mut coast_cross, mut coast_all) = (0usize, 0usize);
+    let (mut pairs_cross, mut pairs_all) = (0usize, 0usize);
+    let mut visit = |a: f32, b: f32, crosses: bool| {
+        pairs_all += 1;
+        pairs_cross += usize::from(crosses);
+        let (a_land, b_land) = (a > SEA_LEVEL_M, b > SEA_LEVEL_M);
+        if a_land && b_land {
+            let step = f64::from((a - b).abs());
+            if crosses {
+                cross_sum += step;
+                cross_n += 1;
+            } else {
+                inside_sum += step;
+                inside_n += 1;
+            }
+        } else if a_land != b_land {
+            coast_all += 1;
+            coast_cross += usize::from(crosses);
+        }
+    };
+    for z in 0..n {
+        for x in 0..n {
+            let a = height[z * n + x];
+            if x + 1 < n {
+                visit(a, height[z * n + x + 1], boundary_x[x]);
+            }
+            if z + 1 < n {
+                visit(a, height[(z + 1) * n + x], boundary_z[z]);
+            }
+        }
+    }
+    // The inside mean has a floor of 1 m so perfectly flat ground inside a
+    // cell keeps the ratio finite; real terrain's mean is tens of metres.
+    let land_excess = if cross_n == 0 || inside_n == 0 {
+        0.0
+    } else {
+        (cross_sum / cross_n as f64) / (inside_sum / inside_n as f64).max(1.0) - 1.0
+    };
+    let coast_excess = if coast_all == 0 || pairs_cross == 0 {
+        0.0
+    } else {
+        (coast_cross as f64 / coast_all as f64) / (pairs_cross as f64 / pairs_all as f64) - 1.0
+    };
+
+    // Axis alignment: sum of (gx^4 - 6 gx^2 gz^2 + gz^4) / (gx^2 + gz^2) over
+    // the weights gx^2 + gz^2, on interior cells.
+    let (mut land_num, mut land_den) = (0.0f64, 0.0f64);
+    let (mut coast_num, mut coast_den) = (0.0f64, 0.0f64);
+    for z in 1..n.saturating_sub(1) {
+        for x in 1..n.saturating_sub(1) {
+            let at = |x: usize, z: usize| f64::from(height[z * n + x]);
+            let gx = at(x + 1, z) - at(x - 1, z);
+            let gz = at(x, z + 1) - at(x, z - 1);
+            let w = gx * gx + gz * gz;
+            if w == 0.0 {
+                continue;
+            }
+            let num = (gx * gx * gx * gx - 6.0 * gx * gx * gz * gz + gz * gz * gz * gz) / w;
+            let h = height[z * n + x];
+            if h > SEA_LEVEL_M {
+                land_num += num;
+                land_den += w;
+            }
+            if (h - SEA_LEVEL_M).abs() <= GRID_COAST_BAND_M {
+                coast_num += num;
+                coast_den += w;
+            }
+        }
+    }
+    let ratio = |num: f64, den: f64| if den > 0.0 { num / den } else { 0.0 };
+    GridSteps {
+        land_excess,
+        coast_excess,
+        land_axis: ratio(land_num, land_den),
+        coast_axis: ratio(coast_num, coast_den),
+    }
+}
+
+/// Whether the `n` x `n` row-major `height` grid is level at each cell: the
+/// height range (highest minus lowest) over the square window of `half`
+/// cells either side, clipped at the grid's edge, is at most `relief_m`.
+/// Separable running extremes: along rows, then along columns.
+// note: the sibling `world::cut::sliding_min` is private, start-indexed, f64
+// and wraps; the playable square does not wrap and needs a centred, clipped
+// window, so this stays a separate helper (two uses).
+fn level_cells(height: &[f32], n: usize, half: usize, relief_m: f32) -> Vec<bool> {
+    let mut row_max = vec![0f32; n * n];
+    let mut row_min = vec![0f32; n * n];
+    for z in 0..n {
+        let row = &height[z * n..(z + 1) * n];
+        for x in 0..n {
+            let window = &row[x.saturating_sub(half)..=(x + half).min(n - 1)];
+            let (mut hi, mut lo) = (f32::MIN, f32::MAX);
+            for &v in window {
+                hi = hi.max(v);
+                lo = lo.min(v);
+            }
+            row_max[z * n + x] = hi;
+            row_min[z * n + x] = lo;
+        }
+    }
+    let mut level = vec![false; n * n];
+    let mut hi = vec![0f32; n];
+    let mut lo = vec![0f32; n];
+    for z in 0..n {
+        let (first, last) = (z.saturating_sub(half), (z + half).min(n - 1));
+        hi.copy_from_slice(&row_max[first * n..(first + 1) * n]);
+        lo.copy_from_slice(&row_min[first * n..(first + 1) * n]);
+        for k in first + 1..=last {
+            for x in 0..n {
+                hi[x] = hi[x].max(row_max[k * n + x]);
+                lo[x] = lo[x].min(row_min[k * n + x]);
+            }
+        }
+        for x in 0..n {
+            level[z * n + x] = hi[x] - lo[x] <= relief_m;
+        }
+    }
+    level
+}
+
+/// The broad heights of the belt ground (at or above `HEADROOM_BELT_MIN_M`)
+/// of one history setting.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct BeltHeights {
+    pub area_km2: f64,
+    pub median_m: f64,
+    pub p99_m: f64,
+    pub max_m: f64,
+}
+
+/// The summary of `heights` (sorted in place) over cells of `cell_km2`.
+fn belt_heights(heights: &mut [f32], cell_km2: f64) -> BeltHeights {
+    heights.sort_by(f32::total_cmp);
+    let at = |q: f64| {
+        heights
+            .get(((heights.len() as f64 - 1.0) * q).round() as usize)
+            .map_or(0.0, |&v| f64::from(v))
+    };
+    BeltHeights {
+        area_km2: heights.len() as f64 * cell_km2,
+        median_m: at(0.5),
+        p99_m: at(0.99),
+        max_m: at(1.0),
+    }
+}
+
 /// The world report of one created world.
 #[derive(Debug, Clone)]
 pub struct WorldReport {
@@ -390,6 +737,39 @@ pub struct WorldReport {
     pub census: Census,
     /// Share of the playable square in each `HYPSOMETRY_EDGES_M` band.
     pub hypsometry: Vec<f64>,
+    /// Share of land cells (broad height above `SEA_LEVEL_M`) in each
+    /// `HYPSOMETRY_EDGES_M` band.
+    pub land_hypsometry: Vec<f64>,
+    /// The uplands at each `RANGE_THRESHOLDS_M` height, in that order.
+    pub ranges: Vec<RangeStats>,
+    /// Area in km2 of the continental broad cells of the playable square by
+    /// the present upper-plate regime of the history cell under each cell's
+    /// centre, indexed by `REGIME_*` code (0 none, 1 shortening, 2 neutral,
+    /// 3 extending; codes above 3 count under 0).
+    pub regime_km2: [f64; 4],
+    /// Area in km2 of land broad cells of the playable square that are level
+    /// (`level_cells`: height range in the window of about 10 km at most
+    /// `LEVEL_UPLAND_RELIEF_M`) and at or above each `LEVEL_UPLAND_HEIGHTS_M`
+    /// height, in that order.
+    pub level_upland_km2: [f64; 3],
+    /// Of the level land at or above the first `LEVEL_UPLAND_HEIGHTS_M`
+    /// height, the area in km2 whose history setting is a retro-arc belt.
+    pub level_upland_retro_arc_km2: f64,
+    /// Area in km2 of land broad cells of the playable square whose `plateau`
+    /// strength is at least `PLATEAU_STRENGTH_MIN`.
+    pub plateau_km2: f64,
+    /// Median broad height in metres of land cells whose `plateau` strength is
+    /// at least `PLATEAU_TOP_STRENGTH`; `None` when there are none.
+    pub plateau_top_median_m: Option<f64>,
+    /// Area in km2 of land in each `HEADROOM_EDGES_M` band: band i from edge
+    /// i up to edge i + 1, the last from its edge up.
+    pub headroom_km2: [f64; 4],
+    /// Heights of collision belt ground and of retro-arc belt ground (history
+    /// setting under the cell; broad height at or above `HEADROOM_BELT_MIN_M`),
+    /// in that order.
+    pub belt_heights: [BeltHeights; 2],
+    /// How much terrain is locked to the history's 4.8 km grid.
+    pub grid: GridSteps,
     pub seams: SeamStats,
     pub swap: SwapStats,
     /// Bytes on disk of the world sidecars and broad tiles, and of the
@@ -409,15 +789,14 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
     let apron = (-broad.spec.origin / cb) as usize;
     let n = geometry.broad_cells() as usize;
 
-    // The playable square at the broad cell.
-    let heights: Vec<f32> = (apron..apron + n)
+    let playable_heights: Vec<f32> = (apron..apron + n)
         .flat_map(|z| {
             broad.height[z * cells + apron..z * cells + apron + n]
                 .iter()
                 .copied()
         })
         .collect();
-    let land: Vec<bool> = heights.iter().map(|&v| v > SEA_LEVEL_M).collect();
+    let land: Vec<bool> = playable_heights.iter().map(|&v| v > SEA_LEVEL_M).collect();
     let land_share = land.iter().filter(|&&l| l).count() as f64 / land.len().max(1) as f64;
 
     // The coarse history cell under each broad cell's centre.
@@ -428,14 +807,30 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
         let block = c as i64 * cb + cb / 2 + offset;
         (block.rem_euclid(domain) / COARSE_CELL_BLOCKS) as usize
     };
+    let boundary_x: Vec<bool> = (0..n.saturating_sub(1))
+        .map(|x| coarse(x, ox) != coarse(x + 1, ox))
+        .collect();
+    let boundary_z: Vec<bool> = (0..n.saturating_sub(1))
+        .map(|z| coarse(z, oz) != coarse(z + 1, oz))
+        .collect();
+    let steps = grid_steps(&playable_heights, n, &boundary_x, &boundary_z);
+    let cell_km = cb as f64 * WORLD_METRES_PER_BLOCK / 1000.0;
+    let cell_km2 = cell_km * cell_km;
     let mut continental = vec![false; n * n];
     let mut rifted = vec![false; n * n];
+    let mut setting = vec![0u8; n * n];
+    let mut regime_cells = [0usize; 4];
     for z in 0..n {
         let row = coarse(z, oz) * h.n;
         for x in 0..n {
             let c = row + coarse(x, ox);
             continental[z * n + x] = h.crust_type[c] == CONTINENTAL;
+            if continental[z * n + x] {
+                let code = h.present.upper_plate_regime[c];
+                regime_cells[usize::from(if code > REGIME_EXTENDING { 0 } else { code })] += 1;
+            }
             rifted[z * n + x] = h.rifted.contains(&h.plate_id[c]);
+            setting[z * n + x] = h.orogeny_type[c];
         }
     }
     // Every volcano that builds an edifice, at its present playable position:
@@ -458,7 +853,7 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
             Some((place(f.at.1, oz)? * n + place(f.at.0, ox)?, f.kind))
         })
         .collect();
-    let census = census(&CensusGrid {
+    let (census, continent) = census_labelled(&CensusGrid {
         w: n,
         h: n,
         cell_blocks: cb,
@@ -467,8 +862,90 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
         rifted: &rifted,
         volcanoes: &volcanoes,
     });
-    let hypsometry = hypsometry(heights.iter().copied());
-    drop((heights, land, continental, rifted));
+    let land_hypsometry = hypsometry(
+        playable_heights
+            .iter()
+            .copied()
+            .filter(|&v| v > SEA_LEVEL_M),
+    );
+    let hypsometry = hypsometry(playable_heights.iter().copied());
+    let half = (LEVEL_UPLAND_HALF_WINDOW_M / (cb as f64 * WORLD_METRES_PER_BLOCK)).round() as usize;
+    let level = level_cells(&playable_heights, n, half, LEVEL_UPLAND_RELIEF_M);
+    let mut level_upland_cells = [0usize; 3];
+    let mut level_retro_arc_cells = 0usize;
+    for ((&v, &is_level), &code) in playable_heights.iter().zip(&level).zip(&setting) {
+        if !is_level || v <= SEA_LEVEL_M {
+            continue;
+        }
+        for (count, &at) in level_upland_cells.iter_mut().zip(&LEVEL_UPLAND_HEIGHTS_M) {
+            *count += usize::from(v >= at);
+        }
+        level_retro_arc_cells +=
+            usize::from(v >= LEVEL_UPLAND_HEIGHTS_M[0] && code == RETRO_ARC_CODE);
+    }
+    drop(level);
+    let mut plateau_cells = 0usize;
+    let mut plateau_tops: Vec<f32> = Vec::new();
+    for (z, row) in playable_heights.chunks_exact(n).enumerate() {
+        let strength = &broad.plateau[(apron + z) * cells + apron..][..n];
+        for (&v, &s) in row.iter().zip(strength) {
+            if v <= SEA_LEVEL_M {
+                continue;
+            }
+            plateau_cells += usize::from(s >= PLATEAU_STRENGTH_MIN);
+            if s >= PLATEAU_TOP_STRENGTH {
+                plateau_tops.push(v);
+            }
+        }
+    }
+    let mut headroom_cells = [0usize; 4];
+    let mut collision_heights: Vec<f32> = Vec::new();
+    let mut retro_arc_heights: Vec<f32> = Vec::new();
+    for (&v, &code) in playable_heights.iter().zip(&setting) {
+        for (count, edges) in headroom_cells.iter_mut().zip(HEADROOM_EDGES_M.windows(2)) {
+            *count += usize::from(v >= edges[0] && v < edges[1]);
+        }
+        headroom_cells[3] += usize::from(v >= HEADROOM_EDGES_M[3]);
+        if v >= HEADROOM_BELT_MIN_M {
+            match code {
+                c if c == EventKind::Collision.code() => collision_heights.push(v),
+                RETRO_ARC_CODE => retro_arc_heights.push(v),
+                _ => {}
+            }
+        }
+    }
+    let belts = [
+        belt_heights(&mut collision_heights, cell_km2),
+        belt_heights(&mut retro_arc_heights, cell_km2),
+    ];
+    drop((collision_heights, retro_arc_heights));
+    plateau_tops.sort_by(f32::total_cmp);
+    let plateau_top_median_m = match plateau_tops.len() {
+        0 => None,
+        k if k % 2 == 1 => Some(f64::from(plateau_tops[k / 2])),
+        k => Some(0.5 * (f64::from(plateau_tops[k / 2 - 1]) + f64::from(plateau_tops[k / 2]))),
+    };
+    drop(plateau_tops);
+    let range_grid = RangeGrid {
+        w: n,
+        h: n,
+        cell_blocks: cb,
+        height: &playable_heights,
+        continent: &continent,
+        setting: &setting,
+    };
+    let ranges = RANGE_THRESHOLDS_M
+        .iter()
+        .map(|&t| ranges(&range_grid, t))
+        .collect();
+    drop((
+        playable_heights,
+        land,
+        continental,
+        rifted,
+        continent,
+        setting,
+    ));
 
     // Regions: the ocean-only count, then every built region's edges and swap
     // windows, one file at a time.
@@ -532,6 +1009,16 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
         land_share,
         census,
         hypsometry,
+        land_hypsometry,
+        ranges,
+        regime_km2: regime_cells.map(|c| c as f64 * cell_km2),
+        level_upland_km2: level_upland_cells.map(|c| c as f64 * cell_km2),
+        level_upland_retro_arc_km2: level_retro_arc_cells as f64 * cell_km2,
+        plateau_km2: plateau_cells as f64 * cell_km2,
+        plateau_top_median_m,
+        headroom_km2: headroom_cells.map(|c| c as f64 * cell_km2),
+        belt_heights: belts,
+        grid: steps,
         seams: seams(side as usize, &edges),
         swap: swap_stats(&diffs),
         broad_bytes: dir_bytes(&world.dirs.world)? + dir_bytes(&world.dirs.broad)?,
@@ -584,6 +1071,39 @@ mod tests {
     }
 
     #[test]
+    fn level_cells_mark_flat_high_ground_and_clip_the_window_at_the_edge() {
+        // 12 x 12 at 1000 m, with a 400 m step along x = 8 (cells 8 and up
+        // stand at 1400 m) and a 100 m ripple on the left half.
+        let n = 12;
+        let mut height = vec![1000.0f32; n * n];
+        for z in 0..n {
+            for x in 0..n {
+                if x >= 8 {
+                    height[z * n + x] = 1400.0;
+                } else if (x + z) % 2 == 0 {
+                    height[z * n + x] += 100.0;
+                }
+            }
+        }
+        let level = level_cells(&height, n, 2, 300.0);
+        // A window of 2 cells either side reaches the step from x = 6 to 9.
+        for z in 0..n {
+            for x in 0..n {
+                let near_step = (6..10).contains(&x);
+                assert_eq!(level[z * n + x], !near_step, "cell ({x}, {z})");
+            }
+        }
+        // The window is clipped at the edge: a corner cell sees 3 x 3 cells.
+        let flat = vec![500.0f32; n * n];
+        assert!(level_cells(&flat, n, 6, 0.0).iter().all(|&l| l));
+        let mut spike = flat.clone();
+        spike[n * n - 1] = 900.0;
+        let level = level_cells(&spike, n, 2, 300.0);
+        assert!(!level[(n - 3) * n + (n - 3)], "inside the spike's window");
+        assert!(level[0], "outside it, in the opposite corner");
+    }
+
+    #[test]
     fn four_separate_landmasses_are_four_continents_with_exact_areas() {
         // 50 km cells (2,000 blocks): 2,500 km2 each.
         let (w, h) = (40, 40);
@@ -627,6 +1147,34 @@ mod tests {
         );
         assert_eq!(c.islands.total(), 1);
         assert_eq!(c.islands.other, 1);
+    }
+
+    #[test]
+    fn census_labelled_names_each_continent_cell_by_its_sorted_index() {
+        // The grid of the first test, 50 km cells: continents of 300,000
+        // and 50,000 km2 and a 2 x 2 island.
+        let (w, h) = (40, 40);
+        let mut land = vec![false; w * h];
+        rect(&mut land, w, (1, 11), (1, 11));
+        rect(&mut land, w, (15, 27), (2, 12));
+        rect(&mut land, w, (5, 14), (20, 31));
+        rect(&mut land, w, (30, 34), (20, 25));
+        rect(&mut land, w, (30, 32), (30, 32));
+        let none = vec![false; w * h];
+        let (c, label) = census_labelled(&CensusGrid {
+            w,
+            h,
+            cell_blocks: 2000,
+            land: &land,
+            continental: &none,
+            rifted: &none,
+            volcanoes: &[],
+        });
+        assert_eq!(c.continents.len(), 4);
+        assert_eq!(label[2 * w + 16], 0, "the 12 x 10 landmass is the largest");
+        assert_eq!(label[22 * w + 31], 3, "the 4 x 5 landmass is the smallest");
+        assert_eq!(label[30 * w + 30], u32::MAX, "the island");
+        assert_eq!(label[0], u32::MAX, "sea");
     }
 
     #[test]
@@ -684,6 +1232,50 @@ mod tests {
         assert_eq!(shares, want);
     }
 
+    #[test]
+    fn a_long_ridge_is_a_range_and_a_round_massif_is_a_massif() {
+        // 5 km cells (200 blocks).
+        let (w, h) = (100, 40);
+        let mut height = vec![0.0f32; w * h];
+        let mut continent = vec![u32::MAX; w * h];
+        let mut setting = vec![0u8; w * h];
+        let mut raise = |x: (usize, usize), z: (usize, usize), k: u32, code: u8| {
+            for z in z.0..z.1 {
+                for x in x.0..x.1 {
+                    height[z * w + x] = 1500.0;
+                    continent[z * w + x] = k;
+                    setting[z * w + x] = code;
+                }
+            }
+        };
+        raise((10, 70), (5, 11), 0, 1); // ridge: 60 x 6 cells, 300 km x 30 km
+        raise((10, 24), (20, 34), 1, 2); // square: 14 x 14 cells, 70 km a side
+        raise((80, 83), (5, 8), u32::MAX, 0); // bump: 3 x 3 cells, 225 km2
+        let stats = ranges(
+            &RangeGrid {
+                w,
+                h,
+                cell_blocks: 200,
+                height: &height,
+                continent: &continent,
+                setting: &setting,
+            },
+            1000.0,
+        );
+        assert_eq!(stats.ranges.len(), 1, "{stats:?}");
+        assert!(
+            (stats.ranges[0].length_km - 300.0).abs() < 1e-6,
+            "{stats:?}"
+        );
+        assert_eq!(stats.ranges[0].continent, Some(0));
+        assert_eq!(stats.massifs.len(), 1, "{stats:?}");
+        assert_eq!(stats.massifs[0].continent, Some(1));
+        let want = [9.0, 360.0, 196.0, 0.0, 0.0, 0.0, 0.0].map(|n| n / 565.0);
+        for (got, want) in stats.by_setting.iter().zip(want) {
+            assert!((got - want).abs() < 1e-12, "{stats:?}");
+        }
+    }
+
     /// Cores of `core` cells cut from one window of `2 core` cells a side,
     /// with `lift` metres added to region (1, 0).
     fn two_by_two(core: usize, lift: f32) -> Vec<Option<RegionEdges>> {
@@ -721,7 +1313,6 @@ mod tests {
         assert_eq!(offset.seams, 2, "{offset:?}");
         assert!(offset.max_excess_m > 30.0, "{offset:?}");
         assert!(offset.mean_excess_m > 0.0, "{offset:?}");
-        // An unbuilt neighbour has no shared edge.
         let mut partial = two_by_two(16, 40.0);
         partial[1] = None;
         assert_eq!(seams(2, &partial).edges, 2);
@@ -759,6 +1350,47 @@ mod tests {
         let diffs = swap_windows(&area, &grid, &lambert);
         assert_eq!(diffs.len(), 4, "two 8 km windows a side");
         swap_stats(&diffs)
+    }
+
+    /// Grid-step statistics of a 96 x 96 grid with a history boundary every 6
+    /// cells on both axes, heights from `f(x, z)`.
+    fn steps_of(f: impl Fn(usize, usize) -> f32) -> GridSteps {
+        let n = 96;
+        let height: Vec<f32> = (0..n * n).map(|i| f(i % n, i / n)).collect();
+        let boundary: Vec<bool> = (0..n - 1).map(|k| k / 6 != (k + 1) / 6).collect();
+        grid_steps(&height, n, &boundary, &boundary)
+    }
+
+    #[test]
+    fn grid_steps_flag_steps_on_the_history_grid_and_pass_smooth_ground() {
+        // (a) Terraces whose risers sit on the boundaries.
+        let terraces = steps_of(|x, _| 100.0 + 50.0 * (x / 6) as f32);
+        assert!(terraces.land_excess > 1.0, "{terraces:?}");
+        assert!(terraces.land_axis > 0.9, "{terraces:?}");
+
+        // (b) A smooth cone has no preferred direction and no steps. It runs
+        // out to a flat plain at radius 45 rather than a cliff or the square
+        // grid's corners: both put more cells at the diagonals.
+        let cone = steps_of(|x, z| {
+            let (dx, dz) = (x as f32 - 48.0, z as f32 - 48.0);
+            1000.0 - 10.0 * (dx * dx + dz * dz).sqrt().min(45.0)
+        });
+        assert!(cone.land_excess.abs() < 0.1, "{cone:?}");
+        assert!(cone.land_axis.abs() < 0.05, "{cone:?}");
+
+        // (c) A coast running along the boundaries, against a round island.
+        let staircase = steps_of(|x, z| if x / 6 + z / 6 < 8 { 50.0 } else { -50.0 });
+        assert!(staircase.coast_excess > 1.0, "{staircase:?}");
+        assert!(staircase.coast_axis > 0.5, "{staircase:?}");
+        let island = steps_of(|x, z| {
+            let (dx, dz) = (x as f32 - 48.0, z as f32 - 48.0);
+            if (dx * dx + dz * dz).sqrt() <= 30.0 {
+                50.0
+            } else {
+                -50.0
+            }
+        });
+        assert!(island.coast_excess.abs() < 0.3, "{island:?}");
     }
 
     #[test]

@@ -85,8 +85,8 @@ public final class TethysProbe {
         LevelChunk origin = level.getChunk(0, 0);
         expect("ocean_y63", idAt(origin, 8, 63, 8), "minecraft:water");
         expect("ocean_y64", idAt(origin, 8, 64, 8), "minecraft:air");
-        expect("ocean_y-63", idAt(origin, 8, -63, 8), "minecraft:gravel");
-        expect("ocean_y-64", idAt(origin, 8, -64, 8), "minecraft:bedrock");
+        expect("ocean_y-511", idAt(origin, 8, -511, 8), "minecraft:gravel");
+        expect("ocean_y-512", idAt(origin, 8, -512, 8), "minecraft:bedrock");
 
         TethysWorld.Spawn spawn = tethys.world().findSpawn();
         record("spawn_found", spawn.x() + "," + spawn.y() + "," + spawn.z(), true);

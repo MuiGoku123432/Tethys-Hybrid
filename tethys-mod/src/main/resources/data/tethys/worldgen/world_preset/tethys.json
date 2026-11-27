@@ -9,7 +9,7 @@
           "preset": "minecraft:overworld"
         },
         "settings": "tethys:tethys",
-        "vertical_m_per_block": 7.0,
+        "vertical_m_per_block": 5.0,
         "overrides": "{}"
       }
     },

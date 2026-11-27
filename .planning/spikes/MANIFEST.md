@@ -15,6 +15,12 @@ support stays deferred until a phase takes it on.
 - Data-point Y must be relative to the level's min build height.
 - Features come from DH's regular features path (no structures), applied after the Rust terrain; the user accepted that on 2026-11-22.
 
+**Built (2026-11-23):** the hybrid became the optional add-on mod `tethys_dh` in
+`tethys-mod/src/dh`, at the user's request. `build.gradle` now compiles that, not the spike sources,
+so the "How to Run" commands in 001 and 002 start the add-on (`-Ptethys.dhMode=hybrid|terrain|off`;
+the spike's `vanilla`, `dhMaxDetail` and `dhYRelative` switches are gone). The spike sources stay as
+the record of what was run.
+
 ## Spikes
 
 | # | Idea | Name | Type | Validates | Verdict | Tags |

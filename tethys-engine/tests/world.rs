@@ -25,8 +25,8 @@ use tethys_engine::stages::region::{
     REGION_LAYERS, RegionWorld, SHALLOW_SEAFLOOR_M, region_key_of, write_region,
 };
 use tethys_engine::stages::tectonics::features::FeatureKind;
-use tethys_engine::stages::tectonics::history::{CONTINENTAL, WorldHistory};
-use tethys_engine::stages::tectonics::{TectonicsParams, WorldSampler, world_history};
+use tethys_engine::stages::tectonics::history::{CONTINENTAL, WorldHistory, world_params};
+use tethys_engine::stages::tectonics::{TectonicsParams, WorldSampler, code_keys, world_history};
 use tethys_engine::world::cut::{BORDER_BAND_BLOCKS, Crop, border_taper, submerge};
 use tethys_engine::world::{
     BuildControl, BuildEvent, BuildOptions, OnlyRegions, RegionJobs, RegionState, WorldConfig,
@@ -380,6 +380,33 @@ fn world_key_covers_seed_geometry_section_bytes_and_stages() {
 }
 
 #[test]
+fn the_world_key_hashes_the_tectonics_parameters_the_world_runs_with() {
+    let config = WorldConfig::resolve(1, &Overrides::default()).unwrap();
+    let running = world_params(&config.tectonics);
+    assert_eq!(
+        config.tectonics_bytes,
+        serde_json::to_vec(&running).unwrap(),
+        "the key hashes the parameters the history runs on"
+    );
+    // Holds while any world delta is non-zero (the regime deltas are -10 and
+    // -5 today): the deltas reach the key, which the shared section's bytes
+    // alone would miss.
+    assert_ne!(
+        config.tectonics_bytes,
+        serde_json::to_vec(&config.tectonics).unwrap()
+    );
+    // A world-only constant moving (here by one mm/yr) moves the key with no
+    // version bump.
+    let mut moved = running;
+    moved.regime_offset_mm_yr += 1.0;
+    let tuned = WorldConfig {
+        tectonics_bytes: serde_json::to_vec(&moved).unwrap(),
+        ..config.clone()
+    };
+    assert_ne!(config.key(), tuned.key());
+}
+
+#[test]
 fn sidecars_round_trip_and_one_byte_changes_the_region_key() {
     let world = default_world(7);
     let key = world_key(7, &world.geometry, b"{}", &stages());
@@ -566,6 +593,51 @@ fn world_histories_keep_distinct_event_ids_and_trace_thickened_crust() {
     assert!(!h.rifted.is_empty(), "no microcontinent rifted off");
 }
 
+/// The relict belts seeded at t0 are the first events of the log, all
+/// Collision episodes that ended before the history began; some of their
+/// continental crust still carries them today, older than the history and
+/// still thickened (the mean present thickness over those cells stands at
+/// least 2 km above the reference, about 300 m of isostatic height).
+#[test]
+#[ignore = "one 98,304-block world history; run with --ignored"]
+fn relict_belts_survive_to_the_present_as_old_collision_orogens() {
+    use tethys_engine::stages::tectonics::history::EventKind;
+    all_threads();
+    let p = TectonicsParams::default();
+    let h = world_history(&world_at(2_444_543_505_858_278_042, 100_000), &p)
+        .expect("world history runs");
+    let relict = h.events.iter().filter(|e| e.t_start_myr < 0.0).count();
+    assert!(relict > 0, "no relict belt was logged");
+    for e in &h.events {
+        assert_eq!(
+            e.t_start_myr < 0.0,
+            usize::from(e.id) <= relict,
+            "event {} breaks the relict-first order",
+            e.id
+        );
+        if e.t_start_myr < 0.0 {
+            assert_eq!(e.kind, EventKind::Collision);
+            assert!(e.t_start_myr < e.t_end_myr && e.t_end_myr < 0.0);
+        }
+    }
+    assert!(h.relict_seeded_km2 > 0.0);
+    let old: Vec<usize> = (0..h.n * h.n)
+        .filter(|&c| {
+            h.crust_type[c] == CONTINENTAL
+                && h.present.orogeny_type[c] == EventKind::Collision.code()
+                && h.present.orogeny_age[c] > h.t_end_myr
+        })
+        .collect();
+    assert!(!old.is_empty(), "no continental cell carries a relict belt");
+    let mean = old.iter().map(|&c| h.present.thickness[c]).sum::<f64>() / old.len() as f64;
+    let excess = mean - f64::from(p.continental_thickness_m);
+    eprintln!(
+        "{relict} relict belts, {} cells still carry them, mean excess {excess:.0} m",
+        old.len()
+    );
+    assert!(excess >= 2000.0, "mean excess {excess:.0} m");
+}
+
 /// The border band drowns at most 2 % of each gate seed's playable continental
 /// crust at the default width, the window choice repeats, and every playable
 /// edge is ocean: the outermost coarse cell centres are drowned even under the
@@ -606,13 +678,14 @@ fn the_border_band_drowns_little_land_on_the_gate_seeds() {
     }
 }
 
-/// The 98,304-block world of seed 1, its history and its crop, computed once
+/// The 98,304-block world of the review seed (seed 1 is almost all ocean at
+/// this width), its history and its crop, computed once
 /// for the broad-pass tests.
 fn small_world() -> &'static (WorldSpec, WorldHistory, Crop) {
     static WORLD: std::sync::OnceLock<(WorldSpec, WorldHistory, Crop)> = std::sync::OnceLock::new();
     WORLD.get_or_init(|| {
         all_threads();
-        let spec = world_at(1, 100_000);
+        let spec = world_at(2_444_543_505_858_278_042, 100_000);
         let h = world_history(&spec, &TectonicsParams::default()).expect("world history runs");
         let crop = Crop::from_history(&h, &spec.geometry);
         (spec, h, crop)
@@ -734,9 +807,9 @@ fn small_regions() -> RegionWorld<'static> {
     RegionWorld::new(spec, h, crop, broad, p)
 }
 
-/// The 3 x 3 block of region cores (inclusive corner indices) over seed 1's
-/// young collision range and the coast beside it at 98,304 blocks.
-const BLOCK: (u32, u32) = (4, 3);
+/// The 3 x 3 block of region cores (inclusive corner indices) over the review
+/// seed's young collision range and the coast beside it at 98,304 blocks.
+const BLOCK: (u32, u32) = (3, 3);
 
 const CORE: usize = REGION_CORE_CELLS as usize;
 
@@ -992,9 +1065,15 @@ fn regions_build_alike_in_any_order_meet_without_seams_and_match_the_broad_pass(
 #[test]
 #[ignore = "a 98,304-block world and its broad pass; run with --ignored"]
 fn deep_ocean_regions_are_skipped_and_a_volcano_keeps_its_region() {
-    let (spec, h, crop) = small_world();
-    let (_, broad) = small_broad();
-    let regions = small_regions();
+    // Seed 1 at this width is mostly deep ocean with hotspot volcanoes in it;
+    // the review seed's small world holds none, so this test builds its own.
+    all_threads();
+    let spec = &world_at(1, 100_000);
+    let h = &world_history(spec, &TectonicsParams::default()).expect("world history runs");
+    let crop = &Crop::from_history(h, &spec.geometry);
+    let p = BroadParams::default();
+    let broad = &broad_pass(spec, h, crop, &p).expect("broad pass runs");
+    let regions = RegionWorld::new(spec, h, crop, broad, &p);
     let side = spec.geometry.regions_per_side();
     let cells = broad.spec.cells as usize;
     let cb = broad.spec.cell_blocks;
@@ -1090,7 +1169,7 @@ fn deep_ocean_regions_are_skipped_and_a_volcano_keeps_its_region() {
 }
 
 /// Collision folds keep the Phase 02.1 zoning on regions: over every region
-/// of seed 1 at 98,304 blocks that is not ocean-only, young collision cells
+/// of the review seed at 98,304 blocks that is not ocean-only, young collision cells
 /// beside land without an orogeny (a belt's front, its ends) carry |fold
 /// relief| at most 0.02 on 99 percent of at least 1,000 such cells, and fold
 /// relief is zero off orogen and arc ground, as the per-tile checks require.
@@ -1106,6 +1185,7 @@ fn region_folds_keep_to_collision_foothills() {
         crop.offset_blocks,
         spec.geometry.domain_blocks,
     );
+    let keys = code_keys(&h.crust_type, &h.present.orogeny_type, &h.present.event_id);
     let block = |k: i64| (k as f64 + 0.5) * DETAIL_CELL_BLOCKS as f64;
     let side = spec.geometry.regions_per_side();
     let mut edge = Vec::new();
@@ -1118,7 +1198,7 @@ fn region_folds_keep_to_collision_foothills() {
         let crust: Vec<u8> = (0..w * r.h)
             .map(|i| {
                 let (x, z) = (r.x0 + (i % w) as i64, r.z0 + (i / w) as i64);
-                h.crust_type[sampler.code_cell(block(x), block(z))]
+                h.crust_type[sampler.code_cell(&keys, block(x), block(z))]
             })
             .collect();
         let plain = |j: usize| r.orogeny[j] == 0 && crust[j] == CONTINENTAL;
@@ -1402,7 +1482,9 @@ fn the_world_determinism_check_passes_and_catches_an_altered_region_file() {
         .set("world_map.world_width_blocks", "100000")
         .expect("valid override");
     let work = fresh_dir("world-determinism");
-    let only = [(3, 3), (4, 3), (3, 4)];
+    // Land-holding regions on seed 1 at this width since the 02.2 tuning
+    // (the same picks as the ENG-08 script); 3,3 / 4,3 / 3,4 are ocean-only now.
+    let only = [(3, 2), (4, 4), (3, 5)];
     let report = check_world_determinism(1, &overrides, &work, 4, Some(&only), &no_events)
         .expect("runs the check");
     assert!(report.differences.is_empty(), "{:?}", report.differences);

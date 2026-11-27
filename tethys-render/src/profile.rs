@@ -19,8 +19,8 @@ use crate::{RenderError, load_layer};
 pub const PROFILE_SAMPLES_MAX: usize = 4096;
 
 /// D-18 vertical exaggeration: horizontal metres per block over vertical metres per
-/// block, `metres_per_cell / blocks_per_cell / vertical_m_per_block` (about 3.6 for
-/// 400 m cells of 16 blocks at 7 m/block). Display only (cross-section aspect): it
+/// block, `metres_per_cell / blocks_per_cell / vertical_m_per_block` (5.0 for
+/// 400 m cells of 16 blocks at 5 m/block). Display only (cross-section aspect): it
 /// never enters a cache key (ENG-03); Phase 2 applies its own chunk-time setting.
 #[must_use]
 // Blocks per cell is at most 32, exact in f64.
@@ -301,7 +301,7 @@ mod tests {
 
     #[test]
     fn vertical_m_per_block_default_is_seven() {
-        assert_eq!(VERTICAL_M_PER_BLOCK_DEFAULT, 7.0);
+        assert_eq!(VERTICAL_M_PER_BLOCK_DEFAULT, 5.0);
     }
 
     #[test]

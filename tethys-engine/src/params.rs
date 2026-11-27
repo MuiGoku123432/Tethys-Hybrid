@@ -680,7 +680,6 @@ mod tests {
         assert_eq!(g.coarse_cells(), 640);
         let note = g.correction().expect("the correction is reported");
         assert!(note.contains("130000") && note.contains("122880"), "{note}");
-        // An exact snapped width needs no correction.
         assert_eq!(geometry_for(196_608).correction(), None);
     }
 

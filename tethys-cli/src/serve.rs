@@ -3,7 +3,10 @@
 //! `/map.png` and `/legend.png` return PNG, or their JSON sidecar with
 //! `Accept: application/json`. Rendering goes through `tethys_render` exactly as
 //! `tethys render` and the native viewer do (DEC-A15), so what is inspected is what is
-//! generated.
+//! generated. The finite-world routes (`/world`, `/world/cell`, `/world/map.png`) live
+//! in `world`.
+
+mod world;
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -22,7 +25,7 @@ use tethys_engine::params::Overrides;
 use tethys_engine::pipeline::{EngineError, LayerSpec, Request as GenRequest, Run, generate};
 use tethys_engine::{SCHEMA_VERSION, hex};
 
-use tethys_render::cell::{CellError, CellValue, CellValues, read_cell};
+use tethys_render::cell::{CellError, CellValue, CellValues, StageCell, read_cell};
 use tethys_render::view::{canonical_query, parse_k};
 use tethys_render::{self as render, Cmap, RenderError, RenderOpts, Resolved};
 
@@ -34,6 +37,8 @@ struct AppState {
     /// Serialises pipeline generation so concurrent requests never race on the cache
     /// (Pitfall 8); the engine writes temp-then-rename underneath.
     gen_lock: Mutex<()>,
+    /// The last world the world routes opened, kept so its broad heights load once.
+    world: Mutex<Option<Arc<world::Loaded>>>,
 }
 
 /// One view parsed from the query string, with its parsed parameter overrides.
@@ -128,12 +133,16 @@ pub fn run(port: u16, cache: PathBuf) -> Result<(), String> {
             cache,
             port: actual,
             gen_lock: Mutex::new(()),
+            world: Mutex::new(None),
         });
         let app = Router::new()
             .route("/", get(page))
             .route("/map.png", get(map_png))
             .route("/legend.png", get(legend_png))
             .route("/cell", get(cell))
+            .route("/world", get(world::page))
+            .route("/world/cell", get(world::cell))
+            .route("/world/map.png", get(world::map_png))
             .fallback(not_found)
             .layer(middleware::from_fn_with_state(state.clone(), guard))
             .with_state(state);
@@ -582,11 +591,10 @@ fn f32_json(v: f32) -> Value {
         .map_or(Value::Null, Value::Number)
 }
 
-/// The `/cell` JSON for `cell`: stages in PIPELINE order, layers in declared output
-/// order, as `read_cell` lists them.
-fn cell_to_json(cell: &CellValues) -> Value {
-    let stages: Vec<Value> = cell
-        .stages
+/// Each stage's layers as JSON, in the order the cell reader lists them (`/cell` and
+/// `/world/cell`).
+fn stages_json(stages: &[StageCell]) -> Vec<Value> {
+    stages
         .iter()
         .map(|stage| {
             let layers: Vec<Value> = stage
@@ -607,7 +615,13 @@ fn cell_to_json(cell: &CellValues) -> Value {
                 "layers": layers,
             })
         })
-        .collect();
+        .collect()
+}
+
+/// The `/cell` JSON for `cell`: stages in PIPELINE order, layers in declared output
+/// order, as `read_cell` lists them.
+fn cell_to_json(cell: &CellValues) -> Value {
+    let stages = stages_json(&cell.stages);
     json!({
         "schema_version": SCHEMA_VERSION,
         "seed": cell.seed.to_string(),

@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use tethys_engine::column::{
     Column, ColumnSettings, ContinentColumns, Material, SAND_FLOOR_M, VERTICAL_M_PER_BLOCK_DEFAULT,
-    column_at, covering_continent, find_spawn, monotone_cubic, ocean_column,
+    column_at, column_from_height, covering_continent, find_spawn, monotone_cubic, ocean_column,
 };
 use tethys_engine::continent::ContinentSpec;
 use tethys_engine::mapfile::{self, LayerData};
@@ -161,7 +161,7 @@ fn column_matches_relief_height_between_cell_centres() {
         [Material::Soil, Material::Gravel, Material::Sand],
         "the three bands cover soil, gravel and sand"
     );
-    assert_eq!(VERTICAL_M_PER_BLOCK_DEFAULT, 7.0);
+    assert_eq!(VERTICAL_M_PER_BLOCK_DEFAULT, 5.0);
 }
 
 /// World parameters matching the fixture's 8192-block continents.
@@ -184,7 +184,7 @@ fn outside_domain_is_open_ocean_without_simulation() {
     assert_eq!(
         ocean_column(&ColumnSettings::default()),
         Column {
-            surface_y: -63,
+            surface_y: -511,
             water_y: 63,
             material: Material::Gravel,
         }
@@ -206,6 +206,13 @@ fn domain_edge_is_half_open() {
 }
 
 #[test]
+fn default_settings_put_sea_level_at_y_63_and_5_m_per_block() {
+    let s = ColumnSettings::default();
+    assert_eq!(column_from_height(0.0, &s).surface_y, 63);
+    assert_eq!(column_from_height(700.0, &s).surface_y, 203);
+}
+
+#[test]
 fn floor_clamp_applies_only_below_min_y() {
     let default = ColumnSettings::default();
     assert_eq!(ocean_column(&default).surface_y, default.min_y + 1);
@@ -215,8 +222,8 @@ fn floor_clamp_applies_only_below_min_y() {
         ..default
     };
     assert_eq!(deep.validate(), Ok(()));
-    // 5500 m at 7 m per block is 786 blocks below the water surface at y 63.
-    assert_eq!(ocean_column(&deep).surface_y, 63 - 786);
+    // 5500 m at 5 m per block is 1100 blocks below the water surface at y 63.
+    assert_eq!(ocean_column(&deep).surface_y, 63 - 1100);
 }
 
 #[test]

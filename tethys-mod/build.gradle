@@ -141,24 +141,22 @@ tasks.register('prepareProbeRun') {
 }
 tasks.matching { it.name == 'runProbeServer' }.configureEach { dependsOn 'prepareProbeRun' }
 
-// Spike 001 (Distant Horizons): -Ptethys.dhJar=<Distant Horizons jar from a local pack> compiles the
-// throwaway spike mod kept under ../.planning/spikes/001-dh-rust-lod and adds a dhClient run in run/dh.
-// Without the property none of this exists; the jar is never a dependency of the mod and never committed.
-// -Ptethys.dhMode=vanilla runs the baseline (no override); -Ptethys.dhMaxDetail=N offers coarser LODs.
+// Distant Horizons add-on (src/dh, mod id tethys_dh): a second, optional mod jar that feeds DH's far
+// terrain from the engine. It compiles against a Distant Horizons jar from a local pack, given with
+// -Ptethys.dhJar=<jar>; that jar is never a dependency of the Tethys mod and never committed. Without
+// the property none of this exists. `dhModJar` builds build/libs/tethys-dh-<version>.jar; `runDhClient`
+// is a dev client in run/dh with both mods and DH. -Ptethys.dhMode=hybrid|terrain|off (default hybrid).
+// The spike this came from is ../.planning/spikes/001-dh-rust-lod and 002-dh-hybrid-features.
 def dhJar = providers.gradleProperty('tethys.dhJar')
 if (dhJar.isPresent()) {
-    def dhSpikeSrc = '../.planning/spikes/001-dh-rust-lod/src'
     sourceSets {
-        dhSpike {
-            java.srcDirs = ["${dhSpikeSrc}/java"]
-            resources.srcDirs = ["${dhSpikeSrc}/resources"]
-        }
+        dh
     }
     neoForge {
-        addModdingDependenciesTo(sourceSets.dhSpike)
+        addModdingDependenciesTo(sourceSets.dh)
         mods {
-            tethys_dh_spike {
-                sourceSet sourceSets.dhSpike
+            tethys_dh {
+                sourceSet sourceSets.dh
             }
         }
         runs {
@@ -166,16 +164,23 @@ if (dhJar.isPresent()) {
                 client()
                 gameDirectory = file('run/dh')
                 programArguments.addAll '--quickPlaySingleplayer', 'tethys-dh'
-                systemProperty 'tethys.dhspike.mode', providers.gradleProperty('tethys.dhMode').getOrElse('override')
-                systemProperty 'tethys.dhspike.maxDetail', providers.gradleProperty('tethys.dhMaxDetail').getOrElse('0')
-                systemProperty 'tethys.dhspike.yRelative', providers.gradleProperty('tethys.dhYRelative').getOrElse('true')
+                systemProperty 'tethys.dh.mode', providers.gradleProperty('tethys.dhMode').getOrElse('hybrid')
             }
         }
     }
     dependencies {
-        dhSpikeCompileOnly files(dhJar.get())
-        dhSpikeImplementation sourceSets.main.output
+        dhCompileOnly files(dhJar.get())
+        dhImplementation sourceSets.main.output
     }
+
+    tasks.register('dhModJar', Jar) {
+        archiveBaseName = 'tethys-dh'
+        from sourceSets.dh.output
+        manifest {
+            attributes 'Implementation-Version': project.version
+        }
+    }
+    tasks.named('assemble') { dependsOn 'dhModJar' }
 
     // The DH jar goes into the throwaway run's mods folder; the world is a copy of the probe world
     // (seed 1, continent cache included), made once so both modes start from the same save. DH's stored
@@ -193,6 +198,13 @@ if (dhJar.isPresent()) {
             modsDir.mkdirs()
             java.nio.file.Files.copy(jar.toPath(), new File(modsDir, jar.name).toPath())
             def save = new File(dhDir, 'saves/tethys-dh')
+            // A save made by an older engine cannot be loaded (its world.pin no longer matches); when the
+            // probe world has a different pin, the save is replaced by a fresh copy.
+            def savePin = new File(save, 'tethys/world.pin')
+            def probePin = new File(probeWorld, 'tethys/world.pin')
+            if (savePin.isFile() && probePin.isFile() && savePin.text != probePin.text) {
+                save.deleteDir()
+            }
             if (!save.isDirectory()) {
                 if (!new File(probeWorld, 'level.dat').isFile()) {
                     throw new GradleException('run runProbeServer once first: run/probe/world is missing')

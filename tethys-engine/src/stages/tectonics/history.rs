@@ -17,22 +17,24 @@
 
 use super::features::{self, Feature, Features};
 use super::plates::{
-    Cell, Composite, GapRule, Plate, composite, composite_wrapped, continental_fraction,
-    suture_hole_cap_cells,
+    Cell, Composite, GapRule, MAX_THICKNESS_M, Plate, composite, composite_wrapped,
+    continental_fraction, suture_hole_cap_cells,
 };
 use super::rules::{
     self, AccretionParams, ArcParams, Boundaries, CollisionParams, CouplingParams, CoverParams,
     Episodes, MAX_WORLD_EVENTS, RegimeParams, RetroArcParams, RiftZone, StepCtx, TrenchParams,
 };
-use super::world_layout;
+use super::world_layout::{self, RELICT_SPAN_MYR, Relict};
 use super::{
-    SPEED_LIMIT_MM_YR, TectonicsParams, arc_band_m_for, backarc_band_m_for, coarse_cells,
-    edge_band_m_for, massif_reach_m_for, wedge_band_m_for,
+    REGIME_NEUTRAL_MM_YR_BOUNDS, REGIME_OFFSET_MM_YR_BOUNDS, SPEED_LIMIT_MM_YR, TectonicsParams,
+    WEDGE_MAX_WIDTH_M_BOUNDS, WEDGE_TAPER_DEG_BOUNDS, arc_band_m_for, backarc_band_m_for,
+    coarse_cells, edge_band_m_for, massif_reach_m_for, wedge_band_m_for,
 };
 use crate::continent::ContinentSpec;
 use crate::hash::{hash, unit_f32};
 use crate::noise;
 use crate::params::{COARSE_CELL_BLOCKS, WORLD_METRES_PER_BLOCK};
+use crate::stages::uplift::FULL_STRAIN;
 use crate::torus::{self, wrap_offset};
 
 const SALT_LAYOUT: u64 = 0x544c_4159; // "TLAY"
@@ -1289,7 +1291,7 @@ fn world_step(
     let cell_km2 = km_per_cell * km_per_cell;
     let walled: Vec<bool> = plates
         .iter()
-        .map(|pl| pl.continental && pl.continental_cells().len() as f64 * cell_km2 >= WALL_MIN_KM2)
+        .map(|pl| pl.continental && pl.continental_cell_count() as f64 * cell_km2 >= WALL_MIN_KM2)
         .collect();
     // Plates are independent here, so they are split across threads.
     let scales = |assumed: &[f64]| -> Vec<f64> {
@@ -1456,6 +1458,9 @@ pub struct WorldHistory {
     pub features: Vec<Feature>,
     /// World-fixed hotspot plumes (coarse cells).
     pub plumes: Vec<(f64, f64)>,
+    /// Continental crust the relict belts were seeded on at t0, km2; 0 when
+    /// none.
+    pub relict_seeded_km2: f64,
     /// The present-day fields the broad and regional passes sample.
     pub present: PresentFields,
 }
@@ -1533,6 +1538,107 @@ impl PresentFields {
 /// old, worn and low.
 pub const WORLD_HISTORY_SHARE: f64 = 0.3;
 
+/// The world path shifts the shared `regime_offset_mm_yr` by this many mm/yr
+/// (the shared default stays 20, which pins the per-tile cache keys), so
+/// `--set tectonics.regime_offset_mm_yr` still steers the world relative to
+/// the default. A lower offset raises R = Vup + 0.5 Vsub - offset, so more
+/// subduction margins shorten their upper plate into retro-arc fold-thrust
+/// belts and fewer stretch it into back-arc basins (RESEARCH Finding 5: at the
+/// shared 20, extension covered as much continental crust as shortening). The
+/// survey's iteration 3 sweep at 98,304 blocks ranked world offsets of 0, 10
+/// and 20; 10 is the one that keeps every hard check (an offset of 0 tripped
+/// the 98,304 seam test by 0.9 m at one edge).
+const WORLD_REGIME_OFFSET_DELTA_MM_YR: f32 = -10.0;
+
+/// The world path shifts the shared `regime_neutral_mm_yr` (half-width of the
+/// neutral band around R = 0) by this many mm/yr, clamped to its validated range when added, so
+/// `--set tectonics.regime_neutral_mm_yr` still steers the world relative to
+/// the default. A narrower band turns neutral margins into shortening or
+/// extension; see `WORLD_REGIME_OFFSET_DELTA_MM_YR` and the survey's iteration
+/// 3 sweep.
+const WORLD_REGIME_NEUTRAL_DELTA_MM_YR: f32 = -5.0;
+
+/// The shared `wedge_taper_deg` default, the point the world taper map is
+/// anchored at (it pins the per-tile cache keys, so it must match
+/// `TectonicsParams::default`; a test checks that).
+const WORLD_WEDGE_TAPER_SHARED_DEG: f32 = 7.0;
+
+/// The world path shifts the shared `wedge_taper_deg` by this many degrees at
+/// the shared default, so the default world taper is
+/// `WORLD_WEDGE_TAPER_SHARED_DEG + WORLD_WEDGE_TAPER_DELTA_DEG`, 1.1 degrees.
+/// `wedge_width_m` (rules.rs) is `WEDGE_WIDTH_COMPRESSION` x sqrt(2 S h / tan
+/// taper), so a lower taper widens every retro-arc wedge: at 1.1 degrees (a
+/// widen factor of 2.5) each wedge is 2.5 times as wide, and the level inner
+/// half the wedge builds at the crust ceiling (PLATEAU-RESEARCH Finding 3)
+/// reaches back-arc plateau size. Picked from the survey's Altiplano widening
+/// sweep; it is a history change (world tectonics 8).
+///
+/// A user override still steers: `world_params` maps the validated range
+/// `[1, 20]` linearly through (shared 7.0 -> 1.1) and (1.0 -> 1.0), so every
+/// value stays distinct and the world taper never reaches the floor early. A
+/// plain additive delta (7.0 - 5.9) floored at 1.0, and a plain scale (p x
+/// 1.1 / 7.0) floored at 1.0, both collapse every shared value below 6.9
+/// (respectively 6.4) to the same world, since the default sits only 0.1 above
+/// the floor. The default stays `7.0 - 5.9` computed in f32, one ulp below the
+/// literal 1.1, because the world key hashes it.
+const WORLD_WEDGE_TAPER_DELTA_DEG: f32 = -5.9;
+
+/// World taper in degrees per shared degree: the slope of the line from
+/// (the lowest valid taper -> itself) to (shared default -> world default).
+const WORLD_WEDGE_TAPER_SLOPE: f32 = (WORLD_WEDGE_TAPER_SHARED_DEG + WORLD_WEDGE_TAPER_DELTA_DEG
+    - WEDGE_TAPER_DEG_BOUNDS.0)
+    / (WORLD_WEDGE_TAPER_SHARED_DEG - WEDGE_TAPER_DEG_BOUNDS.0);
+
+/// The world path shifts the shared `wedge_max_width_m` by this many metres,
+/// clamped to its validated range when added, so `--set tectonics.wedge_max_width_m` still
+/// steers the world relative to the shared 150 km. The cap moves with the taper
+/// (see `WORLD_WEDGE_TAPER_DELTA_DEG`): at the shared 150 km it would cut the
+/// widened wedges back. 375 km is the widen factor 2.5 cap.
+/// The delta is additive: the floor is unreachable (the shared minimum 10 km
+/// gives 235 km), so no low override collapses, and only shared values above
+/// 375 km meet the 600 km validated limit.
+const WORLD_WEDGE_MAX_WIDTH_DELTA_M: f32 = 225_000.0;
+
+/// The tectonics parameters the world history runs with: the shared
+/// parameters `p` with every world-only delta applied (the two
+/// `WORLD_REGIME_*` shifts and the two `WORLD_WEDGE_*` shifts today). This is the single place world-only tuning
+/// is applied: `run_world` runs on its output, and `WorldConfig::resolve`
+/// serialises it into the bytes the world key hashes, so a change to any delta
+/// moves the world key with no version bump. Add every new world-only delta
+/// here and nowhere else. `step_myr` is not set here: `run_world` derives it
+/// from the domain size, which the key already carries through the geometry.
+pub fn world_params(p: &TectonicsParams) -> TectonicsParams {
+    TectonicsParams {
+        regime_offset_mm_yr: clamp_to(
+            REGIME_OFFSET_MM_YR_BOUNDS,
+            p.regime_offset_mm_yr + WORLD_REGIME_OFFSET_DELTA_MM_YR,
+        ),
+        regime_neutral_mm_yr: clamp_to(
+            REGIME_NEUTRAL_MM_YR_BOUNDS,
+            p.regime_neutral_mm_yr + WORLD_REGIME_NEUTRAL_DELTA_MM_YR,
+        ),
+        // The deviation from the shared default is scaled, not the value: at
+        // the default it is exactly 0.0 x slope, so the result is the default
+        // world taper to the bit.
+        wedge_taper_deg: clamp_to(
+            WEDGE_TAPER_DEG_BOUNDS,
+            (WORLD_WEDGE_TAPER_SHARED_DEG + WORLD_WEDGE_TAPER_DELTA_DEG)
+                + (p.wedge_taper_deg - WORLD_WEDGE_TAPER_SHARED_DEG) * WORLD_WEDGE_TAPER_SLOPE,
+        ),
+        wedge_max_width_m: clamp_to(
+            WEDGE_MAX_WIDTH_M_BOUNDS,
+            p.wedge_max_width_m + WORLD_WEDGE_MAX_WIDTH_DELTA_M,
+        ),
+        ..p.clone()
+    }
+}
+
+/// `v` clamped into the inclusive `(lo, hi)` bounds `TectonicsParams::validate`
+/// enforces, so a world delta never takes a valid shared value out of range.
+fn clamp_to((lo, hi): (f32, f32), v: f32) -> f32 {
+    v.clamp(lo, hi)
+}
+
 /// Steps of a world history on an n-cell domain (`WORLD_TRAVEL_WIDTHS`).
 pub fn world_steps(n: usize) -> usize {
     (WORLD_TRAVEL_WIDTHS * n as f64 / WORLD_STEP_CELLS).ceil() as usize
@@ -1560,7 +1666,7 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
     // The rules read the step length from the parameters (`relax`).
     let wp = TectonicsParams {
         step_myr: dt as f32,
-        ..p.clone()
+        ..world_params(p)
     };
     // The side-fraction bounds on band widths keep a small per-tile domain's
     // belts inside it; the world has no box to fit, so its bands take their
@@ -1580,6 +1686,7 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
     let mut rifts: Vec<WorldRift> = Vec::new();
     let rift_steps = micro_rift_steps(salt, dispersal_steps);
     let mut book = Episodes::with_cap(MAX_WORLD_EVENTS);
+    let relict_seeded_km2 = seed_relicts(&mut plates, &world.relict, &mut book, n, cell_m);
     let plumes = features::plumes(salt, n);
     let mut features = Features::new(salt, n, cell_m, plumes.clone());
     let mut last: Option<Composite> = None;
@@ -1715,8 +1822,99 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
         orogeny_type: comp.orogeny,
         features,
         plumes: plumes.iter().map(|p| p.at).collect(),
+        relict_seeded_km2,
         present,
     }
+}
+
+/// Stamps the relict belts into the plates' memory at t0 and logs each as one
+/// Collision episode that ended before the history began. A belt belongs to
+/// the two plates holding most of its continental cells (one plate twice when
+/// a single plate holds it all, ascending ranks), and a belt with no
+/// continental cell gets no event. Each seeded cell takes the belt's excess
+/// thickness (capped at `MAX_THICKNESS_M`) and its memory of an old collision
+/// orogen: event, code, age, strike, full strain and position across the
+/// belt, with no fold fill so no fresh foothills are zoned. At t0 a plate's
+/// frame is the world's, so a local cell's centre, floored and wrapped, is its
+/// world cell. Returns the continental crust seeded, km2.
+fn seed_relicts(
+    plates: &mut [Plate],
+    relict: &Relict,
+    book: &mut Episodes,
+    n: usize,
+    cell_m: f64,
+) -> f64 {
+    let world_cell = |plate: &Plate, l: usize| {
+        let (x, z) = plate.cell_centre(l);
+        let wrap = |v: f64| (v.floor() as i64).rem_euclid(n as i64) as usize;
+        wrap(z) * n + wrap(x)
+    };
+    let mut held = vec![vec![0usize; plates.len()]; relict.belts.len()];
+    for (rank, plate) in plates.iter().enumerate() {
+        let local = &plate.local;
+        for l in 0..local.owned.len() {
+            if local.owned[l] && local.crust_type[l] == CONTINENTAL {
+                let belt = relict.belt[world_cell(plate, l)];
+                if belt != 0 {
+                    held[usize::from(belt) - 1][rank] += 1;
+                }
+            }
+        }
+    }
+    let event: Vec<Option<u16>> = relict
+        .belts
+        .iter()
+        .zip(&held)
+        .map(|(belt, held)| {
+            // The plate with most cells, then the next most (ties to the
+            // lower rank), or the same plate when it holds the whole belt.
+            let mut first: Option<usize> = None;
+            for (rank, &k) in held.iter().enumerate() {
+                if k > 0 && first.is_none_or(|f| k > held[f]) {
+                    first = Some(rank);
+                }
+            }
+            let first = first?;
+            let mut second = first;
+            let mut best = 0;
+            for (rank, &k) in held.iter().enumerate() {
+                if rank != first && k > best {
+                    best = k;
+                    second = rank;
+                }
+            }
+            let pair = (first.min(second) as u8, first.max(second) as u8);
+            Some(book.seed(
+                EventKind::Collision,
+                pair,
+                (-belt.age_myr - RELICT_SPAN_MYR, -belt.age_myr),
+            ))
+        })
+        .collect();
+    let mut seeded = 0usize;
+    for plate in plates.iter_mut() {
+        for l in 0..plate.local.owned.len() {
+            if !plate.local.owned[l] || plate.local.crust_type[l] != CONTINENTAL {
+                continue;
+            }
+            let c = world_cell(plate, l);
+            let belt = usize::from(relict.belt[c]);
+            let Some(id) = belt.checked_sub(1).and_then(|b| event[b]) else {
+                continue;
+            };
+            let local = &mut plate.local;
+            local.thickness[l] = (local.thickness[l] + relict.excess_m[c]).min(MAX_THICKNESS_M);
+            local.event[l] = id;
+            local.orogeny[l] = EventKind::Collision.code();
+            local.orogeny_t[l] = -relict.belts[belt - 1].age_myr;
+            local.fold[l] = relict.strike_deg[c];
+            local.strain[l] = FULL_STRAIN;
+            local.belt_pos[l] = relict.across[c];
+            local.belt_fill[l] = 0.0;
+            seeded += 1;
+        }
+    }
+    seeded as f64 * (cell_m / 1000.0) * (cell_m / 1000.0)
 }
 
 /// The present-day fields of a finished world history (`PresentFields`), by
@@ -3503,5 +3701,114 @@ mod tests {
                 .any(|e| e.kind == EventKind::Rift && e.plates == (1, 2)),
             "no rift episode logged"
         );
+    }
+
+    #[test]
+    fn world_params_widen_the_wedge_and_clamp_to_valid_values() {
+        let shared = TectonicsParams::default();
+        assert_eq!(shared.wedge_taper_deg, 7.0);
+        assert_eq!(shared.wedge_max_width_m, 150_000.0);
+        let world = world_params(&shared);
+        assert!(
+            (world.wedge_taper_deg - 1.1).abs() < 1e-5,
+            "{}",
+            world.wedge_taper_deg
+        );
+        assert!((world.wedge_max_width_m - 375_000.0).abs() < 1e-3);
+        // The anchor is the shared default.
+        assert_eq!(WORLD_WEDGE_TAPER_SHARED_DEG, shared.wedge_taper_deg);
+        // The lowest valid shared taper maps to the lowest valid world taper
+        // (to within the f32 rounding of the slope).
+        let low = TectonicsParams {
+            wedge_taper_deg: 1.0,
+            wedge_max_width_m: 12_000.0,
+            ..TectonicsParams::default()
+        };
+        let clamped = world_params(&low);
+        assert!((clamped.wedge_taper_deg - 1.0).abs() < 1e-6);
+        assert!(clamped.wedge_max_width_m >= 10_000.0);
+    }
+
+    /// A user override of `wedge_taper_deg` always steers: a wider shared
+    /// taper gives a strictly wider world taper across the whole valid range,
+    /// and no two shared values collapse to one world (the additive floor used
+    /// to flatten everything below 6.9 to 1.0).
+    #[test]
+    fn world_taper_overrides_steer_across_the_valid_range() {
+        let world_taper = |t: f32| {
+            world_params(&TectonicsParams {
+                wedge_taper_deg: t,
+                ..TectonicsParams::default()
+            })
+            .wedge_taper_deg
+        };
+        let shared: Vec<f32> = (0..=38).map(|i| 1.0 + 0.5 * i as f32).collect();
+        for pair in shared.windows(2) {
+            let (a, b) = (world_taper(pair[0]), world_taper(pair[1]));
+            assert!(
+                a < b,
+                "shared {} -> {a}, shared {} -> {b}",
+                pair[0],
+                pair[1]
+            );
+        }
+        for t in &shared {
+            let w = world_taper(*t);
+            assert!(
+                (WEDGE_TAPER_DEG_BOUNDS.0..=WEDGE_TAPER_DEG_BOUNDS.1).contains(&w),
+                "shared {t} -> {w}"
+            );
+        }
+        // Spot values: 6.0 sits just below the default, 10.0 above it.
+        assert!(world_taper(6.0) < world_taper(7.0));
+        assert!(world_taper(7.0) < world_taper(10.0));
+    }
+
+    /// The world key hashes these four values, so the shared defaults must
+    /// keep resolving to exactly these bits. 1.1 degrees is `7.0 - 5.9` in f32
+    /// (0x3f8ccccc), one ulp below the literal 1.1f32, so it is pinned by bits
+    /// and not by tolerance.
+    #[test]
+    fn world_params_of_the_defaults_are_bit_identical_to_the_pinned_values() {
+        let world = world_params(&TectonicsParams::default());
+        assert_eq!(world.regime_offset_mm_yr.to_bits(), 0x4120_0000); // 10.0
+        assert_eq!(world.regime_neutral_mm_yr.to_bits(), 0x40a0_0000); // 5.0
+        assert_eq!(world.wedge_taper_deg.to_bits(), 0x3f8c_cccc);
+        assert_eq!(
+            world.wedge_taper_deg.to_bits(),
+            (7.0_f32 - 5.9_f32).to_bits()
+        );
+        assert_eq!(world.wedge_max_width_m.to_bits(), 0x48b7_1b00); // 375,000.0
+    }
+
+    /// A shared value `validate` accepts must give a world value it accepts, at
+    /// both ends of every range the world deltas touch.
+    #[test]
+    fn world_params_stay_inside_the_validator_bounds_for_valid_shared_values() {
+        for (offset, neutral, taper, width) in [
+            (-100.0, 0.0, 1.0, 10_000.0),
+            (-95.0, 50.0, 20.0, 600_000.0),
+            (100.0, 25.0, 7.0, 500_000.0),
+        ] {
+            let shared = TectonicsParams {
+                regime_offset_mm_yr: offset,
+                regime_neutral_mm_yr: neutral,
+                wedge_taper_deg: taper,
+                wedge_max_width_m: width,
+                ..TectonicsParams::default()
+            };
+            shared.validate().expect("the shared values are valid");
+            world_params(&shared)
+                .validate()
+                .unwrap_or_else(|e| panic!("world_params({shared:?}) is invalid: {e}"));
+        }
+        let high = TectonicsParams {
+            regime_offset_mm_yr: -95.0,
+            wedge_max_width_m: 500_000.0,
+            ..TectonicsParams::default()
+        };
+        let world = world_params(&high);
+        assert_eq!(world.regime_offset_mm_yr, -100.0);
+        assert_eq!(world.wedge_max_width_m, 600_000.0);
     }
 }

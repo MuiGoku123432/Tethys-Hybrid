@@ -126,8 +126,8 @@ const EXACT_SCALE: f64 = 16_777_216.0;
 /// Sum of `values` over the (2 `radius` + 1)^2 box around each cell of a
 /// `w` x `h` grid, clipped at its border, taken exactly: each value is rounded
 /// to a whole number of `EXACT_SCALE` units, the integer prefix sums along
-/// rows and then columns are exact, and the window sum is converted back
-/// once. The result for a cell depends only on the values in its window.
+/// rows and the running sums down columns are exact, and the window sum is
+/// converted back once. The result for a cell depends only on the values in its window.
 /// Values must be finite and within about 1e8 in magnitude, which keeps every
 /// sum of a 4,096-cell line inside i64.
 pub(crate) fn exact_box_sum(values: &[f64], w: usize, h: usize, radius: usize) -> Vec<f64> {
@@ -141,7 +141,7 @@ pub(crate) fn exact_box_sum(values: &[f64], w: usize, h: usize, radius: usize) -
         .collect();
     let window = |i: usize, len: usize| (i.saturating_sub(radius), (i + radius + 1).min(len));
     let mut rows = vec![0i64; w * h];
-    let mut prefix = vec![0i64; w.max(h) + 1];
+    let mut prefix = vec![0i64; w + 1];
     for z in 0..h {
         for x in 0..w {
             prefix[x + 1] = prefix[x] + units[z * w + x];
@@ -151,14 +151,26 @@ pub(crate) fn exact_box_sum(values: &[f64], w: usize, h: usize, radius: usize) -
             rows[z * w + x] = prefix[hi] - prefix[lo];
         }
     }
+    // Sweep the rows in order, keeping each column's sum over the rows of the
+    // current window: rows entering it are added, rows leaving it subtracted.
     let mut out = vec![0.0; w * h];
-    for x in 0..w {
-        for z in 0..h {
-            prefix[z + 1] = prefix[z] + rows[z * w + x];
+    let mut column = vec![0i64; w];
+    let (mut added, mut removed) = (0, 0);
+    for z in 0..h {
+        let (lo, hi) = window(z, h);
+        for r in added..hi {
+            for (c, &v) in column.iter_mut().zip(&rows[r * w..(r + 1) * w]) {
+                *c += v;
+            }
         }
-        for z in 0..h {
-            let (lo, hi) = window(z, h);
-            out[z * w + x] = (prefix[hi] - prefix[lo]) as f64 / EXACT_SCALE;
+        for r in removed..lo {
+            for (c, &v) in column.iter_mut().zip(&rows[r * w..(r + 1) * w]) {
+                *c -= v;
+            }
+        }
+        (added, removed) = (hi, lo);
+        for (o, &c) in out[z * w..(z + 1) * w].iter_mut().zip(&column) {
+            *o = c as f64 / EXACT_SCALE;
         }
     }
     out
@@ -250,5 +262,36 @@ mod tests {
         let ones = exact_box_sum(&vec![1.0; w * h], w, h, r);
         assert_eq!(ones[0], 16.0);
         assert_eq!(ones[10 * w + 10], 49.0);
+    }
+
+    #[test]
+    fn exact_box_sums_match_a_brute_force_sum_over_each_clipped_window() {
+        let (w, h) = (13, 9);
+        let v: Vec<f64> = (0..w * h)
+            .map(|i| -3000.0 + 9000.0 * f64::from(unit_f32(hash(11, 0x4252_5554, 0, 0, i as u64))))
+            .collect();
+        let units: Vec<i64> = v
+            .iter()
+            .map(|&x| (x * EXACT_SCALE).round() as i64)
+            .collect();
+        for r in [0, 1, 2, 4, 9, 13, 20] {
+            let fast = exact_box_sum(&v, w, h, r);
+            for z in 0..h {
+                for x in 0..w {
+                    let mut sum = 0i64;
+                    for zz in z.saturating_sub(r)..(z + r + 1).min(h) {
+                        for xx in x.saturating_sub(r)..(x + r + 1).min(w) {
+                            sum += units[zz * w + xx];
+                        }
+                    }
+                    let brute = sum as f64 / EXACT_SCALE;
+                    assert_eq!(
+                        fast[z * w + x].to_bits(),
+                        brute.to_bits(),
+                        "r {r} ({x}, {z})"
+                    );
+                }
+            }
+        }
     }
 }

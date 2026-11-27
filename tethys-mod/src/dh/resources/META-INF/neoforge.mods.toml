@@ -1,0 +1,23 @@
+modLoader = "javafml"
+loaderVersion = "[4,)"
+license = "All Rights Reserved"
+
+[[mods]]
+modId = "tethys_dh"
+version = "${file.jarVersion}"
+displayName = "Tethys: Distant Horizons terrain"
+description = "Feeds Distant Horizons far terrain straight from the Tethys engine, then lets Distant Horizons add features over it."
+
+[[dependencies.tethys_dh]]
+modId = "tethys"
+type = "required"
+versionRange = "*"
+ordering = "AFTER"
+side = "BOTH"
+
+[[dependencies.tethys_dh]]
+modId = "distanthorizons"
+type = "required"
+versionRange = "[3.3,)"
+ordering = "AFTER"
+side = "BOTH"

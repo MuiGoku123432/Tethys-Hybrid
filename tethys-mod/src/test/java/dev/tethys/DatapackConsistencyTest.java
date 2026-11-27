@@ -24,11 +24,11 @@ class DatapackConsistencyTest {
     }
 
     @Test
-    void dimensionTypeIs1088BlocksTallFromMinus64() throws IOException {
+    void dimensionTypeIs2544BlocksTallFromMinus512() throws IOException {
         JsonObject type = resource("data/tethys/dimension_type/tethys_overworld.json");
-        assertEquals(-64, type.get("min_y").getAsInt());
-        assertEquals(1088, type.get("height").getAsInt());
-        assertEquals(1088, type.get("logical_height").getAsInt());
+        assertEquals(-512, type.get("min_y").getAsInt());
+        assertEquals(2544, type.get("height").getAsInt());
+        assertEquals(2544, type.get("logical_height").getAsInt());
     }
 
     @Test

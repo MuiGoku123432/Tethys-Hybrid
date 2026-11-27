@@ -1985,14 +1985,13 @@ fn contour_lengths(sdf: &[f64], label: &[u32], count: usize, n: usize) -> Vec<f6
             let (i1, j1) = ((i + 1) % n, (j + 1) % n);
             let corners = [j * n + i, j * n + i1, j1 * n + i1, j1 * n + i];
             let v = corners.map(|c| sdf[c]);
-            // Corner positions around the square, in order.
-            let at = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+            let square_corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
             let mut points: Vec<(f64, f64)> = Vec::with_capacity(4);
             for e in 0..4 {
                 let (a, b) = (v[e], v[(e + 1) % 4]);
                 if (a < 0.0) != (b < 0.0) {
                     let t = a / (a - b);
-                    let (pa, pb) = (at[e], at[(e + 1) % 4]);
+                    let (pa, pb) = (square_corners[e], square_corners[(e + 1) % 4]);
                     points.push((pa.0 + t * (pb.0 - pa.0), pa.1 + t * (pb.1 - pa.1)));
                 }
             }
@@ -2101,6 +2100,7 @@ mod tests {
             orogeny_type: vec![0; n * n],
             features: Vec::new(),
             plumes: Vec::new(),
+            relict_seeded_km2: 0.0,
             present: PresentFields::quiet(n * n),
         }
     }
@@ -2704,29 +2704,30 @@ mod tests {
     fn build_top_fails_on_one_clamped_cell_and_passes_without() {
         let column = ColumnSettings::default();
         let (w, sea) = (8, 10.0_f32);
-        // 960 x 7 m above sea is surface y 63 + 960 = 1023, the build top.
+        // 1968.2 x 5 m above sea is surface y 63 + 1968 = 2031, the build top
+        // (a metre over the exact 1968 blocks, clear of f32 rounding).
         let mut height = vec![1000.0_f32; w * w];
-        height[3 * w + 5] = sea + 6720.0;
+        height[3 * w + 5] = sea + 9841.0;
         let check = build_top(&height, w, sea, &column);
         assert!(!check.passed, "{check:?}");
         assert!(
             check
                 .detail
-                .starts_with("1 cells at or above the build top y 1023"),
+                .starts_with("1 cells at or above the build top y 2031"),
             "{check:?}"
         );
         assert!(
             check
                 .detail
-                .ends_with("highest unclamped surface y 1023 at (5, 3)"),
+                .ends_with("highest unclamped surface y 2031 at (5, 3)"),
             "{check:?}"
         );
-        // One metre lower is y 1022: nothing is clamped.
-        height[3 * w + 5] = sea + 6719.0;
+        // Two metres lower is y 2030: nothing is clamped.
+        height[3 * w + 5] = sea + 9839.0;
         let check = build_top(&height, w, sea, &column);
         assert!(check.passed, "{check:?}");
         assert!(check.detail.starts_with("0 cells"), "{check:?}");
-        assert!(check.detail.contains("y 1022 at (5, 3)"), "{check:?}");
+        assert!(check.detail.contains("y 2030 at (5, 3)"), "{check:?}");
     }
 
     /// A 200 x 40 grid of 400 m young collision cells with fold strike along

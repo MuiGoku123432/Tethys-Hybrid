@@ -6,18 +6,22 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use tethys_engine::determinism::check_world_determinism;
-use tethys_engine::params::WORLD_METRES_PER_BLOCK;
+use tethys_engine::params::{COARSE_CELL_BLOCKS, WORLD_METRES_PER_BLOCK};
 use tethys_engine::report::world::CONTINENT_KM2;
 use tethys_engine::report::world::{
-    HYPSOMETRY_EDGES_M, SEAM_FACTOR, SEAM_SLACK_M, SWAP_MAX_M, SWAP_MEAN_M, SWAP_WINDOW_M,
-    WorldReport, world_report,
+    BeltHeights, GRID_COAST_BAND_M, HEADROOM_BELT_MIN_M, HEADROOM_EDGES_M, HYPSOMETRY_EDGES_M,
+    LEVEL_UPLAND_HALF_WINDOW_M, LEVEL_UPLAND_HEIGHTS_M, LEVEL_UPLAND_RELIEF_M,
+    PLATEAU_STRENGTH_MIN, PLATEAU_TOP_STRENGTH, RANGE_HEADLINE_M, RANGE_MIN_ELONGATION,
+    RANGE_MIN_KM2, RANGE_MIN_LENGTH_KM, SEA_LEVEL_M, SEAM_FACTOR, SEAM_SLACK_M, SWAP_MAX_M,
+    SWAP_MEAN_M, SWAP_WINDOW_M, Upland, WorldReport, world_report,
 };
+use tethys_engine::stages::tectonics::history::{EventKind, RETRO_ARC_CODE};
 use tethys_engine::world;
 use tethys_render as render;
 
-use crate::{OverrideArgs, ReportArgs, build_overrides, set_threads};
+use crate::{OverrideArgs, ReportArgs, build_options, build_overrides, set_threads};
 
-const GIB: f64 = (1u64 << 30) as f64;
+pub(crate) const GIB: f64 = (1u64 << 30) as f64;
 const MIB: f64 = (1u64 << 20) as f64;
 
 fn memory() -> String {
@@ -28,7 +32,7 @@ fn memory() -> String {
 }
 
 /// Prints the pauses, resumes and failures of a build.
-fn print_event(e: &world::BuildEvent) {
+pub(crate) fn print_event(e: &world::BuildEvent) {
     match e {
         world::BuildEvent::Paused { free, need } => println!(
             "paused: {:.1} GiB free on the cache's disk, below {:.1} GiB; waiting for space",
@@ -87,12 +91,10 @@ fn report(args: &ReportArgs) -> Result<bool, String> {
     set_threads(0, args.workers);
     let centre = world.config.spec.geometry.playable_blocks / 2;
     let control = world::BuildControl::new((centre, centre));
-    let opts = world::BuildOptions {
-        workers: args.workers,
-        min_free_bytes: args.min_free_gb.saturating_mul(1 << 30),
-        ..world::BuildOptions::default()
-    };
+    let opts = build_options(args.workers, args.min_free_gb);
     let all = world::WorldRegions::new(&world);
+    world::check_in_grid(&args.only, world.config.spec.geometry.regions_per_side())
+        .map_err(|e| format!("--only: {e}"))?;
     let only = world::OnlyRegions::new(&all, &args.only);
     let jobs: &dyn world::RegionJobs = if args.only.is_empty() { &all } else { &only };
     let started = Instant::now();
@@ -160,20 +162,167 @@ fn print_report(r: &WorldReport) {
         i.other,
         CONTINENT_KM2
     );
-    let mut bands = Vec::with_capacity(r.hypsometry.len());
-    for (k, share) in r.hypsometry.iter().enumerate() {
-        let label = match k {
-            0 => format!("below {} m", HYPSOMETRY_EDGES_M[0]),
-            k if k == HYPSOMETRY_EDGES_M.len() => {
-                format!("above {} m", HYPSOMETRY_EDGES_M[k - 1])
-            }
-            k => format!("{}..{} m", HYPSOMETRY_EDGES_M[k - 1], HYPSOMETRY_EDGES_M[k]),
-        };
-        bands.push(format!("{label} {:.1} %", 100.0 * share));
-    }
+    let band_label = |k: usize| match k {
+        0 => format!("below {} m", HYPSOMETRY_EDGES_M[0]),
+        k if k == HYPSOMETRY_EDGES_M.len() => {
+            format!("above {} m", HYPSOMETRY_EDGES_M[k - 1])
+        }
+        k => format!("{}..{} m", HYPSOMETRY_EDGES_M[k - 1], HYPSOMETRY_EDGES_M[k]),
+    };
+    let bands: Vec<String> = r
+        .hypsometry
+        .iter()
+        .enumerate()
+        .map(|(k, share)| format!("{} {:.1} %", band_label(k), 100.0 * share))
+        .collect();
     println!(
         "hypsometry: {} [share of broad cells by height {over}]",
         bands.join(", ")
+    );
+    // An empty `sum` of f64 is -0.0, which would print as "-0".
+    let total =
+        |uplands: &[Upland], of: fn(&Upland) -> f64| uplands.iter().fold(0.0, |t, u| t + of(u));
+    for s in &r.ranges {
+        println!(
+            "ranges at {} m: {}, total {:.0} km, longest {:.0} km, area {:.0} km2; massifs {}, \
+             area {:.0} km2 [components of broad height at or above {} m {over}, 4-connected, at \
+             least {RANGE_MIN_KM2:.0} km2; range: principal-axis length at least \
+             {RANGE_MIN_LENGTH_KM:.0} km and length over mean width at least \
+             {RANGE_MIN_ELONGATION}; else massif]",
+            s.threshold_m,
+            s.ranges.len(),
+            total(&s.ranges, |u| u.length_km),
+            s.ranges.first().map_or(0.0, |u| u.length_km),
+            total(&s.ranges, |u| u.area_km2),
+            s.massifs.len(),
+            total(&s.massifs, |u| u.area_km2),
+            s.threshold_m,
+        );
+    }
+    if let Some(headline) = r.ranges.iter().find(|s| s.threshold_m == RANGE_HEADLINE_M) {
+        for k in 0..r.census.continents.len() {
+            let on = |u: &&Upland| u.continent == Some(k);
+            let ranges: Vec<&Upland> = headline.ranges.iter().filter(on).collect();
+            let massifs = headline.massifs.iter().filter(on).count();
+            if ranges.is_empty() && massifs == 0 {
+                continue;
+            }
+            println!(
+                "continent {} ranges at {RANGE_HEADLINE_M} m: {}, total {:.0} km, longest {:.0} km; \
+                 massifs {massifs}",
+                k + 1,
+                ranges.len(),
+                ranges.iter().fold(0.0, |t, u| t + u.length_km),
+                ranges.first().map_or(0.0, |u| u.length_km),
+            );
+        }
+        let by_setting: Vec<String> = [
+            EventKind::Collision,
+            EventKind::Subduction,
+            EventKind::Rift,
+            EventKind::Transform,
+            EventKind::Accretion,
+        ]
+        .iter()
+        .map(|kind| (kind.as_str(), kind.code()))
+        .chain([("retro-arc", RETRO_ARC_CODE), ("none", 0)])
+        .map(|(name, code)| {
+            format!(
+                "{name} {:.1} %",
+                100.0 * headline.by_setting[usize::from(code)]
+            )
+        })
+        .collect();
+        println!(
+            "upland by last setting at {RANGE_HEADLINE_M} m: {} [share of broad cells at or above \
+             {RANGE_HEADLINE_M} m by the orogeny type of the {:.1} km history cell under each \
+             cell's centre (history orogeny_type, last episode)]",
+            by_setting.join(", "),
+            COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK / 1000.0
+        );
+    }
+    let [none, shortening, neutral, extending] = r.regime_km2;
+    println!(
+        "upper-plate regime on continental crust: shortening {shortening:.0} km2, neutral \
+         {neutral:.0} km2, extending {extending:.0} km2, none {none:.0} km2 [continental broad \
+         cells of the playable square at the broad cell by the present upper-plate regime of the \
+         {:.1} km history cell under each cell's centre (nearest subduction front within reach; \
+         none beyond it)]",
+        COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK / 1000.0
+    );
+    let side_km = r.playable_blocks as f64 * WORLD_METRES_PER_BLOCK / 1000.0;
+    let land_km2 = (r.land_share * side_km * side_km).max(f64::MIN_POSITIVE);
+    let [at_low, at_mid, at_high] = r.level_upland_km2;
+    let [low_m, mid_m, high_m] = LEVEL_UPLAND_HEIGHTS_M;
+    println!(
+        "level upland: {at_low:.0} km2 ({:.1} % of land) at or above {low_m:.0} m, {at_mid:.0} km2 \
+         at or above {mid_m:.0} m, {at_high:.0} km2 at or above {high_m:.0} m; retro-arc \
+         {:.0} km2 at or above {low_m:.0} m [land broad cells of the playable square whose broad \
+         height range in the window of about {:.0} km around the cell (clipped at the square's \
+         edge) is at most {LEVEL_UPLAND_RELIEF_M:.0} m; retro-arc by the history setting under \
+         the cell]",
+        100.0 * at_low / land_km2,
+        r.level_upland_retro_arc_km2,
+        2.0 * LEVEL_UPLAND_HALF_WINDOW_M / 1000.0
+    );
+    println!(
+        "plateau: {:.0} km2 ({:.1} % of land) at strength {PLATEAU_STRENGTH_MIN} or more, median \
+         height {} m where strength is {PLATEAU_TOP_STRENGTH} or more [land broad cells of the \
+         playable square by the broad plateau layer]",
+        r.plateau_km2,
+        100.0 * r.plateau_km2 / land_km2,
+        r.plateau_top_median_m
+            .map_or("-".to_owned(), |m| format!("{m:.0}")),
+    );
+    let bands: Vec<String> = r
+        .headroom_km2
+        .iter()
+        .zip(HEADROOM_EDGES_M)
+        .enumerate()
+        .map(|(k, (km2, from))| match HEADROOM_EDGES_M.get(k + 1) {
+            Some(to) => format!("{from:.0}..{to:.0} m {km2:.0} km2"),
+            None => format!("above {from:.0} m {km2:.0} km2"),
+        })
+        .collect();
+    let [collision, retro_arc] = r.belt_heights;
+    let belt = |name: &str, b: &BeltHeights| {
+        format!(
+            "{name} {:.0} km2 median {:.0} m, 99th percentile {:.0} m, max {:.0} m",
+            b.area_km2, b.median_m, b.p99_m, b.max_m
+        )
+    };
+    println!(
+        "headroom: land by height {}; belt ground at or above {HEADROOM_BELT_MIN_M:.0} m: {}; {} \
+         [land broad cells of the playable square; belt ground by the history setting under the \
+         cell]",
+        bands.join(", "),
+        belt("collision", &collision),
+        belt("retro-arc", &retro_arc)
+    );
+    let land_bands: Vec<String> = r
+        .land_hypsometry
+        .iter()
+        .enumerate()
+        .skip_while(|&(k, _)| k < HYPSOMETRY_EDGES_M.partition_point(|&e| e <= SEA_LEVEL_M))
+        .map(|(k, share)| format!("{} {:.1} %", band_label(k), 100.0 * share))
+        .collect();
+    println!(
+        "land hypsometry: {} [share of land cells (broad height above {SEA_LEVEL_M} m) by height \
+         {over}]",
+        land_bands.join(", ")
+    );
+    println!(
+        "grid steps: land {:.2}, coast {:.2}; axis alignment: land {:.3}, coast {:.3} [land: \
+         height steps across a {:.1} km history cell boundary over those inside a cell, minus 1, \
+         on land-land edges of 4-adjacent broad cells; coast: share of land-water edges on those \
+         boundaries over the share of all edges, minus 1; axis alignment: slope-weighted cos 4 \
+         theta of the central-difference height gradient, 1 along the grid axes, 0 none, on land \
+         and within {GRID_COAST_BAND_M} m of sea level; {over}]",
+        r.grid.land_excess,
+        r.grid.coast_excess,
+        r.grid.land_axis,
+        r.grid.coast_axis,
+        COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK / 1000.0
     );
     let s = &r.seams;
     println!(

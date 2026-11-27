@@ -21,13 +21,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-use crate::params::{Overrides, REGION_CORE_BLOCKS, WorldMapParams, resolve_section};
+use crate::params::{Overrides, ParamError, REGION_CORE_BLOCKS, WorldMapParams, resolve_section};
 use crate::pipeline::{EngineError, WorldDirs, WorldSpec, sweep_tmp};
 use crate::stages::broad::{
     Broad, BroadFiles, BroadParams, broad_pass, broad_world_key, write_broad,
 };
 use crate::stages::region::{RegionWorld, region_key_of, write_region};
-use crate::stages::tectonics::history::WorldHistory;
+use crate::stages::tectonics::history::{WorldHistory, world_params};
 use crate::stages::tectonics::{TectonicsParams, world_history};
 use cut::Crop;
 
@@ -38,7 +38,9 @@ pub struct WorldConfig {
     /// Canonical bytes of the `world_map` section.
     pub map_bytes: Vec<u8>,
     pub tectonics: TectonicsParams,
-    /// Canonical bytes of the `tectonics` section.
+    /// Canonical bytes of the effective world tectonics parameters: the
+    /// `tectonics` section with the world-only deltas of `world_params`
+    /// applied; the world key hashes these.
     pub tectonics_bytes: Vec<u8>,
     pub broad: BroadParams,
 }
@@ -49,8 +51,13 @@ impl WorldConfig {
     pub fn resolve(seed: u64, overrides: &Overrides) -> Result<WorldConfig, EngineError> {
         let (map, map_bytes): (WorldMapParams, _) =
             resolve_section(overrides.section("world_map"), "world_map")?;
-        let (tectonics, tectonics_bytes): (TectonicsParams, _) =
+        let (tectonics, _): (TectonicsParams, _) =
             resolve_section(overrides.section("tectonics"), "tectonics")?;
+        let tectonics_bytes =
+            serde_json::to_vec(&world_params(&tectonics)).map_err(|e| ParamError {
+                field: "tectonics".to_owned(),
+                message: e.to_string(),
+            })?;
         let broad = BroadParams::resolve(overrides)?;
         Ok(WorldConfig {
             spec: WorldSpec::new(seed, map.geometry()?),
@@ -202,6 +209,23 @@ impl<'a> OnlyRegions<'a> {
             inner,
             only: only.to_vec(),
         }
+    }
+}
+
+/// Refuses a region selection with an index outside the `side` x `side` grid,
+/// which [`OnlyRegions`] would otherwise skip silently: a build of it would
+/// make nothing and still report success.
+///
+/// # Errors
+///
+/// [`EngineError::Param`] on field `only`, naming the first index off the grid.
+pub fn check_in_grid(only: &[(u32, u32)], side: u32) -> Result<(), EngineError> {
+    match only.iter().find(|&&(x, z)| x >= side || z >= side) {
+        Some(&(x, z)) => Err(EngineError::Param(crate::params::ParamError {
+            field: "only".to_owned(),
+            message: format!("region {x},{z} is outside the {side} x {side} region grid"),
+        })),
+        None => Ok(()),
     }
 }
 
@@ -722,4 +746,21 @@ pub fn prune_worlds(out: &Path) -> std::io::Result<Vec<CachedWorld>> {
         i = end;
     }
     Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_selection_off_the_region_grid_is_refused() {
+        assert!(check_in_grid(&[], 8).is_ok());
+        assert!(check_in_grid(&[(0, 0), (7, 7)], 8).is_ok());
+        let Err(EngineError::Param(e)) = check_in_grid(&[(1, 1), (12, 3)], 8) else {
+            panic!("an index past the grid must be refused");
+        };
+        assert_eq!(e.field, "only");
+        assert!(e.message.contains("12,3"), "{}", e.message);
+        assert!(check_in_grid(&[(3, 8)], 8).is_err());
+    }
 }

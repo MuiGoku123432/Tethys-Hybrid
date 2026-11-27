@@ -1,8 +1,10 @@
 # Tethys vision to roadmap register
 
-Updated: 2026-11-23
+Updated: 2026-11-26
 
 **Beach and coast decision (2026-11-23, user):** beach and coast types are classified in Phase 4 and built at block scale in Phase 5, so they are not lost between phases. Rows marked with this decision are committed; other coast and beach rows keep their status.
+
+**Plateau decision (2026-11-26, user; 02.2-CONTEXT.md "Plateaus"):** plateau bases are built in Phase 02.2: Colorado-type platform plateaus (plan 02.2-06) and Altiplano-type back-arc plateaus (plan 02.2-07). Canyons cut into them are an explicit Phase 3 goal (ROADMAP Phase 3 note). Rows marked with this decision are committed within that boundary. Volcanic plateaus, tepuis, Tibet-type collisional plateaus and flood-basalt plateaus stay deferred. Mesas, buttes and slot canyons may emerge from Phase 3 erosion but carry no acceptance.
 
 This register preserves the v0.1 vision without expanding the current POC. It records **scope disposition, not implementation or verification status**. The [working roadmap](ROADMAP.md), [requirements](REQUIREMENTS.md), and [project decisions](PROJECT.md) remain the scope authorities. The [vision](../docs/vision/2026-11-17-tethys-vision-v0.1.md) remains the full source of intent and examples.
 
@@ -17,7 +19,7 @@ This register preserves the v0.1 vision without expanding the current POC. It re
 
 When a family is both excluded from the POC and positively retained for later, use **deferred** and keep the POC exclusion in its rationale. Do not turn broad phrases such as “glaciation”, “sediment”, “ecology” or “coasts” into a commitment to their entire scientific catalogues. Composite source rows retain every original name; their boundary explains narrower commitments and exclusions.
 
-The substantive [Phase 2.1 plan](../docs/plans/2026-11-22-2231-feat-terrain-quality-proportions-and-range-age-plan.md) exists under `docs/plans` even though the working roadmap's phase detail still has TBD fields. Its existing R1–R12/KTD1–KTD7 contract is referenced here; this register neither creates new requirements nor marks that plan complete. Possible Phase 2.2 work is **not** an approved milestone insertion.
+The substantive [Phase 2.1 plan](../docs/plans/2026-11-22-2231-feat-terrain-quality-proportions-and-range-age-plan.md) exists under `docs/plans` even though the working roadmap's phase detail still has TBD fields. Its existing R1–R12/KTD1–KTD7 contract is referenced here; this register neither creates new requirements nor marks that plan complete. Possible Phase 2.2 work is **not** an approved milestone insertion. *Update 2026-11-24:* Phase 02.2 (Finite World) was inserted by user decision; see ROADMAP.md and the [finite world plan](../docs/plans/2026-11-24-1428-feat-finite-world-plan.md). It answers P03 and Q05 for the POC with one finite world per seed instead of isolated continent domains.
 
 ## Phase 2.1 folds and the downstream handoff
 
@@ -32,7 +34,7 @@ The substantive [Phase 2.1 plan](../docs/plans/2026-11-22-2231-feat-terrain-qual
 
 **Known preview limitation:** KTD4 explicitly says the existing erosion preview will count folds twice until Phase 3 replaces it. It remains a labelled preview outside the game path and must not be treated as production erosion or as evidence that the final landforms are correct. This register records the limitation; it does not approve an additional fix or broaden 2.1.
 
-**Unresolved boundary:** the 2.1 plan mentions plateaus/swells/coast types/islands as possible 2.2 work and explicitly leaves their split with Phase 4 and post-POC scope undecided. Keep that promotion/split undecided. Plateaus that happen to emerge from shortening do not make a tuned plateau family a POC requirement.
+**Unresolved boundary:** the 2.1 plan mentions plateaus/swells/coast types/islands as possible 2.2 work and explicitly leaves their split with Phase 4 and post-POC scope undecided. *Plateau part resolved 2026-11-26* by user decision 2026-11-26 (phases/02.2-finite-world/02.2-CONTEXT.md "Plateaus"): Colorado-type and Altiplano-type plateau bases are in Phase 02.2 (plans 02.2-06 and 02.2-07) and canyons into them are an explicit Phase 3 goal; volcanic plateaus, tepuis, Tibet-type and flood-basalt plateaus stay deferred. The swell, coast-type and island split stays undecided.
 
 ## Cross-cutting and narrative items
 
@@ -70,7 +72,7 @@ These entries cover principles, narrative examples, and proposals that are not i
 | P28 | §36 | Versioned parameters, seed-stable cache/persistence, deterministic parallel/generation-order behavior. | committed | ENG-01–05/08 and COL-02. World-pin refusal of mismatches is not an upgrade migration promise. |
 | P29 | §§36, 48 | Seamless migration of existing worlds across engine updates. | undecided | Version pinning is committed; migration/regeneration policy is not specified. |
 | P30 | §38 Example A | Glaciated maritime mountain coast: U-valleys/hanging valleys flooded into fjords/skerries, with climate-driven biomes. | committed | WAT-05/07, CLM/BIO, EMG-01/POC-01. Extra glacial details/forest subtypes retain their separate dispositions. |
-| P31 | §38 Example B | Uplifted sedimentary plateau with mesas, buttes, layered canyons and slot canyons. | deferred | DEC-05 excludes Example B from POC; PROJECT lists the family for later. Possible 2.2 is unresolved. |
+| P31 | §38 Example B | Uplifted sedimentary plateau with mesas, buttes, layered canyons and slot canyons. | committed | Plateau decision, user decision 2026-11-26 (phases/02.2-finite-world/02.2-CONTEXT.md "Plateaus"), amending DEC-05: the uplifted plateau base over flat-lying sediment cover is Phase 02.2 plan 02.2-06 (Altiplano-type back-arc plateaus are plan 02.2-07); canyons cut into it are an explicit Phase 3 goal. Boundary: mesas, buttes and slot canyons are not committed (they may emerge from Phase 3 erosion over strata; no acceptance). |
 | P32 | §38 Example C | Humid river basin reaching a sediment-built delta or estuary. | committed | WAT/CLM, EMG-01/POC-01. Seasonal floods, oxbows and flooded-forest ecology are not included by the Scene C shorthand. |
 | P33 | §38 Example D | Arid mountain-and-basin system with fans/bajadas, closed basins, playas/salt flats and dunes. | deferred | DEC-05 excludes Example D from POC; family retained in PROJECT Long-term Direction. |
 | P34 | §38 Example E | Tropical limestone landscape linking sinkholes, cenotes, caves, sinking streams and springs. | deferred | DEC-05 excludes Example E from POC; karst/groundwater retained for later. |
@@ -215,7 +217,7 @@ Each `Vss.nnn` row preserves one original list or table entry in its source sect
 | V05.001 | Ancient continental shields. | committed | ENG-06–07; Phase 01.2 tectonic base. Exact Earth-like orientation is not prescribed. |
 | V05.002 | Active western mountain belts. | committed | ENG-06–07; Phase 01.2 tectonic base. Exact Earth-like orientation is not prescribed. |
 | V05.003 | Broad central lowlands. | committed | ENG-06–07; Phase 01.2 tectonic base. Exact Earth-like orientation is not prescribed. |
-| V05.004 | Uplifted sedimentary plateaus. | deferred | PROJECT Long-term Direction; broad family only, no later milestone or subtype acceptance criteria. |
+| V05.004 | Uplifted sedimentary plateaus. | committed | Plateau decision, user decision 2026-11-26 (phases/02.2-finite-world/02.2-CONTEXT.md "Plateaus"): Colorado-type platform plateaus lifting the history's flat-lying sediment cover, Phase 02.2 plan 02.2-06. |
 | V05.005 | Extensive river basins. | committed | WAT-01–04, Phase 3. |
 | V05.006 | Subtropical and tropical forests. | undecided | CLM/BIO cover climate-driven biome selection, but this particular regional ecosystem/layout is not required. |
 | V05.007 | Interior deserts. | undecided | CLM/BIO cover climate-driven biome selection, but this particular regional ecosystem/layout is not required. |
@@ -281,10 +283,10 @@ Each `Vss.nnn` row preserves one original list or table entry in its source sect
 | V09.005 | Mountains and highlands: Volcanic cordilleras | committed | Phase 01.2 base; Phase 2.1 range form; GEO-01/WAT-02 Phase 3 where erosion/strata are needed. No separate province taxonomy promised. |
 | V09.006 | Mountains and highlands: Glaciated alpine highlands | committed | WAT-07, Phase 4 carving subset. |
 | V09.007 | Mountains and highlands: Intermontane highlands | undecided | No explicit deliverable or disposition for this exact item; retain for a future scope decision. |
-| V09.008 | Plateaus and elevated terrain: Sedimentary plateaus | deferred | DEC-05 / PROJECT Long-term Direction; possible 2.2 is not approved scope. |
+| V09.008 | Plateaus and elevated terrain: Sedimentary plateaus | committed | Plateau decision, user decision 2026-11-26 (phases/02.2-finite-world/02.2-CONTEXT.md "Plateaus"): Phase 02.2 plan 02.2-06 (Colorado-type platform plateaus over flat-lying cover). |
 | V09.009 | Plateaus and elevated terrain: Volcanic plateaus | deferred | DEC-05 / PROJECT Long-term Direction; possible 2.2 is not approved scope. |
-| V09.010 | Plateaus and elevated terrain: Dissected plateaus | deferred | DEC-05 / PROJECT Long-term Direction; possible 2.2 is not approved scope. |
-| V09.011 | Plateaus and elevated terrain: Tablelands | deferred | DEC-05 / PROJECT Long-term Direction; possible 2.2 is not approved scope. |
+| V09.010 | Plateaus and elevated terrain: Dissected plateaus | committed | Plateau decision, user decision 2026-11-26 (phases/02.2-finite-world/02.2-CONTEXT.md "Plateaus"): plateau bases in Phase 02.2 plans 02.2-06 and 02.2-07; their dissection by canyons is an explicit Phase 3 goal. |
+| V09.011 | Plateaus and elevated terrain: Tablelands | committed | Plateau decision, user decision 2026-11-26 (phases/02.2-finite-world/02.2-CONTEXT.md "Plateaus"): flat-topped plateaus with tops about 1.5-2 km, Phase 02.2 plan 02.2-06 (plan 02.2-07 adds back-arc plateaus). Boundary: broad tablelands only; mesa-scale tables are not committed. |
 | V09.012 | Plateaus and elevated terrain: High-altitude basins | undecided | No explicit deliverable or disposition for this exact item; retain for a future scope decision. |
 | V09.013 | Plateaus and elevated terrain: Escarpment systems | undecided | No explicit deliverable or disposition for this exact item; retain for a future scope decision. |
 | V09.014 | Lowlands and basins: Interior plains | committed | Phase 01.2 base; Phase 2.1 range form; GEO-01/WAT-02 Phase 3 where erosion/strata are needed. No separate province taxonomy promised. |
@@ -366,7 +368,7 @@ Each `Vss.nnn` row preserves one original list or table entry in its source sect
 
 | ID | Original item | Status | Existing destination or boundary |
 |---|---|---|---|
-| V13.001 | River erosion — Canyons, gorges, V-shaped valleys, terraces | undecided | WAT-02 commits incision; canyons are deferred and terraces unassigned. Full named suite is not committed. |
+| V13.001 | River erosion — Canyons, gorges, V-shaped valleys, terraces | undecided | WAT-02 commits incision. Canyons cut into the Phase 02.2 plateaus are an explicit Phase 3 goal (plateau decision, user decision 2026-11-26 (phases/02.2-finite-world/02.2-CONTEXT.md "Plateaus")); terraces stay unassigned. Full named suite is not committed. |
 | V13.002 | Hillslope erosion — Colluvial slopes, gullies, talus, exposed bedrock | undecided | Mentioned in PROJECT working principles; no requirement/phase acceptance for hillslope erosion, gullies or talus. |
 | V13.003 | Glacial erosion — U-shaped valleys, cirques, arêtes, fjords | undecided | WAT-07 commits U-shaped valleys/fjords; cirques and arêtes are unassigned. |
 | V13.004 | Wind erosion — Yardangs, deflation basins, sculpted rocky terrain | deferred | Deferred aeolian/karst landform families; not a POC requirement. |
@@ -405,9 +407,9 @@ Each `Vss.nnn` row preserves one original list or table entry in its source sect
 
 | ID | Original item | Status | Existing destination or boundary |
 |---|---|---|---|
-| V16.001 | Plateaus and tablelands | deferred | DEC-D04 / PROJECT Long-term Direction: plateau/canyon and other post-POC landform families; subtype mechanism and priority unset. |
-| V16.002 | Dissected plateaus | deferred | DEC-D04 / PROJECT Long-term Direction: plateau/canyon and other post-POC landform families; subtype mechanism and priority unset. |
-| V16.003 | Mesas and buttes | deferred | DEC-D04 / PROJECT Long-term Direction: plateau/canyon and other post-POC landform families; subtype mechanism and priority unset. |
+| V16.001 | Plateaus and tablelands | committed | Plateau decision, user decision 2026-11-26 (phases/02.2-finite-world/02.2-CONTEXT.md "Plateaus"): Phase 02.2 plans 02.2-06 (Colorado-type) and 02.2-07 (Altiplano-type). Boundary: volcanic plateaus, tepuis, Tibet-type and flood-basalt plateaus stay deferred. |
+| V16.002 | Dissected plateaus | committed | Plateau decision, user decision 2026-11-26 (phases/02.2-finite-world/02.2-CONTEXT.md "Plateaus"): plateau bases in Phase 02.2 plans 02.2-06 and 02.2-07; canyons cutting them are an explicit Phase 3 goal. |
+| V16.003 | Mesas and buttes | deferred | DEC-D04 / PROJECT Long-term Direction. Since the plateau decision (user decision 2026-11-26 (phases/02.2-finite-world/02.2-CONTEXT.md "Plateaus")) the plateau bases they would erode from exist (Phase 02.2 plans 02.2-06 and 02.2-07) and canyons into them are a Phase 3 goal; mesas and buttes may emerge from that erosion but carry no acceptance, so the subtype stays deferred. |
 | V16.004 | Tepuis | deferred | DEC-D04 / PROJECT Long-term Direction: plateau/canyon and other post-POC landform families; subtype mechanism and priority unset. |
 | V16.005 | Cuestas and hogbacks | deferred | DEC-D04 / PROJECT Long-term Direction: plateau/canyon and other post-POC landform families; subtype mechanism and priority unset. |
 | V16.006 | Structural benches | deferred | DEC-D04 / PROJECT Long-term Direction: plateau/canyon and other post-POC landform families; subtype mechanism and priority unset. |
@@ -1124,6 +1126,6 @@ The eight principles in vision XVII remain **committed guiding principles** (PRO
 2. Promote deferred/undecided items only through an explicit scope decision and an updated milestone/requirement. Merely adding a row or a successful experiment is not promotion.
 3. Keep implementation evidence in verification artifacts. Do not use committed status as a completion checkbox; do not overwrite unresolved human checks with a plan-complete claim.
 4. When the vision changes, reconcile new/changed source bullets, table rows, prose proposals and open questions. Preserve removed items with their disposition and rationale rather than silently dropping them.
-5. Before Phase 3 planning, reconcile its initial-height/fold/uplift contract against the existing Phase 2.1 KTD4. Before any 2.2 proposal, resolve the plateau/coast/island overlap with Phase 4 and the explicit POC exclusions.
+5. Before Phase 3 planning, reconcile its initial-height/fold/uplift contract against the existing Phase 2.1 KTD4. Before any 2.2 proposal, resolve the plateau/coast/island overlap with Phase 4 and the explicit POC exclusions. *Plateau part resolved 2026-11-26* by user decision 2026-11-26 (phases/02.2-finite-world/02.2-CONTEXT.md "Plateaus"): plateau bases in Phase 02.2 (plans 02.2-06 and 02.2-07), canyons into them a Phase 3 goal; Phase 3 planning must also take in the plateau layer and the history's `cover_thickness` as its flat-strata hand-off (02.2-PLATEAU-RESEARCH.md "What Phase 3 needs"). The coast and island overlap stays open.
 
 No POC requirements, phase acceptance gates, completed statuses, or post-POC milestones were added by this register.

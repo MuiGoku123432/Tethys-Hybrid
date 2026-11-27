@@ -24,7 +24,10 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 01.1: Native Viewer Application** (INSERTED) - A native Rust desktop viewer replaces the browser page as the human-facing UI; the HTTP JSON twin stays for agents (completed 2026-11-18)
 - [x] **Phase 01.2: Tectonic Continent Base** (INSERTED) - Research-grounded crust and uplift: plausible continent, plates and curving, tapering mountain belts before Phase 3 erosion is tuned on them (completed 2026-11-21)
 - [ ] **Phase 2: Native Bridge and First Chunks** - Sable-style packaged Rust natives, JNI, Tethys terrain in a NeoForge world up to y 1024, and the TerraBlender spike
-- [ ] **Phase 02.1: Terrain quality: relief shape, horizontal scale, and old versus young range distinction in game**
+- [ ] **Phase 02.1: Terrain quality: relief shape, horizontal scale, and old versus young range distinction in game** (INSERTED) - U1–U20 implemented; in-game walk (criterion 13) skipped by the user 2026-11-24, branch unmerged
+- [x] **Phase 02.2: Finite World** (INSERTED) - One finite wrapped world per seed (200k blocks default): whole-world tectonics, an 800 m broad pass and 400 m regions refined in the background, judged by viewer flyover (completed 2026-11-27)
+- [ ] **Phase 02.2.1: In-game world creation UI** (INSERTED, deferred) - Waits until the mod builds finite worlds in game (Phase 02.3)
+- [ ] **Phase 02.3: Finite World in Game** (INSERTED) - The mod catches up: Minecraft builds the finite world (JNI, chunk generator, endless ocean past the edge, spawn, background regions, distant terrain)
 - [ ] **Phase 3: Rivers Drain the Continent** - Lake-aware drainage and implicit erosion over rock strata, with leak and sink checks, tracing, tuning, reports and first measured speeds
 - [ ] **Phase 4: Climate and Coasts, Scenes Emerge** - Climate, glaciation, sea-level change and sediment produce Scene A and Scene C found by seed survey, with biomes in game
 - [ ] **Phase 5: Block-Scale World** - Explicit water, rock-strata blocks, sub-cell refinement and a cave water-safety mask hold at block resolution with 0 leaking river blocks
@@ -77,7 +80,7 @@ Plans:
 **Requirements**: VWR-02, VWR-03, VWR-04 (refined for the human-facing native UI)
 **Depends on:** Phase 1, including the continent-base gap closure from 01-UAT.md
 **UI hint**: yes
-**Plans:** 5/5 plans complete
+**Plans:** 5/7 plans complete
 
 Plans:
 **Wave 1**
@@ -186,7 +189,7 @@ Plans:
 
 ### Phase 02.1: Terrain quality: relief shape, horizontal scale, and old versus young range distinction in game (INSERTED)
 
-**Existing detailed plan:** [Proportions and range age](../docs/plans/2026-11-22-2231-feat-terrain-quality-proportions-and-range-age-plan.md) (R1–R19, KTD1–KTD15, units U1–U16). The TBD fields below are the unreconciled GSD phase summary, not evidence that no plan exists. See the [vision register handoff](VISION-REGISTER.md#phase-21-folds-and-the-downstream-handoff) for boundaries with Phases 3 and 4; possible Phase 2.2 remains undecided.
+**Existing detailed plan:** [Proportions and range age](../docs/plans/2026-11-22-2231-feat-terrain-quality-proportions-and-range-age-plan.md) (R1–R19, KTD1–KTD15, units U1–U16). The TBD fields below are the unreconciled GSD phase summary, not evidence that no plan exists. See the [vision register handoff](VISION-REGISTER.md#phase-21-folds-and-the-downstream-handoff) for boundaries with Phases 3 and 4; Phase 2.2 (Finite World) was inserted on 2026-11-24 and builds on this phase's branch.
 
 **Goal:** A player walking the review seed finds room to breathe and can tell young ranges from old ones. The world is 25 m per block at 16 blocks per 400 m cell, so continents are twice as wide in blocks, and peaks stay below the build top with headroom (the y 700 target was dropped on 2026-11-23, DEC-P21-13). Upper-plate shortening is modelled separately from volcanism. After the first walk (2026-11-23): each subduction margin shortens, stays neutral or extends from plate motion; shortening builds a wedge attached to the arc that advances into foothills and a flexural foreland whose width follows plate stiffness; arcs stand on a finite-budget massif; extending margins open a back-arc basin. Fold structure enters height (D-12 restated), and age shapes form: young belts are sharp and folded, old belts lower, broader and gentler. Plateaus, swells, coasts and islands are out of scope (possible Phase 2.2).
 **Requirements**: Plan R1–R19 (no new REQUIREMENTS.md IDs)
@@ -214,16 +217,113 @@ Plans:
 Plans:
 - [x] [Proportions and range age](../docs/plans/2026-11-22-2231-feat-terrain-quality-proportions-and-range-age-plan.md) — U1–U20 implemented on feat/terrain-quality-02.1 (third survey recorded in 02.1-SURVEY.md); criterion 13 (in-game walk) open
 
+**Status (2026-11-24):** Work was planned and executed with Compound Engineering (ce-plan / ce-work), not GSD plan files. After the third survey the user skipped the walk of the U17–U20 jar and chose to rethink world layout first (per-continent tiles read as round, small blobs). `feat/terrain-quality-02.1` stays unmerged with no PR; Phase 02.2 builds on it. Criterion 13 is deferred, not passed: the walk happens on finite-world terrain once Minecraft plays those worlds. Height up to about y 2031 and inland seas as occasional are deferred to after Phase 02.2.
+
+### Phase 02.2: Finite World (INSERTED)
+
+**Existing detailed plan:** [Finite World](../docs/plans/2026-11-24-1428-feat-finite-world-plan.md) (R1–R18, units U1–U13, executed with Compound Engineering). Branch `feat/finite-world`, cut from `feat/terrain-quality-02.1` at `0cdf81a`. Gate results are in [02.2-SURVEY.md](phases/02.2-finite-world/02.2-SURVEY.md).
+
+**Goal:** Flying over a Tethys seed in the viewer feels like looking at a real world at a believable scale. One finite world per seed (default 200k blocks, accepted 100k–400k) is simulated whole: plates drift on a wrapped domain building continents of different sizes, island arcs, hotspot chains, rifted microcontinents and real ocean floor; a whole-world pass at about 800 m sets the broad landscape; 400 m regional detail is refined in the background, nearest first, and cached. The playable world has an ocean border; playing these worlds in Minecraft is Phase 02.3; an in-game wrap stays after the POC.
+**Requirements**: Plan R1–R18 (no new REQUIREMENTS.md IDs)
+**Depends on:** Phase 02.1
+**Plans:** 7/7 plans complete (U1–U13 in the Compound Engineering plan doc; U14 in 7 GSD plans)
+
+**Success Criteria** (what must be TRUE):
+  1. The user flies over several seeds in the viewer, including review seed 2444543505858278042 and random seeds, and judges them real and to scale (human gate).
+  2. A report over a fixed seed set records land share, continent count and sizes (R7, R16), count of each island type (R8), a seam statistic along region edges (R12), and creation time and peak memory per world width (R15).
+  3. A determinism check builds a world in two different region orders and compares every output (R2), alongside the ENG-08 hash check.
+  4. The U4 world-tectonics gate passes: continents keep sharp tectonic outlines, plates cross the world, and dispersed continents collide again.
+  5. World creation at the 200k default takes at most 10 minutes and 16 GB peak memory.
+
+Plans:
+**Wave 1**
+- [x] [Finite World](../docs/plans/2026-11-24-1428-feat-finite-world-plan.md) — U1–U13 committed and pushed on feat/finite-world (2026-11-25), plus world height y -512..2031 and code review fixes; U13 flyover passed; U14 done in GSD plans 02.2-01..07 (2026-11-27); PR waits on the user's review
+- [x] 02.2-01-PLAN.md — U14 iteration 0: range metric, land hypsometry and upland by last setting in the world report; baselines on seeds 1, 2, 2444543505858278042 (no behaviour change)
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [x] 02.2-02-PLAN.md — U14 iteration 1: relict orogens seeded at t0 as logged Collision events; gate, survey, flyover
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [x] 02.2-05-PLAN.md — U14 grid smoothing: anti-aliased broad crust and smooth code boundaries; grid-step metric; survey, flyover
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [x] 02.2-03-PLAN.md — U14 iteration 2: passive-margin rift shoulders and escarpments in the broad crust; survey, flyover (versions revised after 05: broad 7 to 8, region 6 to 7)
+
+**Wave 5** *(blocked on Wave 4 completion)*
+- [x] 02.2-04-PLAN.md — U14 iteration 3: world-only upper-plate regime tuning; survey, flyover
+
+**Wave 6** *(blocked on Wave 5 completion)*
+- [x] 02.2-06-PLAN.md — U14 plateaus (Colorado type): platform plateaus in broad_crust, viewer `plateau` layer, level-upland report line, world key from the run parameters; survey, flyover
+
+**Wave 7** *(blocked on Wave 6 approval)*
+- [x] 02.2-07-PLAN.md — U14 plateaus (Altiplano type): wider back-arc wedge with tapered interior folds (history change); gate, survey, flyover
+
+**Cross-cutting constraints:** <!-- gsd:generated -->
+- World creation at 196,608 blocks takes at most 600 s and at most 16,000,000,000 bytes resident on each gate seed (criterion 5)
+
+### Phase 02.2.1: In-game world creation UI (INSERTED)
+
+**Goal:** Creating a Tethys world in Minecraft feels designed: a clean, professional world settings screen with a live map preview, and world creation told as a story instead of a frozen loading bar. The player picks the Tethys preset, shapes the world with plain-language settings and presets while the preview updates, then watches the world being made (stages named as geology, the map filling in) and arrives only when the game is steady.
+**Requirements**: TBD (defined in discuss/plan; no REQUIREMENTS.md IDs yet)
+**Depends on:** Phase 02.2 (finite world, background region builder, world twin) and Phase 02.3 (the mod building finite worlds in game)
+**Status:** Deferred 2026-11-25 (user) until the mod catches up: the mod's JNI still opens per-continent worlds only, so a creation screen would preview a world Create cannot build. First discuss pass saved as [02.2.1-ASSUMPTIONS-DRAFT.md](phases/02.2.1-in-game-world-creation-ui/02.2.1-ASSUMPTIONS-DRAFT.md).
+**Plans:** 0 plans
+
+**Inputs:**
+- UI/UX notes from Portolan in [portolan-approach-notes.md](research/portolan-approach-notes.md) (ideas only, no code): tabs with change markers, named setting groups, picture cards, plain word-step sliders, per-row reset, presets that become "Custom · from X", a tab-aware live preview (hover readout, stats, a load meter naming its cause), effect hints, a RAM check, share codes with undo; loading named as geology with the map filling from the centre and arrival held until frame rate is steady; and its list of things to avoid.
+- The user's FreeTerraForged fork at `~/repos/mine/JavaApps/freeTerraForged-Custom` (MIT, code reusable with attribution): preset editor pages, Preview2D/Preview3D, preset list, CreateWorldScreen mixins, preview request pool, cache and cancellation.
+
+**Design bar (user):** designed well, looks professional and feels clean. The UI phase (UI-SPEC) sets the design contract before planning.
+
+**Out of scope:** the in-game world map and minimap (later, only if wanted); playing finite worlds in Minecraft and an in-game wrap stay with the phase that owns them.
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 02.2.1 to break down)
+
+### Phase 02.3: Finite World in Game (INSERTED)
+
+**Goal:** The world the user flew over in the viewer is the world Minecraft builds. Creating a Tethys world opens the seed's finite world in game; walking and flying over it matches the viewer, with endless ocean past the playable edge.
+**Requirements**: TBD (defined in discuss/plan)
+**Depends on:** Phase 02.2 (finite world engine, world-wide passes, background region builder and cache)
+**Decided:** 2026-11-25 (user): updating the mod is its own phase after 02.2; 02.2 stays judged in the viewer only.
+**Plans:** 0 plans
+
+**Scope:**
+- JNI and the chunk generator open the finite world per seed instead of per-continent tiles.
+- Endless ocean beyond the playable edge (DEC-P22-06 edge decision).
+- Spawn placed on a continent.
+- Regions built in the background at game time, nearest the player first, using the shared cache.
+- Distant terrain for Voxy / Distant Horizons from the world-wide data.
+- The in-game walk deferred from Phase 02.1 (criterion 13) happens here, on finite-world terrain.
+- Already done in 02.2: world height y -512..2031 at vanilla sea level, 5 m per block (mod JSONs and Java defaults).
+
+**Out of scope:** in-game wrap (after the POC); the world creation screen (Phase 02.2.1).
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 02.3 to break down)
+
 ### Phase 3: Rivers Drain the Continent
-**Goal**: On a simulated continent every river reaches the sea or a lake, lakes keep their outlets, rock hardness shapes the erosion, and the developer can trace, tune, compare and review all of it.
+**Goal**: Rivers evolve with the finite world’s terrain and exposed rock. Headwaters join into trunks, rivers incise valleys and plateaus, and each system reaches the sea or a lake. The viewer and report show how the network formed and how its water levels connect.
 **Depends on**: Phase 1 and Phase 01.2 (erosion is tuned on the tectonic base; sequenced after Phase 2 to retire native and biome risk first; no technical dependency on Phase 2)
 **Requirements**: GEO-01, WAT-01, WAT-02, WAT-03, WAT-04, PERF-01, VWR-05, VWR-06, VWR-07, VWR-08, VWR-09
+**Scope note (2026-11-26, user decision; 02.2-CONTEXT.md "Plateaus"):** canyons cut into the Phase 02.2 plateaus (Colorado-type platform plateaus from plan 02.2-06, Altiplano-type back-arc plateaus from plan 02.2-07) are an explicit Phase 3 goal. The broad `plateau` layer and the history's `cover_thickness` mark where lifted flat-lying strata sit (02.2-PLATEAU-RESEARCH.md "What Phase 3 needs"). Phase 3 planning must also read the finite world's fields, since this section still describes one continent.
+**Fold-to-erosion note (2026-11-26, user, from a reviewer suggestion):** criterion 3 already has hard bands standing as ridges. Phase 3 should go further and test letting erosion, not the direct fold-height term, make fold ridges.
+- **Inputs that already exist:** `uplift_layers` (uplift.rs, around :801) already varies the uplift rate and emits hard and soft rock bands. `relief_height` (relief.rs, around :287) turns `fold_relief` straight into metres.
+- **Experiment 1:** take an old, inactive belt with its drainage basin, set the direct fold height to zero, and erode with the existing rock bands. Check whether rivers cut the soft bands, leave ridges along the geology, and cross them through water gaps.
+- **Active belts:** keep active and reactivated belts (by last deformation age) rising through the localized uplift rate. Check whether the minimum uplift rate for old belts keeps ancient folds dictating the skyline; that includes the 02.2 relict orogens.
+- **Comparison before changing defaults:** today's terrain, erosion without direct fold height, and the same with uniform erodibility, plus a young belt as a control. Compare ridge continuity, river crossings and the broad profile.
+- **Constraints:** relief.rs and uplift.rs are shared with the per-tile pipeline, which is why this waits for Phase 3. Removing fold height without erosion would just flatten the ranges.
 **Success Criteria** (what must be TRUE):
-  1. In the viewer the water layers show lakes with a recorded level and outlet, and rivers cut into the land branching from headwaters to the sea or a lake; a lake sets the level of rivers passing through it, and a closed basin ends in a terminal lake rather than disappearing.
-  2. `tethys report` for a continent shows 0 leaking rivers and every river ending at the sea or a lake (terminal lakes in closed basins count), with a river and lake inventory; any failure appears as check-overlay markers at its location.
-  3. The exposed-rock hardness layer is visible per cell and erosion depth is visibly lower on hard rock, so hard bands stand as ridges and headlands.
+  1. In the viewer, trace a river from its headwaters and inspect bed elevation, water-surface elevation and discharge along the route. The channel is cut into the land. Its water surface stays level or falls downstream, tributaries meet at a shared water elevation, and each lake meets its inflows and any active outlet at its recorded level. The trace continues through an overflowing lake, ends in a terminal lake in a closed basin, or reaches the sea at sea level.
+  2. After each height-changing stage, `tethys report` includes the river and lake inventory and shows zero leaking rivers, broken routes, or water-profile violations (WAT-04). Any failure has a location on the check overlay.
+  3. The viewer shows exposed-rock hardness. Under equal discharge, channel slope and uplift, hard rock incises more slowly. On a natural basin, compare the relief and continuity of resistant ridges and the gaps where rivers cut through them.
   4. The user clicks any cell and sees its downhill trace, changes a stage parameter, reruns from that stage, and compares before and after with a swipe and a difference map, with no special-case patch involved; `tethys diff runA runB` gives the same comparison as stat deltas, difference heat maps and changed features for an agent.
   5. Wall-clock time and peak memory for one continent at 4k, 8k and 16k (cores noted) are recorded by a repeatable command with no pass threshold, and the speed target is then set from those numbers.
+
+  6. Review river quality on seeds held out from tuning. Compare surveyed Tethys basins with FTF Uplift, Rolling Highlands and field examples at comparable scales. Record where each produces the more plausible river and where evidence is inconclusive. Compare channel and valley profiles, junctions, and lake outlets using the [Phase 3 comparison protocol](research/phase-3-erosion-sources.md#how-to-judge-tethys-rivers). Include a river crossing a regional boundary and check that its outlet, discharge and water elevation agree from either side.
+
+**Handoff to Minecraft.** Phase 5 samples the recorded river route, bed and water surface when placing blocks (COL-04 and COL-05). The downstream link also gives a direction through flat reaches and bends if gameplay currents are added later. Boat forces and flow particles are optional gameplay work.
+
 **Plans**: TBD
 **UI hint**: yes
 
@@ -238,6 +338,7 @@ Plans:
   4. The six vanilla multi-noise parameter maps exist as layers, with river corridors carrying valley values whose width scales with discharge and a minimal override layer for lakes, delta or estuary transitions and fjord walls.
   5. In game, biomes come from those parameters: river biomes cover the simulated river corridors, no ocean biomes appear inland except by deliberate choice, and Regions Unexplored biomes appear in a TerraBlender pack (or the recorded fallback mapping is in effect).
   6. Every stretch of coast carries a type from its tectonic setting, river sediment supply and wave exposure: steep rocky coasts on active margins, broad sandy shores where rivers deliver sediment, pocket beaches between headlands, and shingle or cobble where sand is scarce (beach decision 2026-11-23; VISION-REGISTER V23/V25).
+**User note (2026-11-26, Phase 02.2 flyover):** some coastlines should be steep and cliffed, like the Pacific Northwest (wave-cut cliffs and uplifted marine terraces on active margins), not only gentle ramps. Coast work here must not smooth active margins flat. Block-scale cliff faces belong to Phase 5.
 **Plans**: TBD
 
 ### Phase 5: Block-Scale World
@@ -267,7 +368,7 @@ Plans:
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 3 → 4 → 5 → 6
+Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 2.1 → 2.2 → 2.2.1 → 3 → 4 → 5 → 6
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
@@ -275,7 +376,22 @@ Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 3 → 4 → 5 → 6
 | 01.1. Native Viewer Application (INSERTED) | 5/5 | Complete    | 2026-11-18 |
 | 01.2. Tectonic Continent Base (INSERTED) | 18/18 | Complete    | 2026-11-21 |
 | 2. Native Bridge and First Chunks | 9/9 | In Progress | - |
+| 02.1. Terrain Quality (INSERTED) | 1/1 (U1–U20) | Walk deferred | - |
+| 02.2. Finite World (INSERTED) | 7/7 | Complete    | 2026-11-27 |
+| 02.2.1. In-game World Creation UI (INSERTED) | 0/TBD | Deferred (waits for finite worlds in the mod) | - |
 | 3. Rivers Drain the Continent | 0/TBD | Not started | - |
 | 4. Climate and Coasts, Scenes Emerge | 0/TBD | Not started | - |
 | 5. Block-Scale World | 0/TBD | Not started | - |
 | 6. Blocky 3D View and POC Sign-off | 0/TBD | Not started | - |
+
+## Backlog
+
+### Phase 999.1: World tectonics layers in the world view (BACKLOG)
+
+**Goal:** [Captured for future planning] Save a coarse snapshot of the world tectonics history (`WorldHistory`: plate_id, crust_type, boundary_type, closing and shear rates, orogeny_type, event_id and the other tectonics layers) as a new world file beside the broad and region files. Add a "Tectonics" `WorldStage` in `tethys-render/src/world.rs` so the world view's stage dropdown shows plates and boundaries across the whole world, and expose it through the `/world` twin. Today only the per-tile view (`tethys-viewer --tile`) has these layers, because the finite-world run keeps the history in memory and never writes it.
+**Notes:** New file format and a world cache key bump (cached worlds regenerate). Also lets the mod reopen a world without replaying tectonics (see `02.2.1-ASSUMPTIONS-DRAFT.md` assumption 8).
+**Requirements:** TBD
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (promote with /gsd-review-backlog when ready)

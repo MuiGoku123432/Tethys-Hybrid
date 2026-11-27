@@ -1,19 +1,20 @@
 ---
 gsd_state_version: "1.0"
 milestone: v1.0
-current_phase: 02
+current_phase: 2
 current_phase_name: Native Bridge and First Chunks
 status: verifying
-stopped_at: Completed 02-09-PLAN.md; in-game review FAILED, check 3 open; awaiting phase verification and terrain-quality phase insertion
-last_updated: "2026-11-23T03:59:04.099Z"
-last_activity: 2026-11-22
-last_activity_desc: Phase 02 execution started
-state_head: 0ad1555a0d24f2f1c7a99801a5e61c96b578b2aa
+stopped_at: Phase 02.2 complete, ready to verify Phase 2
+last_updated: "2026-11-27T21:44:38.851Z"
+last_activity: 2026-11-27
+last_activity_desc: Phase 02.2 complete, transitioned to Phase 2
+state_head: ffd1069612f554f457c0fbf288465a98eb136109
 progress:
-  total_phases: 9
-  completed_phases: 3
-  total_plans: 41
-  completed_plans: 41
+  total_phases: 12
+  completed_phases: 4
+  total_plans: 48
+  completed_plans: 48
+  percent: 33
 milestone_name: POC
 ---
 
@@ -24,21 +25,28 @@ milestone_name: POC
 See: .planning/PROJECT.md (updated 2026-11-21)
 
 **Core value:** Geography first, terrain second: a seed becomes a whole continent whose landforms are consequences of simulated processes, and what the viewer inspects is exactly what Minecraft builds.
-**Current focus:** Phase 02 — Native Bridge and First Chunks
+**Current focus:** Phase 02.2 — Finite World
 
 ## Current Position
 
-Phase: 02 (Native Bridge and First Chunks) — all 9 plans executed; in-game review FAILED
-Plan: 9 of 9
-Status: Awaiting phase verification and insertion of terrain-quality phase(s) before Phase 3; human check 3 (client join) open
-Last activity: 2026-11-22 — Plan 02-09 complete; in-game terrain review failed (DEC-P2-04)
+Phase: 2 — Native Bridge and First Chunks
+Plan: 9
+Status: Phase complete — ready for verification
+U14 (more mountain ranges): plans 02.2-01 to 02.2-07 complete. 02.2-06 (Colorado platform plateaus, scaled lift to a 1.5-2 km target top, world key fix) and 02.2-07 (Altiplano: choice A, wedge widened 2.5 times via world_params, fold taper in wide retro-arc belts; world 8, broad 11, region 10) both had their flyovers approved on 2026-11-27. Next: Phase 02.2 close-out (verification)
+Last activity: 2026-11-27 — Phase 02.2 complete, transitioned to Phase 2
 
-Progress: [████░░░░░░] 38%
+Open behind this phase:
+- Phase 02.1: U1–U20 done on `feat/terrain-quality-02.1` (unmerged, no PR); criterion 13 walk skipped by user 2026-11-24, deferred to finite-world terrain
+- Phase 2: verification gaps_found; client-join check 3 still open
+
+Work tracking note: Phases 02.1 and 02.2 are planned and executed with Compound Engineering (ce-brainstorm / ce-plan / ce-work), not GSD PLAN.md files. Their plan docs live in `docs/plans/`; surveys and records stay in `.planning/phases/`.
+
+Progress: [███░░░░░░░] 33%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 32
+- Total plans completed: 39
 - Average duration: -
 - Total execution time: 0.0 hours
 
@@ -49,6 +57,7 @@ Progress: [████░░░░░░] 38%
 | 01 | 9 | - | - |
 | 01.1 | 5 | - | - |
 | 01.2 | 18 | - | - |
+| 02.2 | 7 | - | - |
 
 **Recent Trend:**
 - Last 5 plans: -
@@ -100,6 +109,12 @@ Progress: [████░░░░░░] 38%
 | Phase 02 P07 | ~40min | 3 tasks | 4 files |
 | Phase 02 P08 | 40min | 2 tasks | 7 files |
 | Phase 02 P09 | n/a | 3 tasks | 2 files |
+| Phase 02.2 P01 | 72 min | 3 tasks | 4 files |
+| Phase 02.2 P02 | 104 min | 3 tasks | 10 files |
+| Phase 02.2 P03 | 85 min | 3 tasks | 4 files |
+| Phase 02.2 P04 | 2h45m | 2 tasks | 6 files |
+| Phase 02.2 P06 | about 3.5 h working (17 h wall clock) | 4 tasks | 12 files |
+| Phase 02.2 P07 | 2.5h | 3 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -207,6 +222,17 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 02]: DEC-P2-02: natives cross-built by pinned Docker image (zig 0.16.0, cargo-zigbuild 0.24.1, cargo-xwin 0.23.1); D-04 fallback unused; CI natives + jni x6 green on first run
 - [Phase 02]: DEC-P2-03: BIO-01 passes; BIO-02 uses the standard MultiNoise route with a Tethys Climate.Sampler (climate moves into the tethys:tethys noise router in Phase 4); Regions Unexplored 0.6.2 arrives via Lithostitched's biome injector, TerraBlender initialises the Tethys stem only with the overworld_regions tag
 - [Phase 02]: DEC-P2-04: Phase 2 in-game review FAILED on terrain quality (shape, scale, old-vs-young ranges); biomes deferred to climate phase; DEC-P12-04 (50 m/block) deferred, still Assumed; terrain-quality phase(s) to be inserted before Phase 3
+- [Phase 02.1]: Decisions DEC-P21-01 to DEC-P21-18 are recorded in PROJECT.md and the 02.1 plan (25 m per block at 16 blocks per 400 m cell; y 700 peak target dropped, DEC-P21-13; upper-plate regime from plate motion; finite-budget arc massifs; place-varying flexural stiffness; collision folds only in outer foothills; conserved wedge crust)
+- [Phase 02.1]: 2026-11-24 (user): skip the U17–U20 walk; per-continent tiles look round and small, so rethink layout first. `feat/terrain-quality-02.1` stays unmerged; Phase 02.2 builds on it
+- [Phase 02.2]: Finite world settled with the user 2026-11-24: one finite world per seed, width default 200k blocks (100k–400k configurable); tectonics on a wrapped domain; playable world ringed by ocean (in-game wrap after POC); one supercontinent cycle seeds the history; 800 m whole-world broad pass, 400 m regions refined in the background, nearest first
+- [Phase 02.2]: Deferred until after the finite world (user wants both): world height to about y 2031; inland seas occasional, not on most big continents; islands and coasts refinement
+- [Phase 02.2]: 02.2-01: range thresholds fixed for plans 02..04 (500/1000/1500/2000 m, 2,000 km2 floor, 100 km length, elongation 3, headline 1000 m); CLI world report test re-pointed to regions 6,1 and 6,2
+- [Phase 02.2]: U14 iteration 1: relict orogens approved at the flyover; RELICT_CURL_RAD 0.015 per cell (0.15 spirals belts)
+- [Phase 02.2]: Plan 02.2-05 (grid-artifact smoothing, from the user's flyover note) runs before 02.2-03 and 02.2-04
+- [Phase 02.2]: Plan 02.2-03: rift shoulders approved at the plan constants (1,200 m crest, 40 km, 150 km fall); plateaus to be researched and planned after plan 04, more mountains deferred
+- [Phase 02.2]: U14 iteration 3: world regime offset 10, neutral 5 (deltas -10, -5 on the world path); rule pick offset 0 tripped the 98,304 seam test by 0.9 m
+- [Phase 02.2]: 02.2-06: plateau lift scaled to a 1.5-2 km target top over smooth land-only local ground; convergent band 180-280 km; world key hashes world_params
+- [Phase 02.2]: 02.2-07: Altiplano choice A (shared crust ceiling kept), wedge widen factor 2.5 via world_params deltas (taper 1.1, cap 375 km), fold taper in world-only uplift_relief; world 8, broad 11, region 10; user approved the flyover
 
 ### Pending Todos
 
@@ -224,12 +250,16 @@ None yet.
 - [Phase 01.2] 27 code-review findings are open in 01.2-REVIEW-DISPOSITION.md (0 critical). WR-06 to WR-11 are untested paths at non-default parameters; WR-12 is the loosened tests accepted at UAT test 13. Lowering COAST_STEP_LIMIT_M below 400 m needs the roughness reserve and the trench bound in tests/continent.rs reworked first
 - New crates (oxscape, rayon, `libm`, blake3 and others) are candidates, not pre-approved; confirm at plan time per iterative-delivery
 - Phase 2 in-game review failed (terrain looks wrong, scale wrong, old/young ranges blend); client-join check 3 (PKG-01 client half) not run - open until after terrain-quality phases
+- [Phase 02.1] Criterion 13 (in-game walk) not passed: skipped by user decision, to be walked on finite-world terrain
+- [Phase 02.2] Stop conditions from the plan: creation at 200k over 10 min or 16 GB after U12 measurement plus one tuning round; a 02.1 report check cannot stay green on the per-tile harness
 
 ### Roadmap Evolution
 
 - Phase 1.1 inserted after Phase 1: Native Rust desktop viewer (egui/eframe, user's recommendation) replacing the browser page as the human UI: stage/layer stepping, pan/zoom, heat-map controls, cell inspector, overrides, same render core; the axum JSON twin stays for agents (VWR-02). Runs after the Phase 1 continent gap closure. (URGENT)
 - Phase 01.2 inserted after Phase 1: Tectonic Continent Base: research-grounded crust and uplift rebuild before Phase 3 erosion (from 01-UAT.md test 2 deferred follow-up) (URGENT)
 - Phase 02.1 inserted after Phase 2: Terrain quality after the Phase 2 in-game review failed (DEC-P2-04): relief shape, horizontal scale (DEC-P12-04), old vs young ranges; also carries human check 3 (client join) once terrain passes (URGENT)
+- Phase 02.2 inserted after Phase 02.1 (2026-11-24): Finite World, replacing per-continent tiles with one finite wrapped world per seed after the third 02.1 survey (planned in Compound Engineering)
+- Phase 02.2.1 inserted after Phase 02.2: In-game world creation UI: Tethys world settings screen with live map preview and world creation told as a story (Portolan UI notes + FTF fork preset editor); maps deferred
 
 ## Deferred Items
 
@@ -245,6 +275,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-23T03:30:55.640Z
-Stopped at: Completed 02-09-PLAN.md; in-game review FAILED, check 3 open; awaiting phase verification and terrain-quality phase insertion
+Last session: 2026-11-27T20:30:05.637Z
+Stopped at: Phase 02.2 complete, ready to verify Phase 2
 Resume file: None

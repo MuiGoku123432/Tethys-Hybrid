@@ -1310,8 +1310,13 @@ fn smooth_te_wrapped(te: &[f64], ocean: &[bool], n: usize, sigma_cells: f64) -> 
 /// sampled from the world history (`correction` from the world flexure) and
 /// the border band (`taper`, `world::cut::border_band`).
 pub(crate) struct BroadCrustInputs<'a> {
-    pub crust_type: &'a [u8],
+    /// Continental share 0..=1 of each cell, from the world crust's smoothed
+    /// outline.
+    pub share: &'a [f32],
+    /// Crust thickness, m: the share's blend of the two crust types' smoothed
+    /// thickness.
     pub thickness: &'a [f32],
+    /// Seafloor age, Myr: oceanic crust extended under continents.
     pub crust_age: &'a [f32],
     pub orogeny_type: &'a [u8],
     pub orogeny_age: &'a [f32],
@@ -1390,6 +1395,268 @@ fn continental_swell_m(salt: u64, (x_m, z_m): (f64, f64), shore_m: f64, e: f64) 
     (shape * weight).max(-0.5 * e)
 }
 
+const SALT_MARGIN_SHOULDER: u64 = 0x4d53_484c; // "MSHL"
+/// Crest height of a passive-margin (rift) shoulder at full weight: the
+/// flexural rebound of the rift flank holds the land beside a rifted coast up
+/// as an escarpment and a coast-parallel upland (the Drakensberg, the Western
+/// Ghats, the Serra do Mar), 0.5 to 1.5 km above the interior plain (RESEARCH
+/// Pattern 2, after Weissel and Karner 1989). Raising it lifts every shoulder
+/// by the same amount and steepens the scarp toward the sea.
+const MARGIN_SHOULDER_UP_M: f64 = 1200.0;
+/// Distance from the shore to the crest. A larger value puts the scarp further
+/// inland and makes it a gentler ramp from the coast.
+const MARGIN_SHOULDER_CREST_M: f64 = 40_000.0;
+/// E-folding distance of the fall inland of the crest. A larger value makes the
+/// upland wider and flatter-topped; a smaller one a thin rim.
+const MARGIN_SHOULDER_DECAY_M: f64 = 150_000.0;
+/// Wavelength of the change of the shoulder along a coast.
+const MARGIN_SHOULDER_WAVELENGTH_M: f64 = 600_000.0;
+/// Doubled-noise values at which the shoulder starts and reaches full weight
+/// along a coast: roughly half of a passive coast carries one, the rest stays a
+/// plain, so no continent gets a ring of uplands (RESEARCH Pitfall 4).
+const MARGIN_SHOULDER_NOISE: (f64, f64) = (0.0, 0.5);
+
+/// Rift-shoulder height in metres at (`x_m`, `z_m`) world metres for land at
+/// elevation `e`, `shore_m` metres from the nearest water and `active_m`
+/// metres from the nearest convergent boundary: zero at sea, at the shore (so
+/// no coastline moves) and at an active margin (weight `smoothstep(active_m /
+/// ACTIVE_MARGIN_REACH_M)`, as the world shelf's). Along a coast the weight
+/// follows two octaves of noise between `MARGIN_SHOULDER_NOISE`, keyed by the
+/// world salt, so a shoulder covers part of a coast only. Across it the
+/// profile climbs by a smoothstep to the crest at `MARGIN_SHOULDER_CREST_M`
+/// and then falls by `exp(-(d - crest) / MARGIN_SHOULDER_DECAY_M)`, continuous
+/// at the crest.
+///
+/// The margin's age is not a factor (RESEARCH Pattern 2 suggests one): every
+/// margin of the supercontinent opens at the start, so the seafloor age beside
+/// a coast does not tell margins apart, and looking it up would need another
+/// full-grid index array (about 0.3 GB at 6,400 cells a side).
+fn passive_margin_shoulder_m(
+    salt: u64,
+    (x_m, z_m): (f64, f64),
+    shore_m: f64,
+    active_m: f64,
+    e: f64,
+) -> f64 {
+    if e <= 0.0 || shore_m <= 0.0 {
+        return 0.0;
+    }
+    let passive = smoothstep(active_m / ACTIVE_MARGIN_REACH_M);
+    if passive == 0.0 {
+        return 0.0;
+    }
+    let scale = 1.0 / MARGIN_SHOULDER_WAVELENGTH_M;
+    let n = fbm(
+        salt,
+        SALT_MARGIN_SHOULDER,
+        (0, 0),
+        2,
+        COAST_LACUNARITY,
+        COAST_GAIN,
+        x_m * scale,
+        z_m * scale,
+    );
+    let n = (2.0 * n).clamp(-1.0, 1.0);
+    let (lo, hi) = MARGIN_SHOULDER_NOISE;
+    let along = smoothstep((n - lo) / (hi - lo));
+    if along == 0.0 {
+        return 0.0;
+    }
+    let profile = if shore_m < MARGIN_SHOULDER_CREST_M {
+        smoothstep(shore_m / MARGIN_SHOULDER_CREST_M)
+    } else {
+        libm::exp(-(shore_m - MARGIN_SHOULDER_CREST_M) / MARGIN_SHOULDER_DECAY_M)
+    };
+    MARGIN_SHOULDER_UP_M * passive * along * profile
+}
+
+const SALT_PLATFORM_PLATEAU: u64 = 0x5050_4c54; // "PPLT"
+const SALT_PLATFORM_TOP: u64 = 0x5054_4f50; // "PTOP"
+/// Range of the height in metres above sea level a platform plateau's top
+/// aims for (the user asked for tops of about 1.5 to 2 km). The target varies
+/// smoothly across this range with seeded low-frequency noise, so plateaus do
+/// not all stand at one height. Raising both ends raises every top.
+const PLATFORM_PLATEAU_TOP_M: (f64, f64) = (1550.0, 2000.0);
+// The median plateau height in the report (broad height over cells at strength
+// 0.9 or more) comes out at 1.70 to 1.74 km on the three seeds.
+/// Wavelength of the change of the target top across the world. A larger
+/// value makes neighbouring plateaus more alike.
+const PLATFORM_PLATEAU_TOP_WAVELENGTH_M: f64 = 1_800_000.0;
+/// The most the broad crust lifts ground at full strength: the shortfall of a
+/// low basin to the target top is cut off here, so a plateau never stands more
+/// than this above the ground it sits on.
+const PLATFORM_PLATEAU_MAX_LIFT_M: f64 = 1600.0;
+/// Half side of the window over which the local ground is averaged: the lift
+/// is the shortfall of this smooth ground to the target, so it varies slowly
+/// and the plateau top keeps the ground's own relief instead of copying a
+/// pit or a bump into the lift.
+const PLATFORM_PLATEAU_GROUND_RADIUS_M: f64 = 40_000.0;
+/// Distance from the shore at which the lift is full (zero at the shore), so
+/// no coastline moves and a plateau starts well inland.
+const PLATFORM_PLATEAU_SHORE_M: f64 = 100_000.0;
+/// Distance from the nearest convergent boundary below which there is no lift
+/// and beyond which it is full: past the arc and today's 150 km retro-arc
+/// wedge, so these are platform plateaus and do not swallow active-margin
+/// ranges. Plan 02.2-06's first guess, 300 to 500 km, left no cell above
+/// strength 0.5 on the review seed: 86 % of the land lies within 300 km of a
+/// convergent boundary, because plates and continents are small. The scaled
+/// lift raised ground to 1.5-2 km next to ranges and, at 150 to 250 km, cut
+/// seed 2's range length at 1000 m to 73.8 % of plan 04's; 180 to 280 km keeps
+/// 88 %.
+const PLATFORM_PLATEAU_ACTIVE_M: (f64, f64) = (180_000.0, 280_000.0);
+/// Wavelength of the low-frequency selector that picks where plateaus stand.
+/// A larger value makes fewer, wider plateaus.
+const PLATFORM_PLATEAU_WAVELENGTH_M: f64 = 1_200_000.0;
+/// Doubled-noise values at which the selector starts and reaches full weight;
+/// shifting both up makes plateaus rarer, and the width of the band sets the
+/// width of the escarpment. With the eligible ground this small, the selector
+/// picks about half of it (the first guess, 0.30 to 0.45, picked a tenth).
+const PLATFORM_PLATEAU_NOISE: (f64, f64) = (0.0, 0.2);
+
+/// Platform-plateau strength, 0 to 1, at (`x_m`, `z_m`) world metres for land
+/// at elevation `e`, `shore_m` metres from the nearest water and `active_m`
+/// metres from the nearest convergent boundary. The broad crust lifts the
+/// ground toward the target top by this share (`platform_plateau_lift_m`): a
+/// Colorado-type plateau, interior platform ground raised as a block by
+/// mantle-frame uplift without crustal thickening, so flat-lying cover is
+/// lifted with its bedding intact (PLATEAU-RESEARCH Dossier #3; Spencer 1996,
+/// Roy et al. 2009).
+///
+/// The strength is `inland * stable * select`: `inland` rises by a smoothstep
+/// to full at `PLATFORM_PLATEAU_SHORE_M`; `stable` is zero within the first of
+/// `PLATFORM_PLATEAU_ACTIVE_M` of a convergent boundary and full beyond the
+/// second; `select` rises from 0 to 1 over `PLATFORM_PLATEAU_NOISE` of two
+/// octaves of low-frequency noise keyed by the world salt, so a plateau covers
+/// part of the eligible ground only. Zero at sea.
+///
+/// It is a pure function of the world salt, the world position, the shore and
+/// convergent distances and the sign of the elevation, so Phase 3 can
+/// recompute where flat-lying strata were lifted (the hint for canyons cut
+/// into lifted cover; the broad `plateau` layer stores it).
+// note: siblings `continental_swell_m` and `passive_margin_shoulder_m` share
+// the gate-plus-noise-selector shape but differ in profile, eligibility and
+// constants (three uses: a shared helper would carry a parameter per
+// difference), so this stays a separate function.
+fn platform_plateau_weight(
+    salt: u64,
+    (x_m, z_m): (f64, f64),
+    shore_m: f64,
+    active_m: f64,
+    e: f64,
+) -> f64 {
+    if e <= 0.0 || shore_m <= 0.0 {
+        return 0.0;
+    }
+    let inland = smoothstep(shore_m / PLATFORM_PLATEAU_SHORE_M);
+    let (lo, hi) = PLATFORM_PLATEAU_ACTIVE_M;
+    let stable = smoothstep((active_m - lo) / (hi - lo));
+    if inland == 0.0 || stable == 0.0 {
+        return 0.0;
+    }
+    let scale = 1.0 / PLATFORM_PLATEAU_WAVELENGTH_M;
+    let n = fbm(
+        salt,
+        SALT_PLATFORM_PLATEAU,
+        (0, 0),
+        2,
+        COAST_LACUNARITY,
+        COAST_GAIN,
+        x_m * scale,
+        z_m * scale,
+    );
+    let n = (2.0 * n).clamp(-1.0, 1.0);
+    let (a, b) = PLATFORM_PLATEAU_NOISE;
+    inland * stable * smoothstep((n - a) / (b - a))
+}
+
+/// The height in metres above sea level a platform plateau at (`x_m`, `z_m`)
+/// world metres aims for: `PLATFORM_PLATEAU_TOP_M` scaled by two octaves of
+/// low-frequency noise keyed by the world salt. A pure function of the salt
+/// and the position.
+fn platform_plateau_top_m(salt: u64, (x_m, z_m): (f64, f64)) -> f64 {
+    let scale = 1.0 / PLATFORM_PLATEAU_TOP_WAVELENGTH_M;
+    let n = fbm(
+        salt,
+        SALT_PLATFORM_TOP,
+        (0, 0),
+        2,
+        COAST_LACUNARITY,
+        COAST_GAIN,
+        x_m * scale,
+        z_m * scale,
+    );
+    let n = (2.0 * n).clamp(-1.0, 1.0);
+    let (lo, hi) = PLATFORM_PLATEAU_TOP_M;
+    lo + (hi - lo) * 0.5 * (1.0 + n)
+}
+
+/// The lift in metres of a platform plateau of `strength` (0 to 1, from
+/// `platform_plateau_weight`) over local ground `ground_m` metres above sea
+/// level (`land_ground_m`), aiming for `top_m`: the share `strength` of the
+/// shortfall of the ground to the top, cut off at
+/// `PLATFORM_PLATEAU_MAX_LIFT_M`. Never negative: ground already above the
+/// target is left as it is, not lowered.
+fn platform_plateau_lift_m(strength: f64, top_m: f64, ground_m: f64) -> f64 {
+    strength * (top_m - ground_m).clamp(0.0, PLATFORM_PLATEAU_MAX_LIFT_M)
+}
+
+/// The local ground under each cell of the `w` x `w` row-major elevation `e`:
+/// the mean over the (2 `radius` + 1)^2 window, clipped at the grid edge, of
+/// the land cells (elevation above 0 m) only, so a coast does not pull it
+/// down. A cell with no land in its window (never a land cell) keeps its own
+/// value. Running sums along rows, then along columns, in a fixed order.
+// note: `box_mean` above counts a mask; this one means values over a mask, so
+// the two stay separate (two uses).
+fn land_ground_m(e: &[f32], w: usize, radius: usize) -> Vec<f32> {
+    let window = |i: usize| (i.saturating_sub(radius), (i + radius + 1).min(w));
+    let mut row_sum = vec![0f32; w * w];
+    let mut row_count = vec![0u16; w * w];
+    let mut prefix_sum = vec![0f64; w + 1];
+    let mut prefix_count = vec![0u32; w + 1];
+    for z in 0..w {
+        for x in 0..w {
+            let v = e[z * w + x];
+            let land = v > 0.0;
+            prefix_sum[x + 1] = prefix_sum[x] + if land { f64::from(v) } else { 0.0 };
+            prefix_count[x + 1] = prefix_count[x] + u32::from(land);
+        }
+        for x in 0..w {
+            let (lo, hi) = window(x);
+            row_sum[z * w + x] = (prefix_sum[hi] - prefix_sum[lo]) as f32;
+            row_count[z * w + x] = (prefix_count[hi] - prefix_count[lo]) as u16;
+        }
+    }
+    let mut out = vec![0f32; w * w];
+    let mut sum = vec![0f64; w];
+    let mut count = vec![0u32; w];
+    let (mut first, mut end) = (0, 0);
+    for z in 0..w {
+        let (lo, hi) = window(z);
+        while end < hi {
+            for x in 0..w {
+                sum[x] += f64::from(row_sum[end * w + x]);
+                count[x] += u32::from(row_count[end * w + x]);
+            }
+            end += 1;
+        }
+        while first < lo {
+            for x in 0..w {
+                sum[x] -= f64::from(row_sum[first * w + x]);
+                count[x] -= u32::from(row_count[first * w + x]);
+            }
+            first += 1;
+        }
+        for x in 0..w {
+            out[z * w + x] = if count[x] == 0 {
+                e[z * w + x]
+            } else {
+                (sum[x] / f64::from(count[x])) as f32
+            };
+        }
+    }
+    out
+}
+
 /// Wavelength of the world path's change of shelf width along a coast, and
 /// the natural log of the largest factor it widens or narrows the shelf by
 /// (about four times either way).
@@ -1422,33 +1689,34 @@ fn world_shelf_width_at(seed: u64, p: &CrustParams, active_m: f64, x_m: f64, z_m
 }
 
 /// The crust stage's rules over the whole broad grid `g` (sea level at the
-/// datum, 0 m): isostasy on the sampled thickness and seafloor age (on the
-/// world's cooling curve, `world_seafloor_depth_m`), the world flexure with
+/// datum, 0 m): isostasy on the smoothed thickness and seafloor age (on the
+/// world's cooling curve, `world_seafloor_depth_m`), blended between the
+/// continental and oceanic offset by the cell's continental share
+/// (`BroadCrustInputs::share`), which comes from a smoothed outline rather than
+/// a box mean of the nearest crust code, the world flexure with
 /// continental moats filled to a plain (`FORELAND_PLAIN_M`), trenches,
-/// interior and continent-scale swell and coast roughness keyed by the world
-/// salt at world metres, and the border band in place of the edge fade: the
+/// interior and continent-scale swell, passive-margin shoulders and coast
+/// roughness keyed by the world salt at world metres, and the border band in place of the edge fade: the
 /// field is pulled toward `ABYSS_DEPTH_M` by the band's taper, so land the
 /// band meets becomes a coast. Open sea is the water connected to the grid's
 /// edge, which lies in the band's abyss beyond the playable world; enclosed
 /// patches take a cause or are filled as on the per-tile path, except that one
 /// of at least `INLAND_SEA_MIN_KM2` stays an inland sea
 /// (`LOW_CAUSE_INLAND_SEA`). The open sea below each coast is filled to a
-/// shelf and slope, faded by the taper. Returns elevation and `low_cause`.
+/// shelf and slope, faded by the taper. Returns elevation, `low_cause` and
+/// the platform-plateau strength of each cell (`platform_plateau_weight`).
 pub(crate) fn broad_crust(
     t: &BroadCrustInputs,
     g: &WorldGrid,
     p: &CrustParams,
-) -> (Vec<f32>, Vec<u8>) {
+) -> (Vec<f32>, Vec<u8>, Vec<f32>) {
     let w = g.cells;
     let mpc = g.metres_per_cell;
-    let mask: Vec<bool> = t.crust_type.iter().map(|&c| c == CONTINENTAL).collect();
-    let radius = (TYPE_BLEND_M / mpc).round() as usize;
-    let continental = box_mean(&mask, w, w, radius);
     // Structural elevation: isostasy, flexure with its moats filled, and
     // trenches.
     let structural: Vec<f64> = (0..w * w)
         .map(|i| {
-            let share = continental[i];
+            let share = f64::from(t.share[i]);
             let reference = f64::from(p.reference_thickness_m);
             let oceanic_offset = reference
                 - world_seafloor_depth_m(f64::from(t.crust_age[i])) / (AIRY * WATER)
@@ -1465,13 +1733,22 @@ pub(crate) fn broad_crust(
             e - f64::from(t.trench_depth[i]) * (1.0 - share)
         })
         .collect();
-    drop(continental);
     let water: Vec<bool> = structural.iter().map(|&e| e <= 0.0).collect();
     let shore = distance_transform(&water, w);
     drop(water);
+    // Distance to the nearest convergent boundary, for the shoulder below and
+    // the shelf widths after the enclosed-water step.
+    let convergent: Vec<bool> = t
+        .boundary_type
+        .iter()
+        .map(|&b| b == BOUNDARY_CONVERGENT)
+        .collect();
+    let active_dist = distance_transform(&convergent, w);
+    drop(convergent);
     let octaves = coast_octaves(p, mpc);
     let swell_wavelength = f64::from(p.swell_wavelength_m);
-    let mut elevation: Vec<f32> = crate::par::map_ranges(w, |rows| {
+    // Pass one: the ground before the plateau term, and the plateau strength.
+    let (before, plateau): (Vec<f32>, Vec<f32>) = crate::par::map_ranges(w, |rows| {
         let mut out = Vec::with_capacity(rows.len() * w);
         for z in rows {
             let z_m = g.centre_m(z);
@@ -1481,6 +1758,48 @@ pub(crate) fn broad_crust(
                 let mut e = structural[i];
                 e += swell_at(g.salt, p, swell_wavelength, (x_m, z_m), shore[i] * mpc, e);
                 e += continental_swell_m(g.salt, (x_m, z_m), shore[i] * mpc, e);
+                e += passive_margin_shoulder_m(
+                    g.salt,
+                    (x_m, z_m),
+                    shore[i] * mpc,
+                    active_dist[i] * mpc,
+                    e,
+                );
+                let strength = platform_plateau_weight(
+                    g.salt,
+                    (x_m, z_m),
+                    shore[i] * mpc,
+                    active_dist[i] * mpc,
+                    e,
+                );
+                out.push((e as f32, strength as f32));
+            }
+        }
+        out
+    })
+    .into_iter()
+    .unzip();
+    drop(shore);
+    drop(structural);
+    // Pass two: the plateau lift toward the target top over the smooth local
+    // ground, then coast roughness and the border taper.
+    let ground = land_ground_m(
+        &before,
+        w,
+        ((PLATFORM_PLATEAU_GROUND_RADIUS_M / mpc).round() as usize).max(1),
+    );
+    let mut elevation: Vec<f32> = crate::par::map_ranges(w, |rows| {
+        let mut out = Vec::with_capacity(rows.len() * w);
+        for z in rows {
+            let z_m = g.centre_m(z);
+            for x in 0..w {
+                let i = z * w + x;
+                let x_m = g.centre_m(x);
+                let mut e = f64::from(before[i]);
+                if plateau[i] > 0.0 {
+                    let top = platform_plateau_top_m(g.salt, (x_m, z_m));
+                    e += platform_plateau_lift_m(f64::from(plateau[i]), top, f64::from(ground[i]));
+                }
                 e += coast_roughness_m(g.salt, p, octaves, x_m, z_m, e);
                 e += (-ABYSS_DEPTH_M - e) * f64::from(t.taper[i]);
                 out.push(e as f32);
@@ -1488,16 +1807,15 @@ pub(crate) fn broad_crust(
         }
         out
     });
-    drop(shore);
-    drop(structural);
+    drop((before, ground));
     let rift: Vec<bool> = t.orogeny_type.iter().map(|&o| o == OROGENY_RIFT).collect();
     let foreland: Vec<bool> = t.correction.iter().map(|&c| c < -FORELAND_MIN_M).collect();
-    let thin: Vec<bool> = mask
+    let thin: Vec<bool> = t
+        .share
         .iter()
         .zip(t.thickness)
-        .map(|(&continental, &h)| continental && h < p.thin_crust_m)
+        .map(|(&share, &h)| share >= 0.5 && h < p.thin_crust_m)
         .collect();
-    drop(mask);
     let causes: [(&[bool], u8); 3] = [
         (&rift, LOW_CAUSE_RIFT),
         (&foreland, LOW_CAUSE_FORELAND),
@@ -1513,13 +1831,6 @@ pub(crate) fn broad_crust(
         sea_cells,
     );
     drop((rift, foreland, thin));
-    let convergent: Vec<bool> = t
-        .boundary_type
-        .iter()
-        .map(|&b| b == BOUNDARY_CONVERGENT)
-        .collect();
-    let active_dist = distance_transform(&convergent, w);
-    drop(convergent);
     let shelf_width = |i: usize| {
         let (x_m, z_m) = (g.centre_m(i % w), g.centre_m(i / w));
         world_shelf_width_at(g.salt, p, active_dist[i] * mpc, x_m, z_m)
@@ -1534,7 +1845,7 @@ pub(crate) fn broad_crust(
         |i| f64::from(t.taper[i]),
         shelf_width,
     );
-    (elevation, low_cause)
+    (elevation, low_cause, plateau)
 }
 
 /// Summit of a young volcano above sea level is this plus `EDIFICE_SUMMIT_PER_KM_M`
@@ -2416,7 +2727,7 @@ mod tests {
     /// hold `crust_type`, `thickness` and `age` everywhere else quiet: no
     /// orogeny, trench, boundary, flexure or border band.
     struct Quiet {
-        crust_type: Vec<u8>,
+        share: Vec<f32>,
         thickness: Vec<f32>,
         age: Vec<f32>,
         zeros: Vec<f32>,
@@ -2434,8 +2745,16 @@ mod tests {
                     age.push(a);
                 }
             }
+            // What `broad_crust` computed itself before the world crust took
+            // over: the box mean of the continental mask over `TYPE_BLEND_M`.
+            let mask: Vec<bool> = crust_type.iter().map(|&c| c == CONTINENTAL).collect();
+            let radius = (TYPE_BLEND_M / 800.0).round() as usize;
+            let share = box_mean(&mask, cells, cells, radius)
+                .into_iter()
+                .map(|v| v as f32)
+                .collect();
             Quiet {
-                crust_type,
+                share,
                 thickness,
                 age,
                 zeros: vec![0.0; cells * cells],
@@ -2445,7 +2764,7 @@ mod tests {
 
         fn crust(&self, cells: usize) -> (Vec<f32>, Vec<u8>) {
             let inputs = BroadCrustInputs {
-                crust_type: &self.crust_type,
+                share: &self.share,
                 thickness: &self.thickness,
                 crust_age: &self.age,
                 orogeny_type: &self.codes,
@@ -2455,7 +2774,9 @@ mod tests {
                 correction: &self.zeros,
                 taper: &self.zeros,
             };
-            broad_crust(&inputs, &grid(cells), &CrustParams::default())
+            let (elevation, low_cause, _) =
+                broad_crust(&inputs, &grid(cells), &CrustParams::default());
+            (elevation, low_cause)
         }
     }
 
@@ -2483,6 +2804,162 @@ mod tests {
         assert!((d0 - 2600.0).abs() <= 200.0, "ridge {d0} m");
         assert!((d25 - 4400.0).abs() <= 300.0, "25 Myr {d25} m");
         assert!(d160 - d80 < 0.5 * (d25 - d0), "{d80} m to {d160} m");
+    }
+
+    /// The passive-margin shoulder is zero at sea, at the shore and at an
+    /// active margin, rises to a crest `MARGIN_SHOULDER_CREST_M` inland that
+    /// is higher than the ground nearer the shore and further inland, never
+    /// exceeds `MARGIN_SHOULDER_UP_M`, and covers only part of a coast.
+    #[test]
+    fn the_passive_margin_shoulder_rises_to_a_crest_inland_and_covers_part_of_the_coast() {
+        let far = 10.0 * ACTIVE_MARGIN_REACH_M;
+        let at = |k: usize| (k as f64 * 37_000.0, 12_345.0 + k as f64 * 1_000.0);
+        let shoulder = |k: usize, shore: f64, active: f64, e: f64| {
+            passive_margin_shoulder_m(1, at(k), shore, active, e)
+        };
+        let mut shouldered = 0;
+        for k in 0..400 {
+            assert_eq!(shoulder(k, MARGIN_SHOULDER_CREST_M, far, 0.0), 0.0);
+            assert_eq!(shoulder(k, MARGIN_SHOULDER_CREST_M, far, -50.0), 0.0);
+            assert_eq!(shoulder(k, MARGIN_SHOULDER_CREST_M, 0.0, 300.0), 0.0);
+            assert_eq!(shoulder(k, 0.0, far, 300.0), 0.0);
+            let crest = shoulder(k, MARGIN_SHOULDER_CREST_M, far, 300.0);
+            for d in [
+                0.5 * MARGIN_SHOULDER_CREST_M,
+                MARGIN_SHOULDER_CREST_M + MARGIN_SHOULDER_DECAY_M,
+                MARGIN_SHOULDER_CREST_M + 3.0 * MARGIN_SHOULDER_DECAY_M,
+            ] {
+                let other = shoulder(k, d, far, 300.0);
+                assert!(
+                    crest >= other,
+                    "position {k}: crest {crest} m, at {d} m {other} m"
+                );
+            }
+            assert!((0.0..=MARGIN_SHOULDER_UP_M).contains(&crest), "{crest} m");
+            if crest > 0.0 {
+                shouldered += 1;
+            }
+        }
+        let share = f64::from(shouldered) / 400.0;
+        assert!(
+            (0.2..=0.7).contains(&share),
+            "shoulder covers {share} of the coast"
+        );
+    }
+
+    /// The plateau lift takes ground to the target top by the strength, never
+    /// lowers ground at or above the target, is cut off at the most it may
+    /// lift, and leaves a flat plateau flat; the target stays within its range
+    /// and varies; the local ground is the mean of the land only.
+    #[test]
+    fn the_plateau_lift_aims_at_a_target_top_and_never_lowers_ground() {
+        let (lo, hi) = PLATFORM_PLATEAU_TOP_M;
+        let mut tops = Vec::new();
+        for k in 0..400 {
+            let top =
+                platform_plateau_top_m(1, (k as f64 * 37_000.0, 12_345.0 + k as f64 * 1_000.0));
+            assert!((lo..=hi).contains(&top), "{top} m");
+            tops.push(top);
+        }
+        let spread = tops.iter().copied().fold(f64::MIN, f64::max)
+            - tops.iter().copied().fold(f64::MAX, f64::min);
+        assert!(
+            spread > 0.25 * (hi - lo),
+            "target varies: spread {spread} m"
+        );
+        // Full strength reaches the top from ground within the cap.
+        assert_eq!(platform_plateau_lift_m(1.0, 1800.0, 900.0), 900.0);
+        assert_eq!(platform_plateau_lift_m(0.5, 1800.0, 900.0), 450.0);
+        // Ground at or above the top is not lowered.
+        assert_eq!(platform_plateau_lift_m(1.0, 1800.0, 1800.0), 0.0);
+        assert_eq!(platform_plateau_lift_m(1.0, 1800.0, 2500.0), 0.0);
+        // Low ground is cut off at the cap.
+        assert_eq!(
+            platform_plateau_lift_m(1.0, 1800.0, -500.0),
+            PLATFORM_PLATEAU_MAX_LIFT_M
+        );
+        // Two grounds of different height reach the same top (flat), the
+        // difference being their own relief.
+        let (a, b) = (500.0, 800.0);
+        let top = 1800.0;
+        assert_eq!(a + platform_plateau_lift_m(1.0, top, a), top);
+        assert_eq!(b + platform_plateau_lift_m(1.0, top, b), top);
+    }
+
+    /// The local ground is the mean over the window of land cells only:
+    /// exact on a uniform field, not pulled down by water, and clipped at the
+    /// grid edge.
+    #[test]
+    fn the_local_ground_is_the_mean_of_the_land_in_the_window() {
+        let w = 9;
+        let flat = vec![700.0f32; w * w];
+        assert!(
+            land_ground_m(&flat, w, 3)
+                .iter()
+                .all(|&g| (g - 700.0).abs() < 1e-3)
+        );
+        // Water along the west edge does not lower the ground beside it.
+        let mut shore = flat.clone();
+        for z in 0..w {
+            for x in 0..2 {
+                shore[z * w + x] = -300.0;
+            }
+        }
+        let ground = land_ground_m(&shore, w, 3);
+        assert!(
+            (ground[4 * w + 4] - 700.0).abs() < 1e-3,
+            "{}",
+            ground[4 * w + 4]
+        );
+        // A step: the mean over a window straddling it lies between.
+        let mut step = flat;
+        for z in 0..w {
+            for x in 5..w {
+                step[z * w + x] = 1700.0;
+            }
+        }
+        let g = land_ground_m(&step, w, 1)[4 * w + 4];
+        assert!((g - (700.0 * 2.0 + 1700.0) / 3.0).abs() < 1e-3, "{g}");
+    }
+
+    /// The platform plateau is zero at sea, at the shore and within
+    /// `PLATFORM_PLATEAU_ACTIVE_M.0` of a convergent boundary, never leaves 0
+    /// to 1, never falls as the shore distance or the convergent distance
+    /// grows, and covers part of the eligible ground only.
+    #[test]
+    fn the_platform_plateau_lifts_inland_stable_ground_flat_on_part_of_the_land() {
+        let (lo, hi) = PLATFORM_PLATEAU_ACTIVE_M;
+        let at = |k: usize| (k as f64 * 37_000.0, 12_345.0 + k as f64 * 1_000.0);
+        let weight = |k: usize, shore: f64, active: f64, e: f64| {
+            platform_plateau_weight(1, at(k), shore, active, e)
+        };
+        let (mut picked, mut full) = (0u32, 0u32);
+        for k in 0..400 {
+            assert_eq!(weight(k, PLATFORM_PLATEAU_SHORE_M, hi, 0.0), 0.0);
+            assert_eq!(weight(k, PLATFORM_PLATEAU_SHORE_M, hi, -50.0), 0.0);
+            assert_eq!(weight(k, 0.0, hi, 300.0), 0.0);
+            assert_eq!(weight(k, PLATFORM_PLATEAU_SHORE_M, lo, 300.0), 0.0);
+            assert_eq!(weight(k, PLATFORM_PLATEAU_SHORE_M, 0.0, 300.0), 0.0);
+            let (mut by_shore, mut by_active) = (0.0, 0.0);
+            for step in 0..=8 {
+                let f = f64::from(step) / 4.0;
+                let a = weight(k, f * PLATFORM_PLATEAU_SHORE_M, hi, 300.0);
+                let b = weight(k, PLATFORM_PLATEAU_SHORE_M, f * hi, 300.0);
+                assert!(a >= by_shore, "position {k}: shore step {step}: {a}");
+                assert!(b >= by_active, "position {k}: active step {step}: {b}");
+                (by_shore, by_active) = (a, b);
+            }
+            let w = weight(k, PLATFORM_PLATEAU_SHORE_M, hi, 300.0);
+            assert!((0.0..=1.0).contains(&w), "{w}");
+            picked += u32::from(w >= 0.5);
+            full += u32::from(w == 1.0);
+        }
+        let share = f64::from(picked) / 400.0;
+        assert!(
+            (0.1..=0.6).contains(&share),
+            "plateaus cover {share} of the eligible ground"
+        );
+        assert!(full > 0, "no position reaches full strength");
     }
 
     /// Open sea is the water connected to the grid's edge, and its margin is
@@ -2564,7 +3041,7 @@ mod tests {
             })
             .collect();
         let inputs = BroadCrustInputs {
-            crust_type: &quiet.crust_type,
+            share: &quiet.share,
             thickness: &quiet.thickness,
             crust_age: &quiet.age,
             orogeny_type: &quiet.codes,
@@ -2574,7 +3051,7 @@ mod tests {
             correction: &correction,
             taper: &quiet.zeros,
         };
-        let (elevation, low_cause) = broad_crust(&inputs, &grid(cells), &CrustParams::default());
+        let (elevation, low_cause, _) = broad_crust(&inputs, &grid(cells), &CrustParams::default());
         let centre = 200 * cells + 230;
         assert_eq!(low_cause[centre], LOW_CAUSE_FORELAND);
         assert!(
