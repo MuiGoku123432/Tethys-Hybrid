@@ -2,9 +2,16 @@ package dev.tethys.nativebridge;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import dev.tethys.nativebridge.TethysProgress.Snapshot;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
 
 /** The display rules of the loading-screen progress, with no native library. */
@@ -86,5 +93,21 @@ class TethysProgressTest {
             assertTrue(TethysProgress.firstRun(stage), "stage " + stage);
         }
         assertFalse(TethysProgress.firstRun(7));
+    }
+
+    @Test
+    void everyLoadingKeyHasEnglishText() throws IOException {
+        JsonObject lang;
+        try (InputStream in = TethysProgressTest.class.getResourceAsStream("/assets/tethys/lang/en_us.json")) {
+            assertNotNull(in, "missing en_us.json");
+            lang = JsonParser.parseReader(new InputStreamReader(in, StandardCharsets.UTF_8)).getAsJsonObject();
+        }
+        for (int stage = 0; stage <= 7; stage++) {
+            String key = TethysProgress.stageKey(stage);
+            assertTrue(lang.has(key) && !lang.get(key).getAsString().isBlank(), "no text for " + key);
+        }
+        for (String key : new String[] {"tethys.loading.percent", "tethys.loading.first_run"}) {
+            assertTrue(lang.has(key) && !lang.get(key).getAsString().isBlank(), "no text for " + key);
+        }
     }
 }
