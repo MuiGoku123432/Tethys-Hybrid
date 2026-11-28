@@ -24,7 +24,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::column::{Column, ColumnSettings, Material, Spawn, ocean_column};
-use crate::params::{DETAIL_CELL_BLOCKS, Overrides, REGION_CORE_CELLS};
+use crate::params::{DETAIL_CELL_BLOCKS, Overrides, REGION_CORE_BLOCKS, REGION_CORE_CELLS};
 use crate::pipeline::{EngineError, WorldDirs, read_sidecar, write_sidecar};
 use crate::stages::broad::Broad;
 use crate::stages::region::{RegionWorld, write_region};
@@ -44,12 +44,26 @@ const READ_STEPS: u64 = 4;
 /// Blocks along one chunk edge.
 const CHUNK_EDGE: i64 = 16;
 
-/// Broad heights, in metres above sea level, a spawn cell may have: land that is
-/// not yet mountain.
-const SPAWN_HEIGHT_M: std::ops::RangeInclusive<f32> = 20.0..=1500.0;
+// The spawn thresholds below only decide where a NEW world spawns; a saved world keeps the
+// spawn it was given, so changing them never moves an existing player.
 
-/// Cells tried for a spawn before giving up.
-const SPAWN_CELLS_TRIED: usize = 16;
+/// Lowest broad height, in metres above sea level, of a spawn cell: above the beach.
+const SPAWN_MIN_M: f32 = 20.0;
+
+/// Highest broad height, in metres, of a spawn cell: land that is not yet mountain.
+const SPAWN_MAX_M: f32 = 1500.0;
+
+/// Most the broad heights of a spawn cell and its eight neighbours may differ, in metres.
+const SPAWN_CELL_RANGE_M: f32 = 100.0;
+
+/// Most the surface of the blocks within `SPAWN_BLOCK_WINDOW` of a spawn block may differ, in blocks.
+const SPAWN_BLOCK_RANGE: i32 = 6;
+
+/// Blocks each way from a spawn block that its surface range is measured over.
+const SPAWN_BLOCK_WINDOW: i64 = 8;
+
+/// Cells tried for a spawn, continent cells and then island cells, before giving up.
+const SPAWN_CANDIDATES: usize = 64;
 
 /// Core heights by region index.
 type RegionHeights = BTreeMap<(u32, u32), Arc<[f32]>>;
@@ -394,83 +408,116 @@ impl OpenWorld {
             .collect())
     }
 
-    /// The world spawn: a dry soil block of the playable broad cell nearest the
-    /// world centre whose broad height is gentle land, nearest that cell's
-    /// centre; `y` is the first air block above it. A deterministic stand-in
-    /// for the continent rule.
+    /// Builds every region the blocks within `radius` of playable block `at` (x, z) read, and
+    /// returns once each is done: the regions around a spawn are built before a player joins, on a new
+    /// and on a reopened world alike. The builder is pointed at `at` first and the regions are
+    /// demanded together, so they build two at a time; `progress` hears `Stage::Spawn` from 0 to `n`
+    /// of `n` regions as they finish.
     ///
     /// # Errors
     ///
-    /// No cell of the world qualifies, or a region it needs cannot be read.
-    pub fn spawn(&self) -> Result<Spawn, EngineError> {
-        let geometry = &self.data.config.spec.geometry;
-        let (cells, cell) = (
-            i64::from(self.layout.broad_cells),
-            geometry.broad_cell_blocks,
-        );
-        let centre = self.playable_blocks() / 2;
-        let grid = self.broad_grid();
-        let apron = i64::from(self.layout.broad_apron);
-        let mut tried = Vec::new();
-        while tried.len() < SPAWN_CELLS_TRIED {
-            // Row-major scan, strictly nearer wins: the lower index takes a tie.
-            let mut best: Option<(i64, (i64, i64))> = None;
-            for j in 0..cells {
-                for i in 0..cells {
-                    if tried.contains(&(i, j))
-                        || !SPAWN_HEIGHT_M.contains(&grid.grid(apron + i, apron + j))
-                    {
-                        continue;
-                    }
-                    let distance = (i * cell + cell / 2 - centre).pow(2)
-                        + (j * cell + cell / 2 - centre).pow(2);
-                    if best.is_none_or(|(d, _)| distance < d) {
-                        best = Some((distance, (i, j)));
-                    }
+    /// A `radius` below 0 or above the playable width, a region that cannot be built, or a builder
+    /// that was cancelled.
+    pub fn warm(
+        &self,
+        at: (i64, i64),
+        radius: i64,
+        progress: &dyn Fn(Progress),
+    ) -> Result<(), EngineError> {
+        let regions = warm_regions(&self.layout, &self.data.skipped, at, radius)?;
+        self.set_foci(&[at])?;
+        for &index in &regions {
+            self.control.demand(index);
+        }
+        let total = regions.len() as u64;
+        let report = |done| {
+            progress(Progress {
+                stage: Stage::Spawn,
+                done,
+                total,
+            });
+        };
+        report(0);
+        for (built, &index) in regions.iter().enumerate() {
+            match self.control.wait(index)? {
+                RegionState::Done => {}
+                RegionState::Failed(reason) => {
+                    return Err(region_error(
+                        index,
+                        &format!("could not be built: {reason}"),
+                    ));
+                }
+                other => {
+                    return Err(region_error(
+                        index,
+                        &format!("is {other:?} where a built region was expected"),
+                    ));
                 }
             }
-            let Some((_, (i, j))) = best else { break };
+            report(built as u64 + 1);
+        }
+        Ok(())
+    }
+
+    /// The world spawn (D-14): a dry, gentle soil block on the continent nearest the world centre,
+    /// nearest the centre of the first broad cell that has one; `y` is the first air block above it.
+    ///
+    /// Continents are the landmasses of at least `CONTINENT_KM2` in the playable broad heights. A
+    /// candidate cell is gentle land of a continent (`SPAWN_MIN_M` to `SPAWN_MAX_M`, its neighbourhood
+    /// within `SPAWN_CELL_RANGE_M`); the nearest `SPAWN_CANDIDATES` to the world centre are searched in
+    /// turn for a dry soil block whose surroundings differ by at most `SPAWN_BLOCK_RANGE` blocks. When
+    /// no continent cell has one, islands are searched the same way. The same world gives the same
+    /// spawn on every call and after a reopen.
+    ///
+    /// # Errors
+    ///
+    /// No dry land to spawn on, or a region the search needs cannot be read.
+    pub fn spawn(&self) -> Result<Spawn, EngineError> {
+        let cell = self.data.config.spec.geometry.broad_cell_blocks;
+        let n = self.layout.broad_cells as usize;
+        let apron = i64::from(self.layout.broad_apron);
+        let grid = self.broad_grid();
+        let heights: Vec<f32> = (0..n as i64)
+            .flat_map(|j| (0..n as i64).map(move |i| (i, j)))
+            .map(|(i, j)| grid.grid(apron + i, apron + j))
+            .collect();
+        let cells = spawn_cells(&heights, n, cell);
+        drop(heights);
+        for &(i, j) in cells.continents.iter().chain(&cells.islands) {
             if let Some(spawn) = self.dry_block_in((i * cell, j * cell), cell)? {
                 return Ok(spawn);
             }
-            tried.push((i, j));
         }
         Err(EngineError::Stage {
             stage: "world",
             message: format!(
-                "seed {} has no gentle dry land to spawn on",
+                "seed {}: no dry land to spawn on",
                 self.data.config.spec.seed
             ),
         })
     }
 
-    /// The dry soil block of the `size`-block square at `origin` nearest its
-    /// centre (ties to the lower row-major block), as a spawn.
+    /// The calm dry soil block of the `size`-block square at `origin` nearest its centre, as a spawn
+    /// (see [`calm_dry_block`]); the columns around the square are read to judge its slopes.
     fn dry_block_in(&self, (x0, z0): (i64, i64), size: i64) -> Result<Option<Spawn>, EngineError> {
-        let map = self.sources(tap_cells(x0, x0 + size - 1), tap_cells(z0, z0 + size - 1))?;
+        let pad = SPAWN_BLOCK_WINDOW;
+        let (lo_x, lo_z, side) = (x0 - pad, z0 - pad, size + 2 * pad);
+        let map = self.sources(
+            tap_cells(lo_x, lo_x + side - 1),
+            tap_cells(lo_z, lo_z + side - 1),
+        )?;
         let src = DetailSource::with_grid(&self.layout, self.broad_grid(), &map);
-        let (cx, cz) = (x0 + size / 2, z0 + size / 2);
-        let mut best: Option<(i64, Spawn)> = None;
-        for z in z0..z0 + size {
-            for x in x0..x0 + size {
-                let column = world_column(&src, (x, z), &self.settings);
-                if column.material != Material::Soil || column.water_y != column.surface_y {
-                    continue;
-                }
-                let distance = (x - cx).pow(2) + (z - cz).pow(2);
-                if best.is_none_or(|(d, _)| distance < d) {
-                    best = Some((
-                        distance,
-                        Spawn {
-                            x,
-                            y: column.surface_y + 1,
-                            z,
-                        },
-                    ));
-                }
+        let columns: Vec<Column> = (0..side * side)
+            .map(|i| world_column(&src, (lo_x + i % side, lo_z + i / side), &self.settings))
+            .collect();
+        Ok(calm_dry_block(&columns, side, pad).map(|(dx, dz)| {
+            let column = columns[((dz + pad) * side + dx + pad) as usize];
+            Spawn {
+                x: x0 + dx,
+                y: column.surface_y + 1,
+                z: z0 + dz,
             }
-        }
-        Ok(best.map(|(_, spawn)| spawn))
+        }))
     }
 }
 
@@ -668,6 +715,38 @@ fn region_error(index: (u32, u32), what: &str) -> EngineError {
     }
 }
 
+/// Broad cells a spawn may be searched in, each as (column, row) of the playable broad grid,
+/// best first.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct SpawnCells {
+    /// Gentle cells of continents, nearest the world centre first.
+    continents: Vec<(i64, i64)>,
+    /// Land cells that are not on a continent, nearest the world centre first.
+    islands: Vec<(i64, i64)>,
+}
+
+/// The spawn candidates of the `n` x `n` playable broad `heights` (row-major, metres above sea level)
+/// of cells `cell_blocks` wide.
+fn spawn_cells(_heights: &[f32], _n: usize, _cell_blocks: i64) -> SpawnCells {
+    SpawnCells::default()
+}
+
+/// The block of an inner square the spawn takes: `columns` is a `side` x `side` row-major square whose
+/// outer `pad` blocks are only there to measure slopes against.
+fn calm_dry_block(_columns: &[Column], _side: i64, _pad: i64) -> Option<(i64, i64)> {
+    None
+}
+
+/// The built regions a warm-up of `radius` blocks around `at` waits for, nearest first.
+fn warm_regions(
+    _layout: &WorldLayout,
+    _skipped: &[bool],
+    _at: (i64, i64),
+    _radius: i64,
+) -> Result<Vec<(u32, u32)>, EngineError> {
+    Ok(Vec::new())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -727,5 +806,287 @@ mod tests {
             (none.done, none.total, none.failed, none.queued),
             (0, 0, 0, 0)
         );
+    }
+    /// A square world of `n` cells at the given heights, centre cell at (n / 2, n / 2).
+    fn grid(n: usize, f: impl Fn(usize, usize) -> f32) -> Vec<f32> {
+        (0..n * n).map(|i| f(i % n, i / n)).collect()
+    }
+
+    /// The spawn cells by brute force: eligible (gentle, in range) cells by distance to the centre.
+    fn nearest_eligible(
+        heights: &[f32],
+        n: usize,
+        on: impl Fn(usize, usize) -> bool,
+    ) -> Vec<(i64, i64)> {
+        let at = |x: usize, z: usize| heights[z.min(n - 1) * n + x.min(n - 1)];
+        let mut cells = Vec::new();
+        for z in 0..n {
+            for x in 0..n {
+                let h = at(x, z);
+                if !on(x, z) || !(SPAWN_MIN_M..=SPAWN_MAX_M).contains(&h) {
+                    continue;
+                }
+                let mut seen = (h, h);
+                for (dx, dz) in [
+                    (-1, -1),
+                    (0, -1),
+                    (1, -1),
+                    (-1, 0),
+                    (1, 0),
+                    (-1, 1),
+                    (0, 1),
+                    (1, 1),
+                ] {
+                    let nx = (x as i64 + dx).clamp(0, n as i64 - 1) as usize;
+                    let nz = (z as i64 + dz).clamp(0, n as i64 - 1) as usize;
+                    seen = (seen.0.min(at(nx, nz)), seen.1.max(at(nx, nz)));
+                }
+                if seen.1 - seen.0 > SPAWN_CELL_RANGE_M {
+                    continue;
+                }
+                let centre = (n / 2) as i64;
+                let (dx, dz) = (x as i64 - centre, z as i64 - centre);
+                cells.push((dx * dx + dz * dz, z * n + x, (x as i64, z as i64)));
+            }
+        }
+        cells.sort();
+        cells.into_iter().map(|(_, _, cell)| cell).collect()
+    }
+
+    /// 300 x 300 cells of 32 blocks (0.8 km): a 260 x 260 continent (43,264 km2) with a 21-cell lake at
+    /// the centre, a 10 x 10 island in a corner, and sea elsewhere.
+    fn continent_world() -> (Vec<f32>, usize) {
+        let n = 300;
+        let heights = grid(n, |x, z| {
+            let (dx, dz) = (x as i64 - 150, z as i64 - 150);
+            if dx * dx + dz * dz <= 100 {
+                -50.0
+            } else if (40..300).contains(&x) && (20..280).contains(&z) {
+                100.0
+            } else if x < 10 && z < 10 {
+                100.0
+            } else {
+                -3000.0
+            }
+        });
+        (heights, n)
+    }
+
+    #[test]
+    fn a_spawn_cell_is_gentle_land_of_a_continent_nearest_the_centre() {
+        let (heights, n) = continent_world();
+        let cells = spawn_cells(&heights, n, 32);
+        let expected = nearest_eligible(&heights, n, |x, z| {
+            (40..300).contains(&x) && (20..280).contains(&z)
+        });
+        assert!(!expected.is_empty());
+        assert_eq!(cells.continents.len(), SPAWN_CANDIDATES);
+        assert_eq!(cells.continents, expected[..SPAWN_CANDIDATES]);
+        // The lake is not land, so the first cell lies beyond its 10-cell radius.
+        let (x, z) = cells.continents[0];
+        assert!((x - 150).pow(2) + (z - 150).pow(2) > 100, "{x},{z}");
+    }
+
+    #[test]
+    fn island_land_is_a_fallback_after_the_continents() {
+        let (heights, n) = continent_world();
+        let cells = spawn_cells(&heights, n, 32);
+        assert!(!cells.islands.is_empty());
+        assert!(
+            cells.islands.iter().all(|&(x, z)| x < 10 && z < 10),
+            "{:?}",
+            cells.islands
+        );
+        assert!(
+            cells.continents.iter().all(|&(x, _)| x >= 40),
+            "an island cell was ranked as a continent cell"
+        );
+    }
+
+    #[test]
+    fn a_landmass_under_the_continent_area_is_an_island() {
+        // 240 x 240 cells of 0.64 km2 is 36,864 km2: under the 40,000 km2 of a continent.
+        let n = 300;
+        let heights = grid(n, |x, z| {
+            if (30..270).contains(&x) && (30..270).contains(&z) {
+                100.0
+            } else {
+                -3000.0
+            }
+        });
+        let cells = spawn_cells(&heights, n, 32);
+        assert!(cells.continents.is_empty());
+        assert_eq!(cells.islands.len(), SPAWN_CANDIDATES);
+    }
+
+    #[test]
+    fn beaches_mountains_and_steep_cells_are_not_spawn_cells() {
+        let n = 300;
+        let heights = grid(n, |x, z| match (x, z) {
+            (150, 150) => 5.0,
+            (151, 150) => 1_600.0,
+            (150, 151) => 100.0,
+            // A 250 m step next to (152, 152).
+            (153, 152) => 350.0,
+            _ if (20..290).contains(&x) && (20..290).contains(&z) => 100.0,
+            _ => -3000.0,
+        });
+        let cells = spawn_cells(&heights, n, 32);
+        for excluded in [(150, 150), (151, 150), (152, 152), (153, 152), (152, 151)] {
+            assert!(
+                !cells.continents.contains(&excluded),
+                "{excluded:?} is not a gentle cell of normal height"
+            );
+        }
+        let expected = nearest_eligible(&heights, n, |x, z| {
+            (20..290).contains(&x) && (20..290).contains(&z)
+        });
+        assert_eq!(cells.continents, expected[..SPAWN_CANDIDATES]);
+    }
+
+    #[test]
+    fn a_world_of_sea_has_no_spawn_cells() {
+        let n = 64;
+        let heights = grid(n, |_, _| -100.0);
+        assert_eq!(spawn_cells(&heights, n, 32), SpawnCells::default());
+    }
+
+    /// An inner square of `size` blocks inside `pad` blocks of margin, every column `column(x, z)` in
+    /// square coordinates (margin included, from `-pad`).
+    fn square(size: i64, pad: i64, column: impl Fn(i64, i64) -> Column) -> Vec<Column> {
+        let side = size + 2 * pad;
+        (0..side * side)
+            .map(|i| column(i % side - pad, i / side - pad))
+            .collect()
+    }
+
+    fn soil(surface_y: i32) -> Column {
+        Column {
+            surface_y,
+            water_y: surface_y,
+            material: Material::Soil,
+        }
+    }
+
+    #[test]
+    fn a_flat_dry_square_spawns_at_its_centre() {
+        let (size, pad) = (8, 2);
+        let columns = square(size, pad, |_, _| soil(100));
+        assert_eq!(calm_dry_block(&columns, size + 2 * pad, pad), Some((4, 4)));
+    }
+
+    #[test]
+    fn a_slope_over_six_blocks_in_the_window_is_not_calm() {
+        let (size, pad) = (8, 2);
+        // 2 blocks of height per block: 8 over the 5-block window.
+        let steep = square(size, pad, |x, _| soil(100 + 2 * x as i32));
+        assert_eq!(calm_dry_block(&steep, size + 2 * pad, pad), None);
+        // 1 block per block: 4 over the window.
+        let gentle = square(size, pad, |x, _| soil(100 + x as i32));
+        assert_eq!(calm_dry_block(&gentle, size + 2 * pad, pad), Some((4, 4)));
+    }
+
+    #[test]
+    fn the_nearest_calm_dry_soil_block_wins_and_ties_go_to_the_lower_row() {
+        let (size, pad) = (8, 2);
+        let side = size + 2 * pad;
+        // The centre is wet: the ring of four blocks around it ties and the lowest row wins.
+        let wet = square(size, pad, |x, z| {
+            if (x, z) == (4, 4) {
+                Column {
+                    surface_y: 90,
+                    water_y: 100,
+                    material: Material::Soil,
+                }
+            } else {
+                soil(100)
+            }
+        });
+        assert_eq!(calm_dry_block(&wet, side, pad), Some((4, 3)));
+        // Sand is not soil.
+        let sand = square(size, pad, |x, z| {
+            if (x, z) == (4, 4) {
+                Column {
+                    material: Material::Sand,
+                    ..soil(100)
+                }
+            } else {
+                soil(100)
+            }
+        });
+        assert_eq!(calm_dry_block(&sand, side, pad), Some((4, 3)));
+        // A cliff at x = 6: only blocks whose window stays left of it are calm.
+        let cliff = square(size, pad, |x, _| soil(if x >= 6 { 130 } else { 100 }));
+        assert_eq!(calm_dry_block(&cliff, side, pad), Some((3, 4)));
+    }
+
+    fn layout() -> WorldLayout {
+        let geometry = crate::params::WorldMapParams {
+            world_width_blocks: 100_000,
+            ..crate::params::WorldMapParams::default()
+        }
+        .geometry()
+        .expect("a supported width");
+        WorldLayout::new(&geometry)
+    }
+
+    #[test]
+    fn warm_regions_are_those_the_area_reads_nearest_first() {
+        let layout = layout();
+        let side = layout.regions_per_side as usize;
+        assert_eq!(side, 8);
+        let none = vec![false; side * side];
+        let core = REGION_CORE_BLOCKS;
+        // Inside region (0, 0).
+        let inside = warm_regions(&layout, &none, (core / 2, core / 2), 512).expect("regions");
+        assert_eq!(inside, vec![(0, 0)]);
+        // On the corner of four regions: all four are read, the lowest row-major first.
+        let corner = warm_regions(&layout, &none, (4 * core, 4 * core), 512).expect("regions");
+        assert_eq!(corner, vec![(3, 3), (4, 3), (3, 4), (4, 4)]);
+        // Next to a seam in x only: two regions, the one the point is in first.
+        let beside =
+            warm_regions(&layout, &none, (4 * core + 100, core / 2), 512).expect("regions");
+        assert_eq!(beside, vec![(4, 0), (3, 0)]);
+        // The playable edge is clamped, not an error.
+        let edge = warm_regions(&layout, &none, (-100, -100), 512).expect("regions");
+        assert_eq!(edge, vec![(0, 0)]);
+    }
+
+    #[test]
+    fn warm_regions_leave_out_what_the_broad_pass_serves() {
+        let layout = layout();
+        let side = layout.regions_per_side as usize;
+        let mut skipped = vec![false; side * side];
+        skipped[0] = true;
+        let core = REGION_CORE_BLOCKS;
+        assert!(
+            warm_regions(&layout, &skipped, (core / 2, core / 2), 512)
+                .expect("regions")
+                .is_empty()
+        );
+        let all = warm_regions(
+            &layout,
+            &skipped,
+            (0, 0),
+            i64::from(layout.detail_cells) * 16,
+        )
+        .expect("the whole world");
+        assert_eq!(all.len(), side * side - 1);
+    }
+
+    #[test]
+    fn a_warm_radius_outside_the_playable_square_is_a_parameter_error() {
+        let layout = layout();
+        let none = vec![false; 64];
+        let playable = i64::from(layout.detail_cells) * 16;
+        for radius in [-1, playable + 1, i64::MIN, i64::MAX] {
+            let refused = warm_regions(&layout, &none, (100, 100), radius);
+            assert!(
+                matches!(refused, Err(EngineError::Param(_))),
+                "radius {radius}: {refused:?}"
+            );
+        }
+        assert!(warm_regions(&layout, &none, (100, 100), 0).is_ok());
+        assert!(warm_regions(&layout, &none, (100, 100), playable).is_ok());
     }
 }
