@@ -9,13 +9,15 @@
 //! temp files are swept and regions whose file is already at its keyed path
 //! count as done, so a restart resumes from whatever is cached.
 //!
-//! A restart creates the world again rather than reading it back from disk:
-//! the history is deterministic in the seed and the world key and is not
-//! stored, and regions read it directly, so the history and broad pass are
-//! recomputed (and the broad files rewritten with the same bytes) before
-//! the remaining regions build.
+//! A restart of the builder creates the world again rather than reading it
+//! back from disk: the history is deterministic in the seed and the world key
+//! and is not stored there, so the history and broad pass are recomputed (and
+//! the broad files rewritten with the same bytes) before the remaining
+//! regions build. The game session ([`session::OpenWorld`]) instead stores the
+//! history fields regions read as a sidecar ([`inputs`]) and reopens from it.
 
 pub mod cut;
+pub mod files;
 pub mod inputs;
 pub mod sample;
 pub mod session;

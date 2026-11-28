@@ -88,7 +88,12 @@ fn create_world(
     let creator = std::thread::Builder::new()
         .name("tethys-create".into())
         .stack_size(CREATE_STACK_BYTES)
-        .spawn(move || OpenWorld::open(&dir, seed, &overrides, settings))
+        .spawn(move || {
+            // The launcher console and the dev-run log show stderr; the Java log gets the
+            // world's build state by polling.
+            let log = |message: &str| eprintln!("[tethys] {message}");
+            OpenWorld::open(&dir, seed, &overrides, settings, &log)
+        })
         .map_err(EngineError::Io)?;
     match creator.join() {
         Ok(world) => Ok(world?),

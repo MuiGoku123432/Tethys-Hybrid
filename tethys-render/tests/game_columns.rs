@@ -15,6 +15,7 @@ use std::time::Instant;
 use tethys_engine::column::{Column, ColumnSettings, ocean_column};
 use tethys_engine::params::{DETAIL_CELL_BLOCKS, Overrides, REGION_CORE_BLOCKS};
 use tethys_engine::world::WorldConfig;
+use tethys_engine::world::inputs::HISTORY_SIDECAR;
 use tethys_engine::world::sample::world_column;
 use tethys_engine::world::session::OpenWorld;
 use tethys_render::profile::read_world_profile;
@@ -58,7 +59,10 @@ fn game_columns_equal_viewer_profile_columns() {
 
     // The game side, as the mod opens it.
     let started = Instant::now();
-    let game = OpenWorld::open(&dir.0, seed, &overrides, settings).expect("world creation");
+    let game = OpenWorld::open(&dir.0, seed, &overrides, settings, &|m| {
+        println!("log: {m}")
+    })
+    .expect("world creation");
     println!("creation: {:.1} s", started.elapsed().as_secs_f64());
     let config = WorldConfig::resolve(seed, &overrides).expect("resolved world");
     let side = config.spec.geometry.regions_per_side();
@@ -248,4 +252,62 @@ fn game_columns_equal_viewer_profile_columns() {
 
     println!("compared blocks: {compared}");
     assert!(compared >= 1_000, "only {compared} blocks compared");
+
+    // (d) Reopen: the saved world is read back, not created again. One built region
+    // file is deleted first; the reopened game builds it again, byte for byte, and
+    // every column of the first session comes back the same.
+    let lost = *regions.keys().next().expect("a built region");
+    let lost_path = files.region_path(lost);
+    let saved = dir.0.join("saved-region.tmap");
+    std::fs::copy(&lost_path, &saved).expect("keep the region's bytes");
+    std::fs::remove_file(&lost_path).expect("delete the region file");
+    let history = files.dirs.sidecar_path(HISTORY_SIDECAR, &key);
+    let history_written = std::fs::metadata(&history)
+        .expect("the game wrote the history sidecar")
+        .modified()
+        .expect("modification time");
+    drop(game);
+
+    let started = Instant::now();
+    let reopened = OpenWorld::open(&dir.0, seed, &overrides, settings, &|m| {
+        panic!("reopen fell back to creation: {m}")
+    })
+    .expect("world reopen");
+    println!("reopen: {:.1} s", started.elapsed().as_secs_f64());
+    let history_now = std::fs::metadata(&history)
+        .expect("the history sidecar is still there")
+        .modified()
+        .expect("modification time");
+    assert_eq!(history_written, history_now, "the world was created again");
+
+    let started = Instant::now();
+    let mut reopen_compared = 0_usize;
+    for ((cx, cz), columns) in &game_chunks {
+        let again = reopened.fill_chunk(*cx, *cz).expect("chunk columns");
+        assert_eq!(&again, columns, "chunk {cx},{cz} differs after reopen");
+        reopen_compared += again.len();
+    }
+    for ((name, blocks), columns) in rows.iter().zip(&game_rows) {
+        for (&(x, z), column) in blocks.iter().zip(columns) {
+            let again = reopened.column(x, z).expect("column");
+            assert_eq!(again, *column, "{name}: {x},{z} differs after reopen");
+            reopen_compared += 1;
+        }
+    }
+    println!(
+        "columns after reopen: {reopen_compared} equal, {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    let (lx, lz) = (
+        i64::from(lost.0) * core + core / 2,
+        i64::from(lost.1) * core + core / 2,
+    );
+    reopened
+        .column(lx, lz)
+        .expect("a column of the lost region");
+    assert_eq!(
+        std::fs::read(&lost_path).expect("the region was built again"),
+        std::fs::read(&saved).expect("saved bytes"),
+        "region {lost:?} differs after it was built again"
+    );
 }

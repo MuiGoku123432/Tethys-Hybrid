@@ -1,6 +1,13 @@
 //! A finite world open for play: the broad pass in memory and region heights
 //! loaded on demand, behind the one column rule of [`super::sample`].
 //!
+//! A saved world reopens from its files, without running the world history
+//! again: the broad tiles and tables, the crop and the history sidecar
+//! ([`RegionInputs`]) are read back (D-01). A world that is not stored, or
+//! whose stored files cannot be trusted, is created again and the history
+//! sidecar written beside the broad files. The full history is never kept: the
+//! session holds only what regions read.
+//!
 //! A chunk never takes coarse heights for a region that will be built: every
 //! detail cell a block reads comes from its region once that region exists, so
 //! a chunk's columns are the same whenever it is generated (D-02). The thread
@@ -8,15 +15,19 @@
 //! never build one region twice and no thread waits on another's build.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::column::{Column, ColumnSettings, Material, Spawn, ocean_column};
-use crate::mapfile::{self, LayerData};
 use crate::params::{DETAIL_CELL_BLOCKS, Overrides, REGION_CORE_CELLS};
-use crate::pipeline::EngineError;
+use crate::pipeline::{EngineError, WorldDirs, read_sidecar, write_sidecar};
+use crate::stages::broad::Broad;
+use crate::stages::region::{RegionWorld, write_region};
+use crate::world::cut::{CROP_SIDECAR, Crop};
+use crate::world::files::WorldFiles;
+use crate::world::inputs::{HISTORY_SIDECAR, RegionInputs};
 use crate::world::sample::{BroadGrid, DetailSource, WorldLayout, tap_cells, world_column};
-use crate::world::{RegionJobs, World, WorldConfig, WorldRegions, create_world};
+use crate::world::{World, WorldConfig, create_world};
 
 /// Blocks along one chunk edge.
 const CHUNK_EDGE: i64 = 16;
@@ -34,22 +45,35 @@ type Slot = Arc<Mutex<Option<Arc<[f32]>>>>;
 /// Core heights by region index.
 type RegionHeights = BTreeMap<(u32, u32), Arc<[f32]>>;
 
-/// One finite world, created or read from `out` and ready to answer columns.
+/// One finite world, read from `out` or created there, and ready to answer
+/// columns.
 pub struct OpenWorld {
-    world: World,
+    config: WorldConfig,
+    files: WorldFiles,
+    crop: Crop,
+    broad: Broad,
+    inputs: RegionInputs,
     layout: WorldLayout,
     settings: ColumnSettings,
-    /// Keyed path of each region's file, row-major.
-    paths: Vec<PathBuf>,
     /// Whether each region is never built (the broad pass serves it), row-major.
     skipped: Vec<bool>,
     slots: Mutex<BTreeMap<(u32, u32), Slot>>,
 }
 
+/// What a session keeps of a world, read from disk or left by its creation.
+struct Stored {
+    files: WorldFiles,
+    crop: Crop,
+    broad: Broad,
+    inputs: RegionInputs,
+}
+
 impl OpenWorld {
-    /// Resolves the world of `seed` under `overrides` and creates it in `out`:
-    /// its history and broad pass, on every core. Regions are built when a
-    /// column needs them.
+    /// Resolves the world of `seed` under `overrides` and opens it in `out`:
+    /// read back when it is stored there intact, otherwise created (its
+    /// history and broad pass, on every core). Regions are built when a column
+    /// needs them. `log` is told why a stored world was
+    /// not used.
     ///
     /// # Errors
     ///
@@ -59,28 +83,46 @@ impl OpenWorld {
         seed: u64,
         overrides: &Overrides,
         settings: ColumnSettings,
+        log: &dyn Fn(&str),
     ) -> Result<OpenWorld, EngineError> {
         settings.validate()?;
         let config = WorldConfig::resolve(seed, overrides)?;
         crate::par::set_threads(
             std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
         );
-        let world = create_world(out, config)?;
-        let layout = WorldLayout::new(&world.config.spec.geometry);
-        let (paths, skipped) = {
-            let regions = WorldRegions::new(&world);
-            let side = regions.side();
-            let indices = || (0..side * side).map(|i| (i % side, i / side));
-            (
-                indices().map(|index| regions.path(index)).collect(),
-                indices().map(|index| regions.skipped(index)).collect(),
-            )
+        let stored = match reopen(out, &config) {
+            Ok(Some(stored)) => stored,
+            Ok(None) => create(out, &config)?,
+            Err(reason) => {
+                log(&format!(
+                    "seed {seed}: stored world not used ({reason}); creating it again"
+                ));
+                create(out, &config)?
+            }
+        };
+        let layout = WorldLayout::new(&config.spec.geometry);
+        let Stored {
+            files,
+            crop,
+            broad,
+            inputs,
+        } = stored;
+        let skipped = {
+            let regions =
+                RegionWorld::from_inputs(&config.spec, &inputs, &crop, &broad, &config.broad);
+            let side = config.spec.geometry.regions_per_side();
+            (0..side * side)
+                .map(|i| regions.ocean_only((i % side, i / side)))
+                .collect()
         };
         Ok(OpenWorld {
-            world,
+            config,
+            files,
+            crop,
+            broad,
+            inputs,
             layout,
             settings,
-            paths,
             skipped,
             slots: Mutex::new(BTreeMap::new()),
         })
@@ -92,7 +134,7 @@ impl OpenWorld {
     }
 
     fn broad_grid(&self) -> BroadGrid<'_> {
-        BroadGrid::new(&self.layout, &self.world.broad.height, false)
+        BroadGrid::new(&self.layout, &self.broad.height, false)
     }
 
     /// Region `index`'s core heights, read from its file or else built first.
@@ -109,21 +151,37 @@ impl OpenWorld {
         if let Some(heights) = loaded.as_ref() {
             return Ok(Arc::clone(heights));
         }
-        let side = self.layout.regions_per_side;
-        let path = &self.paths[(index.1 * side + index.0) as usize];
-        if !path.exists() {
-            WorldRegions::new(&self.world).build(index)?;
+        if !self.files.region_built(index) {
+            self.build_region(index)?;
         }
-        let file = mapfile::read(path)?;
-        let heights: Arc<[f32]> = match file.layers.into_iter().find(|l| l.name == "height") {
-            Some(layer) => match layer.data {
-                LayerData::F32(values) => values.into(),
-                _ => return Err(region_error(index, "its height layer is not f32")),
-            },
-            None => return Err(region_error(index, "its file lacks a height layer")),
+        let Some(values) = self.files.load_region_height(index)? else {
+            return Err(region_error(index, "its file is missing after the build"));
         };
+        let heights: Arc<[f32]> = values.into();
         *loaded = Some(Arc::clone(&heights));
         Ok(heights)
+    }
+
+    /// Builds region `index` and writes its file at its keyed path.
+    fn build_region(&self, index: (u32, u32)) -> Result<(), EngineError> {
+        let spec = &self.config.spec;
+        let core = RegionWorld::from_inputs(
+            spec,
+            &self.inputs,
+            &self.crop,
+            &self.broad,
+            &self.config.broad,
+        )
+        .region(index);
+        write_region(
+            &self.files.dirs,
+            self.files.region_key(index),
+            spec,
+            index,
+            &core,
+            &self.config.broad,
+        )?;
+        Ok(())
     }
 
     /// The loaded core heights of every region that holds a detail cell in the
@@ -202,7 +260,7 @@ impl OpenWorld {
     ///
     /// No cell of the world qualifies, or a region it needs cannot be read.
     pub fn spawn(&self) -> Result<Spawn, EngineError> {
-        let geometry = &self.world.config.spec.geometry;
+        let geometry = &self.config.spec.geometry;
         let (cells, cell) = (
             i64::from(self.layout.broad_cells),
             geometry.broad_cell_blocks,
@@ -238,7 +296,7 @@ impl OpenWorld {
             stage: "world",
             message: format!(
                 "seed {} has no gentle dry land to spawn on",
-                self.world.config.spec.seed
+                self.config.spec.seed
             ),
         })
     }
@@ -271,6 +329,69 @@ impl OpenWorld {
         }
         Ok(best.map(|(_, spawn)| spawn))
     }
+}
+
+/// The stored world of `config` under `out`, if there is one and every file
+/// of it reads back: `Ok(None)` when none is stored, and the reason when what
+/// is stored cannot be used.
+fn reopen(out: &Path, config: &WorldConfig) -> Result<Option<Stored>, String> {
+    let key = config.key();
+    let spec = &config.spec;
+    if !WorldDirs::new(out, spec.seed, &key).root.is_dir() {
+        return Ok(None);
+    }
+    let files = WorldFiles::open(out, spec, key)
+        .map_err(|e| format!("its files cannot be read: {e}"))?
+        .ok_or("its broad tiles or sidecars are incomplete")?;
+    let sidecar = |name: &str| {
+        read_sidecar(&files.dirs.sidecar_path(name, &key))
+            .map_err(|e| format!("its {name} sidecar cannot be read: {e}"))
+    };
+    let crop = Crop::from_sidecar(&sidecar(CROP_SIDECAR)?)
+        .map_err(|e| format!("its crop sidecar is unusable: {e}"))?;
+    let broad = files
+        .load_broad()
+        .map_err(|e| format!("its broad pass cannot be read: {e}"))?;
+    let inputs = RegionInputs::from_sidecar(&sidecar(HISTORY_SIDECAR)?, &key)?;
+    let coarse = spec.geometry.domain_coarse_cells() as usize;
+    if inputs.n != coarse {
+        return Err(format!(
+            "its history is {0} x {0} cells, the world needs {coarse} x {coarse}",
+            inputs.n
+        ));
+    }
+    Ok(Some(Stored {
+        files,
+        crop,
+        broad,
+        inputs,
+    }))
+}
+
+/// Creates the world of `config` in `out`, writes the history sidecar beside
+/// its broad files, and keeps only what a session reads.
+fn create(out: &Path, config: &WorldConfig) -> Result<Stored, EngineError> {
+    let World {
+        key,
+        dirs,
+        history,
+        crop,
+        broad,
+        files,
+        ..
+    } = create_world(out, config.clone())?;
+    let inputs = RegionInputs::from_history(&config.spec, &history, &crop, &broad.spec);
+    drop(history);
+    write_sidecar(
+        &dirs.sidecar_path(HISTORY_SIDECAR, &key),
+        &inputs.sidecar(key),
+    )?;
+    Ok(Stored {
+        files: WorldFiles::new(config.spec.clone(), key, dirs, files),
+        crop,
+        broad,
+        inputs,
+    })
 }
 
 fn region_error(index: (u32, u32), what: &str) -> EngineError {
