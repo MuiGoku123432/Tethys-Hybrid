@@ -28,6 +28,9 @@ const WORLD_PIN: &str = "world.pin";
 /// First line of the pin file; bump when the pin layout changes.
 const WORLD_PIN_HEADER: &str = "tethys world pin v2";
 
+/// First line of the pin of a save made by the per-continent Tethys, which this version refuses.
+const OLD_WORLD_PIN_HEADER: &str = "tethys world pin v1";
+
 /// Override sections the finite world reads; anything else is a typo.
 const OVERRIDE_SECTIONS: [&str; 5] = ["world_map", "tectonics", "crust", "uplift", "relief"];
 
@@ -92,11 +95,19 @@ fn pin_text(seed: u64, key: &[u8; 32]) -> String {
 /// Disambiguates temp files of concurrent pin writes inside one process.
 static PIN_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Accepts an identical pin, refuses a different one, and writes an absent one. No other
-/// file in the cache is ever touched here.
+/// Accepts an identical pin, refuses a different one (a per-continent save as `OldSave`), and
+/// writes an absent one. No other file in the cache is ever touched here.
 fn check_or_write_pin(path: &Path, text: &str) -> Result<(), BridgeError> {
     match std::fs::read(path) {
         Ok(existing) if existing == text.as_bytes() => Ok(()),
+        // Before any write or creation: an old save is left exactly as it is.
+        Ok(existing)
+            if existing.split(|&b| b == b'\n').next() == Some(OLD_WORLD_PIN_HEADER.as_bytes()) =>
+        {
+            Err(BridgeError::OldSave {
+                path: path.to_owned(),
+            })
+        }
         Ok(_) => Err(BridgeError::WorldPin {
             path: path.to_owned(),
             detail: "this save was created with a different seed, world or engine version; \

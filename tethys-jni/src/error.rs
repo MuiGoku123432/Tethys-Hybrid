@@ -92,8 +92,8 @@ impl From<EngineError> for BridgeError {
     }
 }
 
-/// Throws `TethysPanicException` for a panic and `TethysEngineException` for any other
-/// error, then returns the default value so the JVM sees only the pending exception.
+/// Throws `TethysPanicException` for a panic, a subclass of `TethysEngineException` for a save made
+/// by the per-continent version, and `TethysEngineException` for any other error, then returns the default value so the JVM sees only the pending exception.
 pub(crate) struct ThrowTyped;
 
 impl<T: Default> ErrorPolicy<T, BridgeError> for ThrowTyped {
@@ -109,10 +109,18 @@ impl<T: Default> ErrorPolicy<T, BridgeError> for ThrowTyped {
         }
         // `throw_new` reports `Err(JavaException)` once the new exception is pending; that
         // is the success case here.
-        let _ = env.throw_new(
-            jni_str!("dev/tethys/nativebridge/TethysEngineException"),
-            JNIString::new(err.to_string()),
-        );
+        let message = JNIString::new(err.to_string());
+        let _ = if matches!(err, BridgeError::OldSave { .. }) {
+            env.throw_new(
+                jni_str!("dev/tethys/nativebridge/TethysOldSaveException"),
+                message,
+            )
+        } else {
+            env.throw_new(
+                jni_str!("dev/tethys/nativebridge/TethysEngineException"),
+                message,
+            )
+        };
         Ok(T::default())
     }
 
