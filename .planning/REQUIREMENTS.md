@@ -67,7 +67,7 @@ Scope of milestone v1.0 (the POC, DEC-05). Each maps to exactly one roadmap phas
 - [ ] **COL-06**: A water-safety mask keeps vanilla-style caves from forming within N blocks under sea, lake or river beds (N is a parameter).
 - [ ] **CHK-01**: A block-level check over a generated area counts leaking river blocks and reports 0.
 - [ ] **FWG-01**: Creating a Tethys world in game opens the seed's finite world in the game process (created on first open, reopened from stored data after); the mod no longer opens per-continent tiles; a per-tile save is refused with the `tethys.error.old_save` message.
-- [ ] **FWG-02**: The world history fields regions read are persisted beside the broad files, so reopening skips the history, and a region built from the stored data is byte-identical to one built from the fresh history.
+- [x] **FWG-02**: The world history fields regions read are persisted beside the broad files, so reopening skips the history, and a region built from the stored data is byte-identical to one built from the fresh history.
 - [ ] **FWG-03**: A block column in game is the viewer's column: one engine function (`DetailSource::height_at` bilinear plus `column_from_height`) is shared by the viewer profile and chunk fill, game x/z equal viewer playable x/z, and an automated check compares them.
 - [x] **FWG-04**: Past the playable square the game shows flat open ocean (`ocean_column`) with no simulation.
 - [ ] **FWG-05**: A new world spawns on a dry, gentle soil column of a continent (landmass of at least 40,000 km2) nearest the world centre.
@@ -170,7 +170,7 @@ Which phases cover which requirements. Each requirement maps to exactly one phas
 | PERF-02 | Phase 6 | Pending |
 | POC-01 | Phase 6 | Pending |
 | FWG-01 | Phase 02.3 | Pending |
-| FWG-02 | Phase 02.3 | Pending |
+| FWG-02 | Phase 02.3 | Complete |
 | FWG-03 | Phase 02.3 | Pending |
 | FWG-04 | Phase 02.3 | Complete |
 | FWG-05 | Phase 02.3 | Pending |

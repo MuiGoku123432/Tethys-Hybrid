@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "02.3"
 current_phase_name: Finite World in Game
 status: executing
-stopped_at: Completed 02.3-01-PLAN.md
-last_updated: "2026-11-28T03:54:40.302Z"
+stopped_at: Completed 02.3-02-PLAN.md
+last_updated: "2026-11-28T04:41:47.691Z"
 last_activity: 2026-11-27
 last_activity_desc: Phase 02.3 execution started
-state_head: 414e28187e92f1c9caeae2e03e7a97113d9ccd74
+state_head: d14c901eb4c561513609c61a23e107c95baf4677
 progress:
   total_phases: 12
   completed_phases: 4
   total_plans: 55
-  completed_plans: 49
+  completed_plans: 50
 milestone_name: POC
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-11-21)
 ## Current Position
 
 Phase: 02.3 (Finite World in Game) — EXECUTING
-Plan: 2 of 7
+Plan: 3 of 7
 Status: Ready to execute
 U14 (more mountain ranges): plans 02.2-01 to 02.2-07 complete. 02.2-06 (Colorado platform plateaus, scaled lift to a 1.5-2 km target top, world key fix) and 02.2-07 (Altiplano: choice A, wedge widened 2.5 times via world_params, fold taper in wide retro-arc belts; world 8, broad 11, region 10) both had their flyovers approved on 2026-11-27. Next: Phase 02.2 close-out (verification)
 Last activity: 2026-11-27 — Phase 02.3 execution started
@@ -115,6 +115,7 @@ Progress: [███░░░░░░░] 33%
 | Phase 02.2 P06 | about 3.5 h working (17 h wall clock) | 4 tasks | 12 files |
 | Phase 02.2 P07 | 2.5h | 3 tasks | 5 files |
 | Phase 02.3 P01 | 120 min | 2 tasks | 13 files |
+| Phase 02.3 P02 | 50 min | 2 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -236,6 +237,8 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 02.3]: OVERVIEW_MAX_SIDE and CHUNK_CELLS live in tethys-engine world::sample (re-exported from tethys-render::world); WorldLayout methods use them
 - [Phase 02.3]: create keeps its signature: engine::prepare (override check and pin v2) on the JVM thread, OpenWorld::open on a 64 MiB-stack tethys-create thread
 - [Phase 02.3]: OpenWorld::spawn (tracer rule) tries up to 16 nearest gentle-land cells; plan 05 replaces it with the continent census
+- [Phase 02.3]: load_broad takes no BroadSpec argument; OpenWorld::open takes the log sink as &dyn Fn(&str) (not an Arc); reopen also rejects a history whose grid side differs from the world's coarse cells
+- [Phase 02.3]: Saved finite worlds reopen from the history sidecar (world/history-<key16>.bin, layout version 1): 0.4 s at 98,304 blocks, 1.6 s at 196,608; the sidecar stays out of BroadFiles so ENG-08 and region keys do not move
 
 ### Pending Todos
 
@@ -278,6 +281,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-28T03:54:40.122Z
-Stopped at: Completed 02.3-01-PLAN.md
+Last session: 2026-11-28T04:41:47.495Z
+Stopped at: Completed 02.3-02-PLAN.md
 Resume file: None
