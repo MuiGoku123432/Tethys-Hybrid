@@ -383,6 +383,25 @@ impl BuildControl {
     pub fn states(&self) -> Vec<RegionState> {
         self.lock().states.clone()
     }
+
+    /// Replaces the foci (stub).
+    pub fn set_foci(&self, _foci: &[(i64, i64)]) {}
+
+    /// Asks for region `index` ahead of the rest (stub).
+    pub fn demand(&self, _index: (u32, u32)) {}
+
+    /// Waits for region `index` (stub).
+    pub fn wait(&self, _index: (u32, u32)) -> Result<RegionState, EngineError> {
+        Ok(RegionState::Queued)
+    }
+
+    /// Whether the builder is paused on low disk space (stub).
+    pub fn paused(&self) -> bool {
+        false
+    }
+
+    /// Stops the build and wakes every waiter with `reason` (stub).
+    pub fn fail(&self, _reason: &str) {}
 }
 
 /// Squared distance, in doubled blocks, from region `index`'s core centre to
@@ -756,6 +775,259 @@ pub fn prune_worlds(out: &Path) -> std::io::Result<Vec<CachedWorld>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
+
+    const SIDE: u32 = 4;
+
+    /// A 4 x 4 grid whose builds return at once; one region is skipped, one
+    /// fails, and the rest succeed.
+    struct FakeJobs {
+        dir: PathBuf,
+        skipped: Option<(u32, u32)>,
+        failing: Option<(u32, u32)>,
+    }
+
+    impl FakeJobs {
+        fn new(name: &str) -> FakeJobs {
+            let dir = std::env::temp_dir()
+                .join(format!("tethys-builder-test-{}-{name}", std::process::id()));
+            std::fs::create_dir_all(&dir).expect("test directory");
+            FakeJobs {
+                dir,
+                skipped: None,
+                failing: None,
+            }
+        }
+    }
+
+    impl Drop for FakeJobs {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    impl RegionJobs for FakeJobs {
+        fn side(&self) -> u32 {
+            SIDE
+        }
+        fn dir(&self) -> &Path {
+            &self.dir
+        }
+        fn cached(&self, _index: (u32, u32)) -> bool {
+            false
+        }
+        fn skipped(&self, index: (u32, u32)) -> bool {
+            self.skipped == Some(index)
+        }
+        fn build(&self, index: (u32, u32)) -> Result<PathBuf, EngineError> {
+            if self.failing == Some(index) {
+                return Err(EngineError::Stage {
+                    stage: "region",
+                    message: "the fake build fails".to_owned(),
+                });
+            }
+            Ok(self.dir.join(format!("{}-{}.tmap", index.0, index.1)))
+        }
+    }
+
+    fn one_worker() -> BuildOptions {
+        BuildOptions {
+            workers: 1,
+            min_free_bytes: 0,
+            recheck: Duration::from_secs(10),
+        }
+    }
+
+    /// The block at the centre of region `index`'s core.
+    fn centre((x, z): (u32, u32)) -> (i64, i64) {
+        assert_eq!(REGION_CORE_BLOCKS % 2, 0);
+        (
+            (2 * i64::from(x) + 1) * REGION_CORE_BLOCKS / 2,
+            (2 * i64::from(z) + 1) * REGION_CORE_BLOCKS / 2,
+        )
+    }
+
+    /// Every region of the grid in the order a builder should take it: the
+    /// demanded ones first, then by distance (in regions) to the nearest of
+    /// `foci`, row-major among equals.
+    fn expected_order(foci: &[(u32, u32)], demanded: &[(u32, u32)]) -> Vec<(u32, u32)> {
+        let mut all: Vec<(u32, u32)> = (0..SIDE * SIDE).map(|i| (i % SIDE, i / SIDE)).collect();
+        all.sort_by_key(|&(x, z)| {
+            let nearest = foci
+                .iter()
+                .map(|&(fx, fz)| {
+                    (i64::from(x) - i64::from(fx)).pow(2) + (i64::from(z) - i64::from(fz)).pow(2)
+                })
+                .min()
+                .expect("at least one focus");
+            (!demanded.contains(&(x, z)), nearest)
+        });
+        all
+    }
+
+    /// The order a single worker builds `jobs` in after `steer` set up the
+    /// control.
+    fn build_order(jobs: &FakeJobs, control: &BuildControl) -> Vec<(u32, u32)> {
+        let started = Mutex::new(Vec::new());
+        let summary = build_regions(jobs, control, &one_worker(), &|event| {
+            if let BuildEvent::Started { index } = event {
+                started.lock().expect("started").push(*index);
+            }
+        })
+        .expect("the build runs");
+        assert!(summary.failed.is_empty(), "{:?}", summary.failed);
+        started.into_inner().expect("started")
+    }
+
+    #[test]
+    fn a_demanded_region_is_taken_before_nearer_ones() {
+        let jobs = FakeJobs::new("demand");
+        let control = BuildControl::new(centre((0, 0)));
+        control.demand((3, 3));
+        control.demand((2, 3));
+        assert_eq!(
+            build_order(&jobs, &control),
+            expected_order(&[(0, 0)], &[(3, 3), (2, 3)])
+        );
+    }
+
+    #[test]
+    fn three_foci_order_the_grid_by_the_nearest_focus() {
+        let jobs = FakeJobs::new("foci");
+        let control = BuildControl::new(centre((0, 0)));
+        let foci = [(0, 3), (3, 0), (2, 2)];
+        control.set_foci(&foci.map(centre));
+        assert_eq!(build_order(&jobs, &control), expected_order(&foci, &[]));
+    }
+
+    #[test]
+    fn set_focus_is_set_foci_of_one() {
+        let jobs = FakeJobs::new("one-focus");
+        let control = BuildControl::new(centre((0, 0)));
+        control.set_focus(centre((3, 1)));
+        let by_focus = build_order(&jobs, &control);
+        let other = BuildControl::new(centre((0, 0)));
+        other.set_foci(&[centre((3, 1))]);
+        assert_eq!(by_focus, build_order(&jobs, &other));
+        assert_eq!(by_focus, expected_order(&[(3, 1)], &[]));
+    }
+
+    #[test]
+    fn no_foci_keep_the_last_ones() {
+        let jobs = FakeJobs::new("no-foci");
+        let control = BuildControl::new(centre((0, 0)));
+        control.set_foci(&[centre((3, 3))]);
+        control.set_foci(&[]);
+        assert_eq!(build_order(&jobs, &control), expected_order(&[(3, 3)], &[]));
+    }
+
+    #[test]
+    fn wait_returns_each_regions_final_state() {
+        let mut jobs = FakeJobs::new("wait");
+        jobs.skipped = Some((1, 1));
+        jobs.failing = Some((2, 2));
+        let control = BuildControl::new(centre((0, 0)));
+        let opts = BuildOptions {
+            workers: 2,
+            ..one_worker()
+        };
+        // The waiters start before the build does: they block while the
+        // states are not initialised and are woken by its progress.
+        let (done, skipped, failed) = std::thread::scope(|scope| {
+            let done = scope.spawn(|| control.wait((0, 0)));
+            let skipped = scope.spawn(|| control.wait((1, 1)));
+            let failed = scope.spawn(|| control.wait((2, 2)));
+            build_regions(&jobs, &control, &opts, &|_| {}).expect("the build runs");
+            (
+                done.join().expect("waiter"),
+                skipped.join().expect("waiter"),
+                failed.join().expect("waiter"),
+            )
+        });
+        assert_eq!(done.expect("wait"), RegionState::Done);
+        assert_eq!(skipped.expect("wait"), RegionState::Skipped);
+        let RegionState::Failed(reason) = failed.expect("wait") else {
+            panic!("a failing build must report Failed");
+        };
+        assert!(reason.contains("the fake build fails"), "{reason}");
+    }
+
+    #[test]
+    fn wait_on_a_region_off_the_grid_is_an_error() {
+        let jobs = FakeJobs::new("off-grid");
+        let control = BuildControl::new(centre((0, 0)));
+        build_regions(&jobs, &control, &one_worker(), &|_| {}).expect("the build runs");
+        let Err(e) = control.wait((SIDE, 0)) else {
+            panic!("a region off the grid never gets built");
+        };
+        assert!(e.to_string().contains("4,0"), "{e}");
+    }
+
+    #[test]
+    fn cancel_wakes_a_waiter_on_a_queued_region_with_an_error() {
+        let jobs = FakeJobs::new("cancel");
+        let control = BuildControl::new(centre((0, 0)));
+        let (before, after) = std::thread::scope(|scope| {
+            let before = scope.spawn(|| control.wait((2, 1)));
+            control.cancel();
+            let summary =
+                build_regions(&jobs, &control, &one_worker(), &|_| {}).expect("the build runs");
+            assert!(summary.cancelled);
+            (before.join().expect("waiter"), control.wait((3, 3)))
+        });
+        for result in [before, after] {
+            let Err(e) = result else {
+                panic!("a cancelled build never builds a queued region");
+            };
+            assert!(e.to_string().contains("cancel"), "{e}");
+        }
+    }
+
+    #[test]
+    fn fail_wakes_a_waiter_before_the_states_exist() {
+        let control = BuildControl::new(centre((0, 0)));
+        let result = std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| control.wait((1, 2)));
+            control.fail("the builder could not start");
+            waiter.join().expect("waiter")
+        });
+        let Err(e) = result else {
+            panic!("a failed builder never builds the region");
+        };
+        assert!(e.to_string().contains("could not start"), "{e}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn paused_reports_the_low_disk_pause() {
+        let jobs = FakeJobs::new("paused");
+        let control = BuildControl::new(centre((0, 0)));
+        assert!(!control.paused());
+        let opts = BuildOptions {
+            workers: 1,
+            // No disk has this much free space.
+            min_free_bytes: u64::MAX,
+            recheck: Duration::from_secs(10),
+        };
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let seen = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                build_regions(&jobs, &control, &opts, &|event| {
+                    if matches!(event, BuildEvent::Paused { .. }) {
+                        tx.lock().expect("sender").send(()).expect("receiver");
+                    }
+                })
+                .expect("the build runs");
+            });
+            rx.recv().expect("the builder pauses");
+            let seen = control.paused();
+            control.cancel();
+            seen
+        });
+        assert!(seen, "the builder paused but paused() says it did not");
+        assert!(!control.states().contains(&RegionState::Done));
+    }
 
     #[test]
     fn a_selection_off_the_region_grid_is_refused() {
