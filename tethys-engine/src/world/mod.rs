@@ -97,6 +97,66 @@ pub struct World {
     pub files: BroadFiles,
 }
 
+/// What a world open is doing. The numeric codes are the stage ids the mod's
+/// loading screen maps to its text; they never change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Stage {
+    /// Reading a stored world back.
+    Reading = 1,
+    /// The world history: one report per step.
+    Tectonics = 2,
+    /// Choosing the world edge.
+    Cut = 3,
+    /// The broad terrain pass.
+    Broad = 4,
+    /// Writing the broad tiles and sidecars.
+    BroadFiles = 5,
+    /// Writing the history sidecar.
+    HistoryFiles = 6,
+    /// Waiting for the regions around spawn (reported by the mod's spawn code).
+    Spawn = 7,
+}
+
+impl Stage {
+    /// The stage id.
+    pub fn code(self) -> u32 {
+        self as u32
+    }
+
+    /// The share of the whole creation this stage covers, as `(start, end)`
+    /// percent. Weights come from the first measured creation (history about
+    /// nine tenths of it); tune them only from a measured run.
+    fn band(self) -> (u64, u64) {
+        match self {
+            Stage::Reading | Stage::Spawn => (0, 100),
+            Stage::Tectonics => (0, 90),
+            Stage::Cut => (90, 91),
+            Stage::Broad => (91, 98),
+            Stage::BroadFiles => (98, 99),
+            Stage::HistoryFiles => (99, 100),
+        }
+    }
+}
+
+/// How far a world open is: `done` of `total` steps of `stage`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Progress {
+    pub stage: Stage,
+    pub done: u64,
+    pub total: u64,
+}
+
+impl Progress {
+    /// The overall percent, 0 to 100, in integer arithmetic. The creation
+    /// stages share one rising scale; reading and the spawn wait are their own
+    /// 0 to 100. No steps (`total` 0) is the end of the stage's band.
+    pub fn percent(&self) -> u32 {
+        let _ = self.stage.band();
+        0
+    }
+}
+
 /// Creates the world of `config` under `out`: sweeps stale temp files from
 /// its world and broad directories, runs the world history, the cut and the
 /// broad pass, and writes the broad tiles and sidecars.
@@ -1126,5 +1186,68 @@ mod tests {
         assert_eq!(e.field, "only");
         assert!(e.message.contains("12,3"), "{}", e.message);
         assert!(check_in_grid(&[(3, 8)], 8).is_err());
+    }
+
+    fn at(stage: Stage, done: u64, total: u64) -> u32 {
+        Progress { stage, done, total }.percent()
+    }
+
+    #[test]
+    fn progress_percent_follows_the_stage_bands() {
+        assert_eq!(at(Stage::Tectonics, 0, 10), 0);
+        assert_eq!(at(Stage::Tectonics, 5, 10), 45);
+        assert_eq!(at(Stage::Tectonics, 10, 10), 90);
+        assert_eq!(at(Stage::Cut, 0, 1), 90);
+        assert_eq!(at(Stage::Cut, 1, 1), 91);
+        assert_eq!(at(Stage::Broad, 1, 1), 98);
+        assert_eq!(at(Stage::BroadFiles, 1, 1), 99);
+        assert_eq!(at(Stage::HistoryFiles, 1, 1), 100);
+        assert_eq!(at(Stage::Reading, 3, 4), 75);
+        assert_eq!(at(Stage::Spawn, 0, 0), 100);
+    }
+
+    #[test]
+    fn progress_percent_never_passes_100() {
+        assert_eq!(at(Stage::Reading, 9, 4), 100);
+        assert_eq!(at(Stage::HistoryFiles, 7, 1), 100);
+        assert_eq!(at(Stage::Tectonics, u64::MAX, 1), 90);
+        assert_eq!(at(Stage::Tectonics, 0, 0), 90);
+    }
+
+    #[test]
+    fn the_creation_stages_run_in_one_rising_scale() {
+        let order = [
+            (Stage::Tectonics, 10),
+            (Stage::Cut, 1),
+            (Stage::Broad, 1),
+            (Stage::BroadFiles, 1),
+            (Stage::HistoryFiles, 1),
+        ];
+        let mut last = 0;
+        for (stage, total) in order {
+            for done in 0..=total {
+                let p = at(stage, done, total);
+                assert!(p >= last, "{stage:?} {done}/{total} fell from {last} to {p}");
+                last = p;
+            }
+        }
+        assert_eq!(last, 100);
+    }
+
+    #[test]
+    fn stage_codes_are_the_ids_the_mod_maps() {
+        let codes: Vec<u32> = [
+            Stage::Reading,
+            Stage::Tectonics,
+            Stage::Cut,
+            Stage::Broad,
+            Stage::BroadFiles,
+            Stage::HistoryFiles,
+            Stage::Spawn,
+        ]
+        .iter()
+        .map(|s| s.code())
+        .collect();
+        assert_eq!(codes, [1, 2, 3, 4, 5, 6, 7]);
     }
 }
