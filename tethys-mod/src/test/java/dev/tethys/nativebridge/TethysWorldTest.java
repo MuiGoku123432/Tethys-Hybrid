@@ -117,13 +117,32 @@ class TethysWorldTest {
     }
 
     @Test
-    void aSavePinnedByAnotherVersionIsRefused() throws IOException {
+    void aSaveMadeByThePerContinentVersionIsRefusedAsAnOldSave() throws IOException {
         Path cache = worldDir.resolve("old-pin");
         Files.createDirectories(cache);
-        Files.writeString(cache.resolve("world.pin"), "tethys world pin v1\nengine 0.1.0\n");
+        Path pin = cache.resolve("world.pin");
+        String text = "tethys world pin v1\nengine 0.1.0\n";
+        Files.writeString(pin, text);
+        TethysWorld world = new TethysWorld(GAME_DIR, 1, cache, "{}", SETTINGS);
+        TethysOldSaveException e = assertThrows(TethysOldSaveException.class, () -> world.columnAt(0, 0));
+        assertTrue(e.getMessage().contains("world.pin"), e.getMessage());
+        assertEquals(text, Files.readString(pin), "the old save's pin was touched");
+        try (var files = Files.list(cache)) {
+            assertEquals(1, files.count(), "the refusal wrote into the old save");
+        }
+    }
+
+    @Test
+    void aPinOfAnotherWorldIsAnEngineErrorNotAnOldSave() throws IOException {
+        Path cache = worldDir.resolve("other-world-pin");
+        Files.createDirectories(cache);
+        String text = "tethys world pin v2\nengine 0.1.0\nschema 1\nseed 1\nworld_key " + "0".repeat(64) + "\n";
+        Files.writeString(cache.resolve("world.pin"), text);
         TethysWorld world = new TethysWorld(GAME_DIR, 1, cache, "{}", SETTINGS);
         TethysEngineException e = assertThrows(TethysEngineException.class, () -> world.columnAt(0, 0));
+        assertTrue(!(e instanceof TethysOldSaveException), "a v2 pin of another world is not an old save");
         assertTrue(e.getMessage().contains("world.pin"), e.getMessage());
+        assertEquals(text, Files.readString(cache.resolve("world.pin")));
     }
 
     @Test

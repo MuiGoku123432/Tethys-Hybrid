@@ -30,6 +30,11 @@ pub(crate) enum BridgeError {
         /// What to do about the mismatch.
         detail: String,
     },
+    /// The save was made by the per-continent Tethys: its pin is the old layout.
+    OldSave {
+        /// The pin file that names the old layout.
+        path: PathBuf,
+    },
 }
 
 impl fmt::Display for BridgeError {
@@ -45,6 +50,12 @@ impl fmt::Display for BridgeError {
             BridgeError::WorldPin { path, detail } => {
                 write!(f, "world pin {}: {detail}", path.display())
             }
+            BridgeError::OldSave { path } => write!(
+                f,
+                "old save: world pin {} was written by the per-continent Tethys; \
+                 this version opens only finite worlds",
+                path.display()
+            ),
         }
     }
 }
@@ -57,7 +68,8 @@ impl std::error::Error for BridgeError {
             | BridgeError::Argument(_)
             | BridgeError::UnknownHandle(_)
             | BridgeError::Poisoned(_)
-            | BridgeError::WorldPin { .. } => None,
+            | BridgeError::WorldPin { .. }
+            | BridgeError::OldSave { .. } => None,
         }
     }
 }

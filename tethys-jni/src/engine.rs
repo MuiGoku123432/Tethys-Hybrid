@@ -252,6 +252,39 @@ mod tests {
     }
 
     #[test]
+    fn a_per_tile_pin_is_refused_as_an_old_save_and_the_save_is_untouched() {
+        let dir = TempDir::new("old-save");
+        std::fs::create_dir_all(&dir.0).expect("save dir");
+        let pin = dir.0.join(WORLD_PIN);
+        std::fs::write(&pin, "tethys world pin v1\nengine 0.1.0\nseed 1\n").expect("v1 pin");
+        std::fs::create_dir_all(dir.0.join("regions")).expect("a save directory");
+        std::fs::write(dir.0.join("regions").join("r.tmap"), b"tile").expect("a save file");
+        let before = hash_tree(&dir.0).expect("hash before");
+        let refused = prepare(1, &dir.0, "{}").expect_err("a v1 pin is an old save");
+        assert!(
+            matches!(&refused, BridgeError::OldSave { path } if path.ends_with(WORLD_PIN)),
+            "{refused}"
+        );
+        assert!(refused.to_string().contains("world.pin"), "{refused}");
+        assert_eq!(hash_tree(&dir.0).expect("hash after"), before);
+    }
+
+    #[test]
+    fn a_v2_pin_of_another_world_is_a_pin_mismatch_not_an_old_save() {
+        let dir = TempDir::new("other-key");
+        std::fs::create_dir_all(&dir.0).expect("save dir");
+        let other = format!(
+            "{WORLD_PIN_HEADER}\nengine 0.1.0\nschema 1\nseed 1\nworld_key {}\n",
+            "0".repeat(64)
+        );
+        std::fs::write(dir.0.join(WORLD_PIN), other).expect("v2 pin of another world");
+        let before = hash_tree(&dir.0).expect("hash before");
+        let refused = prepare(1, &dir.0, "{}").expect_err("another world key");
+        assert!(matches!(refused, BridgeError::WorldPin { .. }), "{refused}");
+        assert_eq!(hash_tree(&dir.0).expect("hash after"), before);
+    }
+
+    #[test]
     fn an_unknown_override_section_fails_before_the_pin_is_written() {
         let dir = TempDir::new("bad-section");
         let refused = prepare(1, &dir.0, r#"{"wrold_map":{}}"#).expect_err("a typo");
