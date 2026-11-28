@@ -286,7 +286,7 @@ Plans:
 **Requirements**: FWG-01, FWG-02, FWG-03, FWG-04, FWG-05, FWG-06, FWG-07, FWG-08, FWG-09, FWG-10
 **Depends on:** Phase 02.2 (finite world engine, world-wide passes, background region builder and cache)
 **Decided:** 2026-11-25 (user): updating the mod is its own phase after 02.2; 02.2 stays judged in the viewer only.
-**Plans:** 3/7 plans executed
+**Plans:** 4/7 plans executed
 
 **Scope:**
 - JNI and the chunk generator open the finite world per seed instead of per-continent tiles.
@@ -310,7 +310,7 @@ Plans:
 - [x] 02.3-03-PLAN.md — Background builder nearest any player (demand, wait, foci, low-disk log); open in LevelEvent.Load; sticky failure
 
 **Wave 4** *(blocked on Wave 3 completion)*
-- [ ] 02.3-04-PLAN.md — Loading-screen progress (S1): engine stage ids and per-step history hook, JNI progress polling, client overlay, lang keys, UI-SPEC stage list corrected
+- [x] 02.3-04-PLAN.md — Loading-screen progress (S1): engine stage ids and per-step history hook, JNI progress polling, client overlay, lang keys, UI-SPEC stage list corrected
 
 **Wave 5** *(blocked on Wave 4 completion)*
 - [ ] 02.3-05-PLAN.md — Spawn on a continent, spawn regions warmed before join (S2), old-save refusal and creation-failure messages (S3), in-process memory logged
