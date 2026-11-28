@@ -29,11 +29,16 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 /**
- * Fills Distant Horizons 64x64-column tiles from {@link TethysWorld#fillChunk}, with no chunk generation.
+ * Fills Distant Horizons 64x64-column tiles from {@link TethysWorld#fillChunkLod}, with no chunk generation.
+ *
+ * <p>A tile never waits for a region build: where a region is built its columns are exact, elsewhere they
+ * come from the broad pass. A tile filled partly from the broad pass is marked so DH asks for it again
+ * (when DH's internals allow it), and the repeat fill reads the region once it is built.
  *
  * <p>With the features pass on, the first request for a tile is answered from Rust and the tile is
  * marked for a second pass; DH's repeat request then goes to DH's own generator, which runs the normal
- * chunk pipeline (trees and other features, no structures) and replaces the bare tile.
+ * chunk pipeline (trees and other features, no structures) and replaces the bare tile. That pass is real
+ * chunk generation, which does wait for regions.
  */
 final class RustLodGenerator implements IDhApiWorldGenerator {
     /** note: same cap depth and layering as TethysChunkGenerator.blockAt, which is private; a copy. */
@@ -53,6 +58,7 @@ final class RustLodGenerator implements IDhApiWorldGenerator {
     private final IDhApiLevelWrapper wrapper;
     private final TethysChunkGenerator generator;
     private final boolean featuresPass;
+    private final boolean reRequest;
     private final int minY;
     private final int maxYExclusive;
 
@@ -74,13 +80,20 @@ final class RustLodGenerator implements IDhApiWorldGenerator {
 
     private final AtomicLong rustTiles = new AtomicLong();
     private final AtomicLong featureTiles = new AtomicLong();
+    private final AtomicLong coarseTiles = new AtomicLong();
     private final AtomicLong failures = new AtomicLong();
     private final AtomicLong lastLog = new AtomicLong(System.nanoTime());
 
-    RustLodGenerator(IDhApiLevelWrapper wrapper, ServerLevel level, TethysChunkGenerator generator, boolean featuresPass) {
+    /**
+     * @param reRequest whether DH's internals can mark a tile for a repeat request, which a tile filled
+     *     partly from the broad pass needs to be filled again from its built region
+     */
+    RustLodGenerator(IDhApiLevelWrapper wrapper, ServerLevel level, TethysChunkGenerator generator,
+            boolean featuresPass, boolean reRequest) {
         this.wrapper = wrapper;
         this.generator = generator;
         this.featuresPass = featuresPass;
+        this.reRequest = reRequest;
         this.minY = level.getMinBuildHeight();
         this.maxYExclusive = level.getMaxBuildHeight();
         this.bedrock = block(Blocks.BEDROCK.defaultBlockState());
@@ -205,9 +218,10 @@ final class RustLodGenerator implements IDhApiWorldGenerator {
         int[] s = new int[TethysWorld.CHUNK_COLUMNS];
         int[] w = new int[TethysWorld.CHUNK_COLUMNS];
         byte[] m = new byte[TethysWorld.CHUNK_COLUMNS];
+        boolean exact = true;
         for (int cz = 0; cz < width / 16; cz++) {
             for (int cx = 0; cx < width / 16; cx++) {
-                world.fillChunk(chunkMinX + cx, chunkMinZ + cz, s, w, m);
+                exact &= world.fillChunkLod(chunkMinX + cx, chunkMinZ + cz, s, w, m);
                 for (int z = 0; z < 16; z++) {
                     int to = (cz * 16 + z) * width + cx * 16;
                     System.arraycopy(s, z * 16, surface, to, 16);
@@ -238,6 +252,9 @@ final class RustLodGenerator implements IDhApiWorldGenerator {
             }
         }
         if (featuresPass) {
+            DhInternals.requestSecondPass(source);
+        } else if (!exact && reRequest) {
+            coarseTiles.incrementAndGet();
             DhInternals.requestSecondPass(source);
         }
     }
@@ -302,7 +319,8 @@ final class RustLodGenerator implements IDhApiWorldGenerator {
     }
 
     private void logStats() {
-        TethysDh.LOGGER.info("[tethys-dh] tiles from Rust: {}, tiles redone with features: {}, failures: {}",
-                rustTiles.get(), featureTiles.get(), failures.get());
+        TethysDh.LOGGER.info("[tethys-dh] tiles from Rust: {}, tiles redone with features: {},"
+                + " tiles asked for again after a broad-pass fill: {}, failures: {}",
+                rustTiles.get(), featureTiles.get(), coarseTiles.get(), failures.get());
     }
 }
