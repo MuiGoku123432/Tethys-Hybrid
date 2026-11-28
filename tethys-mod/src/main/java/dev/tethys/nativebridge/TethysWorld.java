@@ -10,6 +10,9 @@ import java.nio.file.Path;
  * or chunk in a region that is not built yet waits for it, with no time-out, and fails with an error
  * naming the region if its build failed or the world was closed meanwhile. A failed {@link #open} is
  * remembered: later calls throw the same failure instead of creating the world again.
+ *
+ * <p>Distant terrain reads ({@link #fillChunkLod}, {@link #fillLodTile}, {@link #columnNow}) never
+ * wait: where a region is not built they answer from the broad pass.
  */
 public final class TethysWorld implements AutoCloseable {
     /** Columns in one chunk. */
@@ -88,16 +91,51 @@ public final class TethysWorld implements AutoCloseable {
 
     /**
      * Fills the three 256-entry arrays with the columns of chunk ({@code cx}, {@code cz}), indexed
-     * {@code (z & 15) * 16 + (x & 15)}.
+     * {@code (z & 15) * 16 + (x & 15)}. Waits for a region that is not built yet.
      */
     public void fillChunk(int cx, int cz, int[] surfaceY, int[] waterY, byte[] material) {
         TethysNative.fillChunk(handle(), cx, cz, surfaceY, waterY, material);
     }
 
-    /** The column at block ({@code x}, {@code z}), from the same data {@link #fillChunk} uses. */
+    /**
+     * As {@link #fillChunk}, but never waits for a region build: columns over a region that is not
+     * built come from the broad pass.
+     *
+     * @return true when every column came from built regions, so the arrays equal what
+     *     {@link #fillChunk} fills
+     */
+    public boolean fillChunkLod(int cx, int cz, int[] surfaceY, int[] waterY, byte[] material) {
+        return TethysNative.fillChunkLod(handle(), cx, cz, surfaceY, waterY, material);
+    }
+
+    /**
+     * Samples a 32 by 32 grid at the centers of voxels of side 2^lod, into three 1024-entry planes
+     * (surface y, water y, material code). {@code lod} is 0 to 4 and the array has 3,072 entries.
+     * Never waits for a region build; over a region that is not built the broad pass answers.
+     *
+     * <p>The TethysVoxy add-on looks this method up by name and signature: do not change them.
+     */
+    public void fillLodTile(int originX, int originZ, int lod, int[] planes) {
+        TethysNative.fillLodTile(handle(), originX, originZ, lod, planes);
+    }
+
+    /**
+     * The column at block ({@code x}, {@code z}), from the same data {@link #fillChunk} uses. Waits
+     * for a region that is not built yet. The TethysVoxy add-on calls this method: do not change it.
+     */
     public Column columnAt(int x, int z) {
         int[] out = new int[3];
         TethysNative.columnAt(handle(), x, z, out);
+        return new Column(out[0], out[1], out[2]);
+    }
+
+    /**
+     * The column at block ({@code x}, {@code z}) without waiting for a region build: over a region
+     * that is not built the broad pass answers.
+     */
+    public Column columnNow(int x, int z) {
+        int[] out = new int[3];
+        TethysNative.columnNow(handle(), x, z, out);
         return new Column(out[0], out[1], out[2]);
     }
 

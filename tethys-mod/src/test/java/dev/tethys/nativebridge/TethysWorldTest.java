@@ -3,13 +3,18 @@ package dev.tethys.nativebridge;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -105,6 +110,49 @@ class TethysWorldTest {
         TethysEngineException e = assertThrows(TethysEngineException.class,
                 () -> TethysNative.fillChunk(0, 0, 0, new int[256], new int[256], new byte[256]));
         assertTrue(e.getMessage().contains("unknown engine handle"), e.getMessage());
+    }
+
+    @Test
+    void theTethysVoxyAddOnsEntryPointsAreWhereItLooksForThem() throws Exception {
+        // The add-on (a separate project) finds these by name and signature; changing one breaks its jar.
+        assertEquals(void.class, MethodHandles.publicLookup().findVirtual(TethysWorld.class, "fillLodTile",
+                MethodType.methodType(void.class, int.class, int.class, int.class, int[].class)).type().returnType());
+        Method columnAt = TethysWorld.class.getMethod("columnAt", int.class, int.class);
+        assertSame(TethysWorld.Column.class, columnAt.getReturnType());
+        for (String accessor : new String[] {"surfaceY", "waterY", "material"}) {
+            assertSame(int.class, TethysWorld.Column.class.getMethod(accessor).getReturnType(), accessor);
+        }
+        // The generator extends a Minecraft class that the unit-test classpath lacks, so it is read as text.
+        String generator = Files.readString(Path.of("src/main/java/dev/tethys/TethysChunkGenerator.java"));
+        assertTrue(generator.contains("public final class TethysChunkGenerator "), "the generator is public");
+        assertTrue(generator.contains("public TethysWorld world()"), "world() is public and returns TethysWorld");
+    }
+
+    @Test
+    void lodReadsRejectBadArgumentsBeforeTheHandleIsLookedUp() {
+        int[] planes = new int[3_072];
+        for (int lod : new int[] {-1, 5}) {
+            TethysEngineException e = assertThrows(TethysEngineException.class,
+                    () -> TethysNative.fillLodTile(0, 0, 0, lod, planes));
+            assertTrue(e.getMessage().contains("invalid LOD " + lod), e.getMessage());
+        }
+        TethysEngineException shortPlanes = assertThrows(TethysEngineException.class,
+                () -> TethysNative.fillLodTile(0, 0, 0, 0, new int[1_024]));
+        assertTrue(shortPlanes.getMessage().contains("out has length 1024, expected 3072"),
+                shortPlanes.getMessage());
+        assertThrows(TethysEngineException.class, () -> TethysNative.fillLodTile(0, 0, 0, 0, null));
+        TethysEngineException unknown = assertThrows(TethysEngineException.class,
+                () -> TethysNative.fillLodTile(0, 0, 0, 4, planes));
+        assertTrue(unknown.getMessage().contains("unknown engine handle"), unknown.getMessage());
+
+        TethysWorld unopened = new TethysWorld(GAME_DIR, 1, worldDir.resolve("lod-never-opened"), null, SETTINGS);
+        assertThrows(TethysEngineException.class, () -> unopened.fillLodTile(0, 0, 5, planes));
+        assertThrows(TethysEngineException.class,
+                () -> TethysNative.fillChunkLod(0, 0, 0, new int[255], new int[256], new byte[256]));
+        assertThrows(TethysEngineException.class, () -> TethysNative.columnNow(0, 0, 0, new int[2]));
+        TethysEngineException noHandle = assertThrows(TethysEngineException.class,
+                () -> TethysNative.columnNow(0, 0, 0, new int[3]));
+        assertTrue(noHandle.getMessage().contains("unknown engine handle"), noHandle.getMessage());
     }
 
     @Test
@@ -281,5 +329,53 @@ class TethysWorldTest {
         Chunk secondA = Chunk.fill(world, cx, cz);
         firstA.assertSameAs(secondA);
         firstB.assertSameAs(secondB);
+    }
+
+    @Test
+    void lodReadsOfBuiltRegionsEqualTheExactReads() {
+        TethysWorld world = finiteWorld();
+        TethysWorld.Spawn spawn = world.findSpawn();
+        world.warm(spawn.x(), spawn.z(), 512);
+        int cx = spawn.x() >> 4;
+        int cz = spawn.z() >> 4;
+        Chunk exact = Chunk.fill(world, cx, cz);
+        Chunk lod = new Chunk(new int[TethysWorld.CHUNK_COLUMNS], new int[TethysWorld.CHUNK_COLUMNS],
+                new byte[TethysWorld.CHUNK_COLUMNS]);
+        assertTrue(world.fillChunkLod(cx, cz, lod.surface(), lod.water(), lod.material()),
+                "the spawn chunk's regions are built after warm");
+        exact.assertSameAs(lod);
+        assertEquals(world.columnAt(spawn.x(), spawn.z()), world.columnNow(spawn.x(), spawn.z()));
+
+        for (int lodLevel = 0; lodLevel <= 4; lodLevel++) {
+            int step = 1 << lodLevel;
+            int originX = spawn.x() - 16 * step;
+            int originZ = spawn.z() - 16 * step;
+            int[] planes = new int[3_072];
+            world.fillLodTile(originX, originZ, lodLevel, planes);
+            for (int j = 0; j < 32; j += 7) {
+                for (int i = 0; i < 32; i += 5) {
+                    TethysWorld.Column column = world.columnAt(originX + i * step + step / 2,
+                            originZ + j * step + step / 2);
+                    int k = j * 32 + i;
+                    assertEquals(new TethysWorld.Column(planes[k], planes[1_024 + k], planes[2_048 + k]), column,
+                            "lod " + lodLevel + " sample " + i + "," + j);
+                }
+            }
+        }
+    }
+
+    @Test
+    void lodReadsFarFromAnyBuiltRegionDoNotWait() {
+        TethysWorld world = finiteWorld();
+        world.findSpawn();
+        int far = 95_000;
+        // The corner of the world is the last place the builder reaches; a wait for it would
+        // outlast this limit by minutes.
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+            int[] planes = new int[3_072];
+            world.fillLodTile(far, far, 4, planes);
+            world.columnNow(far, far);
+            world.fillChunkLod(far >> 4, far >> 4, new int[256], new int[256], new byte[256]);
+        });
     }
 }

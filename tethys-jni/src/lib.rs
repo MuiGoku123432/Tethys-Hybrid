@@ -14,13 +14,13 @@ use std::path::PathBuf;
 use jni::objects::{
     JByteArray, JClass, JIntArray, JLongArray, JPrimitiveArray, JString, TypeArray,
 };
-use jni::sys::{jdouble, jint, jlong};
+use jni::sys::{jboolean, jdouble, jint, jlong};
 use jni::{Env, EnvUnowned, jni_mangle};
 use tethys_engine::column::ColumnSettings;
 use tethys_engine::params::Overrides;
 use tethys_engine::pipeline::EngineError;
 use tethys_engine::world::peak_memory_bytes;
-use tethys_engine::world::session::OpenWorld;
+use tethys_engine::world::session::{LOD_TILE_AREA, MAX_LOD, OpenWorld};
 
 use crate::engine::{CHUNK_COLUMNS, ChunkColumns};
 use crate::error::{BridgeError, ThrowTyped};
@@ -190,6 +190,60 @@ pub fn fill_chunk<'local>(
     .resolve::<ThrowTyped>()
 }
 
+/// Fills the three 256-entry arrays with the columns of chunk `(cx, cz)` without waiting for a region
+/// build, and returns whether every column came from built regions.
+#[jni_mangle("dev.tethys.nativebridge.TethysNative")]
+pub fn fill_chunk_lod<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    cx: jint,
+    cz: jint,
+    surface_y: JIntArray<'local>,
+    water_y: JIntArray<'local>,
+    material: JByteArray<'local>,
+) -> jboolean {
+    env.with_env(|env| -> Result<jboolean, BridgeError> {
+        check_array(env, "surfaceY", &surface_y, CHUNK_COLUMNS)?;
+        check_array(env, "waterY", &water_y, CHUNK_COLUMNS)?;
+        check_array(env, "material", &material, CHUNK_COLUMNS)?;
+        let (columns, exact) = engine::lookup(handle)?.fill_chunk_lod(cx, cz)?;
+        let chunk = ChunkColumns::new(&columns);
+        surface_y.set_region(env, 0, &chunk.surface_y)?;
+        water_y.set_region(env, 0, &chunk.water_y)?;
+        material.set_region(env, 0, &chunk.material)?;
+        Ok(jboolean::from(exact))
+    })
+    .resolve::<ThrowTyped>()
+}
+
+/// Samples the centers of a 32-square distant-terrain tile in one call, without waiting for a region
+/// build. `out` holds three contiguous planes: solid height, water height and surface material. This
+/// is the entry point the TethysVoxy add-on finds by name, so its name and signature are fixed.
+#[jni_mangle("dev.tethys.nativebridge.TethysNative")]
+pub fn fill_lod_tile<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    origin_x: jint,
+    origin_z: jint,
+    lod: jint,
+    out: JIntArray<'local>,
+) {
+    env.with_env(|env| -> Result<(), BridgeError> {
+        check_array(env, "out", &out, LOD_TILE_AREA * 3)?;
+        let lod = u32::try_from(lod)
+            .ok()
+            .filter(|&lod| lod <= MAX_LOD)
+            .ok_or_else(|| BridgeError::Argument(format!("invalid LOD {lod}")))?;
+        let planes =
+            engine::lookup(handle)?.fill_lod_tile(i64::from(origin_x), i64::from(origin_z), lod)?;
+        out.set_region(env, 0, &planes)?;
+        Ok(())
+    })
+    .resolve::<ThrowTyped>()
+}
+
 /// Writes `[surface_y, water_y, material]` of block `(x, z)` into `out`.
 #[jni_mangle("dev.tethys.nativebridge.TethysNative")]
 pub fn column_at<'local>(
@@ -203,6 +257,27 @@ pub fn column_at<'local>(
     env.with_env(|env| -> Result<(), BridgeError> {
         check_array(env, "out", &out, TRIPLE)?;
         let column = engine::lookup(handle)?.column(i64::from(x), i64::from(z))?;
+        let material = i32::from(column.material.code());
+        out.set_region(env, 0, &[column.surface_y, column.water_y, material])?;
+        Ok(())
+    })
+    .resolve::<ThrowTyped>()
+}
+
+/// Writes `[surface_y, water_y, material]` of block `(x, z)` into `out`, without waiting for a region
+/// build.
+#[jni_mangle("dev.tethys.nativebridge.TethysNative")]
+pub fn column_now<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    x: jint,
+    z: jint,
+    out: JIntArray<'local>,
+) {
+    env.with_env(|env| -> Result<(), BridgeError> {
+        check_array(env, "out", &out, TRIPLE)?;
+        let column = engine::lookup(handle)?.column_now(i64::from(x), i64::from(z))?;
         let material = i32::from(column.material.code());
         out.set_region(env, 0, &[column.surface_y, column.water_y, material])?;
         Ok(())

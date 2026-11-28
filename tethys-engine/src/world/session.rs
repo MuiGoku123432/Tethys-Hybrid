@@ -66,6 +66,15 @@ const SPAWN_BLOCK_WINDOW: i64 = 8;
 /// Cells tried for a spawn, continent cells and then island cells, before giving up.
 const SPAWN_CANDIDATES: usize = 64;
 
+/// Samples along one edge of a LOD tile.
+pub const LOD_TILE_EDGE: usize = 32;
+
+/// Samples in one plane of a LOD tile.
+pub const LOD_TILE_AREA: usize = LOD_TILE_EDGE * LOD_TILE_EDGE;
+
+/// Coarsest LOD of a tile: its voxels are `2^MAX_LOD` blocks wide.
+pub const MAX_LOD: u32 = 4;
+
 /// Core heights by region index.
 type RegionHeights = BTreeMap<(u32, u32), Arc<[f32]>>;
 
@@ -331,6 +340,15 @@ impl OpenWorld {
                 ));
             }
         }
+        self.load(index)
+    }
+
+    /// Region `index`'s core heights from the LRU or, for a region that is built, its file.
+    /// Never waits for a build.
+    fn load(&self, index: (u32, u32)) -> Result<Arc<[f32]>, EngineError> {
+        if let Some(heights) = self.lru().get(index) {
+            return Ok(heights);
+        }
         let Some(values) = self.data.files.load_region_height(index)? else {
             return Err(region_error(index, "its file is missing after the build"));
         };
@@ -342,31 +360,66 @@ impl OpenWorld {
         self.lru.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The regions that hold a detail cell in the given inclusive ranges, in
+    /// playable detail cells, row-major. Regions the broad pass serves are left
+    /// out, as in the viewer.
+    fn region_indices(
+        &self,
+        (x_lo, x_hi): (i64, i64),
+        (z_lo, z_hi): (i64, i64),
+    ) -> Vec<(u32, u32)> {
+        let side = i64::from(self.layout.regions_per_side);
+        let core = i64::from(REGION_CORE_CELLS);
+        let regions = |lo: i64, hi: i64| (lo.max(0) / core)..=(hi / core).min(side - 1);
+        let mut found = Vec::new();
+        if x_hi < 0 || z_hi < 0 {
+            return found;
+        }
+        for rz in regions(z_lo, z_hi) {
+            for rx in regions(x_lo, x_hi) {
+                if !self.data.skipped[(rz * side + rx) as usize] {
+                    found.push((rx as u32, rz as u32));
+                }
+            }
+        }
+        found
+    }
+
     /// The loaded core heights of every region that holds a detail cell in the
     /// given inclusive ranges, in playable detail cells, waiting for the
     /// builder to build each that is not built yet. Regions the broad pass
     /// serves are left out, as in the viewer.
     fn sources(
         &self,
-        (x_lo, x_hi): (i64, i64),
-        (z_lo, z_hi): (i64, i64),
+        x_cells: (i64, i64),
+        z_cells: (i64, i64),
     ) -> Result<RegionHeights, EngineError> {
-        let side = i64::from(self.layout.regions_per_side);
-        let core = i64::from(REGION_CORE_CELLS);
-        let regions = |lo: i64, hi: i64| (lo.max(0) / core)..=(hi / core).min(side - 1);
         let mut map = BTreeMap::new();
-        if x_hi < 0 || z_hi < 0 {
-            return Ok(map);
-        }
-        for rz in regions(z_lo, z_hi) {
-            for rx in regions(x_lo, x_hi) {
-                let index = (rx as u32, rz as u32);
-                if !self.data.skipped[(rz * side + rx) as usize] {
-                    map.insert(index, self.ensure(index)?);
-                }
-            }
+        for index in self.region_indices(x_cells, z_cells) {
+            map.insert(index, self.ensure(index)?);
         }
         Ok(map)
+    }
+
+    /// As [`OpenWorld::sources`], for a read that must not wait (D-08): a region that is not built
+    /// is left out, so the broad pass serves its cells, and the flag says whether every region
+    /// the ranges touch was built. It never demands a region, so it cannot reorder the builder.
+    fn sources_now(
+        &self,
+        x_cells: (i64, i64),
+        z_cells: (i64, i64),
+    ) -> Result<(RegionHeights, bool), EngineError> {
+        let indices = self.region_indices(x_cells, z_cells);
+        let (built, exact) = built_only(
+            indices,
+            &self.control.states(),
+            self.layout.regions_per_side,
+        );
+        let mut map = BTreeMap::new();
+        for index in built {
+            map.insert(index, self.load(index)?);
+        }
+        Ok((map, exact))
     }
 
     /// The column of playable block (`x`, `z`), waiting for its regions. A
@@ -407,6 +460,98 @@ impl OpenWorld {
                 )
             })
             .collect())
+    }
+
+    /// The column of playable block (`x`, `z`) without waiting for a region build: where its
+    /// regions are built it equals [`OpenWorld::column`], otherwise the broad pass serves the
+    /// cells of the missing ones. For distant terrain and biome sampling, never for chunks.
+    ///
+    /// # Errors
+    ///
+    /// A failure to read a built region.
+    pub fn column_now(&self, x: i64, z: i64) -> Result<Column, EngineError> {
+        let playable = self.playable_blocks();
+        if !(0..playable).contains(&x) || !(0..playable).contains(&z) {
+            return Ok(ocean_column(&self.settings));
+        }
+        let (map, _) = self.sources_now(tap_cells(x, x), tap_cells(z, z))?;
+        let src = DetailSource::with_grid(&self.layout, self.broad_grid(), &map);
+        Ok(world_column(&src, (x, z), &self.settings))
+    }
+
+    /// As [`OpenWorld::fill_chunk`], without waiting for a region build: the columns over a
+    /// region that is not built come from the broad pass. The flag is true when every region the
+    /// chunk reads was built, so the columns are then exactly those of `fill_chunk`.
+    ///
+    /// # Errors
+    ///
+    /// A failure to read a built region.
+    pub fn fill_chunk_lod(&self, cx: i32, cz: i32) -> Result<(Vec<Column>, bool), EngineError> {
+        let (x0, z0) = (i64::from(cx) * CHUNK_EDGE, i64::from(cz) * CHUNK_EDGE);
+        let (map, exact) = self.sources_now(
+            tap_cells(x0, x0 + CHUNK_EDGE - 1),
+            tap_cells(z0, z0 + CHUNK_EDGE - 1),
+        )?;
+        let src = DetailSource::with_grid(&self.layout, self.broad_grid(), &map);
+        let columns = (0..CHUNK_EDGE * CHUNK_EDGE)
+            .map(|i| {
+                world_column(
+                    &src,
+                    (x0 + i % CHUNK_EDGE, z0 + i / CHUNK_EDGE),
+                    &self.settings,
+                )
+            })
+            .collect();
+        Ok((columns, exact))
+    }
+
+    /// A 32 x 32 tile of columns for distant terrain, never waiting for a region build: sample
+    /// (`i`, `j`) is the column of the block at the centre of voxel (`i`, `j`), the voxels being
+    /// `2^lod` blocks wide and starting at (`origin_x`, `origin_z`). Returned as three planes of
+    /// `LOD_TILE_AREA` entries, row-major by `j`: surface y, water y, material code. A sample over
+    /// a built region equals [`OpenWorld::column`]; over a region that is not built it comes from
+    /// the broad pass.
+    ///
+    /// # Errors
+    ///
+    /// A `lod` above `MAX_LOD`, or a failure to read a built region.
+    pub fn fill_lod_tile(
+        &self,
+        origin_x: i64,
+        origin_z: i64,
+        lod: u32,
+    ) -> Result<Vec<i32>, EngineError> {
+        if lod > MAX_LOD {
+            return Err(EngineError::Param(crate::params::ParamError {
+                field: "lod".to_owned(),
+                message: format!("{lod} is above the coarsest LOD {MAX_LOD}"),
+            }));
+        }
+        let last = LOD_TILE_EDGE - 1;
+        let (x_map, z_map) = (
+            tap_cells(
+                lod_sample(origin_x, 0, lod),
+                lod_sample(origin_x, last, lod),
+            ),
+            tap_cells(
+                lod_sample(origin_z, 0, lod),
+                lod_sample(origin_z, last, lod),
+            ),
+        );
+        let (map, _) = self.sources_now(x_map, z_map)?;
+        let src = DetailSource::with_grid(&self.layout, self.broad_grid(), &map);
+        let mut planes = vec![0; 3 * LOD_TILE_AREA];
+        for j in 0..LOD_TILE_EDGE {
+            for i in 0..LOD_TILE_EDGE {
+                let at = (lod_sample(origin_x, i, lod), lod_sample(origin_z, j, lod));
+                let column = world_column(&src, at, &self.settings);
+                let k = j * LOD_TILE_EDGE + i;
+                planes[k] = column.surface_y;
+                planes[LOD_TILE_AREA + k] = column.water_y;
+                planes[2 * LOD_TILE_AREA + k] = i32::from(column.material.code());
+            }
+        }
+        Ok(planes)
     }
 
     /// Builds every region the blocks within `radius` of playable block `at` (x, z) read, and
@@ -717,15 +862,23 @@ fn built_only(
     states: &[RegionState],
     side: u32,
 ) -> (Vec<(u32, u32)>, bool) {
-    let _ = (indices, states, side);
-    todo!("built_only")
+    let mut exact = true;
+    let built = indices
+        .into_iter()
+        .filter(|&(x, z)| {
+            let done = states.get((z * side + x) as usize) == Some(&RegionState::Done);
+            exact &= done;
+            done
+        })
+        .collect();
+    (built, exact)
 }
 
 /// Block coordinate of sample `i` of a tile along one axis: the centre of the `2^lod`-block voxel
 /// `i` voxels from `origin`.
 fn lod_sample(origin: i64, i: usize, lod: u32) -> i64 {
-    let _ = (origin, i, lod);
-    todo!("lod_sample")
+    let step = 1_i64 << lod;
+    origin + i as i64 * step + step / 2
 }
 
 fn region_error(index: (u32, u32), what: &str) -> EngineError {
@@ -1250,12 +1403,22 @@ mod tests {
     #[test]
     fn a_lod_read_takes_only_the_regions_that_are_done() {
         use RegionState::{Building, Done, Failed, Queued, Skipped};
-        let states = [Done, Queued, Building, Failed("disk".to_owned()), Skipped, Done];
+        let states = [
+            Done,
+            Queued,
+            Building,
+            Failed("disk".to_owned()),
+            Skipped,
+            Done,
+        ];
         // A grid two regions wide: (0, 0) is Done, (1, 0) Queued, (0, 1) Building, (1, 1) Failed.
         let all = vec![(0, 0), (1, 0), (0, 1), (1, 1)];
         assert_eq!(built_only(all, &states, 2), (vec![(0, 0)], false));
         assert_eq!(built_only(vec![(0, 0)], &states, 2), (vec![(0, 0)], true));
-        assert_eq!(built_only(vec![(1, 0), (0, 0)], &states, 2), (vec![(0, 0)], false));
+        assert_eq!(
+            built_only(vec![(1, 0), (0, 0)], &states, 2),
+            (vec![(0, 0)], false)
+        );
         // Nothing asked for is exact; a build that has not published its states is not done.
         assert_eq!(built_only(Vec::new(), &states, 2), (Vec::new(), true));
         assert_eq!(built_only(vec![(0, 0)], &[], 2), (Vec::new(), false));
