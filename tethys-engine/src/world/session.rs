@@ -709,6 +709,25 @@ fn create(
     })
 }
 
+/// The regions of `indices` whose build is done in `states` (row-major, `side` regions a row), in
+/// the order given, and whether every one of them is done. A region with no state yet, queued,
+/// building or failed is left out.
+fn built_only(
+    indices: Vec<(u32, u32)>,
+    states: &[RegionState],
+    side: u32,
+) -> (Vec<(u32, u32)>, bool) {
+    let _ = (indices, states, side);
+    todo!("built_only")
+}
+
+/// Block coordinate of sample `i` of a tile along one axis: the centre of the `2^lod`-block voxel
+/// `i` voxels from `origin`.
+fn lod_sample(origin: i64, i: usize, lod: u32) -> i64 {
+    let _ = (origin, i, lod);
+    todo!("lod_sample")
+}
+
 fn region_error(index: (u32, u32), what: &str) -> EngineError {
     EngineError::Stage {
         stage: "world",
@@ -1226,5 +1245,28 @@ mod tests {
         }
         assert!(warm_regions(&layout, &none, (100, 100), 0).is_ok());
         assert!(warm_regions(&layout, &none, (100, 100), playable).is_ok());
+    }
+
+    #[test]
+    fn a_lod_read_takes_only_the_regions_that_are_done() {
+        use RegionState::{Building, Done, Failed, Queued, Skipped};
+        let states = [Done, Queued, Building, Failed("disk".to_owned()), Skipped, Done];
+        // A grid two regions wide: (0, 0) is Done, (1, 0) Queued, (0, 1) Building, (1, 1) Failed.
+        let all = vec![(0, 0), (1, 0), (0, 1), (1, 1)];
+        assert_eq!(built_only(all, &states, 2), (vec![(0, 0)], false));
+        assert_eq!(built_only(vec![(0, 0)], &states, 2), (vec![(0, 0)], true));
+        assert_eq!(built_only(vec![(1, 0), (0, 0)], &states, 2), (vec![(0, 0)], false));
+        // Nothing asked for is exact; a build that has not published its states is not done.
+        assert_eq!(built_only(Vec::new(), &states, 2), (Vec::new(), true));
+        assert_eq!(built_only(vec![(0, 0)], &[], 2), (Vec::new(), false));
+    }
+
+    #[test]
+    fn lod_samples_sit_at_voxel_centres() {
+        assert_eq!(lod_sample(100, 0, 0), 100);
+        assert_eq!(lod_sample(100, 31, 0), 131);
+        assert_eq!(lod_sample(100, 0, 4), 108);
+        assert_eq!(lod_sample(100, 31, 4), 100 + 31 * 16 + 8);
+        assert_eq!(lod_sample(-512, 1, 3), -512 + 8 + 4);
     }
 }
