@@ -13,10 +13,12 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use tethys_engine::column::{Column, ColumnSettings, ocean_column};
-use tethys_engine::params::{DETAIL_CELL_BLOCKS, Overrides, REGION_CORE_BLOCKS};
+use tethys_engine::column::{Column, ColumnSettings, Material, ocean_column};
+use tethys_engine::params::{DETAIL_CELL_BLOCKS, Overrides, REGION_CORE_BLOCKS, REGION_CORE_CELLS};
+use tethys_engine::pipeline::EngineError;
+use tethys_engine::report::world::{CensusGrid, SEA_LEVEL_M, census_labelled};
 use tethys_engine::world::inputs::HISTORY_SIDECAR;
-use tethys_engine::world::sample::world_column;
+use tethys_engine::world::sample::{tap_cells, world_column};
 use tethys_engine::world::session::OpenWorld;
 use tethys_engine::world::{Progress, Stage, WorldConfig};
 use tethys_render::profile::read_world_profile;
@@ -213,6 +215,52 @@ fn game_columns_equal_viewer_profile_columns() {
     assert!(!regions.is_empty(), "the game built no region");
     let viewer = DetailSource::new(&layout, &broad, &regions);
 
+    // (e) The spawn rule, checked independently: a census of the playable broad heights read from
+    // the files labels the continents, and the spawn is a dry soil block of a continent cell.
+    let started = Instant::now();
+    let n = layout.broad_cells as usize;
+    let apron = i64::from(layout.broad_apron);
+    let cell_blocks = config.spec.geometry.broad_cell_blocks;
+    let land: Vec<bool> = (0..n * n)
+        .map(|i| broad.grid(apron + (i % n) as i64, apron + (i / n) as i64) > SEA_LEVEL_M)
+        .collect();
+    let never = vec![false; n * n];
+    let (census, labels) = census_labelled(&CensusGrid {
+        w: n,
+        h: n,
+        cell_blocks,
+        land: &land,
+        continental: &never,
+        rifted: &never,
+        volcanoes: &[],
+    });
+    println!(
+        "census: {:.1} s, {} continents, largest {:.0} km2",
+        started.elapsed().as_secs_f64(),
+        census.continents.len(),
+        census.continents.first().map_or(0.0, |c| c.area_km2),
+    );
+    let spawn_cell = (
+        usize::try_from(spawn.x / cell_blocks).expect("spawn cell x"),
+        usize::try_from(spawn.z / cell_blocks).expect("spawn cell z"),
+    );
+    let label = labels[spawn_cell.1 * n + spawn_cell.0];
+    println!("spawn cell {spawn_cell:?} is on continent {label}");
+    assert_ne!(label, u32::MAX, "the spawn is not on a continent cell");
+    let at_spawn = world_column(&viewer, (spawn.x, spawn.z), &settings);
+    assert_eq!(at_spawn.material, Material::Soil, "spawn is not soil");
+    assert_eq!(at_spawn.water_y, at_spawn.surface_y, "spawn is not dry");
+    assert_eq!(
+        spawn.y,
+        at_spawn.surface_y + 1,
+        "spawn y is not the first air block"
+    );
+    assert_eq!(
+        game.spawn().expect("a spawn"),
+        spawn,
+        "the spawn moved between calls"
+    );
+
     let (mut compared, mut seams_between_built) = (0_usize, 0_usize);
     let mut check = |x: i64, z: i64, game: &Column| {
         let seen = world_column(&viewer, (x, z), &settings);
@@ -327,6 +375,71 @@ fn game_columns_equal_viewer_profile_columns() {
         .modified()
         .expect("modification time");
     assert_eq!(history_written, history_now, "the world was created again");
+
+    assert_eq!(
+        reopened.spawn().expect("a spawn"),
+        spawn,
+        "the spawn moved after a reopen"
+    );
+
+    // The warm-up builds every region the spawn area reads and reports Spawn from 0 to n of n.
+    let started = Instant::now();
+    let warmed = Mutex::new(Vec::new());
+    reopened
+        .warm((spawn.x, spawn.z), 512, &|p| {
+            warmed.lock().expect("progress sink").push(p);
+        })
+        .expect("warm");
+    println!("warm: {:.1} s", started.elapsed().as_secs_f64());
+    let warmed = warmed.into_inner().expect("progress sink");
+    let total = warmed.last().expect("warm reports").total;
+    assert!(
+        warmed
+            .iter()
+            .all(|p| p.stage == Stage::Spawn && p.total == total)
+    );
+    assert_eq!(warmed.first().map(|p| p.done), Some(0));
+    assert_eq!(warmed.last().map(|p| p.done), Some(total));
+    assert!(warmed.windows(2).all(|w| w[0].done <= w[1].done));
+    let needed = {
+        let (xs, zs) = (
+            tap_cells(spawn.x - 512, spawn.x + 512),
+            tap_cells(spawn.z - 512, spawn.z + 512),
+        );
+        let core = i64::from(REGION_CORE_CELLS);
+        let index =
+            |v: i64| u32::try_from(v.clamp(0, i64::from(side) * core - 1) / core).expect("index");
+        let mut needed = Vec::new();
+        for rz in index(zs.0)..=index(zs.1) {
+            for rx in index(xs.0)..=index(xs.1) {
+                needed.push((rx, rz));
+            }
+        }
+        needed
+    };
+    let on_disk = needed.iter().filter(|&&i| files.region_built(i)).count();
+    println!(
+        "warm: {total} regions reported, {on_disk} of {} read files exist",
+        needed.len()
+    );
+    assert_eq!(
+        on_disk as u64, total,
+        "a region the spawn area reads is not built"
+    );
+    assert!(
+        files.region_built((
+            u32::try_from(spawn.x / core).expect("region"),
+            u32::try_from(spawn.z / core).expect("region")
+        )),
+        "the spawn's own region is not built"
+    );
+    for radius in [-1, playable + 1] {
+        let refused = reopened.warm((spawn.x, spawn.z), radius, &|_| {});
+        assert!(
+            matches!(refused, Err(EngineError::Param(_))),
+            "radius {radius}: {refused:?}"
+        );
+    }
 
     let started = Instant::now();
     let mut reopen_compared = 0_usize;

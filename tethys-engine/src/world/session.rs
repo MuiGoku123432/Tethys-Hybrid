@@ -26,6 +26,7 @@ use std::time::Duration;
 use crate::column::{Column, ColumnSettings, Material, Spawn, ocean_column};
 use crate::params::{DETAIL_CELL_BLOCKS, Overrides, REGION_CORE_BLOCKS, REGION_CORE_CELLS};
 use crate::pipeline::{EngineError, WorldDirs, read_sidecar, write_sidecar};
+use crate::report::world::{CensusGrid, SEA_LEVEL_M, census_labelled};
 use crate::stages::broad::Broad;
 use crate::stages::region::{RegionWorld, write_region};
 use crate::world::cut::{CROP_SIDECAR, Crop};
@@ -726,25 +727,165 @@ struct SpawnCells {
 }
 
 /// The spawn candidates of the `n` x `n` playable broad `heights` (row-major, metres above sea level)
-/// of cells `cell_blocks` wide.
-fn spawn_cells(_heights: &[f32], _n: usize, _cell_blocks: i64) -> SpawnCells {
-    SpawnCells::default()
+/// of cells `cell_blocks` wide: at most `SPAWN_CANDIDATES` of each kind, nearest the world centre
+/// first, the lower row-major cell first on a tie.
+///
+/// The landmass census labels the land (RESEARCH Q4: only the land mask decides what a continent
+/// is). A continent candidate is a labelled cell with a height of `SPAWN_MIN_M` to `SPAWN_MAX_M`
+/// whose 3 x 3 neighbourhood (clamped at the edge) differs by at most `SPAWN_CELL_RANGE_M`. An
+/// island candidate is any other land cell up to `SPAWN_MAX_M`.
+fn spawn_cells(heights: &[f32], n: usize, cell_blocks: i64) -> SpawnCells {
+    let land: Vec<bool> = heights.iter().map(|&h| h > SEA_LEVEL_M).collect();
+    let never = vec![false; n * n];
+    let (_, label) = census_labelled(&CensusGrid {
+        w: n,
+        h: n,
+        cell_blocks,
+        land: &land,
+        continental: &never,
+        rifted: &never,
+        volcanoes: &[],
+    });
+    drop(land);
+    let last = n as i64 - 1;
+    let height =
+        |x: i64, z: i64| heights[z.clamp(0, last) as usize * n + x.clamp(0, last) as usize];
+    let mut continents = Nearest::default();
+    let mut islands = Nearest::default();
+    for z in 0..n as i64 {
+        for x in 0..n as i64 {
+            let i = z as usize * n + x as usize;
+            let h = heights[i];
+            if h <= SEA_LEVEL_M || h > SPAWN_MAX_M {
+                continue;
+            }
+            // Twice the offset from the world centre to the cell's centre, in cells.
+            let (dx, dz) = (2 * x + 1 - n as i64, 2 * z + 1 - n as i64);
+            let key = (dx * dx + dz * dz, i);
+            if label[i] == u32::MAX {
+                islands.offer(key, (x, z));
+                continue;
+            }
+            if h < SPAWN_MIN_M || !continents.wants(key) {
+                continue;
+            }
+            let (mut low, mut high) = (h, h);
+            for (nx, nz) in (-1..=1).flat_map(|oz| (-1..=1).map(move |ox| (x + ox, z + oz))) {
+                let around = height(nx, nz);
+                low = low.min(around);
+                high = high.max(around);
+            }
+            if high - low <= SPAWN_CELL_RANGE_M {
+                continents.offer(key, (x, z));
+            }
+        }
+    }
+    SpawnCells {
+        continents: continents.cells(),
+        islands: islands.cells(),
+    }
+}
+
+/// The `SPAWN_CANDIDATES` best cells offered so far, smallest key first.
+#[derive(Default)]
+struct Nearest(Vec<((i64, usize), (i64, i64))>);
+
+impl Nearest {
+    /// Whether a cell with `key` would be kept.
+    fn wants(&self, key: (i64, usize)) -> bool {
+        self.0.len() < SPAWN_CANDIDATES || self.0.last().is_some_and(|&(last, _)| key < last)
+    }
+
+    fn offer(&mut self, key: (i64, usize), cell: (i64, i64)) {
+        if !self.wants(key) {
+            return;
+        }
+        let at = self.0.partition_point(|&(k, _)| k < key);
+        self.0.insert(at, (key, cell));
+        self.0.truncate(SPAWN_CANDIDATES);
+    }
+
+    fn cells(self) -> Vec<(i64, i64)> {
+        self.0.into_iter().map(|(_, cell)| cell).collect()
+    }
 }
 
 /// The block of an inner square the spawn takes: `columns` is a `side` x `side` row-major square whose
-/// outer `pad` blocks are only there to measure slopes against.
-fn calm_dry_block(_columns: &[Column], _side: i64, _pad: i64) -> Option<(i64, i64)> {
-    None
+/// outer `pad` blocks are only there to measure slopes against. The block is a dry `Material::Soil`
+/// column whose surface, over the blocks within `pad` of it, differs by at most `SPAWN_BLOCK_RANGE`;
+/// the one nearest the inner square's centre wins, the lower row-major block on a tie. Returned as
+/// (x, z) offsets inside the inner square.
+fn calm_dry_block(columns: &[Column], side: i64, pad: i64) -> Option<(i64, i64)> {
+    let size = side - 2 * pad;
+    let at = |x: i64, z: i64| columns[((z + pad) * side + x + pad) as usize];
+    let centre = size / 2;
+    let mut best: Option<(i64, (i64, i64))> = None;
+    for z in 0..size {
+        for x in 0..size {
+            let column = at(x, z);
+            if column.material != Material::Soil || column.water_y != column.surface_y {
+                continue;
+            }
+            let distance = (x - centre).pow(2) + (z - centre).pow(2);
+            if best.is_some_and(|(d, _)| distance >= d) {
+                continue;
+            }
+            let (mut low, mut high) = (column.surface_y, column.surface_y);
+            for wz in z - pad..=z + pad {
+                for wx in x - pad..=x + pad {
+                    let surface = at(wx, wz).surface_y;
+                    low = low.min(surface);
+                    high = high.max(surface);
+                }
+            }
+            if high - low <= SPAWN_BLOCK_RANGE {
+                best = Some((distance, (x, z)));
+            }
+        }
+    }
+    best.map(|(_, block)| block)
 }
 
-/// The built regions a warm-up of `radius` blocks around `at` waits for, nearest first.
+/// The regions a warm-up of `radius` blocks around `at` waits for: those whose cores hold a detail
+/// cell the blocks within `radius` read, inside the playable square and not served by the broad
+/// pass, nearest `at` first (the lower row-major region first on a tie).
 fn warm_regions(
-    _layout: &WorldLayout,
-    _skipped: &[bool],
-    _at: (i64, i64),
-    _radius: i64,
+    layout: &WorldLayout,
+    skipped: &[bool],
+    (x, z): (i64, i64),
+    radius: i64,
 ) -> Result<Vec<(u32, u32)>, EngineError> {
-    Ok(Vec::new())
+    let playable = i64::from(layout.detail_cells) * DETAIL_CELL_BLOCKS;
+    if !(0..=playable).contains(&radius) {
+        return Err(EngineError::Param(crate::params::ParamError {
+            field: "radius".to_owned(),
+            message: format!("{radius} is outside 0 to the playable width {playable}"),
+        }));
+    }
+    let side = i64::from(layout.regions_per_side);
+    let core = i64::from(REGION_CORE_CELLS);
+    let (x_lo, x_hi) = tap_cells(x - radius, x + radius);
+    let (z_lo, z_hi) = tap_cells(z - radius, z + radius);
+    if x_hi < 0 || z_hi < 0 {
+        return Ok(Vec::new());
+    }
+    let regions = |lo: i64, hi: i64| (lo.max(0) / core)..=(hi / core).min(side - 1);
+    let mut found = Vec::new();
+    for rz in regions(z_lo, z_hi) {
+        for rx in regions(x_lo, x_hi) {
+            if skipped[(rz * side + rx) as usize] {
+                continue;
+            }
+            // Doubled blocks from the core's centre to `at`, squared.
+            let d = |r: i64, at: i64| i128::from((2 * r + 1) * REGION_CORE_BLOCKS - 2 * at);
+            found.push((
+                (d(rx, x).pow(2) + d(rz, z).pow(2), rz * side + rx),
+                (rx as u32, rz as u32),
+            ));
+        }
+    }
+    found.sort_unstable();
+    Ok(found.into_iter().map(|(_, index)| index).collect())
 }
 
 #[cfg(test)]
@@ -844,8 +985,7 @@ mod tests {
                 if seen.1 - seen.0 > SPAWN_CELL_RANGE_M {
                     continue;
                 }
-                let centre = (n / 2) as i64;
-                let (dx, dz) = (x as i64 - centre, z as i64 - centre);
+                let (dx, dz) = (2 * x as i64 + 1 - n as i64, 2 * z as i64 + 1 - n as i64);
                 cells.push((dx * dx + dz * dz, z * n + x, (x as i64, z as i64)));
             }
         }
@@ -861,9 +1001,7 @@ mod tests {
             let (dx, dz) = (x as i64 - 150, z as i64 - 150);
             if dx * dx + dz * dz <= 100 {
                 -50.0
-            } else if (40..300).contains(&x) && (20..280).contains(&z) {
-                100.0
-            } else if x < 10 && z < 10 {
+            } else if ((40..300).contains(&x) && (20..280).contains(&z)) || (x < 10 && z < 10) {
                 100.0
             } else {
                 -3000.0
@@ -994,8 +1132,8 @@ mod tests {
         let wet = square(size, pad, |x, z| {
             if (x, z) == (4, 4) {
                 Column {
-                    surface_y: 90,
-                    water_y: 100,
+                    surface_y: 100,
+                    water_y: 110,
                     material: Material::Soil,
                 }
             } else {
