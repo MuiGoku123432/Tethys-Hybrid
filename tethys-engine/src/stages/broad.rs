@@ -277,17 +277,17 @@ pub fn broad_pass_tiled(
         let crust_age = sample(&sampler, &at, whole, &crust.age_ocean);
         drop(crust);
         let inputs = BroadCrustInputs {
-            share: &share,
-            thickness: &thickness,
-            crust_age: &crust_age,
+            share,
+            thickness,
+            crust_age,
             orogeny_type: &orogeny,
             orogeny_age: &orogeny_age,
-            trench_depth: &sample(&sampler, &at, whole, &present.trench_depth),
-            boundary_type: &boundary,
-            correction: &sample(&sampler, &at, whole, &correction),
+            trench_depth: sample(&sampler, &at, whole, &present.trench_depth),
+            boundary_type: boundary,
+            correction: sample(&sampler, &at, whole, &correction),
             taper: &taper,
         };
-        crust::broad_crust(&inputs, &grid, &p.crust)
+        crust::broad_crust(inputs, &grid, &p.crust)
     };
     let hi = spec.origin + i64::from(spec.cells) * spec.cell_blocks;
     let edifices = edifices(world, h, crop, (spec.origin as f64, hi as f64));
@@ -417,16 +417,22 @@ impl Window {
 
 /// `f(x, z)` at every cell of `win` (broad-grid indices), row-major, with rows
 /// split across threads.
-pub(crate) fn map_cells<T: Send>(win: Window, f: impl Fn(usize, usize) -> T + Sync) -> Vec<T> {
-    crate::par::map_ranges(win.h(), |rows| {
-        let mut out = Vec::with_capacity(rows.len() * win.w());
-        for z in rows {
-            for x in win.x0..win.x1 {
-                out.push(f(x, win.z0 + z));
+pub(crate) fn map_cells<T: Copy + Default + Send>(
+    win: Window,
+    f: impl Fn(usize, usize) -> T + Sync,
+) -> Vec<T> {
+    let mut out = vec![T::default(); win.h() * win.w()];
+    crate::par::fill_runs(
+        &mut out,
+        win.w(),
+        || (),
+        |_, z, row| {
+            for (x, cell) in row.iter_mut().enumerate() {
+                *cell = f(win.x0 + x, win.z0 + z);
             }
-        }
-        out
-    })
+        },
+    );
+    out
 }
 
 pub(crate) fn sample(
