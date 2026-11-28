@@ -283,7 +283,7 @@ Plans:
 ### Phase 02.3: Finite World in Game (INSERTED)
 
 **Goal:** The world the user flew over in the viewer is the world Minecraft builds. Creating a Tethys world opens the seed's finite world in game; walking and flying over it matches the viewer, with endless ocean past the playable edge.
-**Requirements**: TBD (defined in discuss/plan)
+**Requirements**: FWG-01, FWG-02, FWG-03, FWG-04, FWG-05, FWG-06, FWG-07, FWG-08, FWG-09, FWG-10
 **Depends on:** Phase 02.2 (finite world engine, world-wide passes, background region builder and cache)
 **Decided:** 2026-11-25 (user): updating the mod is its own phase after 02.2; 02.2 stays judged in the viewer only.
 **Plans:** 7 plans

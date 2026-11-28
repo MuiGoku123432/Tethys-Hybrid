@@ -87,6 +87,8 @@ tasks.register('cargoBuildJni', Exec) {
 
 test {
     useJUnitPlatform()
+    // The finite-world tests create a real world (minutes, several GB); this property switches them on.
+    systemProperty 'tethys.test.world', providers.gradleProperty('tethys.testWorld').getOrElse('false')
     if (!nativeFromArchive) {
         dependsOn 'cargoBuildJni'
         systemProperty 'tethys.native.path', hostNativePath
