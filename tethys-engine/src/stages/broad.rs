@@ -194,12 +194,14 @@ pub fn broad_pass(
     crop: &Crop,
     p: &BroadParams,
 ) -> Result<Broad, EngineError> {
-    broad_pass_tiled(world, h, crop, p, mapfile::TILE_CELLS as usize)
+    // Relief holds several scratch grids per worker. Subdivide large stored
+    // tiles for calculation; each core still reads the full smoothing margin.
+    let tile_cells = (mapfile::TILE_CELLS as usize).min(512);
+    broad_pass_tiled(world, h, crop, p, tile_cells)
 }
 
-/// `broad_pass` with uplift and relief run on tiles of `tile_cells` (the
-/// stored tile size in production); `usize::MAX` runs them once over the
-/// whole grid, which the tiles must match bit for bit.
+/// `broad_pass` with uplift and relief run on tiles of `tile_cells`.
+/// `usize::MAX` runs them over the whole grid, which the tiles must match bit for bit.
 pub fn broad_pass_tiled(
     world: &WorldSpec,
     h: &WorldHistory,
