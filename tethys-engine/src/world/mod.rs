@@ -22,6 +22,7 @@ pub mod inputs;
 pub mod sample;
 pub mod session;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
@@ -332,15 +333,20 @@ pub struct BuildSummary {
 }
 
 struct Shared {
-    focus: (i64, i64),
+    /// Where players are, in playable blocks (x, z); never empty.
+    foci: Vec<(i64, i64)>,
+    /// Regions a caller is waiting for: built before any other.
+    demanded: BTreeSet<(u32, u32)>,
     cancelled: bool,
+    /// Why the builder cannot go on, when it cannot.
+    failure: Option<String>,
     paused: bool,
     side: u32,
     states: Vec<RegionState>,
 }
 
-/// The handle a caller holds on a build: it moves the focus, cancels, and
-/// reads each region's state.
+/// The handle a caller holds on a build: it moves the foci, demands regions,
+/// waits for them, cancels, and reads each region's state.
 pub struct BuildControl {
     shared: Mutex<Shared>,
     wake: Condvar,
@@ -351,8 +357,10 @@ impl BuildControl {
     pub fn new(focus: (i64, i64)) -> BuildControl {
         BuildControl {
             shared: Mutex::new(Shared {
-                focus,
+                foci: vec![focus],
+                demanded: BTreeSet::new(),
                 cancelled: false,
+                failure: None,
                 paused: false,
                 side: 0,
                 states: Vec::new(),
@@ -369,7 +377,89 @@ impl BuildControl {
 
     /// Moves the focus: the next region taken is the queued one nearest it.
     pub fn set_focus(&self, focus: (i64, i64)) {
-        self.lock().focus = focus;
+        self.set_foci(&[focus]);
+    }
+
+    /// Replaces the foci (playable blocks, x and z): the next region taken is
+    /// the queued one nearest any of them. An empty list changes nothing, so
+    /// the last foci stay when no player is online.
+    pub fn set_foci(&self, foci: &[(i64, i64)]) {
+        if !foci.is_empty() {
+            self.lock().foci = foci.to_vec();
+        }
+    }
+
+    /// Asks for region `index` ahead of every region nobody waits for. A
+    /// region that is already built or being built is left alone.
+    pub fn demand(&self, index: (u32, u32)) {
+        let mut s = self.lock();
+        let side = s.side;
+        let in_flight = side > 0
+            && index.0 < side
+            && index.1 < side
+            && !matches!(
+                s.states[(index.1 * side + index.0) as usize],
+                RegionState::Queued
+            );
+        if !in_flight {
+            s.demanded.insert(index);
+        }
+    }
+
+    /// Blocks until region `index` is done, skipped or failed and returns that
+    /// state; there is no time-out. A region still queued when the build is
+    /// cancelled or failed, and a region off the grid, are errors naming the
+    /// region.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::Stage`] as above.
+    pub fn wait(&self, index: (u32, u32)) -> Result<RegionState, EngineError> {
+        let mut s = self.lock();
+        loop {
+            if s.side > 0 {
+                if index.0 >= s.side || index.1 >= s.side {
+                    return Err(region_error(
+                        index,
+                        &format!("is outside the {0} x {0} region grid", s.side),
+                    ));
+                }
+                match &s.states[(index.1 * s.side + index.0) as usize] {
+                    RegionState::Queued | RegionState::Building => {}
+                    final_state => return Ok(final_state.clone()),
+                }
+            }
+            if let Some(reason) = &s.failure {
+                return Err(region_error(index, &format!("is not built: {reason}")));
+            }
+            let queued = s.side == 0
+                || s.states[(index.1 * s.side + index.0) as usize] == RegionState::Queued;
+            if s.cancelled && queued {
+                return Err(region_error(
+                    index,
+                    "was not built: the build was cancelled",
+                ));
+            }
+            s = self
+                .wake
+                .wait(s)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    /// Whether the builder is paused on low disk space.
+    pub fn paused(&self) -> bool {
+        self.lock().paused
+    }
+
+    /// Stops the build because it cannot go on, and wakes every waiter on an
+    /// unbuilt region with an error carrying `reason`.
+    pub fn fail(&self, reason: &str) {
+        let mut s = self.lock();
+        s.failure = Some(reason.to_owned());
+        s.cancelled = true;
+        drop(s);
+        self.wake.notify_all();
     }
 
     /// Stops the build: no further region starts, and regions being built
@@ -383,25 +473,6 @@ impl BuildControl {
     pub fn states(&self) -> Vec<RegionState> {
         self.lock().states.clone()
     }
-
-    /// Replaces the foci (stub).
-    pub fn set_foci(&self, _foci: &[(i64, i64)]) {}
-
-    /// Asks for region `index` ahead of the rest (stub).
-    pub fn demand(&self, _index: (u32, u32)) {}
-
-    /// Waits for region `index` (stub).
-    pub fn wait(&self, _index: (u32, u32)) -> Result<RegionState, EngineError> {
-        Ok(RegionState::Queued)
-    }
-
-    /// Whether the builder is paused on low disk space (stub).
-    pub fn paused(&self) -> bool {
-        false
-    }
-
-    /// Stops the build and wakes every waiter with `reason` (stub).
-    pub fn fail(&self, _reason: &str) {}
 }
 
 /// Squared distance, in doubled blocks, from region `index`'s core centre to
@@ -413,16 +484,29 @@ fn distance2((x, z): (u32, u32), focus: (i64, i64)) -> i128 {
     d(x, focus.0).pow(2) + d(z, focus.1).pow(2)
 }
 
-/// Marks the queued region nearest the focus as building and returns it
-/// (ties go to the first in row-major order).
+/// Marks the queued region to build next as building and returns it: a
+/// demanded region before any other, then the one nearest any focus (ties go
+/// to the first in row-major order).
 fn take_nearest(s: &mut Shared) -> Option<(u32, u32)> {
     let side = s.side;
-    let focus = s.focus;
+    let index_of = |i: usize| (i as u32 % side, i as u32 / side);
     let i = (0..s.states.len())
         .filter(|&i| s.states[i] == RegionState::Queued)
-        .min_by_key(|&i| distance2((i as u32 % side, i as u32 / side), focus))?;
+        .min_by_key(|&i| {
+            let index = index_of(i);
+            let nearest = s.foci.iter().map(|&f| distance2(index, f)).min();
+            (!s.demanded.contains(&index), nearest)
+        })?;
     s.states[i] = RegionState::Building;
-    Some((i as u32 % side, i as u32 / side))
+    Some(index_of(i))
+}
+
+/// A waiting caller's error: `what` happened to region `index`.
+fn region_error(index: (u32, u32), what: &str) -> EngineError {
+    EngineError::Stage {
+        stage: "region",
+        message: format!("region {},{} {what}", index.0, index.1),
+    }
 }
 
 /// Free bytes available to this user on the disk holding `path`, or `None`
@@ -520,6 +604,7 @@ pub fn build_regions(
         s.states = states;
         s.paused = false;
     }
+    control.wake.notify_all();
     if let Ok(None) = free_bytes(jobs.dir()) {
         events(&BuildEvent::SpaceUnknown {
             reason: "this platform cannot report free space".to_owned(),
@@ -651,7 +736,9 @@ fn worker(
             let mut s = control.lock();
             let side = s.side;
             s.states[(index.1 * side + index.0) as usize] = state;
+            s.demanded.remove(&index);
         }
+        control.wake.notify_all();
         events(&event);
     }
 }
