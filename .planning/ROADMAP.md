@@ -286,7 +286,7 @@ Plans:
 **Requirements**: TBD (defined in discuss/plan)
 **Depends on:** Phase 02.2 (finite world engine, world-wide passes, background region builder and cache)
 **Decided:** 2026-11-25 (user): updating the mod is its own phase after 02.2; 02.2 stays judged in the viewer only.
-**Plans:** 0 plans
+**Plans:** 7 plans
 
 **Scope:**
 - JNI and the chunk generator open the finite world per seed instead of per-continent tiles.
@@ -300,7 +300,26 @@ Plans:
 **Out of scope:** in-game wrap (after the POC); the world creation screen (Phase 02.2.1).
 
 Plans:
-- [ ] TBD (run /gsd-plan-phase 02.3 to break down)
+**Wave 1**
+- [ ] 02.3-01-PLAN.md — Tracer: the game opens the finite world through the JNI handle and chunk columns equal viewer-profile columns (shared column function, OpenWorld, pin v2, probe); Java tests re-pointed; FWG-01..10 recorded
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 02.3-02-PLAN.md — Reopen in seconds: RegionInputs history sidecar, WorldFiles in the engine, reopen path; regions byte-identical, ENG-08 unchanged
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 02.3-03-PLAN.md — Background builder nearest any player (demand, wait, foci, low-disk log); open in LevelEvent.Load; sticky failure
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [ ] 02.3-04-PLAN.md — Loading-screen progress (S1): engine stage ids and per-step history hook, JNI progress polling, client overlay, lang keys, UI-SPEC stage list corrected
+
+**Wave 5** *(blocked on Wave 4 completion)*
+- [ ] 02.3-05-PLAN.md — Spawn on a continent, spawn regions warmed before join (S2), old-save refusal and creation-failure messages (S3), in-process memory logged
+
+**Wave 6** *(blocked on Wave 5 completion)*
+- [ ] 02.3-06-PLAN.md — Distant terrain: non-waiting LOD reads, fillLodTile for the TethysVoxy add-on, DH re-requests, docs/distant-terrain.md
+
+**Wave 7** *(blocked on Wave 6 completion)*
+- [ ] 02.3-07-PLAN.md — Gate: default-width game-equals-viewer checks on both seeds, six-target jar, user-gated install into Tethys-Test, the user's walk and flight
 
 ### Phase 3: Rivers Drain the Continent
 **Goal**: Rivers evolve with the finite world’s terrain and exposed rock. Headwaters join into trunks, rivers incise valleys and plateaus, and each system reaches the sea or a lake. The viewer and report show how the network formed and how its water levels connect.
