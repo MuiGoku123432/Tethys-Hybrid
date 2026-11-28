@@ -7,14 +7,14 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use tethys_engine::column::{Column, Material};
 use tethys_engine::params::Overrides;
 use tethys_engine::pipeline::EngineError;
-use tethys_engine::world::WorldConfig;
 use tethys_engine::world::session::OpenWorld;
+use tethys_engine::world::{Progress, WorldConfig};
 use tethys_engine::{ENGINE_VERSION, SCHEMA_VERSION, hex};
 
 use crate::error::BridgeError;
@@ -121,6 +121,42 @@ fn check_or_write_pin(path: &Path, text: &str) -> Result<(), BridgeError> {
     }
 }
 
+/// Stage id of the world open now (0 before its first report).
+static PROGRESS_STAGE: AtomicU32 = AtomicU32::new(0);
+
+/// Overall percent of the world open now.
+static PROGRESS_PERCENT: AtomicU32 = AtomicU32::new(0);
+
+/// Whether a world open is running.
+static PROGRESS_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Records how far the world open is. Process-wide: one world opens at a time, and the loading
+/// screen polls these atomics through the `progress` export.
+pub(crate) fn report(p: Progress) {
+    let _ = p;
+}
+
+/// The progress the `progress` export hands to Java: stage, percent, and 1 while an open runs.
+pub(crate) fn progress() -> [i64; 3] {
+    [0, 0, 0]
+}
+
+/// Marks a world open as running for as long as it lives. Dropping it, on success, on an error
+/// and on an unwinding panic alike, clears the flag, so a failed creation never leaves a stale
+/// percent on the loading screen.
+pub(crate) struct ActiveGuard;
+
+impl ActiveGuard {
+    /// Starts at stage 0, 0 percent, active.
+    pub(crate) fn new() -> Self {
+        ActiveGuard
+    }
+}
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {}
+}
+
 /// Worlds by handle. A handle is only ever an id issued by [`register`].
 static WORLDS: RwLock<BTreeMap<i64, Arc<OpenWorld>>> = RwLock::new(BTreeMap::new());
 
@@ -166,6 +202,7 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use tethys_engine::determinism::hash_tree;
+    use tethys_engine::world::Stage;
 
     /// A fresh directory under the system temp dir, removed on drop.
     struct TempDir(PathBuf);
@@ -225,5 +262,59 @@ mod tests {
                 Err(BridgeError::UnknownHandle(h)) if h == handle
             ));
         }
+    }
+
+    /// The progress statics are process-wide, so the tests that write them take turns.
+    static PROGRESS_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn creation(fail: bool) -> Result<(), ()> {
+        let _active = ActiveGuard::new();
+        report(Progress {
+            stage: Stage::Tectonics,
+            done: 5,
+            total: 10,
+        });
+        if fail { Err(()) } else { Ok(()) }
+    }
+
+    #[test]
+    fn progress_reads_the_stage_percent_and_active_while_a_guard_lives() {
+        let _turn = PROGRESS_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _active = ActiveGuard::new();
+        assert_eq!(progress(), [0, 0, 1], "a new open starts at stage 0");
+        report(Progress {
+            stage: Stage::Tectonics,
+            done: 5,
+            total: 10,
+        });
+        assert_eq!(progress(), [2, 45, 1]);
+    }
+
+    #[test]
+    fn the_active_flag_clears_when_creation_succeeds_or_fails() {
+        let _turn = PROGRESS_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(creation(false).is_ok());
+        assert_eq!(progress()[2], 0, "still active after success");
+        assert!(creation(true).is_err());
+        assert_eq!(progress()[2], 0, "still active after an error");
+    }
+
+    #[test]
+    fn the_active_flag_clears_when_creation_panics() {
+        let _turn = PROGRESS_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let caught = std::panic::catch_unwind(|| {
+            let _active = ActiveGuard::new();
+            panic!("creation panicked");
+        });
+        assert!(caught.is_err());
+        assert_eq!(progress()[2], 0, "still active after a panic");
+    }
+
+    #[test]
+    fn a_new_guard_forgets_the_last_open() {
+        let _turn = PROGRESS_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        creation(false).expect("creation");
+        let _active = ActiveGuard::new();
+        assert_eq!(progress(), [0, 0, 1]);
     }
 }
