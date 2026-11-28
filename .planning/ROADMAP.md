@@ -286,7 +286,7 @@ Plans:
 **Requirements**: FWG-01, FWG-02, FWG-03, FWG-04, FWG-05, FWG-06, FWG-07, FWG-08, FWG-09, FWG-10
 **Depends on:** Phase 02.2 (finite world engine, world-wide passes, background region builder and cache)
 **Decided:** 2026-11-25 (user): updating the mod is its own phase after 02.2; 02.2 stays judged in the viewer only.
-**Plans:** 5/7 plans executed
+**Plans:** 6/7 plans executed
 
 **Scope:**
 - JNI and the chunk generator open the finite world per seed instead of per-continent tiles.
@@ -316,7 +316,7 @@ Plans:
 - [x] 02.3-05-PLAN.md — Spawn on a continent, spawn regions warmed before join (S2), old-save refusal and creation-failure messages (S3), in-process memory logged
 
 **Wave 6** *(blocked on Wave 5 completion)*
-- [ ] 02.3-06-PLAN.md — Distant terrain: non-waiting LOD reads, fillLodTile for the TethysVoxy add-on, DH re-requests, docs/distant-terrain.md
+- [x] 02.3-06-PLAN.md — Distant terrain: non-waiting LOD reads, fillLodTile for the TethysVoxy add-on, DH re-requests, docs/distant-terrain.md
 
 **Wave 7** *(blocked on Wave 6 completion)*
 - [ ] 02.3-07-PLAN.md — Gate: default-width game-equals-viewer checks on both seeds, six-target jar, user-gated install into Tethys-Test, the user's walk and flight

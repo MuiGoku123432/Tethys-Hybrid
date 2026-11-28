@@ -73,8 +73,8 @@ Scope of milestone v1.0 (the POC, DEC-05). Each maps to exactly one roadmap phas
 - [x] **FWG-05**: A new world spawns on a dry, gentle soil column of a continent (landmass of at least 40,000 km2) nearest the world centre.
 - [x] **FWG-06**: Regions are built in the background while the server runs, nearest any online player first; a chunk waits for its regions; regions around spawn are built before the player joins; the low-disk pause is visible in the log.
 - [x] **FWG-07**: The world-loading screen shows the Tethys stage and a percent during creation and the spawn-region build, per 02.3-UI-SPEC.md; creation failure and old-save refusal show the spec's messages.
-- [ ] **FWG-08**: Distant Horizons far terrain is fed from finite-world data through the existing TethysDh hook; LOD reads never wait for a region and coarse tiles are re-requested once the region is built.
-- [ ] **FWG-09**: The TethysVoxy add-on keeps working on the finite world (`TethysWorld.columnAt` unchanged, `fillLodTile` in this repo and never waiting), and the Voxy route and what Voxy can show are documented.
+- [x] **FWG-08**: Distant Horizons far terrain is fed from finite-world data through the existing TethysDh hook; LOD reads never wait for a region and coarse tiles are re-requested once the region is built.
+- [x] **FWG-09**: The TethysVoxy add-on keeps working on the finite world (`TethysWorld.columnAt` unchanged, `fillLodTile` in this repo and never waiting), and the Voxy route and what Voxy can show are documented.
 - [ ] **FWG-10**: The in-game walk deferred from Phase 02.1 (criterion 13) is done by the user on seeds 2444543505858278042 and 1 after the automated column-equality checks pass.
 
 ### Measurement
@@ -176,8 +176,8 @@ Which phases cover which requirements. Each requirement maps to exactly one phas
 | FWG-05 | Phase 02.3 | Complete |
 | FWG-06 | Phase 02.3 | Complete |
 | FWG-07 | Phase 02.3 | Complete |
-| FWG-08 | Phase 02.3 | Pending |
-| FWG-09 | Phase 02.3 | Pending |
+| FWG-08 | Phase 02.3 | Complete |
+| FWG-09 | Phase 02.3 | Complete |
 | FWG-10 | Phase 02.3 | Pending |
 
 VWR-02, VWR-03 and VWR-04 were refined for the native viewer in Phase 01.1 (D-14).

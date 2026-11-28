@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "02.3"
 current_phase_name: Finite World in Game
 status: executing
-stopped_at: Completed 02.3-05-PLAN.md
-last_updated: "2026-11-28T16:19:17.324Z"
+stopped_at: Completed 02.3-06-PLAN.md
+last_updated: "2026-11-28T16:42:16.281Z"
 last_activity: 2026-11-27
 last_activity_desc: Phase 02.3 execution started
-state_head: f3db14a7d9b01d4ce754ce136446d0f4b3cb6a90
+state_head: ac6a356760d7651b0da7f259019e25592daca63c
 progress:
   total_phases: 12
   completed_phases: 4
   total_plans: 55
-  completed_plans: 53
+  completed_plans: 54
 milestone_name: POC
 ---
 
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-11-21)
 ## Current Position
 
 Phase: 02.3 (Finite World in Game) — EXECUTING
-Plan: 6 of 7
+Plan: 7 of 7
 Status: Ready to execute
 U14 (more mountain ranges): plans 02.2-01 to 02.2-07 complete. 02.2-06 (Colorado platform plateaus, scaled lift to a 1.5-2 km target top, world key fix) and 02.2-07 (Altiplano: choice A, wedge widened 2.5 times via world_params, fold taper in wide retro-arc belts; world 8, broad 11, region 10) both had their flyovers approved on 2026-11-27. Next: Phase 02.2 close-out (verification)
 Last activity: 2026-11-27 — Phase 02.3 execution started
@@ -119,6 +119,7 @@ Progress: [███░░░░░░░] 33%
 | Phase 02.3 P03 | 140 min | 2 tasks | 11 files |
 | Phase 02.3 P04 | 48 min | 3 tasks | 15 files |
 | Phase 02.3 P05 | 105 min | 3 tasks | 13 files |
+| Phase 02.3 P06 | 40 min | 2 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -249,6 +250,9 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 02.3]: Spawn rule: census_labelled over the playable broad land mask picks gentle continent cells (20-1500 m, 3x3 range <= 100 m) nearest the world centre, then a calm dry soil block (range <= 6 over +-8 blocks); islands are the fallback; thresholds only affect new worlds
 - [Phase 02.3]: Open failures travel the vanilla start-failure path as IllegalStateException with tethys.error.old_save (TethysOldSaveException) or tethys.error.create_failed; full cause logged
 - [Phase 02.3]: Probe seed default restored to 1: seed 1 now spawns on sparse_jungle land at 98,304 blocks and passes
+- [Phase 02.3]: LOD reads never demand or wait: a region not Done is left to the broad pass and the exact flag is cleared (D-08)
+- [Phase 02.3]: fillLodTile keeps the add-on patch signature in this repo; columnAt and fillChunk stay exact and may wait (D-07)
+- [Phase 02.3]: DH re-requests (regenerateLeaf) a tile filled from the broad pass only when DH internals are present; DhInternals stays the only class naming them
 
 ### Pending Todos
 
@@ -291,6 +295,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-28T16:19:17.135Z
-Stopped at: Completed 02.3-05-PLAN.md
+Last session: 2026-11-28T16:42:16.083Z
+Stopped at: Completed 02.3-06-PLAN.md
 Resume file: None
