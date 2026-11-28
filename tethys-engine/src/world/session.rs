@@ -33,9 +33,13 @@ use crate::world::files::WorldFiles;
 use crate::world::inputs::{HISTORY_SIDECAR, RegionInputs};
 use crate::world::sample::{BroadGrid, DetailSource, WorldLayout, tap_cells, world_column};
 use crate::world::{
-    BuildControl, BuildOptions, BuildSummary, MIN_FREE_BYTES, RegionJobs, RegionState, World,
-    WorldConfig, create_world,
+    BuildControl, BuildOptions, BuildSummary, MIN_FREE_BYTES, Progress, RegionJobs, RegionState,
+    Stage, World, WorldConfig, create_world_reporting,
 };
+
+/// File groups a reopen reads, each reported when done: the files and their
+/// sidecars, the crop sidecar, the broad tiles, the history sidecar.
+const READ_STEPS: u64 = 4;
 
 /// Blocks along one chunk edge.
 const CHUNK_EDGE: i64 = 16;
@@ -170,8 +174,9 @@ impl OpenWorld {
     /// Resolves the world of `seed` under `overrides` and opens it in `out`:
     /// read back when it is stored there intact, otherwise created (its
     /// history and broad pass, on every core). Regions are built in the
-    /// background from then on; a column waits for the regions it needs. `log`
-    /// is told why a stored world was not used.
+    /// background from then on; a column waits for the regions it needs.
+    /// `progress` hears how far reading or creating the world is; `log` is told
+    /// why a stored world was not used.
     ///
     /// # Errors
     ///
@@ -181,6 +186,7 @@ impl OpenWorld {
         seed: u64,
         overrides: &Overrides,
         settings: ColumnSettings,
+        progress: &dyn Fn(Progress),
         log: &dyn Fn(&str),
     ) -> Result<OpenWorld, EngineError> {
         settings.validate()?;
@@ -188,14 +194,14 @@ impl OpenWorld {
         crate::par::set_threads(
             std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
         );
-        let stored = match reopen(out, &config) {
+        let stored = match reopen(out, &config, progress) {
             Ok(Some(stored)) => stored,
-            Ok(None) => create(out, &config)?,
+            Ok(None) => create(out, &config, progress)?,
             Err(reason) => {
                 log(&format!(
                     "seed {seed}: stored world not used ({reason}); creating it again"
                 ));
-                create(out, &config)?
+                create(out, &config, progress)?
             }
         };
         let layout = WorldLayout::new(&config.spec.geometry);
@@ -565,25 +571,42 @@ fn run_builder(data: &Data, control: &BuildControl) -> Result<BuildSummary, Engi
 /// The stored world of `config` under `out`, if there is one and every file
 /// of it reads back: `Ok(None)` when none is stored, and the reason when what
 /// is stored cannot be used.
-fn reopen(out: &Path, config: &WorldConfig) -> Result<Option<Stored>, String> {
+fn reopen(
+    out: &Path,
+    config: &WorldConfig,
+    progress: &dyn Fn(Progress),
+) -> Result<Option<Stored>, String> {
     let key = config.key();
     let spec = &config.spec;
     if !WorldDirs::new(out, spec.seed, &key).root.is_dir() {
         return Ok(None);
     }
+    // One report per group of files read back.
+    let read = |done| {
+        progress(Progress {
+            stage: Stage::Reading,
+            done,
+            total: READ_STEPS,
+        });
+    };
+    read(0);
     let files = WorldFiles::open(out, spec, key)
         .map_err(|e| format!("its files cannot be read: {e}"))?
         .ok_or("its broad tiles or sidecars are incomplete")?;
+    read(1);
     let sidecar = |name: &str| {
         read_sidecar(&files.dirs.sidecar_path(name, &key))
             .map_err(|e| format!("its {name} sidecar cannot be read: {e}"))
     };
     let crop = Crop::from_sidecar(&sidecar(CROP_SIDECAR)?)
         .map_err(|e| format!("its crop sidecar is unusable: {e}"))?;
+    read(2);
     let broad = files
         .load_broad()
         .map_err(|e| format!("its broad pass cannot be read: {e}"))?;
+    read(3);
     let inputs = RegionInputs::from_sidecar(&sidecar(HISTORY_SIDECAR)?, &key)?;
+    read(READ_STEPS);
     let coarse = spec.geometry.domain_coarse_cells() as usize;
     if inputs.n != coarse {
         return Err(format!(
@@ -601,7 +624,11 @@ fn reopen(out: &Path, config: &WorldConfig) -> Result<Option<Stored>, String> {
 
 /// Creates the world of `config` in `out`, writes the history sidecar beside
 /// its broad files, and keeps only what a session reads.
-fn create(out: &Path, config: &WorldConfig) -> Result<Stored, EngineError> {
+fn create(
+    out: &Path,
+    config: &WorldConfig,
+    progress: &dyn Fn(Progress),
+) -> Result<Stored, EngineError> {
     let World {
         key,
         dirs,
@@ -610,13 +637,22 @@ fn create(out: &Path, config: &WorldConfig) -> Result<Stored, EngineError> {
         broad,
         files,
         ..
-    } = create_world(out, config.clone())?;
+    } = create_world_reporting(out, config.clone(), progress)?;
     let inputs = RegionInputs::from_history(&config.spec, &history, &crop, &broad.spec);
     drop(history);
+    let written = |done| {
+        progress(Progress {
+            stage: Stage::HistoryFiles,
+            done,
+            total: 1,
+        });
+    };
+    written(0);
     write_sidecar(
         &dirs.sidecar_path(HISTORY_SIDECAR, &key),
         &inputs.sidecar(key),
     )?;
+    written(1);
     Ok(Stored {
         files: WorldFiles::new(config.spec.clone(), key, dirs, files),
         crop,

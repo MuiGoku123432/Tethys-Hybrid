@@ -100,7 +100,7 @@ fn create_world(
             // The launcher console and the dev-run log show stderr; the Java log gets the
             // world's build state by polling.
             let log = |message: &str| eprintln!("[tethys] {message}");
-            OpenWorld::open(&dir, seed, &overrides, settings, &log)
+            OpenWorld::open(&dir, seed, &overrides, settings, &|_| {}, &log)
         })
         .map_err(EngineError::Io)?;
     match creator.join() {

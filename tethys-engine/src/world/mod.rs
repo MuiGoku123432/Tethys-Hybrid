@@ -34,7 +34,7 @@ use crate::stages::broad::{
 };
 use crate::stages::region::{RegionWorld, region_key_of, write_region};
 use crate::stages::tectonics::history::{WorldHistory, world_params};
-use crate::stages::tectonics::{TectonicsParams, world_history};
+use crate::stages::tectonics::{TectonicsParams, world_history_reporting};
 use cut::Crop;
 
 /// Everything that decides a world's bytes, resolved from the overrides.
@@ -152,8 +152,10 @@ impl Progress {
     /// stages share one rising scale; reading and the spawn wait are their own
     /// 0 to 100. No steps (`total` 0) is the end of the stage's band.
     pub fn percent(&self) -> u32 {
-        let _ = self.stage.band();
-        0
+        let (start, end) = self.stage.band();
+        let at = (end - start) * self.done.min(self.total);
+        let at = start + at.checked_div(self.total).unwrap_or(end - start);
+        u32::try_from(at.min(100)).unwrap_or(100)
     }
 }
 
@@ -161,15 +163,38 @@ impl Progress {
 /// its world and broad directories, runs the world history, the cut and the
 /// broad pass, and writes the broad tiles and sidecars.
 pub fn create_world(out: &Path, config: WorldConfig) -> Result<World, EngineError> {
+    create_world_reporting(out, config, &|_| {})
+}
+
+/// [`create_world`] that tells `progress` how far it is: the history reports
+/// after every step, the other stages before and after. Reports only: the
+/// world is the same bytes.
+// note: `tethys-viewer/src/world.rs` `create` is the second copy of these
+// steps; it also cancels between them.
+pub fn create_world_reporting(
+    out: &Path,
+    config: WorldConfig,
+    progress: &dyn Fn(Progress),
+) -> Result<World, EngineError> {
+    let report = |stage, done, total| progress(Progress { stage, done, total });
     let key = config.key();
     let dirs = WorldDirs::new(out, config.spec.seed, &key);
     dirs.create()?;
     sweep_tmp(&dirs.world)?;
     sweep_tmp(&dirs.broad)?;
-    let history = world_history(&config.spec, &config.tectonics)?;
+    report(Stage::Tectonics, 0, 1);
+    let history = world_history_reporting(&config.spec, &config.tectonics, &|done, total| {
+        report(Stage::Tectonics, done as u64, total as u64);
+    })?;
+    report(Stage::Cut, 0, 1);
     let crop = Crop::from_history(&history, &config.spec.geometry);
+    report(Stage::Cut, 1, 1);
+    report(Stage::Broad, 0, 1);
     let broad = broad_pass(&config.spec, &history, &crop, &config.broad)?;
+    report(Stage::Broad, 1, 1);
+    report(Stage::BroadFiles, 0, 1);
     let files = write_broad(&dirs, &key, &config.spec, &crop, &broad, &config.broad)?;
+    report(Stage::BroadFiles, 1, 1);
     Ok(World {
         config,
         key,
@@ -1227,7 +1252,10 @@ mod tests {
         for (stage, total) in order {
             for done in 0..=total {
                 let p = at(stage, done, total);
-                assert!(p >= last, "{stage:?} {done}/{total} fell from {last} to {p}");
+                assert!(
+                    p >= last,
+                    "{stage:?} {done}/{total} fell from {last} to {p}"
+                );
                 last = p;
             }
         }

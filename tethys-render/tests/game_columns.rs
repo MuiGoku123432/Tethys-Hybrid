@@ -10,14 +10,15 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::Instant;
 
 use tethys_engine::column::{Column, ColumnSettings, ocean_column};
 use tethys_engine::params::{DETAIL_CELL_BLOCKS, Overrides, REGION_CORE_BLOCKS};
-use tethys_engine::world::WorldConfig;
 use tethys_engine::world::inputs::HISTORY_SIDECAR;
 use tethys_engine::world::sample::world_column;
 use tethys_engine::world::session::OpenWorld;
+use tethys_engine::world::{Progress, Stage, WorldConfig};
 use tethys_render::profile::read_world_profile;
 use tethys_render::world::{DetailSource, WorldFiles};
 
@@ -59,11 +60,46 @@ fn game_columns_equal_viewer_profile_columns() {
 
     // The game side, as the mod opens it.
     let started = Instant::now();
-    let game = OpenWorld::open(&dir.0, seed, &overrides, settings, &|m| {
-        println!("log: {m}")
-    })
+    let reports = Mutex::new(Vec::new());
+    let game = OpenWorld::open(
+        &dir.0,
+        seed,
+        &overrides,
+        settings,
+        &|p| reports.lock().expect("progress sink").push(p),
+        &|m| println!("log: {m}"),
+    )
     .expect("world creation");
     println!("creation: {:.1} s", started.elapsed().as_secs_f64());
+    // Creation reports a percent that never falls and ends at 100, in the stage order.
+    let reports = reports.into_inner().expect("progress sink");
+    let percents: Vec<u32> = reports.iter().map(|p| p.percent()).collect();
+    println!("progress: {} reports", percents.len());
+    assert!(
+        percents.windows(2).all(|w| w[0] <= w[1]),
+        "the creation percent fell"
+    );
+    assert_eq!(percents.last(), Some(&100), "creation did not end at 100");
+    let first_of = |stage: Stage| reports.iter().position(|p| p.stage == stage);
+    let order: Vec<_> = [
+        Stage::Tectonics,
+        Stage::Cut,
+        Stage::Broad,
+        Stage::BroadFiles,
+        Stage::HistoryFiles,
+    ]
+    .iter()
+    .map(|&s| first_of(s).expect("every creation stage reports"))
+    .collect();
+    assert!(
+        order.windows(2).all(|w| w[0] < w[1]),
+        "stage order {order:?}"
+    );
+    let steps = reports
+        .iter()
+        .filter(|p| p.stage == Stage::Tectonics && p.total > 1)
+        .count();
+    assert!(steps > 1, "the history reports per step, saw {steps}");
     let config = WorldConfig::resolve(seed, &overrides).expect("resolved world");
     let side = config.spec.geometry.regions_per_side();
     let playable = config.spec.geometry.playable_blocks;
@@ -269,10 +305,22 @@ fn game_columns_equal_viewer_profile_columns() {
     drop(game);
 
     let started = Instant::now();
-    let reopened = OpenWorld::open(&dir.0, seed, &overrides, settings, &|m| {
-        panic!("reopen fell back to creation: {m}")
-    })
+    let read = Mutex::new(Vec::new());
+    let reopened = OpenWorld::open(
+        &dir.0,
+        seed,
+        &overrides,
+        settings,
+        &|p| read.lock().expect("progress sink").push(p),
+        &|m| panic!("reopen fell back to creation: {m}"),
+    )
     .expect("world reopen");
+    let read = read.into_inner().expect("progress sink");
+    assert!(
+        read.iter().all(|p| p.stage == Stage::Reading),
+        "a reopen reports only reading: {read:?}"
+    );
+    assert_eq!(read.last().map(Progress::percent), Some(100));
     println!("reopen: {:.1} s", started.elapsed().as_secs_f64());
     let history_now = std::fs::metadata(&history)
         .expect("the history sidecar is still there")
