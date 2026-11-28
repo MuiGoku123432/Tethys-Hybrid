@@ -69,7 +69,7 @@ Scope of milestone v1.0 (the POC, DEC-05). Each maps to exactly one roadmap phas
 - [ ] **FWG-01**: Creating a Tethys world in game opens the seed's finite world in the game process (created on first open, reopened from stored data after); the mod no longer opens per-continent tiles; a per-tile save is refused with the `tethys.error.old_save` message.
 - [ ] **FWG-02**: The world history fields regions read are persisted beside the broad files, so reopening skips the history, and a region built from the stored data is byte-identical to one built from the fresh history.
 - [ ] **FWG-03**: A block column in game is the viewer's column: one engine function (`DetailSource::height_at` bilinear plus `column_from_height`) is shared by the viewer profile and chunk fill, game x/z equal viewer playable x/z, and an automated check compares them.
-- [ ] **FWG-04**: Past the playable square the game shows flat open ocean (`ocean_column`) with no simulation.
+- [x] **FWG-04**: Past the playable square the game shows flat open ocean (`ocean_column`) with no simulation.
 - [ ] **FWG-05**: A new world spawns on a dry, gentle soil column of a continent (landmass of at least 40,000 km2) nearest the world centre.
 - [ ] **FWG-06**: Regions are built in the background while the server runs, nearest any online player first; a chunk waits for its regions; regions around spawn are built before the player joins; the low-disk pause is visible in the log.
 - [ ] **FWG-07**: The world-loading screen shows the Tethys stage and a percent during creation and the spawn-region build, per 02.3-UI-SPEC.md; creation failure and old-save refusal show the spec's messages.
@@ -172,7 +172,7 @@ Which phases cover which requirements. Each requirement maps to exactly one phas
 | FWG-01 | Phase 02.3 | Pending |
 | FWG-02 | Phase 02.3 | Pending |
 | FWG-03 | Phase 02.3 | Pending |
-| FWG-04 | Phase 02.3 | Pending |
+| FWG-04 | Phase 02.3 | Complete |
 | FWG-05 | Phase 02.3 | Pending |
 | FWG-06 | Phase 02.3 | Pending |
 | FWG-07 | Phase 02.3 | Pending |
