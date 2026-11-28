@@ -16,6 +16,7 @@
 //! the remaining regions build.
 
 pub mod cut;
+pub mod inputs;
 pub mod sample;
 pub mod session;
 
