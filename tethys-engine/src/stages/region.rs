@@ -32,7 +32,7 @@ use crate::pipeline::{
 };
 use crate::stages::broad::{
     Broad, BroadFiles, BroadParams, Positions, Tables, Window, WindowLayers, edifices, map_cells,
-    sample, sample_codes, uplift_relief,
+    sample_codes, sample_fields, uplift_relief,
 };
 use crate::stages::crust::{Edifice, EdificeWindow, draw_edifices_in};
 use crate::stages::tectonics::history::WorldHistory;
@@ -243,6 +243,34 @@ impl<'a> RegionWorld<'a> {
         );
         drop(taper);
         let (cos, sin) = (&self.fold_cos[..], &self.fold_sin[..]);
+        let [
+            orogeny_age,
+            wedge,
+            deform_age,
+            strain,
+            closing,
+            shear,
+            edge_dist,
+            cover,
+            belt_pos,
+            belt_fill,
+        ] = sample_fields(
+            s,
+            &at,
+            win,
+            [
+                &pf.orogeny_age,
+                &pf.wedge_position,
+                &pf.deform_age,
+                &pf.strain,
+                &pf.closing_rate,
+                &pf.shear_rate,
+                &pf.plate_edge_dist,
+                &pf.cover_thickness,
+                &pf.belt_pos,
+                &pf.belt_fill,
+            ],
+        );
         let layers = WindowLayers {
             crust_type: codes(&h_.crust_type),
             elevation,
@@ -252,17 +280,17 @@ impl<'a> RegionWorld<'a> {
             zone_depth_m: broad_at(&self.broad.zone_depth_m),
             event: code.iter().map(|&c| pf.event_id[c as usize]).collect(),
             orogeny: codes(&pf.orogeny_type),
-            orogeny_age: non_negative(sample(s, &at, win, &pf.orogeny_age)),
-            wedge: sample(s, &at, win, &pf.wedge_position),
-            deform_age: sample(s, &at, win, &pf.deform_age),
-            strain: sample(s, &at, win, &pf.strain),
+            orogeny_age: non_negative(orogeny_age),
+            wedge,
+            deform_age,
+            strain,
             fold: map_cells(win, |x, z| s.axial((cos, sin), at.x(x), at.z(z)) as f32),
-            closing: sample(s, &at, win, &pf.closing_rate),
-            shear: sample(s, &at, win, &pf.shear_rate),
-            edge_dist: sample(s, &at, win, &pf.plate_edge_dist),
-            cover: sample(s, &at, win, &pf.cover_thickness),
-            belt_pos: sample(s, &at, win, &pf.belt_pos),
-            belt_fill: sample(s, &at, win, &pf.belt_fill),
+            closing,
+            shear,
+            edge_dist,
+            cover,
+            belt_pos,
+            belt_fill,
         };
         drop(code);
         let frame = CellFrame {

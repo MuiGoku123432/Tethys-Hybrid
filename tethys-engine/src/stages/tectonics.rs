@@ -978,16 +978,27 @@ impl WorldSampler {
     /// A continuous coarse field at playable block (`x`, `z`), read at the
     /// field-warped position.
     pub fn continuous(&self, field: &[f64], x: f64, z: f64) -> f64 {
+        self.continuous_fields([field], x, z)[0]
+    }
+
+    /// Sample layers at one playable position using a single field warp.
+    pub(crate) fn continuous_fields<const N: usize>(
+        &self,
+        fields: [&[f64]; N],
+        x: f64,
+        z: f64,
+    ) -> [f64; N] {
         let cell = COARSE_CELL_BLOCKS as f64;
         let (dx, dz) = self.domain(x, z);
         let (wu, wv) = self.field_warp(x, z);
-        crate::torus::sample_bspline(field, self.n, cell, dx + wu * cell, dz + wv * cell)
+        crate::torus::sample_bspline_fields(fields, self.n, cell, dx + wu * cell, dz + wv * cell)
     }
 
     /// An axial angle field (degrees, [0, 180)) at playable block (`x`, `z`),
     /// from its doubled-angle components (`axial_components`).
     pub fn axial(&self, (cos, sin): (&[f64], &[f64]), x: f64, z: f64) -> f64 {
-        let v = axial_angle(self.continuous(cos, x, z), self.continuous(sin, x, z));
+        let [cos, sin] = self.continuous_fields([cos, sin], x, z);
+        let v = axial_angle(cos, sin);
         if v >= 180.0 { 0.0 } else { v }
     }
 
