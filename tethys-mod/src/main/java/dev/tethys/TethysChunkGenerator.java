@@ -161,10 +161,15 @@ public final class TethysChunkGenerator extends NoiseBasedChunkGenerator {
         }), Util.backgroundExecutor());
     }
 
-    /** The spike sampler over {@code columnAt}, for the probe's biome grid. */
+    /**
+     * The spike sampler over {@code columnNow}: biome sampling for distant terrain (Distant Horizons
+     * tiles, the TethysVoxy add-on's tints) and the probe's biome grid. It never waits for a region
+     * build, so over an unbuilt region it reads the broad pass. {@link #createBiomes} keeps its own
+     * exact sampler: real chunks still wait.
+     */
     public Climate.Sampler spikeSampler() {
         TethysWorld current = world();
-        return SpikeClimate.sampler((x, z) -> current.columnAt(x, z).surfaceY(), seed, columnSettings().seaLevelY());
+        return SpikeClimate.sampler((x, z) -> current.columnNow(x, z).surfaceY(), seed, columnSettings().seaLevelY());
     }
 
     @Override

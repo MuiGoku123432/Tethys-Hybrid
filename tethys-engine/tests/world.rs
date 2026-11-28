@@ -14,7 +14,7 @@ use tethys_engine::params::{Overrides, WorldMapParams, WorldParams, resolve_sect
 use tethys_engine::params::{REGION_MARGIN_CELLS, WORLD_METRES_PER_BLOCK};
 use tethys_engine::pipeline::{
     EngineError, Grid, GridMode, LayerSpec, Request, Sidecar, WorldDirs, WorldSpec, WorldStageKey,
-    encode_sidecar, generate, read_sidecar, region_key, world_key, write_sidecar,
+    decode_sidecar, encode_sidecar, generate, read_sidecar, region_key, world_key, write_sidecar,
 };
 use tethys_engine::report::world_gate;
 use tethys_engine::stages::broad::{
@@ -28,6 +28,7 @@ use tethys_engine::stages::tectonics::features::FeatureKind;
 use tethys_engine::stages::tectonics::history::{CONTINENTAL, WorldHistory, world_params};
 use tethys_engine::stages::tectonics::{TectonicsParams, WorldSampler, code_keys, world_history};
 use tethys_engine::world::cut::{BORDER_BAND_BLOCKS, Crop, border_taper, submerge};
+use tethys_engine::world::inputs::RegionInputs;
 use tethys_engine::world::{
     BuildControl, BuildEvent, BuildOptions, OnlyRegions, RegionJobs, RegionState, WorldConfig,
     WorldRegions, build_regions, create_world,
@@ -805,6 +806,41 @@ fn small_regions() -> RegionWorld<'static> {
     let (spec, h, crop) = small_world();
     let (p, broad) = small_broad();
     RegionWorld::new(spec, h, crop, broad, p)
+}
+
+/// Regions built over the history fields read back from the history sidecar's
+/// bytes equal regions built over the fresh history, bit for bit on every
+/// stored layer, and agree on which regions are ocean-only.
+#[test]
+#[ignore = "a 98,304-block world, its broad pass and three region builds; run with --ignored"]
+fn from_inputs_over_the_history_sidecar_equals_new_over_the_history() {
+    let (spec, h, crop) = small_world();
+    let (p, broad) = small_broad();
+    let key = [3u8; 32];
+    let inputs = RegionInputs::from_history(spec, h, crop, &broad.spec);
+    let bytes = encode_sidecar(&inputs.sidecar(key)).expect("sidecar encodes");
+    let back = RegionInputs::from_sidecar(&decode_sidecar(&bytes).expect("decodes"), &key)
+        .expect("inputs read back");
+    assert_eq!(back, inputs);
+    let (fresh, stored) = (
+        RegionWorld::new(spec, h, crop, broad, p),
+        RegionWorld::from_inputs(spec, &back, crop, broad, p),
+    );
+    let side = spec.geometry.regions_per_side();
+    for index in (0..side * side).map(|i| (i % side, i / side)) {
+        assert_eq!(
+            fresh.ocean_only(index),
+            stored.ocean_only(index),
+            "ocean_only differs at {index:?}"
+        );
+    }
+    for index in [(3, 2), (4, 4), (3, 5)] {
+        let (a, b) = (fresh.region(index), stored.region(index));
+        assert!(same_bits(&a.height, &b.height), "height {index:?}");
+        assert_eq!(a.orogeny, b.orogeny, "orogeny {index:?}");
+        assert!(same_bits(&a.orogeny_age, &b.orogeny_age), "age {index:?}");
+        assert!(same_bits(&a.fold_relief, &b.fold_relief), "fold {index:?}");
+    }
 }
 
 /// The 3 x 3 block of region cores (inclusive corner indices) over the review

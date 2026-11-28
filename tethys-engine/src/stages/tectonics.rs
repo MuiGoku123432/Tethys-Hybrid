@@ -901,6 +901,16 @@ pub fn history_for(spec: &ContinentSpec, params_json: &[u8]) -> Result<History, 
 /// world's 4.8 km coarse cell (`history::run_world`). Coarse fields only: the
 /// broad and regional passes sample them later.
 pub fn world_history(spec: &WorldSpec, p: &TectonicsParams) -> Result<WorldHistory, EngineError> {
+    world_history_reporting(spec, p, &|_, _| {})
+}
+
+/// [`world_history`] that calls `on_step(done, total)` after every history
+/// step. It only reports: the history is the same bytes.
+pub fn world_history_reporting(
+    spec: &WorldSpec,
+    p: &TectonicsParams,
+    on_step: &dyn Fn(usize, usize),
+) -> Result<WorldHistory, EngineError> {
     p.validate().map_err(EngineError::Param)?;
     let n = spec.geometry.domain_coarse_cells();
     let n = u64::try_from(n)
@@ -913,7 +923,9 @@ pub fn world_history(spec: &WorldSpec, p: &TectonicsParams) -> Result<WorldHisto
                  {MIN_COARSE_CELLS}..={MAX_WORLD_COARSE_CELLS}"
             ),
         })?;
-    Ok(history::run_world(spec.salt, n as usize, p))
+    Ok(history::run_world_reporting(
+        spec.salt, n as usize, p, on_step,
+    ))
 }
 
 /// Samples a world history's coarse fields at points of the playable world,
