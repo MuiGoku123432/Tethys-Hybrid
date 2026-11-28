@@ -10,6 +10,7 @@ use tethys_engine::column::{
 };
 use tethys_engine::mapfile::LayerData;
 use tethys_engine::pipeline::{EngineError, Run};
+use tethys_engine::world::sample::{block_height, world_column};
 
 use crate::world::DetailSource;
 use crate::{RenderError, load_layer};
@@ -214,11 +215,10 @@ pub fn read_world_profile(
         b: (centre(b.0) as f32, centre(b.1) as f32),
     };
     for (x, z) in blocks {
-        let height = src.height_at(centre(x), centre(z));
-        profile.heights.push(height);
+        profile.heights.push(block_height(src, (x, z)));
         profile
             .surface_y
-            .push(column_from_height(f64::from(height), s).surface_y);
+            .push(world_column(src, (x, z), s).surface_y);
         profile.blocks.push((x, z));
     }
     // World spans are at most 393,216 blocks, exact in f64.

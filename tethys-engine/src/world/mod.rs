@@ -16,6 +16,8 @@
 //! the remaining regions build.
 
 pub mod cut;
+pub mod sample;
+pub mod session;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard};

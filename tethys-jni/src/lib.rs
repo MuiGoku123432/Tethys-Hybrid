@@ -15,9 +15,11 @@ use jni::objects::{JByteArray, JClass, JIntArray, JPrimitiveArray, JString, Type
 use jni::sys::{jdouble, jint, jlong};
 use jni::{Env, EnvUnowned, jni_mangle};
 use tethys_engine::column::ColumnSettings;
+use tethys_engine::params::Overrides;
 use tethys_engine::pipeline::EngineError;
+use tethys_engine::world::session::OpenWorld;
 
-use crate::engine::{CHUNK_COLUMNS, Engine};
+use crate::engine::{CHUNK_COLUMNS, ChunkColumns};
 use crate::error::{BridgeError, ThrowTyped};
 
 /// Entries `columnAt` and `findSpawn` write: three ints.
@@ -71,8 +73,32 @@ pub fn self_test<'local>(mut env: EnvUnowned<'local>, _class: JClass<'local>, mo
     .resolve::<ThrowTyped>()
 }
 
-/// Opens a world engine and returns its handle. The Java `long` seed is reinterpreted as
-/// `u64` here and nowhere else; cache directories name it in unsigned decimal.
+/// Stack of the thread that creates a world: the world history and broad pass recurse deeper
+/// than a JVM thread's stack allows.
+const CREATE_STACK_BYTES: usize = 64 << 20;
+
+/// Creates the world on a thread of its own with a large stack and waits for it. A panic
+/// there is raised again here so it arrives in Java as `TethysPanicException`.
+fn create_world(
+    dir: PathBuf,
+    seed: u64,
+    overrides: Overrides,
+    settings: ColumnSettings,
+) -> Result<OpenWorld, BridgeError> {
+    let creator = std::thread::Builder::new()
+        .name("tethys-create".into())
+        .stack_size(CREATE_STACK_BYTES)
+        .spawn(move || OpenWorld::open(&dir, seed, &overrides, settings))
+        .map_err(EngineError::Io)?;
+    match creator.join() {
+        Ok(world) => Ok(world?),
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+}
+
+/// Creates the seed's finite world and returns its handle; the first creation takes minutes.
+/// The Java `long` seed is reinterpreted as `u64` here and nowhere else; cache directories
+/// name it in unsigned decimal.
 #[jni_mangle("dev.tethys.nativebridge.TethysNative")]
 pub fn create<'local>(
     mut env: EnvUnowned<'local>,
@@ -95,12 +121,9 @@ pub fn create<'local>(
             max_y,
         };
         let seed = seed as u64;
-        engine::register(Engine::new(
-            seed,
-            PathBuf::from(dir),
-            &overrides_json,
-            settings,
-        )?)
+        let dir = PathBuf::from(dir);
+        let overrides = engine::prepare(seed, &dir, &overrides_json)?;
+        engine::register(create_world(dir, seed, overrides, settings)?)
     })
     .resolve::<ThrowTyped>()
 }
@@ -121,7 +144,8 @@ pub fn fill_chunk<'local>(
         check_array(env, "surfaceY", &surface_y, CHUNK_COLUMNS)?;
         check_array(env, "waterY", &water_y, CHUNK_COLUMNS)?;
         check_array(env, "material", &material, CHUNK_COLUMNS)?;
-        let chunk = engine::lookup(handle)?.fill_chunk(cx, cz)?;
+        let columns = engine::lookup(handle)?.fill_chunk(cx, cz)?;
+        let chunk = ChunkColumns::new(&columns);
         surface_y.set_region(env, 0, &chunk.surface_y)?;
         water_y.set_region(env, 0, &chunk.water_y)?;
         material.set_region(env, 0, &chunk.material)?;
@@ -150,7 +174,7 @@ pub fn column_at<'local>(
     .resolve::<ThrowTyped>()
 }
 
-/// Writes the world spawn `[x, y, z]` into `out`, loading continent (0, 0) if needed.
+/// Writes the world spawn `[x, y, z]` into `out`, building the regions it needs.
 #[jni_mangle("dev.tethys.nativebridge.TethysNative")]
 pub fn find_spawn<'local>(
     mut env: EnvUnowned<'local>,
@@ -160,7 +184,7 @@ pub fn find_spawn<'local>(
 ) {
     env.with_env(|env| -> Result<(), BridgeError> {
         check_array(env, "out", &out, TRIPLE)?;
-        let spawn = engine::lookup(handle)?.find_spawn()?;
+        let spawn = engine::lookup(handle)?.spawn()?;
         let coordinate = |name: &str, value: i64| {
             i32::try_from(value)
                 .map_err(|_| BridgeError::Argument(format!("spawn {name} {value} exceeds int")))

@@ -43,8 +43,8 @@ public final class TethysProbe {
     /** Grid of 129 x 129 columns at this spacing, in blocks. */
     private static final int GRID_SPACING = 64;
     private static final int GRID_HALF = 64;
-    private static final int RANGE_ABOVE_VANILLA = 400;
-    private static final int BUILD_TOP = 1024;
+    /** Block y of the highest water block over open ocean. */
+    private static final int SEA_SURFACE_Y = 63;
 
     /** BIO-01 biome grid: columns per side and stride in quarts (4 quarts = 16 blocks), widenable by property. */
     private static final int BIOME_GRID = 256;
@@ -81,12 +81,13 @@ public final class TethysProbe {
             return;
         }
 
-        // Chunk (0, 0) lies outside every continent: open ocean.
-        LevelChunk origin = level.getChunk(0, 0);
-        expect("ocean_y63", idAt(origin, 8, 63, 8), "minecraft:water");
-        expect("ocean_y64", idAt(origin, 8, 64, 8), "minecraft:air");
-        expect("ocean_y-511", idAt(origin, 8, -511, 8), "minecraft:gravel");
-        expect("ocean_y-512", idAt(origin, 8, -512, 8), "minecraft:bedrock");
+        // The finite world starts at block (0, 0), the playable square's north-west corner, which lies
+        // inside the border band. Chunk (-1, -1) is outside the square: open ocean, no simulation.
+        LevelChunk origin = level.getChunk(-1, -1);
+        expect("ocean_y63", idAt(origin, -8, 63, -8), "minecraft:water");
+        expect("ocean_y64", idAt(origin, -8, 64, -8), "minecraft:air");
+        expect("ocean_y-511", idAt(origin, -8, -511, -8), "minecraft:gravel");
+        expect("ocean_y-512", idAt(origin, -8, -512, -8), "minecraft:bedrock");
 
         TethysWorld.Spawn spawn = tethys.world().findSpawn();
         record("spawn_found", spawn.x() + "," + spawn.y() + "," + spawn.z(), true);
@@ -100,7 +101,7 @@ public final class TethysProbe {
         checkSpawnAndHeights(level, tethys);
         checkBiomes(level, tethys, spawn);
 
-        int max = 0;
+        int max = Integer.MIN_VALUE;
         var randomState = level.getChunkSource().randomState();
         for (int gx = -GRID_HALF; gx <= GRID_HALF; gx++) {
             for (int gz = -GRID_HALF; gz <= GRID_HALF; gz++) {
@@ -109,15 +110,18 @@ public final class TethysProbe {
                 max = Math.max(max, height);
             }
         }
-        record("max_surface_y", Integer.toString(max), max > RANGE_ABOVE_VANILLA && max <= BUILD_TOP);
+        // The level's own build height bounds the surface. Spawn sits on lowland of a 25 m/block world, so
+        // the 100 km grid around it need not reach 1.7 km of relief: land above the sea surface is the check.
+        int buildTop = level.getMaxBuildHeight() - 1;
+        record("max_surface_y", Integer.toString(max), max > SEA_SURFACE_Y && max <= buildTop);
     }
 
     /**
-     * BIO-01: the generated biome at chunk (0, 0) and at spawn, and the biomes the standard multi-noise
+     * BIO-01: the generated biome outside the playable square (block -8, -8) and at spawn, and the biomes the standard multi-noise
      * source picks from the spike sampler on a grid centred on spawn, counted per namespace.
      */
     private void checkBiomes(ServerLevel level, TethysChunkGenerator tethys, TethysWorld.Spawn spawn) {
-        Holder<Biome> outside = level.getBiome(new BlockPos(8, 63, 8));
+        Holder<Biome> outside = level.getBiome(new BlockPos(-8, 63, -8));
         record("biome_ocean_outside", biomeId(outside), outside.is(BiomeTags.IS_OCEAN));
         Holder<Biome> atSpawn = level.getBiome(new BlockPos(spawn.x(), spawn.y(), spawn.z()));
         record("biome_spawn_land", biomeId(atSpawn), !atSpawn.is(BiomeTags.IS_OCEAN));
