@@ -54,10 +54,25 @@ public final class TethysNative {
 
     /**
      * Writes the spawn column into {@code out} as x, y, z; {@code out} must have exactly 3 entries.
+     * The spawn is a dry soil column on the continent nearest the world centre.
      *
      * @throws TethysEngineException for a bad array, an unknown handle, or a world without dry land
      */
     static native void findSpawn(long handle, int[] out);
+
+    /**
+     * Builds every region the blocks within {@code radius} of block ({@code x}, {@code z}) read and
+     * returns when all are built. The progress statics report the spawn stage meanwhile.
+     *
+     * @throws TethysEngineException for a radius below 0 or above the playable width, an unknown
+     *     handle, or a region that cannot be built
+     */
+    static native void warm(long handle, int x, int z, int radius);
+
+    /**
+     * This process's peak resident memory so far in bytes, or -1 where the platform cannot say.
+     */
+    static native long peakResidentBytes();
 
     /**
      * Steers the background region builder to the players: {@code xz} holds block coordinates as

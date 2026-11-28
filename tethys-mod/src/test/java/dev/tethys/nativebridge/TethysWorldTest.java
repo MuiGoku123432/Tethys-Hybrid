@@ -108,6 +108,21 @@ class TethysWorldTest {
     }
 
     @Test
+    void thePeakResidentMemoryOfTheProcessIsKnown() {
+        assertTrue(TethysWorld.peakResidentBytes() > 0, "peak resident memory");
+    }
+
+    @Test
+    void warmRejectsABadRadiusAndAnUnknownHandle() {
+        TethysEngineException unknown = assertThrows(TethysEngineException.class,
+                () -> TethysNative.warm(0, 100, 100, 512));
+        assertTrue(unknown.getMessage().contains("unknown engine handle"), unknown.getMessage());
+        TethysWorld unopened = new TethysWorld(GAME_DIR, 1, worldDir.resolve("never-warmed"), null, SETTINGS);
+        assertTrue(!unopened.isOpen());
+        assertThrows(TethysEngineException.class, () -> unopened.warm(0, 0, 512));
+    }
+
+    @Test
     void closedWorldIsRejected() {
         TethysWorld world = new TethysWorld(GAME_DIR, 1, worldDir.resolve("never-opened"), "{}", SETTINGS);
         world.close();
@@ -218,6 +233,21 @@ class TethysWorldTest {
         assertEquals(column.surfaceY(), column.waterY());
         assertEquals(TethysWorld.SOIL, column.material());
         assertEquals(column.surfaceY() + 1, spawn.y());
+    }
+
+    @Test
+    void warmBuildsTheSpawnRegionsAndRefusesARadiusOutsideTheWorld() {
+        TethysWorld world = finiteWorld();
+        TethysWorld.Spawn spawn = world.findSpawn();
+        world.warm(spawn.x(), spawn.z(), 512);
+        TethysWorld.BuilderState state = world.builderState();
+        assertTrue(state.done() >= 1, state.toString());
+        assertEquals(0, state.failed(), state.toString());
+        TethysEngineException below = assertThrows(TethysEngineException.class,
+                () -> world.warm(spawn.x(), spawn.z(), -1));
+        assertTrue(below.getMessage().contains("radius"), below.getMessage());
+        assertThrows(TethysEngineException.class, () -> world.warm(spawn.x(), spawn.z(), 98_305));
+        assertTrue(!TethysProgress.snapshot().active(), "the spawn wait stayed on after warm");
     }
 
     @Test

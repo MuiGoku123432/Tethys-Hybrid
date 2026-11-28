@@ -19,6 +19,7 @@ use jni::{Env, EnvUnowned, jni_mangle};
 use tethys_engine::column::ColumnSettings;
 use tethys_engine::params::Overrides;
 use tethys_engine::pipeline::EngineError;
+use tethys_engine::world::peak_memory_bytes;
 use tethys_engine::world::session::OpenWorld;
 
 use crate::engine::{CHUNK_COLUMNS, ChunkColumns};
@@ -234,6 +235,43 @@ pub fn find_spawn<'local>(
             ],
         )?;
         Ok(())
+    })
+    .resolve::<ThrowTyped>()
+}
+
+/// Builds every region the blocks within `radius` of game block (`x`, `z`) read and returns when all
+/// are built; the spawn stage's progress goes through the same atomics as the creation's.
+#[jni_mangle("dev.tethys.nativebridge.TethysNative")]
+pub fn warm<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    x: jint,
+    z: jint,
+    radius: jint,
+) {
+    env.with_env(|_env| -> Result<(), BridgeError> {
+        let world = engine::lookup(handle)?;
+        // Lives to the end of the call, so the loading screen stops showing the spawn wait on
+        // success, error and panic alike.
+        let _active = engine::ActiveGuard::new();
+        world.warm(
+            (i64::from(x), i64::from(z)),
+            i64::from(radius),
+            &engine::report,
+        )?;
+        Ok(())
+    })
+    .resolve::<ThrowTyped>()
+}
+
+/// The peak resident memory of this process so far in bytes, or -1 where the platform cannot say.
+#[jni_mangle("dev.tethys.nativebridge.TethysNative")]
+pub fn peak_resident_bytes<'local>(mut env: EnvUnowned<'local>, _class: JClass<'local>) -> jlong {
+    env.with_env(|_env| -> Result<jlong, BridgeError> {
+        Ok(peak_memory_bytes()
+            .and_then(|bytes| jlong::try_from(bytes).ok())
+            .unwrap_or(-1))
     })
     .resolve::<ThrowTyped>()
 }

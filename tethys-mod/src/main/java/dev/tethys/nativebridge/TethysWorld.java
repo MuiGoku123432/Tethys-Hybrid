@@ -101,11 +101,33 @@ public final class TethysWorld implements AutoCloseable {
         return new Column(out[0], out[1], out[2]);
     }
 
-    /** The world spawn: a dry soil column on continent (0, 0). */
+    /** The world spawn: a dry soil column on the continent nearest the world centre. */
     public Spawn findSpawn() {
         int[] out = new int[3];
         TethysNative.findSpawn(handle(), out);
         return new Spawn(out[0], out[1], out[2]);
+    }
+
+    /**
+     * Builds every region the blocks within {@code radius} of block ({@code x}, {@code z}) read, and
+     * returns when all are built. The loading screen shows the spawn stage while this waits.
+     */
+    public void warm(int x, int z, int radius) {
+        long open = handle();
+        TethysProgress.begin();
+        try {
+            TethysNative.warm(open, x, z, radius);
+        } finally {
+            TethysProgress.end();
+        }
+    }
+
+    /**
+     * This game process's peak resident memory so far in bytes, or -1 when unknown. Call once a world
+     * is open: the native library is loaded then.
+     */
+    public static long peakResidentBytes() {
+        return TethysNative.peakResidentBytes();
     }
 
     /** Releases the native engine. Idempotent; later calls on this world throw. */
