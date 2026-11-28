@@ -27,6 +27,16 @@ public final class TethysNative {
             int seaLevelY, int minY, int maxY);
 
     /**
+     * Writes the progress of the world open that is running into {@code out}, which must have
+     * exactly 3 entries: the engine's stage id (0 before its first report), the overall percent, and
+     * 1 while an open runs, else 0. Takes no handle: the handle does not exist until {@link #create}
+     * returns, and the call only reads process-wide atomics.
+     *
+     * @throws TethysEngineException for a null or wrongly sized array
+     */
+    static native void progress(long[] out);
+
+    /**
      * Fills all 256 columns of chunk ({@code cx}, {@code cz}); the index of block (x, z) is
      * {@code (z & 15) * 16 + (x & 15)}. Every array must have exactly 256 entries.
      *

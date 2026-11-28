@@ -133,12 +133,17 @@ static PROGRESS_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Records how far the world open is. Process-wide: one world opens at a time, and the loading
 /// screen polls these atomics through the `progress` export.
 pub(crate) fn report(p: Progress) {
-    let _ = p;
+    PROGRESS_STAGE.store(p.stage.code(), Ordering::Relaxed);
+    PROGRESS_PERCENT.store(p.percent(), Ordering::Relaxed);
 }
 
 /// The progress the `progress` export hands to Java: stage, percent, and 1 while an open runs.
 pub(crate) fn progress() -> [i64; 3] {
-    [0, 0, 0]
+    [
+        i64::from(PROGRESS_STAGE.load(Ordering::Relaxed)),
+        i64::from(PROGRESS_PERCENT.load(Ordering::Relaxed)),
+        i64::from(PROGRESS_ACTIVE.load(Ordering::Relaxed)),
+    ]
 }
 
 /// Marks a world open as running for as long as it lives. Dropping it, on success, on an error
@@ -149,12 +154,17 @@ pub(crate) struct ActiveGuard;
 impl ActiveGuard {
     /// Starts at stage 0, 0 percent, active.
     pub(crate) fn new() -> Self {
+        PROGRESS_STAGE.store(0, Ordering::Relaxed);
+        PROGRESS_PERCENT.store(0, Ordering::Relaxed);
+        PROGRESS_ACTIVE.store(true, Ordering::Relaxed);
         ActiveGuard
     }
 }
 
 impl Drop for ActiveGuard {
-    fn drop(&mut self) {}
+    fn drop(&mut self) {
+        PROGRESS_ACTIVE.store(false, Ordering::Relaxed);
+    }
 }
 
 /// Worlds by handle. A handle is only ever an id issued by [`register`].

@@ -142,8 +142,14 @@ public final class TethysWorld implements AutoCloseable {
             if (handle == 0) {
                 try {
                     NativeLibrary.ensureLoaded(gameDir);
-                    handle = TethysNative.create(seed, cacheDir.toString(), overridesJson,
-                            settings.verticalMPerBlock(), settings.seaLevelY(), settings.minY(), settings.maxY());
+                    TethysProgress.begin();
+                    try {
+                        handle = TethysNative.create(seed, cacheDir.toString(), overridesJson,
+                                settings.verticalMPerBlock(), settings.seaLevelY(), settings.minY(),
+                                settings.maxY());
+                    } finally {
+                        TethysProgress.end();
+                    }
                 } catch (RuntimeException e) {
                     failure = e;
                     throw e;

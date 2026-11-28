@@ -30,6 +30,9 @@ const TRIPLE: usize = 3;
 /// Entries `builderState` writes: regions done, total, failed, queued, and paused (0 or 1).
 const BUILDER_STATE_LEN: usize = 5;
 
+/// Entries `progress` writes: stage id, percent, and active (0 or 1).
+const PROGRESS_LEN: usize = 3;
+
 /// Most foci `setFoci` takes: 1,024 (x, z) pairs.
 const MAX_FOCI_ENTRIES: usize = 2 * 1_024;
 
@@ -100,7 +103,7 @@ fn create_world(
             // The launcher console and the dev-run log show stderr; the Java log gets the
             // world's build state by polling.
             let log = |message: &str| eprintln!("[tethys] {message}");
-            OpenWorld::open(&dir, seed, &overrides, settings, &|_| {}, &log)
+            OpenWorld::open(&dir, seed, &overrides, settings, &engine::report, &log)
         })
         .map_err(EngineError::Io)?;
     match creator.join() {
@@ -125,6 +128,9 @@ pub fn create<'local>(
     max_y: jint,
 ) -> jlong {
     env.with_env(|env| -> Result<jlong, BridgeError> {
+        // Lives to the end of the call, so the loading screen stops showing progress on
+        // success, error and panic alike.
+        let _active = engine::ActiveGuard::new();
         let dir = string_argument(env, "dir", &dir)?;
         let overrides_json = string_argument(env, "overridesJson", &overrides_json)?;
         let settings = ColumnSettings {
@@ -137,6 +143,22 @@ pub fn create<'local>(
         let dir = PathBuf::from(dir);
         let overrides = engine::prepare(seed, &dir, &overrides_json)?;
         engine::register(create_world(dir, seed, overrides, settings)?)
+    })
+    .resolve::<ThrowTyped>()
+}
+
+/// Writes `[stage, percent, active]` of the world open that is running into `out`. No handle: the
+/// handle does not exist until `create` returns, and this only reads process-wide atomics.
+#[jni_mangle("dev.tethys.nativebridge.TethysNative")]
+pub fn progress<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    out: JLongArray<'local>,
+) {
+    env.with_env(|env| -> Result<(), BridgeError> {
+        check_array(env, "out", &out, PROGRESS_LEN)?;
+        out.set_region(env, 0, &engine::progress())?;
+        Ok(())
     })
     .resolve::<ThrowTyped>()
 }

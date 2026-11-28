@@ -47,4 +47,18 @@ class TethysNativeTest {
                 assertThrows(TethysEngineException.class, () -> TethysNative.selfTest(99));
         assertTrue(e.getMessage().contains("unknown self-test mode 99"), e.getMessage());
     }
+
+    @Test
+    void progressReportsNoOpenWhenNoneRuns() {
+        long[] out = {-1, -1, -1};
+        TethysNative.progress(out);
+        assertEquals(0L, out[2], "no world is opening in this test");
+    }
+
+    @Test
+    void progressRefusesANullOrWronglySizedArray() {
+        assertThrows(TethysEngineException.class, () -> TethysNative.progress(null));
+        assertThrows(TethysEngineException.class, () -> TethysNative.progress(new long[2]));
+        assertThrows(TethysEngineException.class, () -> TethysNative.progress(new long[4]));
+    }
 }
