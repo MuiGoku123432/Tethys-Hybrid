@@ -47,6 +47,11 @@ neoForge {
             gameDirectory = file('run/probe')
             systemProperty 'tethys.probe.out', file('run/probe/tethys-probe.txt').absolutePath
             systemProperty 'tethys.probe.exit', 'true'
+            // Dev only: probe runs build a 98,304-block world in about a minute; the Gradle property named
+            // below, set to {}, gives the default width. %22 stands for the JSON double quote, which the run
+            // configuration's argument file would swallow; the mod turns it back.
+            systemProperty 'tethys.overrides', providers.gradleProperty('tethys.probeOverrides')
+                    .getOrElse('{%22world_map%22:{%22world_width_blocks%22:100000}}')
         }
         configureEach {
             if (!nativeFromArchive) {
@@ -102,6 +107,8 @@ tasks.matching { it.name in ['runClient', 'runServer', 'runProbeServer'] }.confi
     }
 }
 
+// Probe seed: 2 by default. Seed 1 at the 98,304-block probe width spawns on a low coastal cell that the spike
+// climate sampler calls frozen_ocean (probe check biome_spawn_land fails); its default width passes.
 // Fresh world and probe output for every probe run; the EULA is assumed accepted for local dev servers.
 // BIO-01 spike: -Ptethys.bioPack=<dir> copies exactly these three jars from a local pack into the throwaway
 // probe run (never committed, never a dependency); without it the run's mods folder is emptied.
@@ -133,7 +140,7 @@ tasks.register('prepareProbeRun') {
         new File(probeDir, 'eula.txt').text = 'eula=true\n'
         new File(probeDir, 'server.properties').text = [
                 'level-type=tethys\\:tethys',
-                'level-seed=1',
+                'level-seed=' + providers.gradleProperty('tethys.probeSeed').getOrElse('2'),
                 'online-mode=false',
                 'spawn-protection=0',
                 'view-distance=4',

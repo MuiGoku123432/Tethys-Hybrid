@@ -50,7 +50,26 @@ public final class TethysNative {
     static native void findSpawn(long handle, int[] out);
 
     /**
-     * Forgets a handle. Calls already running on it finish; later calls throw.
+     * Steers the background region builder to the players: {@code xz} holds block coordinates as
+     * (x, z) pairs, so its length is even and at most 2,048. Each pair is clamped into the playable
+     * square; an empty array keeps the last foci.
+     *
+     * @throws TethysEngineException for a null, odd-length or oversized array or an unknown handle
+     */
+    static native void setFoci(long handle, int[] xz);
+
+    /**
+     * Writes the builder's state into {@code out}, which must have exactly 5 entries: regions done,
+     * regions in total (those the broad pass does not serve), regions failed, regions not built yet,
+     * and 1 while the builder waits for free disk space, else 0.
+     *
+     * @throws TethysEngineException for a null or wrongly sized array or an unknown handle
+     */
+    static native void builderState(long handle, long[] out);
+
+    /**
+     * Forgets a handle and stops the region builder, which finishes the regions it is building. Calls
+     * already running on it finish; later calls throw.
      *
      * @throws TethysEngineException for an unknown handle
      */

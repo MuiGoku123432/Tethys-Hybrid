@@ -5,6 +5,11 @@ import java.nio.file.Path;
 /**
  * One native world engine. Construction only stores values; the native library loads and the
  * engine opens on the first call that needs it, so this class is safe to build on any thread.
+ *
+ * <p>Regions are built in the background once the world is open, nearest the players first. A column
+ * or chunk in a region that is not built yet waits for it, with no time-out, and fails with an error
+ * naming the region if its build failed or the world was closed meanwhile. A failed {@link #open} is
+ * remembered: later calls throw the same failure instead of creating the world again.
  */
 public final class TethysWorld implements AutoCloseable {
     /** Columns in one chunk. */
@@ -28,6 +33,12 @@ public final class TethysWorld implements AutoCloseable {
     /** A world spawn position; {@code y} is the first air block above the surface. */
     public record Spawn(int x, int y, int z) {}
 
+    /**
+     * How far the background region builder has got: regions done, in total (not counting those the
+     * broad pass serves), failed and not built yet, and whether it waits for free disk space.
+     */
+    public record BuilderState(long done, long total, long failed, long queued, boolean paused) {}
+
     private final Path gameDir;
     private final long seed;
     private final Path cacheDir;
@@ -36,6 +47,7 @@ public final class TethysWorld implements AutoCloseable {
 
     private volatile long handle;
     private boolean closed;
+    private RuntimeException failure;
 
     public TethysWorld(Path gameDir, long seed, Path cacheDir, String overridesJson, Settings settings) {
         this.gameDir = gameDir;
@@ -43,6 +55,35 @@ public final class TethysWorld implements AutoCloseable {
         this.cacheDir = cacheDir;
         this.overridesJson = overridesJson;
         this.settings = settings;
+    }
+
+    /**
+     * Creates or reopens the world now, blocking until it is open (minutes for a new world); does
+     * nothing when it is open. A failure is remembered and thrown again, the same instance, by every
+     * later call.
+     */
+    public void open() {
+        handle();
+    }
+
+    /** Whether the world is open; never opens it and never throws. */
+    public boolean isOpen() {
+        return handle != 0;
+    }
+
+    /**
+     * Steers the background builder to the players. {@code xz} holds block coordinates as (x, z)
+     * pairs; an empty array keeps the last foci.
+     */
+    public void setFoci(int[] xz) {
+        TethysNative.setFoci(handle(), xz);
+    }
+
+    /** How far the background builder has got. */
+    public BuilderState builderState() {
+        long[] out = new long[5];
+        TethysNative.builderState(handle(), out);
+        return new BuilderState(out[0], out[1], out[2], out[3], out[4] != 0);
     }
 
     /**
@@ -95,10 +136,18 @@ public final class TethysWorld implements AutoCloseable {
             if (closed) {
                 throw new IllegalStateException("Tethys world is closed");
             }
+            if (failure != null) {
+                throw failure;
+            }
             if (handle == 0) {
-                NativeLibrary.ensureLoaded(gameDir);
-                handle = TethysNative.create(seed, cacheDir.toString(), overridesJson,
-                        settings.verticalMPerBlock(), settings.seaLevelY(), settings.minY(), settings.maxY());
+                try {
+                    NativeLibrary.ensureLoaded(gameDir);
+                    handle = TethysNative.create(seed, cacheDir.toString(), overridesJson,
+                            settings.verticalMPerBlock(), settings.seaLevelY(), settings.minY(), settings.maxY());
+                } catch (RuntimeException e) {
+                    failure = e;
+                    throw e;
+                }
             }
             return handle;
         }

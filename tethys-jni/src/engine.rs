@@ -147,14 +147,18 @@ pub(crate) fn lookup(handle: i64) -> Result<Arc<OpenWorld>, BridgeError> {
         .ok_or(BridgeError::UnknownHandle(handle))
 }
 
-/// Removes `handle`; calls already holding the world finish normally.
+/// Removes `handle` and stops its region builder: a call waiting on a region gets an error and
+/// calls already holding the world finish normally. The world is dropped, and its builder joined,
+/// after the registry lock is released, so other worlds' lookups never wait for the join.
 pub(crate) fn unregister(handle: i64) -> Result<(), BridgeError> {
-    WORLDS
+    let world = WORLDS
         .write()
         .map_err(|_| BridgeError::Poisoned("engine registry"))?
         .remove(&handle)
-        .map(drop)
-        .ok_or(BridgeError::UnknownHandle(handle))
+        .ok_or(BridgeError::UnknownHandle(handle))?;
+    world.cancel_builder();
+    drop(world);
+    Ok(())
 }
 
 #[cfg(test)]

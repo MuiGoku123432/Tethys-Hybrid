@@ -2,6 +2,7 @@ package dev.tethys.nativebridge;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -125,7 +126,59 @@ class TethysWorldTest {
         assertTrue(e.getMessage().contains("world.pin"), e.getMessage());
     }
 
+    @Test
+    void aFailedOpenIsRememberedAndNotRetried() throws IOException {
+        Path cache = worldDir.resolve("failed-open");
+        Files.createDirectories(cache);
+        Files.writeString(cache.resolve("world.pin"), "tethys world pin v1\nengine 0.1.0\n");
+        TethysWorld world = new TethysWorld(GAME_DIR, 1, cache, "{}", SETTINGS);
+        assertTrue(!world.isOpen());
+        TethysEngineException first = assertThrows(TethysEngineException.class, world::open);
+        // Repair the pin: a retry would now succeed, so a rethrow proves native create is not called again.
+        Files.delete(cache.resolve("world.pin"));
+        assertSame(first, assertThrows(TethysEngineException.class, world::open));
+        assertSame(first, assertThrows(TethysEngineException.class, () -> world.columnAt(0, 0)));
+        assertSame(first, assertThrows(TethysEngineException.class, world::builderState));
+        assertTrue(!world.isOpen());
+        assertTrue(!Files.exists(cache.resolve("world.pin")), "the failed world was created anyway");
+    }
+
+    @Test
+    void builderCallsRejectBadArgumentsAndUnknownHandles() {
+        TethysEngineException nullFoci = assertThrows(TethysEngineException.class,
+                () -> TethysNative.setFoci(0, null));
+        assertTrue(nullFoci.getMessage().contains("xz"), nullFoci.getMessage());
+        assertThrows(TethysEngineException.class, () -> TethysNative.setFoci(0, new int[3]));
+        assertThrows(TethysEngineException.class, () -> TethysNative.setFoci(0, new int[2050]));
+        assertThrows(TethysEngineException.class, () -> TethysNative.builderState(0, null));
+        assertThrows(TethysEngineException.class, () -> TethysNative.builderState(0, new long[4]));
+        TethysEngineException unknown = assertThrows(TethysEngineException.class,
+                () -> TethysNative.builderState(0, new long[5]));
+        assertTrue(unknown.getMessage().contains("unknown engine handle"), unknown.getMessage());
+        TethysEngineException unknownFoci = assertThrows(TethysEngineException.class,
+                () -> TethysNative.setFoci(0, new int[] {1, 2}));
+        assertTrue(unknownFoci.getMessage().contains("unknown engine handle"), unknownFoci.getMessage());
+    }
+
     // ---- the finite world ----
+
+    @Test
+    void theBuilderFollowsFociAndReportsItsState() {
+        TethysWorld world = finiteWorld();
+        // The spawn waits for the builder, so its regions are built and the builder's states exist.
+        world.findSpawn();
+        TethysWorld.BuilderState state = world.builderState();
+        assertTrue(state.total() > 0, state.toString());
+        assertTrue(state.done() >= 1, state.toString());
+        assertEquals(state.total(), state.done() + state.failed() + state.queued(), state.toString());
+        assertEquals(0, state.failed(), state.toString());
+        world.setFoci(new int[] {1_000, 1_000, 90_000, 90_000, -5, 400_000});
+        world.setFoci(new int[0]);
+        assertThrows(TethysEngineException.class, () -> world.setFoci(new int[3]));
+        TethysWorld.BuilderState later = world.builderState();
+        assertEquals(state.total(), later.total());
+        assertTrue(later.done() >= state.done(), later.toString());
+    }
 
     @Test
     void chunkOutsideThePlayableSquareIsOpenOcean() {

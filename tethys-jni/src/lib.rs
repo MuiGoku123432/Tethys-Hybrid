@@ -11,7 +11,9 @@ mod error;
 
 use std::path::PathBuf;
 
-use jni::objects::{JByteArray, JClass, JIntArray, JPrimitiveArray, JString, TypeArray};
+use jni::objects::{
+    JByteArray, JClass, JIntArray, JLongArray, JPrimitiveArray, JString, TypeArray,
+};
 use jni::sys::{jdouble, jint, jlong};
 use jni::{Env, EnvUnowned, jni_mangle};
 use tethys_engine::column::ColumnSettings;
@@ -24,6 +26,12 @@ use crate::error::{BridgeError, ThrowTyped};
 
 /// Entries `columnAt` and `findSpawn` write: three ints.
 const TRIPLE: usize = 3;
+
+/// Entries `builderState` writes: regions done, total, failed, queued, and paused (0 or 1).
+const BUILDER_STATE_LEN: usize = 5;
+
+/// Most foci `setFoci` takes: 1,024 (x, z) pairs.
+const MAX_FOCI_ENTRIES: usize = 2 * 1_024;
 
 /// Rejects a null array or one whose length is not `expected`.
 fn check_array<T: TypeArray>(
@@ -208,7 +216,69 @@ pub fn find_spawn<'local>(
     .resolve::<ThrowTyped>()
 }
 
-/// Forgets `handle`. Calls already running on it finish; later calls throw.
+/// Steers the background region builder to the players: `xz` holds game blocks as (x, z)
+/// pairs. An empty array keeps the last foci.
+#[jni_mangle("dev.tethys.nativebridge.TethysNative")]
+pub fn set_foci<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    xz: JIntArray<'local>,
+) {
+    env.with_env(|env| -> Result<(), BridgeError> {
+        if xz.is_null() {
+            return Err(BridgeError::Argument("xz is null".to_owned()));
+        }
+        let len = xz.len(env)?;
+        if len % 2 != 0 || len > MAX_FOCI_ENTRIES {
+            return Err(BridgeError::Argument(format!(
+                "xz has length {len}, expected an even length of at most {MAX_FOCI_ENTRIES}"
+            )));
+        }
+        let mut values = vec![0; len];
+        xz.get_region(env, 0, &mut values)?;
+        let foci: Vec<(i64, i64)> = values
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[x, z]| (i64::from(x), i64::from(z)))
+            .collect();
+        engine::lookup(handle)?.set_foci(&foci)?;
+        Ok(())
+    })
+    .resolve::<ThrowTyped>()
+}
+
+/// Writes the builder's `[done, total, failed, queued, paused]` into `out`.
+#[jni_mangle("dev.tethys.nativebridge.TethysNative")]
+pub fn builder_state<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    out: JLongArray<'local>,
+) {
+    env.with_env(|env| -> Result<(), BridgeError> {
+        check_array(env, "out", &out, BUILDER_STATE_LEN)?;
+        let state = engine::lookup(handle)?.builder_state();
+        let count = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
+        out.set_region(
+            env,
+            0,
+            &[
+                count(state.done),
+                count(state.total),
+                count(state.failed),
+                count(state.queued),
+                i64::from(state.paused),
+            ],
+        )?;
+        Ok(())
+    })
+    .resolve::<ThrowTyped>()
+}
+
+/// Forgets `handle`, stopping its region builder. Calls already running on it finish; later
+/// calls throw.
 #[jni_mangle("dev.tethys.nativebridge.TethysNative")]
 pub fn destroy<'local>(mut env: EnvUnowned<'local>, _class: JClass<'local>, handle: jlong) {
     env.with_env(|_env| -> Result<(), BridgeError> { engine::unregister(handle) })
