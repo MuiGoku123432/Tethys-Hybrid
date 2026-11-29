@@ -12,8 +12,8 @@ use tethys_engine::report::world::{
     BeltHeights, GRID_COAST_BAND_M, HEADROOM_BELT_MIN_M, HEADROOM_EDGES_M, HYPSOMETRY_EDGES_M,
     LEVEL_UPLAND_HALF_WINDOW_M, LEVEL_UPLAND_HEIGHTS_M, LEVEL_UPLAND_RELIEF_M,
     PLATEAU_STRENGTH_MIN, PLATEAU_TOP_STRENGTH, RANGE_HEADLINE_M, RANGE_MIN_ELONGATION,
-    RANGE_MIN_KM2, RANGE_MIN_LENGTH_KM, SEA_LEVEL_M, SEAM_FACTOR, SEAM_SLACK_M, SWAP_MAX_M,
-    SWAP_MEAN_M, SWAP_WINDOW_M, SWELL_MIN_M, Upland, WorldReport, world_report,
+    RANGE_MIN_KM2, RANGE_MIN_LENGTH_KM, SEA_LEVEL_M, SEAM_FACTOR, SEAM_SLACK_M, SLOW_PLATE_MM_YR,
+    SWAP_MAX_M, SWAP_MEAN_M, SWAP_WINDOW_M, SWELL_MIN_M, Upland, WorldReport, world_report,
 };
 use tethys_engine::stages::tectonics::history::{EventKind, RETRO_ARC_CODE};
 use tethys_engine::world;
@@ -282,15 +282,17 @@ fn print_report(r: &WorldReport) {
     }
     let plumes = &r.plumes;
     println!(
-        "plumes: {}, born {:.0}-{:.0} Myr, flux {:.0}-{:.0} kg/s, {} hotspot volcanoes [plumes born \
-         at upwelling maxima of slab-only solves during the history; hashed world-fixed plumes \
-         when physical.rules = kinematic]",
+        "plumes: {}, born {:.0}-{:.0} Myr, flux {:.0}-{:.0} kg/s, {} hotspot volcanoes, {} over \
+         plates slower than {SLOW_PLATE_MM_YR:.0} mm/yr [plumes born at upwelling maxima of \
+         band-passed slab-only solves during the history; hashed world-fixed plumes when \
+         physical.rules = kinematic; plates slower than that give a round, wider head]",
         plumes.count,
         plumes.born_myr.0,
         plumes.born_myr.1,
         plumes.flux_kg_s.0,
         plumes.flux_kg_s.1,
-        plumes.hotspot_volcanoes
+        plumes.hotspot_volcanoes,
+        plumes.slow_plate
     );
     match &r.swells {
         Some(swells) => {
@@ -304,14 +306,17 @@ fn print_report(r: &WorldReport) {
             for line in swells.lines.iter().take(MAX_SWELL_LINES) {
                 println!(
                     "swell: {:+.0} m peak over {:.0} km2, {:.0} % plume / {:.0} % slab, depth \
-                     {:.0}-{:.0} km [one wrapped region; source share by summed magnitude; depth = \
-                     the layer contributing most at most of its cells]",
+                     {:.0}-{:.0} km{} [one wrapped region; source share by summed magnitude; \
+                     depth = the layer contributing most at most of its cells; plate = the \
+                     slowest plate under a plume in it]",
                     line.peak_m,
                     line.area_km2,
                     100.0 * line.plume_share,
                     100.0 * (1.0 - line.plume_share),
                     line.top_km,
-                    line.bottom_km
+                    line.bottom_km,
+                    line.plate_mm_yr
+                        .map_or(String::new(), |v| format!(", plate {v:.0} mm/yr"))
                 );
             }
         }

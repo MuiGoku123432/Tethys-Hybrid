@@ -428,6 +428,35 @@ impl Mantle {
         w
     }
 
+    /// `field` (on the solve grid) with the modes of wavelength above
+    /// `longest_m` removed (always including the mean) and the rest weighted by
+    /// a Gaussian of standard deviation `sigma_m` in space, `exp(-(k sigma)^2 /
+    /// 2)` in wavenumber: a band that keeps wavelengths from about
+    /// `2 pi sigma` up to `longest_m`.
+    pub(super) fn band_pass(&self, field: &[f64], longest_m: f64, sigma_m: f64) -> Vec<f64> {
+        let m = self.m;
+        let cells = m * m;
+        assert_eq!(field.len(), cells, "the field is the solve grid");
+        let side_m = m as f64 * self.cell_m;
+        let signed = |i: usize| -> f64 { (if i <= m / 2 { i } else { m - i }) as f64 };
+        let mut re = field.to_vec();
+        let mut im = vec![0.0; cells];
+        self.fft.transform2(&mut re, &mut im, false);
+        for c in 0..cells {
+            let (a, b) = (signed(c % m), signed(c / m));
+            let index = (a * a + b * b).sqrt();
+            let weight = if index == 0.0 || side_m / index > longest_m {
+                0.0
+            } else {
+                let k = 2.0 * std::f64::consts::PI * index / side_m;
+                libm::exp(-0.5 * k * k * sigma_m * sigma_m)
+            };
+            re[c] *= weight;
+            im[c] *= weight;
+        }
+        self.invert(re, im)
+    }
+
     /// The dynamic topography of two sources, each on its own and the layer
     /// that contributes most at every cell of their sum. `slab` and `plume`
     /// are density fields as for `solve`.
@@ -764,5 +793,37 @@ mod tests {
         assert!(w.iter().all(|&v| v <= centre), "the maximum is above it");
         let mean = w.iter().sum::<f64>() / w.len() as f64;
         assert!(mean.abs() < 1e-18, "mean {mean}");
+    }
+
+    /// The band keeps what lies between its two wavelengths and drops the
+    /// longer modes and the mean.
+    #[test]
+    fn the_band_pass_drops_long_modes_and_smooths_short_ones() {
+        let (m, cell_m) = (48, 20e3);
+        let mantle = Mantle::new(m, cell_m).expect("builds");
+        let side = m as f64 * cell_m;
+        let mode = |cycles: f64| -> Vec<f64> {
+            (0..m * m)
+                .map(|c| 5.0 + libm::cos(TWO_PI * cycles * ((c % m) as f64 + 0.5) / m as f64))
+                .collect()
+        };
+        let (longest, sigma) = (side / 2.5, 100e3);
+        // One and two cycles are longer than the cutoff: only the mean (5) goes too.
+        for cycles in [1.0, 2.0] {
+            let out = mantle.band_pass(&mode(cycles), longest, sigma);
+            assert!(out.iter().all(|v| v.abs() < 1e-9), "{cycles} cycles");
+        }
+        // Four cycles pass, scaled by the Gaussian weight, and the mean is gone.
+        let out = mantle.band_pass(&mode(4.0), longest, sigma);
+        let k = TWO_PI * 4.0 / side;
+        let want = libm::exp(-0.5 * k * k * sigma * sigma);
+        for (i, &v) in out.iter().take(m).enumerate() {
+            let at = libm::cos(TWO_PI * 4.0 * (i as f64 + 0.5) / m as f64);
+            assert!(
+                (v - want * at).abs() < 1e-9,
+                "cell {i}: {v} vs {}",
+                want * at
+            );
+        }
     }
 }

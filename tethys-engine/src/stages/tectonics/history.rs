@@ -27,7 +27,10 @@ use super::rules::{
     Episodes, MAX_WORLD_EVENTS, RegimeParams, RetroArcParams, RiftZone, StepCtx, TrenchLaw,
     TrenchParams,
 };
-use super::slabs::{PlumeHead, SlabLedger, SlabSource, pick_plume_sites, plume_density_layers};
+use super::slabs::{
+    PLUME_LONGEST_WAVELENGTH_M, PLUME_SLAB_CLEARANCE_M, PlumeHead, PlumeRules, SlabLedger,
+    SlabSource, pick_plume_sites, plume_density_layers,
+};
 use super::subduction::SubductionParams;
 use super::world_layout::{self, RELICT_SPAN_MYR, Relict};
 use super::{
@@ -1437,10 +1440,16 @@ fn plume_check_steps(dt: f64, steps: usize) -> Vec<usize> {
     out
 }
 
+/// Bounds of a plume's flux factor, its upwelling over the mean of its check's
+/// sites. RESEARCH had 0.5 to 1.5; with the head's mass inversely proportional
+/// to plate speed that spread alone is wider than the 400-800 m swell band, so
+/// the factor is held to 0.85-1.15 (tuning round 2026-11-29).
+const PLUME_FLUX_FACTOR: (f64, f64) = (0.85, 1.15);
+
 /// One plume check at the end of a step (history time `t`): a slab-only solve,
 /// its upwelling maxima, and every new plume added to `features` and
 /// `plumes`. A plume's flux is `physical.plume_flux_kg_s` times its upwelling
-/// over the mean of this check's sites, between one half and one and a half.
+/// over the mean of this check's sites, within `PLUME_FLUX_FACTOR`.
 fn check_plumes(
     (ledger, mantle): (&SlabLedger, &Mantle),
     physical: &PhysicalParams,
@@ -1449,21 +1458,29 @@ fn check_plumes(
 ) {
     let slowdown = f64::from(physical.lower_mantle_slowdown);
     let upwelling = mantle.upwelling(&ledger.density_layers(t, slowdown));
+    let band = mantle.band_pass(
+        &upwelling,
+        PLUME_LONGEST_WAVELENGTH_M,
+        f64::from(physical.plume_filter_km) * 1e3,
+    );
     let column = ledger.column_mass(t, slowdown);
     let live: Vec<(f64, f64)> = plumes.iter().map(|p| p.at).collect();
-    let sites = pick_plume_sites(
-        &upwelling,
-        &column,
-        ledger.grid(),
-        &live,
-        f64::from(physical.plume_separation_km) * 1e3,
-    );
+    // Separation and clearance are those of the default-width world, scaled to
+    // this world's side.
+    let grid = ledger.grid();
+    let scale = grid.world_scale();
+    let rules = PlumeRules {
+        separation_m: f64::from(physical.plume_separation_km) * 1e3 * scale,
+        clearance_m: PLUME_SLAB_CLEARANCE_M * scale,
+    };
+    let sites = pick_plume_sites((&band, &upwelling), &column, grid, &live, rules);
     if sites.is_empty() {
         return;
     }
     let mean = sites.iter().map(|s| s.1).sum::<f64>() / sites.len() as f64;
     for (at, w) in sites {
-        let flux_kg_s = f64::from(physical.plume_flux_kg_s) * (w / mean).clamp(0.5, 1.5);
+        let flux_kg_s = f64::from(physical.plume_flux_kg_s)
+            * (w / mean).clamp(PLUME_FLUX_FACTOR.0, PLUME_FLUX_FACTOR.1);
         features.add_plume(Plume {
             at,
             phase_myr: t,
@@ -1474,9 +1491,13 @@ fn check_plumes(
             at,
             born_myr: t,
             flux_kg_s,
+            plate_mm_yr: 0.0,
         });
     }
 }
+
+/// Seconds in a (Julian) year: mm/yr times 1e-3 over this is m/s.
+const SECONDS_PER_YEAR: f64 = 365.25 * 86_400.0;
 
 /// The plume heads of the present solve: each plume with the motion of the
 /// plate over it at the end of the history.
@@ -1496,8 +1517,7 @@ fn plume_heads(
             } else {
                 plates[usize::from(comp.plate_id[c])].velocity_at(x, z, km_per_cell)
             };
-            // mm/yr to m/s.
-            let scale = 1e-3 / (365.25 * 86_400.0);
+            let scale = 1e-3 / SECONDS_PER_YEAR;
             PlumeHead {
                 at: p.at,
                 flux_kg_s: p.flux_kg_s,
@@ -1652,6 +1672,9 @@ pub struct PlumeRecord {
     pub born_myr: f64,
     /// Buoyancy flux in kg/s (0 for a hashed plume, which carries none).
     pub flux_kg_s: f64,
+    /// Speed in mm/yr of the plate over the plume at the end of the history
+    /// (0 for a hashed plume and where no plate lies over it).
+    pub plate_mm_yr: f64,
 }
 
 /// Which term of a margin's regime driver R is larger.
@@ -1959,6 +1982,7 @@ pub fn run_world_reporting(
             at: p.at,
             born_myr: p.born_myr,
             flux_kg_s: p.flux_kg_s,
+            plate_mm_yr: 0.0,
         })
         .collect();
     let mut features = Features::new(salt, n, cell_m, hashed);
@@ -2089,6 +2113,10 @@ pub fn run_world_reporting(
     let mut mantle_diag = None;
     if let (Some(ledger), Some(mantle)) = (&ledger, &solver) {
         let heads = plume_heads(&plumes, &plates, &comp, (n, km_per_cell));
+        for (plume, head) in plumes.iter_mut().zip(&heads) {
+            let (vx, vz) = head.motion_m_s;
+            plume.plate_mm_yr = (vx * vx + vz * vz).sqrt() * SECONDS_PER_YEAR * 1e3;
+        }
         let (field, diag) = dynamic_topography((ledger, mantle), physical, &heads, t_end, n);
         present.dynamic_topography_m = Some(field);
         mantle_diag = Some(diag);
@@ -3679,7 +3707,7 @@ mod tests {
             );
         }
         for p in &h.plumes {
-            bits.extend([p.at.0, p.at.1, p.born_myr, p.flux_kg_s].map(f64::to_bits));
+            bits.extend([p.at.0, p.at.1, p.born_myr, p.flux_kg_s, p.plate_mm_yr].map(f64::to_bits));
         }
         if let Some(diag) = &h.mantle {
             bits.push(diag.m as u64);

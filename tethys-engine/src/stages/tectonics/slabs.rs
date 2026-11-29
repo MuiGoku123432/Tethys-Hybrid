@@ -45,9 +45,18 @@ const SECONDS_PER_YEAR: f64 = SECONDS_PER_MYR / 1e6;
 /// A plume site must upwell faster than this share of the strongest upwelling
 /// of the field (RESEARCH A5, ASSUMED).
 const PLUME_W_MIN_FRAC: f64 = 0.5;
-/// A plume site lies at least this far from any heavy slab column, m
-/// (RESEARCH A5, ASSUMED).
-const PLUME_SLAB_CLEARANCE_M: f64 = 600e3;
+/// A plume site lies at least this far from any heavy slab column, m, in a
+/// world of the default width (`DEFAULT_WORLD_SIDE_M`); smaller worlds scale it
+/// with their side (RESEARCH A5, ASSUMED).
+pub(super) const PLUME_SLAB_CLEARANCE_M: f64 = 600e3;
+/// Side of the default-width world, m (196,608 blocks of 37.5 m): the world the
+/// plume clearance and separation of RESEARCH were set for.
+pub(super) const DEFAULT_WORLD_SIDE_M: f64 = 7_372_800.0;
+/// The plume pick sees the upwelling without modes longer than this, m: W at
+/// 2,000 km depth has no real signal below about 1,000 km wavelength, and the
+/// longest modes of a small world only say where its slabs are (user decision
+/// 2026-11-29).
+pub(super) const PLUME_LONGEST_WAVELENGTH_M: f64 = 1600e3;
 /// A solve cell holds a heavy slab column when its placed mass exceeds this
 /// share of the largest column's (RESEARCH A5, ASSUMED).
 const SLAB_COLUMN_FRAC: f64 = 0.1;
@@ -65,9 +74,21 @@ const PLUME_RISE_M_S: f64 = 0.2 / SECONDS_PER_YEAR;
 /// Standard deviation of the conduit across its axis, m (RESEARCH A5,
 /// ASSUMED).
 const PLUME_CONDUIT_M: f64 = 60e3;
-/// A plate slower than this, 1 mm/yr in m/s, is taken to move at this speed,
-/// so a plate at rest cannot divide the head's mass by zero.
-const PLUME_MIN_PLATE_M_S: f64 = 1e-3 / SECONDS_PER_YEAR;
+/// A plate slower than this, 20 mm/yr in m/s, is taken to move at this speed
+/// in the head's mass, so a plate at rest cannot divide it by zero, and its
+/// head is round: below it direction means nothing (user decision 2026-11-29).
+pub(super) const PLUME_HEAD_FLOOR_M_S: f64 = 20e-3 / SECONDS_PER_YEAR;
+/// Plate speed at and above which the head has its base size, 50 mm/yr in m/s.
+/// A slower plate gives the head more mass (flux over speed), and the extra
+/// goes into its area at a constant peak: both widths grow with the square
+/// root of the mass ratio, so width rises before height (user decision
+/// 2026-11-29).
+const PLUME_HEAD_REFERENCE_M_S: f64 = 50e-3 / SECONDS_PER_YEAR;
+/// A round head is this much wider than a stretched one of the same area:
+/// with no downstream stretch the swell spreads in every direction instead
+/// (tuned so the swell over a stalled plate is at least 1.5 times as wide as
+/// over a fast one; user decision 2026-11-29).
+const PLUME_ROUND_HEAD_WIDEN: f64 = 1.15;
 /// A Gaussian is placed out to this many standard deviations.
 const GAUSSIAN_REACH: f64 = 4.0;
 
@@ -340,26 +361,39 @@ fn mass_to_density(mut layers: Vec<Vec<f64>>, solve_cell_m: f64) -> Vec<Vec<f64>
     layers
 }
 
-/// Plume sites for one check: the strict maxima of `upwelling` (m/s on the
-/// solve grid, row-major; ties go to the lower index) that rise faster than
-/// `PLUME_W_MIN_FRAC` of the strongest, lie at least `PLUME_SLAB_CLEARANCE_M`
-/// from every cell whose slab `column` mass exceeds `SLAB_COLUMN_FRAC` of the
-/// largest, and at least `separation_m` from each other and from the
-/// `existing` plumes (coarse cells, wrapped). The strongest come first, up to
-/// `PLUMES.1` plumes in all; when fewer than `PLUMES.0` would exist, the next
-/// best maxima are taken whatever their strength (clearance and separation
-/// still hold), up to `PLUMES.0`. Returns (site in coarse cells, upward speed).
+/// Distances of one plume check, m, already scaled to the world's size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct PlumeRules {
+    /// Least distance between two plumes.
+    pub(super) separation_m: f64,
+    /// Least distance from a heavy slab column.
+    pub(super) clearance_m: f64,
+}
+
+/// Plume sites for one check. Candidates are the strict maxima of `band` (the
+/// upwelling with its longest modes removed and smoothed, on the solve grid,
+/// row-major; ties go to the lower index) that rise faster than
+/// `PLUME_W_MIN_FRAC` of the strongest, where the unfiltered `upwelling` is
+/// positive (a plume stays inside the broad rising region), at least
+/// `rules.clearance_m` from every cell whose slab `column` mass exceeds
+/// `SLAB_COLUMN_FRAC` of the largest, and at least `rules.separation_m` from
+/// each other and from the `existing` plumes (coarse cells, wrapped). The
+/// strongest come first, up to `PLUMES.1` plumes in all; when fewer than
+/// `PLUMES.0` would exist, the next best maxima are taken whatever their
+/// strength (positivity, clearance and separation still hold), up to
+/// `PLUMES.0`. Returns (site in coarse cells, unfiltered upward speed).
 pub(super) fn pick_plume_sites(
-    upwelling: &[f64],
+    (band, upwelling): (&[f64], &[f64]),
     column: &[f64],
     grid: SolveGrid,
     existing: &[(f64, f64)],
-    separation_m: f64,
+    rules: PlumeRules,
 ) -> Vec<((f64, f64), f64)> {
     let m = grid.m;
+    assert_eq!(band.len(), m * m, "the band is the solve grid");
     assert_eq!(upwelling.len(), m * m, "the upwelling is the solve grid");
     assert_eq!(column.len(), m * m, "the slab column is the solve grid");
-    let w_max = upwelling.iter().copied().fold(0.0, f64::max);
+    let w_max = band.iter().copied().fold(0.0, f64::max);
     if w_max <= 0.0 {
         return Vec::new();
     }
@@ -370,27 +404,27 @@ pub(super) fn pick_plume_sites(
 
     let mut maxima: Vec<(f64, usize)> = Vec::new();
     for c in 0..m * m {
-        let w = upwelling[c];
-        if w <= 0.0 {
+        let w = band[c];
+        if w <= 0.0 || upwelling[c] <= 0.0 {
             continue;
         }
         let (i, j) = ((c % m) as i64, (c / m) as i64);
-        let strict = (-1..=1).all(|dj| {
-            (-1..=1).all(|di| (di == 0 && dj == 0) || w > upwelling[cell(i + di, j + dj)])
-        });
+        let strict = (-1..=1)
+            .all(|dj| (-1..=1).all(|di| (di == 0 && dj == 0) || w > band[cell(i + di, j + dj)]));
         if strict {
             maxima.push((w, c));
         }
     }
     maxima.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
 
-    let reach = ((PLUME_SLAB_CLEARANCE_M / grid.cell_m).ceil() as i64).min(m as i64 / 2);
+    let clearance = rules.clearance_m;
+    let reach = ((clearance / grid.cell_m).ceil() as i64).min(m as i64 / 2);
     let clear = |c: usize| {
         let (i, j) = ((c % m) as i64, (c / m) as i64);
         !(-reach..=reach).any(|dj| {
             (-reach..=reach).any(|di| {
                 let d2 = (di * di + dj * dj) as f64 * grid.cell_m * grid.cell_m;
-                d2 <= PLUME_SLAB_CLEARANCE_M * PLUME_SLAB_CLEARANCE_M && heavy(cell(i + di, j + dj))
+                d2 <= clearance * clearance && heavy(cell(i + di, j + dj))
             })
         })
     };
@@ -407,33 +441,46 @@ pub(super) fn pick_plume_sites(
                 wrap_offset(at.0, p.0, world) * coarse_m,
                 wrap_offset(at.1, p.1, world) * coarse_m,
             );
-            dx * dx + dz * dz >= separation_m * separation_m
+            dx * dx + dz * dz >= rules.separation_m * rules.separation_m
         })
     };
 
     let mut placed: Vec<(f64, f64)> = existing.to_vec();
     let mut out: Vec<((f64, f64), f64)> = Vec::new();
     let strong = |w: f64| w > PLUME_W_MIN_FRAC * w_max;
-    let mut take = |c: usize, w: f64, placed: &mut Vec<(f64, f64)>| {
+    let mut take = |c: usize, placed: &mut Vec<(f64, f64)>| {
         let at = site(c);
         if apart(at, placed) && clear(c) {
             placed.push(at);
-            out.push((at, w));
+            out.push((at, upwelling[c]));
         }
     };
-    for &(w, c) in maxima.iter().filter(|&&(w, _)| strong(w)) {
+    for &(_, c) in maxima.iter().filter(|&&(w, _)| strong(w)) {
         if placed.len() >= PLUMES.1 as usize {
             break;
         }
-        take(c, w, &mut placed);
+        take(c, &mut placed);
     }
-    for &(w, c) in maxima.iter().filter(|&&(w, _)| !strong(w)) {
+    for &(_, c) in maxima.iter().filter(|&&(w, _)| !strong(w)) {
         if placed.len() >= PLUMES.0 as usize {
             break;
         }
-        take(c, w, &mut placed);
+        take(c, &mut placed);
     }
     out
+}
+
+impl SolveGrid {
+    /// Side of the solve domain in metres.
+    pub(super) fn side_m(&self) -> f64 {
+        self.m as f64 * self.cell_m
+    }
+
+    /// The side as a share of the default world's: the factor the plume
+    /// clearance and separation scale with.
+    pub(super) fn world_scale(&self) -> f64 {
+        self.side_m() / DEFAULT_WORLD_SIDE_M
+    }
 }
 
 /// A live plume as the present solve sees it.
@@ -502,7 +549,10 @@ fn splat(
 /// The head sits in the first carrying layer (100-250 km): an anisotropic
 /// Gaussian centred one along-width downstream of the plume, with total
 /// deficit `flux x 4 sigma_along / plate speed` (the deficit per metre of
-/// track is the flux over the speed). The conduit runs through the layers
+/// track is the flux over the speed), the speed floored at
+/// `PLUME_HEAD_FLOOR_M_S`. Over a plate slower than the floor the head is a
+/// round Gaussian on the plume, and for every plate slower than 50 mm/yr both
+/// widths are scaled up so the extra mass spreads out rather than piling up. The conduit runs through the layers
 /// below, each holding `flux / rise speed` per metre of its thickness in a
 /// Gaussian of `PLUME_CONDUIT_M` about the plume (RESEARCH "Plume emergence"
 /// step 5).
@@ -517,20 +567,28 @@ fn plume_mass_layers(heads: &[PlumeHead], grid: SolveGrid) -> Vec<Vec<f64>> {
         } else {
             (1.0, 0.0)
         };
-        let plate_speed = speed.max(PLUME_MIN_PLATE_M_S);
+        let plate_speed = speed.max(PLUME_HEAD_FLOOR_M_S);
         let at = (head.at.0 * coarse_m, head.at.1 * coarse_m);
         let head_mass = head.flux_kg_s * 4.0 * PLUME_HEAD_ALONG_M / plate_speed;
-        let centre = (
-            at.0 + PLUME_HEAD_ALONG_M * dir.0,
-            at.1 + PLUME_HEAD_ALONG_M * dir.1,
-        );
-        splat(
-            &mut out[0],
-            grid,
-            (centre, dir),
-            (PLUME_HEAD_ALONG_M, PLUME_HEAD_ACROSS_M),
-            -head_mass,
-        );
+        // Slower than the reference plate the head holds more mass, and the
+        // extra goes into width (area at a constant peak) before height.
+        let widen = (PLUME_HEAD_REFERENCE_M_S / plate_speed).max(1.0).sqrt();
+        if speed >= PLUME_HEAD_FLOOR_M_S {
+            let (along, across) = (PLUME_HEAD_ALONG_M * widen, PLUME_HEAD_ACROSS_M * widen);
+            let centre = (at.0 + along * dir.0, at.1 + along * dir.1);
+            splat(
+                &mut out[0],
+                grid,
+                (centre, dir),
+                (along, across),
+                -head_mass,
+            );
+        } else {
+            // Direction means nothing at this speed: a round head on the plume.
+            let radius =
+                (PLUME_HEAD_ALONG_M * PLUME_HEAD_ACROSS_M).sqrt() * widen * PLUME_ROUND_HEAD_WIDEN;
+            splat(&mut out[0], grid, (at, dir), (radius, radius), -head_mass);
+        }
         let per_metre = head.flux_kg_s / PLUME_RISE_M_S;
         for (field, l) in out.iter_mut().zip(&LAYERS[1..]).skip(1) {
             splat(
@@ -691,6 +749,21 @@ mod tests {
         w
     }
 
+    /// The sites of a field that is its own band, at the 600 km clearance.
+    fn pick(
+        w: &[f64],
+        column: &[f64],
+        g: SolveGrid,
+        existing: &[(f64, f64)],
+        separation_m: f64,
+    ) -> Vec<((f64, f64), f64)> {
+        let rules = PlumeRules {
+            separation_m,
+            clearance_m: PLUME_SLAB_CLEARANCE_M,
+        };
+        pick_plume_sites((w, w), column, g, existing, rules)
+    }
+
     fn apart_m(a: (f64, f64), b: (f64, f64), g: SolveGrid) -> f64 {
         let world = g.world_cells();
         let (dx, dz) = (wrap_offset(a.0, b.0, world), wrap_offset(a.1, b.1, world));
@@ -711,8 +784,8 @@ mod tests {
         let column = vec![0.0; m * m];
         let existing = [(150.0, 150.0), (200.5, 40.5)];
         let sep = 300e3;
-        let sites = pick_plume_sites(&w, &column, g, &existing, sep);
-        assert_eq!(sites, pick_plume_sites(&w, &column, g, &existing, sep));
+        let sites = pick(&w, &column, g, &existing, sep);
+        assert_eq!(sites, pick(&w, &column, g, &existing, sep));
         // Capped: two existing plumes and six more make eight.
         assert_eq!(sites.len(), PLUMES.1 as usize - existing.len());
         let mut all: Vec<(f64, f64)> = existing.to_vec();
@@ -735,7 +808,7 @@ mod tests {
         // A heavy slab column 200 km from the first peak and 800 km from the third.
         let mut column = vec![0.0; m * m];
         column[50 * m + 60] = 1.0;
-        let sites = pick_plume_sites(&w, &column, g, &[], 300e3);
+        let sites = pick(&w, &column, g, &[], 300e3);
         let at = |i: usize, j: usize| ((i as f64 + 0.5) * 4.0, (j as f64 + 0.5) * 4.0);
         let found: Vec<(f64, f64)> = sites.iter().map(|s| s.0).collect();
         assert_eq!(found, vec![at(150, 150), at(100, 50)]);
@@ -756,15 +829,46 @@ mod tests {
             ],
         );
         let column = vec![0.0; m * m];
-        let sites = pick_plume_sites(&w, &column, g, &[], 300e3);
+        let sites = pick(&w, &column, g, &[], 300e3);
         let speeds: Vec<f64> = sites.iter().map(|s| s.1).collect();
         assert_eq!(speeds, vec![1.0, 0.3, 0.25], "fills to the minimum only");
         // One plume already there: two more make the minimum.
-        let sites = pick_plume_sites(&w, &column, g, &[(700.0, 700.0)], 300e3);
+        let sites = pick(&w, &column, g, &[(700.0, 700.0)], 300e3);
         let speeds: Vec<f64> = sites.iter().map(|s| s.1).collect();
         assert_eq!(speeds, vec![1.0, 0.3]);
         // A still field has nothing to pick.
-        assert!(pick_plume_sites(&vec![0.0; m * m], &column, g, &[], 300e3).is_empty());
+        assert!(pick(&vec![0.0; m * m], &column, g, &[], 300e3).is_empty());
+    }
+
+    /// A band maximum is a site only where the unfiltered upwelling rises, and
+    /// the band, not the raw field, finds the maxima.
+    #[test]
+    fn a_site_needs_a_rising_unfiltered_upwelling() {
+        let m = 200;
+        let g = grid(m);
+        let band = spikes(m, &[((50, 50), 1.0), ((150, 150), 0.9)]);
+        let mut raw = vec![0.5; m * m];
+        raw[50 * m + 50] = -0.2;
+        let column = vec![0.0; m * m];
+        let rules = PlumeRules {
+            separation_m: 300e3,
+            clearance_m: PLUME_SLAB_CLEARANCE_M,
+        };
+        let sites = pick_plume_sites((&band, &raw), &column, g, &[], rules);
+        assert_eq!(sites.len(), 1);
+        assert_eq!(sites[0].0, ((150.0 + 0.5) * 4.0, (150.0 + 0.5) * 4.0));
+        assert_eq!(sites[0].1, 0.5, "the unfiltered speed is returned");
+        // Scaled to a world half the default side, 600 km becomes 300 km.
+        let small = SolveGrid {
+            m: 192,
+            cell_m: 19.2e3,
+            factor: 4.0,
+        };
+        assert!(
+            (small.world_scale() - 0.5).abs() < 1e-3,
+            "{}",
+            small.world_scale()
+        );
     }
 
     #[test]
@@ -785,6 +889,11 @@ mod tests {
         };
         let (slow, conduit) = mass_at(25.0);
         let (fast, conduit_fast) = mass_at(50.0);
+        let (floored, at_floor) = (mass_at(5.0).0, mass_at(20.0).0);
+        assert!(
+            (floored - at_floor).abs() < 1e-9 * at_floor.abs(),
+            "floored at 20 mm/yr"
+        );
         let want = -750.0 * 4.0 * PLUME_HEAD_ALONG_M / (25e-3 / SECONDS_PER_YEAR);
         assert!((slow - want).abs() < 1e-9 * want.abs(), "{slow:e} {want:e}");
         assert!((fast - 0.5 * slow).abs() < 1e-9 * slow.abs());
@@ -793,7 +902,7 @@ mod tests {
         let want = -750.0 / PLUME_RISE_M_S * (layer.bottom_m - layer.top_m);
         assert!((conduit - want).abs() < 1e-9 * want.abs());
         assert_eq!(conduit, conduit_fast);
-        // A plate at rest is floored at 1 mm/yr, and the field stays finite.
+        // A plate slower than the floor is taken at 20 mm/yr, and the field stays finite.
         let rest = plume_mass_layers(
             &[PlumeHead {
                 motion_m_s: (0.0, 0.0),
@@ -802,7 +911,7 @@ mod tests {
             g,
         );
         assert!(rest.iter().flatten().all(|v| v.is_finite()));
-        let floor = -750.0 * 4.0 * PLUME_HEAD_ALONG_M / PLUME_MIN_PLATE_M_S;
+        let floor = -750.0 * 4.0 * PLUME_HEAD_ALONG_M / PLUME_HEAD_FLOOR_M_S;
         assert!((rest[0].iter().sum::<f64>() - floor).abs() < 1e-9 * floor.abs());
         // Densities have their means removed.
         let density = plume_density_layers(&[head(50.0)], g);
@@ -812,11 +921,10 @@ mod tests {
         }
     }
 
-    /// Covers the hotspot swell target (D-04): one default plume under a plate
-    /// moving 50 mm/yr raises 400-800 m of topography over 300-600 km, drawn
-    /// out downstream.
-    #[test]
-    fn a_plume_head_raises_a_swell_in_the_target_band() {
+    /// Peak (m), half-maximum equivalent diameter (km) and half-maximum extent
+    /// (km) along and across the plate's motion of the swell of one default
+    /// plume under a plate moving `mm_yr` along x on the 384-cell solve grid.
+    fn swell_of(mm_yr: f64) -> (f64, f64, f64, f64) {
         use super::super::mantle::Mantle;
         use super::super::physical::PhysicalParams;
         let g = SolveGrid {
@@ -827,19 +935,14 @@ mod tests {
         let head = PlumeHead {
             at: (768.0, 768.0),
             flux_kg_s: f64::from(PhysicalParams::default().plume_flux_kg_s),
-            motion_m_s: (50e-3 / SECONDS_PER_YEAR, 0.0),
+            motion_m_s: (mm_yr * 1e-3 / SECONDS_PER_YEAR, 0.0),
         };
         let mantle = Mantle::new(g.m, g.cell_m).expect("builds");
         let h = mantle.solve(&plume_density_layers(&[head], g));
         let peak = h.iter().copied().fold(f64::MIN, f64::max);
-        assert!((400.0..=800.0).contains(&peak), "peak {peak:.0} m");
         let half: Vec<usize> = (0..h.len()).filter(|&c| h[c] >= 0.5 * peak).collect();
         let area_km2 = half.len() as f64 * (g.cell_m / 1e3) * (g.cell_m / 1e3);
         let diameter_km = 2.0 * (area_km2 / std::f64::consts::PI).sqrt();
-        assert!(
-            (300.0..=600.0).contains(&diameter_km),
-            "diameter {diameter_km:.0} km"
-        );
         let extent = |axis: fn(usize, usize) -> usize| {
             let (lo, hi) = half.iter().fold((usize::MAX, 0), |(lo, hi), &c| {
                 let v = axis(c, g.m);
@@ -847,14 +950,57 @@ mod tests {
             });
             (hi - lo + 1) as f64 * g.cell_m / 1e3
         };
-        let (along, across) = (extent(|c, m| c % m), extent(|c, m| c / m));
+        (
+            peak,
+            diameter_km,
+            extent(|c, m| c % m),
+            extent(|c, m| c / m),
+        )
+    }
+
+    /// Covers the hotspot swell target (D-04): one default plume under a plate
+    /// moving 50 mm/yr raises 400-800 m of topography over 300-600 km, drawn
+    /// out downstream, and a plate a little over the 30 mm/yr line keeps the
+    /// peak in the band.
+    #[test]
+    fn a_plume_head_raises_a_swell_in_the_target_band() {
+        let (peak, diameter_km, along, across) = swell_of(50.0);
+        eprintln!(
+            "plume swell at 50 mm/yr: peak {peak:.0} m, diameter {diameter_km:.0} km, \
+             {along:.0} x {across:.0} km"
+        );
+        assert!((400.0..=800.0).contains(&peak), "peak {peak:.0} m");
+        assert!(
+            (300.0..=600.0).contains(&diameter_km),
+            "diameter {diameter_km:.0} km"
+        );
         assert!(
             along > across,
             "stretched downstream: {along:.0} km along, {across:.0} km across"
         );
+        let (peak, ..) = swell_of(32.0);
+        assert!((400.0..=800.0).contains(&peak), "32 mm/yr peak {peak:.0} m");
+    }
+
+    /// Covers the slow-plate case: over a plate below the 20 mm/yr floor the
+    /// head is round and wider, so the swell is no more than 1,500 m high and
+    /// at least 1.5 times as wide as over a fast plate.
+    #[test]
+    fn a_plume_over_a_slow_plate_makes_a_round_wider_swell() {
+        let (_, fast_diameter, ..) = swell_of(50.0);
+        let (peak, diameter_km, along, across) = swell_of(5.0);
         eprintln!(
-            "plume swell: peak {peak:.0} m, diameter {diameter_km:.0} km, \
-             {along:.0} x {across:.0} km"
+            "plume swell at 5 mm/yr: peak {peak:.0} m, diameter {diameter_km:.0} km, \
+             {along:.0} x {across:.0} km (fast {fast_diameter:.0} km)"
+        );
+        assert!(peak <= 1500.0, "peak {peak:.0} m");
+        assert!(
+            diameter_km >= 1.5 * fast_diameter,
+            "diameter {diameter_km:.0} km against {fast_diameter:.0} km"
+        );
+        assert!(
+            (along - across).abs() <= 0.1 * along.max(across),
+            "round: {along:.0} x {across:.0} km"
         );
     }
 }

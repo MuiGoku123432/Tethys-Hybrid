@@ -1086,10 +1086,12 @@ const CHAIN_AGE_MYR: f64 = 20.0;
 /// A chain shorter than this has not spread along any plate motion.
 const CHAIN_MIN_SPREAD_KM: f64 = 50.0;
 
-/// Under the physical rules a swell that plumes mostly make (plume share of at
-/// least one half) rises 300-1,000 m, a band around the 400-800 m target that
-/// leaves room for the slab troughs superposed on it, and every gate seed has
-/// at least one such swell (D-04).
+/// Under the physical rules a swell (a high, not a basin) that plumes mostly
+/// make (plume share of at least one half) over a plate faster than `FAST_PLATE_MM_YR` rises 400-800 m
+/// (D-04); over a slower plate it rises up to 1,500 m provided it is at least
+/// 1.5 times as wide as the fast-plate band's lower edge (the head is round and
+/// wider there, user decision 2026-11-29). Every gate seed has at least one
+/// plume-dominated swell. Every swell is printed with its plate speed.
 #[test]
 #[ignore = "three world histories at the gate width; run with --ignored"]
 fn hotspot_swells_land_in_the_target_band() {
@@ -1108,31 +1110,50 @@ fn hotspot_swells_land_in_the_target_band() {
             .mantle
             .as_ref()
             .expect("the physical rules solve the mantle");
-        let report = swells(diag);
+        let report = swells(diag, &h.plumes);
         eprintln!(
             "seed {seed}: {} plumes, {} swells on the {:.1} km solve grid",
             h.plumes.len(),
             report.lines.len(),
             report.cell_km
         );
+        for (k, p) in h.plumes.iter().enumerate() {
+            eprintln!(
+                "  plume {k}: born {:.0} Myr, {:.0} kg/s, plate {:.1} mm/yr",
+                p.born_myr, p.flux_kg_s, p.plate_mm_yr
+            );
+        }
         let mut plume_swells = 0;
         for line in &report.lines {
+            let diameter_km = 2.0 * (line.area_km2 / std::f64::consts::PI).sqrt();
             eprintln!(
-                "  swell: {:+.0} m peak over {:.0} km2, {:.0} % plume, depth {:.0}-{:.0} km",
+                "  swell: {:+.0} m peak over {:.0} km2 (diameter {diameter_km:.0} km), {:.0} % \
+                 plume, depth {:.0}-{:.0} km, plate {:?} mm/yr",
                 line.peak_m,
                 line.area_km2,
                 100.0 * line.plume_share,
                 line.top_km,
-                line.bottom_km
+                line.bottom_km,
+                line.plate_mm_yr
             );
-            if line.plume_share >= 0.5 {
-                plume_swells += 1;
-                if !(300.0..=1000.0).contains(&line.peak_m) {
+            // A swell, not a basin: plumes also leave shallow compensating lows.
+            if line.plume_share < 0.5 || line.peak_m <= 0.0 {
+                continue;
+            }
+            plume_swells += 1;
+            let fast = line.plate_mm_yr.is_none_or(|v| v >= FAST_PLATE_MM_YR);
+            if fast {
+                if !(400.0..=800.0).contains(&line.peak_m) {
                     misses.push(format!(
-                        "seed {seed}: a plume swell peaks at {:+.0} m",
+                        "seed {seed}: a fast-plate plume swell peaks at {:+.0} m",
                         line.peak_m
                     ));
                 }
+            } else if !(300.0..=1500.0).contains(&line.peak_m) || diameter_km < SLOW_SWELL_MIN_KM {
+                misses.push(format!(
+                    "seed {seed}: a slow-plate plume swell peaks at {:+.0} m over {diameter_km:.0} km",
+                    line.peak_m
+                ));
             }
         }
         if plume_swells == 0 {
@@ -1141,6 +1162,12 @@ fn hotspot_swells_land_in_the_target_band() {
     }
     assert!(misses.is_empty(), "{misses:#?}");
 }
+
+/// Plates at least this fast, mm/yr, keep a plume swell in the 400-800 m band.
+const FAST_PLATE_MM_YR: f64 = 30.0;
+/// A plume swell over a slower plate is at least 1.5 times the lower edge of
+/// the fast-plate width band (300 km) across, as an equivalent diameter.
+const SLOW_SWELL_MIN_KM: f64 = 450.0;
 
 /// Under the physical rules every gate seed has all three upper-plate regimes
 /// on continental crust, and its trench margins have both causes (SUB-03).

@@ -78,6 +78,12 @@ pub const HEADROOM_BELT_MIN_M: f32 = 1000.0;
 /// A swell or a basin of the dynamic topography is a wrapped region at least
 /// this high (or low) in metres.
 pub const SWELL_MIN_M: f64 = 100.0;
+/// A swell with no plume inside it takes the plate of the nearest plume within
+/// this many km of its peak.
+const NEAR_PLUME_KM: f64 = 1000.0;
+/// A plume over a plate slower than this, mm/yr, has a round head (the
+/// plume head's speed floor); the report counts and flags them.
+pub const SLOW_PLATE_MM_YR: f64 = 20.0;
 
 /// Hillshades a `w` x `h` row-major height grid at the given metres per cell,
 /// returning one shade per cell.
@@ -738,6 +744,9 @@ pub struct PlumeSummary {
     pub flux_kg_s: (f64, f64),
     /// Present hotspot volcanoes, on any crust.
     pub hotspot_volcanoes: usize,
+    /// Plumes over a plate slower than `SLOW_PLATE_MM_YR` at the end of the
+    /// history.
+    pub slow_plate: usize,
 }
 
 /// One wrapped region of the present dynamic topography, at least
@@ -753,6 +762,10 @@ pub struct SwellLine {
     /// Depth band, km, of the layer that contributes most at most of its cells.
     pub top_km: f64,
     pub bottom_km: f64,
+    /// Speed in mm/yr of the slowest plate under a plume inside the region, or
+    /// failing that of the nearest plume within `NEAR_PLUME_KM` of its peak;
+    /// `None` when there is none.
+    pub plate_mm_yr: Option<f64>,
 }
 
 /// The swells and basins of the present solve, largest first.
@@ -778,6 +791,10 @@ pub fn plume_summary(plumes: &[PlumeRecord], hotspots: usize) -> PlumeSummary {
         born_myr: span(|p| p.born_myr).unwrap_or((0.0, 0.0)),
         flux_kg_s: span(|p| p.flux_kg_s).unwrap_or((0.0, 0.0)),
         hotspot_volcanoes: hotspots,
+        slow_plate: plumes
+            .iter()
+            .filter(|p| p.plate_mm_yr < SLOW_PLATE_MM_YR)
+            .count(),
     }
 }
 
@@ -785,8 +802,9 @@ pub fn plume_summary(plumes: &[PlumeRecord], hotspots: usize) -> PlumeSummary {
 /// `SWELL_MIN_M` and, separately, at or below minus it, largest first (equal
 /// areas keep highs before lows and scan order). Each region's plume share is
 /// its summed plume magnitude over its summed plume and slab magnitudes, and
-/// its depth band that of the layer most often dominant among its cells.
-pub fn swells(diag: &MantleDiag) -> SwellReport {
+/// its depth band that of the layer most often dominant among its cells; the
+/// plate speed under it is that of the slowest plate under a plume inside it.
+pub fn swells(diag: &MantleDiag, plumes: &[PlumeRecord]) -> SwellReport {
     let m = diag.m;
     let cell_km2 = diag.cell_km * diag.cell_km;
     let total: Vec<f64> = diag
@@ -810,8 +828,20 @@ pub fn swells(diag: &MantleDiag) -> SwellReport {
         let (label, count) = torus::components(&mask, m);
         let count = count as usize;
         let layers = usize::from(u8::MAX) + 1;
+        let per_solve =
+            diag.cell_km / (COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK / 1000.0);
+        let mut plate = vec![None::<f64>; count];
+        let at = |v: f64| (libm::floor(v / per_solve) as usize).min(m - 1);
+        for p in plumes {
+            let l = label[at(p.at.1) * m + at(p.at.0)];
+            if l != u32::MAX {
+                let slot = &mut plate[l as usize];
+                *slot = Some(slot.map_or(p.plate_mm_yr, |v| v.min(p.plate_mm_yr)));
+            }
+        }
         let mut cells = vec![0usize; count];
         let mut peak = vec![0.0_f64; count];
+        let mut peak_at = vec![0usize; count];
         let mut plume = vec![0.0_f64; count];
         let mut slab = vec![0.0_f64; count];
         let mut votes = vec![vec![0u32; layers]; count];
@@ -823,10 +853,32 @@ pub fn swells(diag: &MantleDiag) -> SwellReport {
             cells[l] += 1;
             if total[c].abs() > peak[l].abs() {
                 peak[l] = total[c];
+                peak_at[l] = c;
             }
             plume[l] += f64::from(diag.plume_m[c]).abs();
             slab[l] += f64::from(diag.slab_m[c]).abs();
             votes[l][usize::from(diag.dominant_layer[c])] += 1;
+        }
+        // A swell whose head lies downstream of its plume may not contain the
+        // plume's own cell: it takes the nearest plume within `NEAR_PLUME_KM`
+        // of its peak.
+        for (l, slot) in plate.iter_mut().enumerate() {
+            if slot.is_some() {
+                continue;
+            }
+            let (px, pz) = ((peak_at[l] % m) as f64 + 0.5, (peak_at[l] / m) as f64 + 0.5);
+            let side = m as f64;
+            let nearest = plumes
+                .iter()
+                .map(|p| {
+                    let (dx, dz) = (
+                        torus::wrap_offset(px, (at(p.at.0) as f64) + 0.5, side),
+                        torus::wrap_offset(pz, (at(p.at.1) as f64) + 0.5, side),
+                    );
+                    ((dx * dx + dz * dz).sqrt() * diag.cell_km, p.plate_mm_yr)
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            *slot = nearest.filter(|&(d, _)| d <= NEAR_PLUME_KM).map(|(_, v)| v);
         }
         for l in 0..count {
             let layer = (0..layers)
@@ -840,6 +892,7 @@ pub fn swells(diag: &MantleDiag) -> SwellReport {
                 plume_share: if weight > 0.0 { plume[l] / weight } else { 0.0 },
                 top_km,
                 bottom_km,
+                plate_mm_yr: plate[l],
             });
         }
     }
@@ -1186,7 +1239,11 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
                 .filter(|f| f.kind == FeatureKind::Hotspot)
                 .count(),
         ),
-        swells: world.history.mantle.as_ref().map(swells),
+        swells: world
+            .history
+            .mantle
+            .as_ref()
+            .map(|diag| swells(diag, &world.history.plumes)),
         level_upland_km2: level_upland_cells.map(|c| c as f64 * cell_km2),
         level_upland_retro_arc_km2: level_retro_arc_cells as f64 * cell_km2,
         plateau_km2: plateau_cells as f64 * cell_km2,
@@ -1333,7 +1390,16 @@ mod tests {
         }
         // Under the threshold: not a region.
         diag.slab_m[5 * m + 5] = 99.0;
-        let report = swells(&diag);
+        let plume = |at: (f64, f64), plate_mm_yr: f64| PlumeRecord {
+            at,
+            born_myr: 10.0,
+            flux_kg_s: 1000.0,
+            plate_mm_yr,
+        };
+        // 10 km cells are 2.08 coarse cells: coarse (0.5, 5.0) is solve cell (0, 2),
+        // inside the plume swell; the second plume lies on no swell.
+        let plumes = [plume((0.5, 5.0), 8.0), plume((20.0, 20.0), 50.0)];
+        let report = swells(&diag, &plumes);
         assert_eq!(report.cell_km, 10.0);
         assert_eq!(report.lines.len(), 2);
         let (high, low) = (&report.lines[0], &report.lines[1]);
@@ -1341,6 +1407,9 @@ mod tests {
         assert_eq!(high.peak_m, 550.0);
         assert!((high.plume_share - 1400.0 / 1600.0).abs() < 1e-9);
         assert_eq!((high.top_km, high.bottom_km), (100.0, 250.0));
+        assert_eq!(high.plate_mm_yr, Some(8.0));
+        // The basin holds no plume: it takes the nearest plume's plate.
+        assert_eq!(report.lines[1].plate_mm_yr, Some(50.0));
         assert_eq!(low.area_km2, 200.0);
         assert_eq!(low.peak_m, -400.0);
         assert_eq!(low.plume_share, 0.0);
@@ -1353,6 +1422,7 @@ mod tests {
             at: (0.0, 0.0),
             born_myr,
             flux_kg_s,
+            plate_mm_yr: if born_myr > 20.0 { 5.0 } else { 40.0 },
         };
         let none = plume_summary(&[], 0);
         assert_eq!(
@@ -1367,6 +1437,10 @@ mod tests {
         assert_eq!(some.born_myr, (10.0, 70.0));
         assert_eq!(some.flux_kg_s, (400.0, 900.0));
         assert_eq!(some.hotspot_volcanoes, 12);
+        assert_eq!(
+            some.slow_plate, 2,
+            "the 30 and 70 Myr plumes sit on slow plates"
+        );
     }
 
     #[test]
