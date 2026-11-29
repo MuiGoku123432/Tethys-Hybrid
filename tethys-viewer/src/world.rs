@@ -34,6 +34,7 @@ use tethys_render::world::{
 };
 use tethys_render::{RenderOpts, Resolved, Rgba};
 
+use crate::terrain::Surface;
 use crate::worker::FieldError;
 
 /// The steps of world creation, in order, as the creation panel names them.
@@ -412,6 +413,8 @@ pub enum RenderJob {
         tile: TileId,
         max_side: u32,
     },
+    /// Snapshot of the atlas viewport, between inclusive detail-cell indices.
+    Surface { generation: u64, bounds: [u32; 4] },
     /// The values at a playable block.
     Cell { id: u64, block: (i64, i64) },
     /// The profile between two playable blocks.
@@ -436,6 +439,11 @@ pub enum RenderOutcome {
         generation: u64,
         tile: TileId,
         result: Result<egui::ColorImage, FieldError>,
+    },
+    Surface {
+        generation: u64,
+        bounds: [u32; 4],
+        result: Result<Surface, FieldError>,
     },
     Cell {
         id: u64,
@@ -697,6 +705,17 @@ fn render_loop(jobs: &Receiver<RenderJob>, out: &Sender<RenderOutcome>, ctx: &eg
                         result,
                     }
                 }
+                RenderJob::Surface { generation, bounds } => {
+                    let Some(d) = drawn.as_mut().filter(|d| d.generation == generation) else {
+                        continue;
+                    };
+                    let result = guarded(|| world_surface(d, bounds));
+                    RenderOutcome::Surface {
+                        generation,
+                        bounds,
+                        result,
+                    }
+                }
                 RenderJob::Cell { id, block } => {
                     if Some(i) != last_cell {
                         continue;
@@ -835,6 +854,33 @@ fn tile_image(d: &mut Drawn, tile: TileId, max_side: u32) -> Result<egui::ColorI
         }
     };
     Ok(to_image(&img))
+}
+
+/// Large footprints use the broad map. Local footprints read at most nine
+/// region cores, with the same broad fallback as the 2D detail tiles.
+fn world_surface(d: &mut Drawn, [x0, z0, x1, z1]: [u32; 4]) -> Result<Surface, FieldError> {
+    let size = [(x1 - x0 + 1) as usize, (z1 - z0 + 1) as usize];
+    let metres = d.layout.detail_metres;
+    let core = REGION_CORE_CELLS;
+    let region_count = (x1 / core - x0 / core + 1) * (z1 / core - z0 / core + 1);
+    if region_count > 9 {
+        return Ok(Surface::sample(size, metres, |x, z| {
+            d.broad
+                .detail(i64::from(x0) + x as i64, i64::from(z0) + z as i64)
+        }));
+    }
+    let mut want = BTreeSet::new();
+    for z in z0 / core..=z1 / core {
+        for x in x0 / core..=x1 / core {
+            want.insert((x, z));
+        }
+    }
+    d.heights.ensure(&d.files, &want).map_err(|e| engine(&e))?;
+    let src = DetailSource::new(&d.layout, &d.broad, &d.heights.loaded);
+    Ok(Surface::sample(size, metres, |x, z| {
+        src.cell(i64::from(x0) + x as i64, i64::from(z0) + z as i64)
+            .0
+    }))
 }
 
 fn world_profile(d: &mut Drawn, a: (i64, i64), b: (i64, i64)) -> Result<Profile, FieldError> {

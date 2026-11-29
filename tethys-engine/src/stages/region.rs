@@ -31,15 +31,17 @@ use crate::pipeline::{
     BroadSpec, EngineError, LayerSpec, RegionSpec, WorldDirs, WorldSpec, region_key,
 };
 use crate::stages::broad::{
-    Broad, BroadFiles, BroadParams, Positions, Tables, Window, WindowLayers, edifices, map_cells,
-    sample, sample_codes, uplift_relief,
+    Broad, BroadFiles, BroadParams, Positions, Tables, Window, WindowLayers, map_cells, sample,
+    sample_codes, uplift_relief,
 };
-use crate::stages::crust::{Edifice, EdificeWindow, draw_edifices_in};
+use crate::stages::crust::{EdificeWindow, draw_edifices_in};
 use crate::stages::tectonics::history::WorldHistory;
 use crate::stages::tectonics::{WorldSampler, axial_components, code_keys};
 use crate::stages::uplift::CellFrame;
 use crate::world::cut::{Crop, border_taper};
+use crate::world::inputs::RegionInputs;
 use crate::{ENGINE_VERSION, grid::WindowSums};
+use std::borrow::Cow;
 
 /// Code version of the region pass, its stage entry in the world key. It
 /// changes when region files change for the same inputs.
@@ -104,12 +106,12 @@ pub struct CoreLayers {
     pub fold_relief: Vec<f32>,
 }
 
-/// Everything regions read, gathered once per world: the world, its history
-/// and broad pass, the stage parameters, the sampler through the crop, and
-/// the island edifices in the playable frame.
+/// Everything regions read, gathered once per world: the world, the history
+/// fields and edifices it reads ([`RegionInputs`]) and its broad pass, the
+/// stage parameters, and the sampler through the crop.
 pub struct RegionWorld<'a> {
     world: &'a WorldSpec,
-    h: &'a WorldHistory,
+    inputs: Cow<'a, RegionInputs>,
     broad: &'a Broad,
     p: &'a BroadParams,
     sampler: WorldSampler,
@@ -117,36 +119,58 @@ pub struct RegionWorld<'a> {
     keys: Vec<u32>,
     fold_cos: Vec<f64>,
     fold_sin: Vec<f64>,
-    edifices: Vec<Edifice>,
 }
 
 impl<'a> RegionWorld<'a> {
+    /// The regions of a world whose history is in memory: the inputs are
+    /// copied out of `h`, then read exactly as [`RegionWorld::from_inputs`]
+    /// reads them.
     pub fn new(
         world: &'a WorldSpec,
-        h: &'a WorldHistory,
+        h: &WorldHistory,
         crop: &Crop,
         broad: &'a Broad,
         p: &'a BroadParams,
     ) -> RegionWorld<'a> {
-        let spec = &broad.spec;
-        let hi = spec.origin + i64::from(spec.cells) * spec.cell_blocks;
-        let (fold_cos, fold_sin) = axial_components(&h.present.fold_dir);
-        let keys = code_keys(&h.crust_type, &h.present.orogeny_type, &h.present.event_id);
+        let inputs = RegionInputs::from_history(world, h, crop, &broad.spec);
+        RegionWorld::with_inputs(world, Cow::Owned(inputs), crop, broad, p)
+    }
+
+    /// The regions of a world whose history fields were read back from disk.
+    pub fn from_inputs(
+        world: &'a WorldSpec,
+        inputs: &'a RegionInputs,
+        crop: &Crop,
+        broad: &'a Broad,
+        p: &'a BroadParams,
+    ) -> RegionWorld<'a> {
+        RegionWorld::with_inputs(world, Cow::Borrowed(inputs), crop, broad, p)
+    }
+
+    fn with_inputs(
+        world: &'a WorldSpec,
+        inputs: Cow<'a, RegionInputs>,
+        crop: &Crop,
+        broad: &'a Broad,
+        p: &'a BroadParams,
+    ) -> RegionWorld<'a> {
+        let (fold_cos, fold_sin) = axial_components(&inputs.fold_dir);
+        let keys = code_keys(&inputs.crust_type, &inputs.orogeny_type, &inputs.event_id);
+        let sampler = WorldSampler::new(
+            inputs.n,
+            world.salt,
+            crop.offset_blocks,
+            world.geometry.domain_blocks,
+        );
         RegionWorld {
             world,
-            h,
+            inputs,
             broad,
             p,
-            sampler: WorldSampler::new(
-                h.n,
-                world.salt,
-                crop.offset_blocks,
-                world.geometry.domain_blocks,
-            ),
+            sampler,
             keys,
             fold_cos,
             fold_sin,
-            edifices: edifices(world, h, crop, (spec.origin as f64, hi as f64)),
         }
     }
 
@@ -180,6 +204,7 @@ impl<'a> RegionWorld<'a> {
         let m = |b: i64| b as f64 * WORLD_METRES_PER_BLOCK;
         let reaches = |c: f64, r: f64, lo: i64, hi: i64| c + r > m(lo) && c - r < m(hi);
         !self
+            .inputs
             .edifices
             .iter()
             .any(|v| reaches(v.x_m, v.radius_m, bx0, bx1) && reaches(v.z_m, v.radius_m, bz0, bz1))
@@ -215,7 +240,7 @@ impl<'a> RegionWorld<'a> {
             z0: 0,
             z1: wh,
         };
-        let (s, h_, pf) = (&self.sampler, self.h, &self.h.present);
+        let (s, inp) = (&self.sampler, &*self.inputs);
         let code = sample_codes(s, &self.keys, &at, win);
         let codes = |field: &[u8]| code.iter().map(|&c| field[c as usize]).collect::<Vec<u8>>();
         let spec = &self.broad.spec;
@@ -238,31 +263,31 @@ impl<'a> RegionWorld<'a> {
                 metres_per_cell: mpc,
                 origin_m: (metres(origin.0), metres(origin.1)),
             },
-            &self.edifices,
+            &self.inputs.edifices,
             &taper,
         );
         drop(taper);
         let (cos, sin) = (&self.fold_cos[..], &self.fold_sin[..]);
         let layers = WindowLayers {
-            crust_type: codes(&h_.crust_type),
+            crust_type: codes(&inp.crust_type),
             elevation,
             low_cause: map_cells(win, |x, z| {
                 self.broad.low_cause[broad_nearest(spec, at.x(x), at.z(z))]
             }),
             zone_depth_m: broad_at(&self.broad.zone_depth_m),
-            event: code.iter().map(|&c| pf.event_id[c as usize]).collect(),
-            orogeny: codes(&pf.orogeny_type),
-            orogeny_age: non_negative(sample(s, &at, win, &pf.orogeny_age)),
-            wedge: sample(s, &at, win, &pf.wedge_position),
-            deform_age: sample(s, &at, win, &pf.deform_age),
-            strain: sample(s, &at, win, &pf.strain),
+            event: code.iter().map(|&c| inp.event_id[c as usize]).collect(),
+            orogeny: codes(&inp.orogeny_type),
+            orogeny_age: non_negative(sample(s, &at, win, &inp.orogeny_age)),
+            wedge: sample(s, &at, win, &inp.wedge_position),
+            deform_age: sample(s, &at, win, &inp.deform_age),
+            strain: sample(s, &at, win, &inp.strain),
             fold: map_cells(win, |x, z| s.axial((cos, sin), at.x(x), at.z(z)) as f32),
-            closing: sample(s, &at, win, &pf.closing_rate),
-            shear: sample(s, &at, win, &pf.shear_rate),
-            edge_dist: sample(s, &at, win, &pf.plate_edge_dist),
-            cover: sample(s, &at, win, &pf.cover_thickness),
-            belt_pos: sample(s, &at, win, &pf.belt_pos),
-            belt_fill: sample(s, &at, win, &pf.belt_fill),
+            closing: sample(s, &at, win, &inp.closing_rate),
+            shear: sample(s, &at, win, &inp.shear_rate),
+            edge_dist: sample(s, &at, win, &inp.plate_edge_dist),
+            cover: sample(s, &at, win, &inp.cover_thickness),
+            belt_pos: sample(s, &at, win, &inp.belt_pos),
+            belt_fill: sample(s, &at, win, &inp.belt_fill),
         };
         drop(code);
         let frame = CellFrame {

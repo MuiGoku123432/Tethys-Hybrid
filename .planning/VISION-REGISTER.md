@@ -388,7 +388,7 @@ Each `Vss.nnn` row preserves one original list or table entry in its source sect
 | V15.001 | Mountain ranges and massifs | committed | ENG-07, Phase 01.2 and 2.1 mountain-form scope; named subforms are not separate generators. |
 | V15.002 | Peaks, summits, and pyramidal horns | undecided | No explicit deliverable or disposition for this exact item; retain for a future scope decision. |
 | V15.003 | Ridges, ridgelines, and spurs | committed | ENG-07, Phase 01.2 and 2.1 mountain-form scope; named subforms are not separate generators. |
-| V15.004 | Saddles, cols, passes, notches, and gaps | undecided | No explicit deliverable or disposition for this exact item; retain for a future scope decision. |
+| V15.004 | Saddles, cols, passes, notches, and gaps | committed | User decision 2026-11-28 (ROADMAP Phase 02.7 scope and its passes criterion; the "routes exist" rule in Phase 02.4): every belt must be crossable, for trains and airships. Phase 02.7 supplies saddles and low gaps from belt segmentation; Phase 3 incision finishes them. Boundary: cols, notches and gaps as named subforms are not separate generators. |
 | V15.005 | Arêtes and narrow alpine ridges | undecided | No explicit deliverable or disposition for this exact item; retain for a future scope decision. |
 | V15.006 | Mountain shoulders and foothills | committed | ENG-07, Phase 01.2 and 2.1 mountain-form scope; named subforms are not separate generators. |
 | V15.007 | V-shaped and U-shaped valleys | committed | WAT-02 Phase 3 incision and WAT-07 Phase 4 glacial carving. |

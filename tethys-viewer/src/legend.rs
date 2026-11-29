@@ -3,7 +3,7 @@
 
 use eframe::egui;
 use tethys_engine::pipeline::LayerSpec;
-use tethys_render::{CYCLIC, Cmap, Resolved, VIK, VIRIDIS, categorical, format_value, value_label};
+use tethys_render::{Resolved, categorical, format_value, value_label};
 
 /// Height of the colour bar in points.
 const BAR_HEIGHT: f32 = 256.0;
@@ -60,8 +60,8 @@ pub fn show(ui: &mut egui::Ui, r: &Resolved, spec: &LayerSpec, stage: &str) {
     ui.label(egui::RichText::new(spec.meaning).small());
     ui.label(format!("units: {}", spec.units));
     ui.add_space(8.0);
-    match r.cmap {
-        Cmap::Categorical => {
+    match r.cmap.table() {
+        None => {
             for (code, rgb) in swatches(r) {
                 ui.horizontal(|ui| {
                     let (rect, _) =
@@ -71,12 +71,7 @@ pub fn show(ui: &mut egui::Ui, r: &Resolved, spec: &LayerSpec, stage: &str) {
                 });
             }
         }
-        Cmap::Viridis | Cmap::Vik | Cmap::Cyclic => {
-            let table = match r.cmap {
-                Cmap::Vik => &VIK,
-                Cmap::Cyclic => &CYCLIC,
-                _ => &VIRIDIS,
-            };
+        Some(table) => {
             let font = egui::TextStyle::Body.resolve(ui.style());
             let text = ui.visuals().text_color();
             let (rect, _) = ui.allocate_exact_size(

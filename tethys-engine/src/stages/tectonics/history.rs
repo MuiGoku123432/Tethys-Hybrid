@@ -1655,6 +1655,17 @@ pub fn world_steps(n: usize) -> usize {
 /// cycle. Motion is redrawn every `STEER_FRAC` of the side in the
 /// no-net-rotation frame with no reference plate.
 pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
+    run_world_reporting(salt, n, p, &|_, _| {})
+}
+
+/// [`run_world`] that calls `on_step(done, steps)` at the end of every step.
+/// It only reports: no arithmetic or order changes.
+pub fn run_world_reporting(
+    salt: u64,
+    n: usize,
+    p: &TectonicsParams,
+    on_step: &dyn Fn(usize, usize),
+) -> WorldHistory {
     let cell_m = COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK;
     let km_per_cell = cell_m / 1000.0;
     let world = world_layout::layout(salt, n, p);
@@ -1763,6 +1774,7 @@ pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
             continental_contacts(&comp, n, &mut contacts);
         }
         last = Some(comp);
+        on_step(step + 1, steps);
     }
     let t_end = steps as f64 * dt;
     let comp = last.unwrap_or_else(|| {

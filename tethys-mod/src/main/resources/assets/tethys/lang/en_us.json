@@ -1,3 +1,15 @@
 {
-  "generator.tethys.tethys": "Tethys"
+  "generator.tethys.tethys": "Tethys",
+  "tethys.loading.stage.reading": "Reading the saved world",
+  "tethys.loading.stage.tectonics": "Shaping continents",
+  "tethys.loading.stage.cut": "Choosing the world edge",
+  "tethys.loading.stage.broad": "Raising terrain",
+  "tethys.loading.stage.broad_files": "Saving terrain",
+  "tethys.loading.stage.history_files": "Saving world data",
+  "tethys.loading.stage.unknown": "Creating world",
+  "tethys.loading.spawn": "Building terrain near spawn",
+  "tethys.loading.percent": "%s%%",
+  "tethys.loading.first_run": "Creating your world. This takes about 5 minutes the first time.",
+  "tethys.error.old_save": "This world was made with an older Tethys version and cannot be opened. Create a new world.",
+  "tethys.error.create_failed": "World creation failed. Check the log, then try again."
 }

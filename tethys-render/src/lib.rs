@@ -10,6 +10,7 @@ pub mod view;
 pub mod world;
 
 use std::fmt;
+use std::sync::LazyLock;
 
 use serde_json::{Value, json};
 use tethys_engine::mapfile::{self, Header, Layer, LayerData};
@@ -42,12 +43,47 @@ pub const CATEGORICAL: [[u8; 3]; 16] = [
     [230, 230, 230],
 ];
 
+/// Metres relative to sea level. A common range keeps elevation colours
+/// comparable across seeds and detail levels on the 2D map.
+const ELEVATION_RANGE: (f32, f32) = (-8000.0, 8000.0);
+
+static ELEVATION: LazyLock<[[u8; 3]; 256]> = LazyLock::new(|| {
+    // Indices 127 and 128 straddle sea level: no muddy blend at the shore.
+    let stops: &[(usize, [u8; 3])] = &[
+        (0, [14, 41, 73]),
+        (96, [36, 96, 132]),
+        (127, [99, 168, 180]),
+        (128, [83, 153, 94]),
+        (139, [155, 181, 104]),
+        (153, [222, 199, 111]),
+        (171, [226, 154, 79]),
+        (198, [202, 92, 61]),
+        (255, [141, 48, 51]),
+    ];
+    std::array::from_fn(|i| {
+        let pair = stops.windows(2).find(|pair| i <= pair[1].0).unwrap();
+        let ((lo, a), (hi, b)) = (pair[0], pair[1]);
+        let t = (i - lo) as f32 / (hi - lo) as f32;
+        std::array::from_fn(|c| {
+            (f32::from(a[c]) + (f32::from(b[c]) - f32::from(a[c])) * t).round() as u8
+        })
+    })
+});
+
+/// Unshaded RGB for a surface elevation on the default metre scale.
+pub fn elevation_colour(metres: f32) -> [u8; 3] {
+    let (lo, hi) = ELEVATION_RANGE;
+    let t = (f64::from(metres) - f64::from(lo)) / f64::from(hi - lo);
+    ELEVATION[usize::from(palette_index(t))]
+}
+
 /// Units string of an axial direction layer (tectonics/fold_dir): such layers default
 /// to [`Cmap::Cyclic`] over 0..180 degrees (D-13).
 pub const AXIAL_UNITS: &str = "degrees (axial)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cmap {
+    Elevation,
     Viridis,
     Vik,
     Categorical,
@@ -58,6 +94,7 @@ pub enum Cmap {
 impl Cmap {
     pub fn as_str(self) -> &'static str {
         match self {
+            Cmap::Elevation => "elevation",
             Cmap::Viridis => "viridis",
             Cmap::Vik => "vik",
             Cmap::Categorical => "categorical",
@@ -65,8 +102,20 @@ impl Cmap {
         }
     }
 
+    /// The same continuous palette is used by the map and both legends.
+    pub fn table(self) -> Option<&'static [[u8; 3]; 256]> {
+        match self {
+            Cmap::Elevation => Some(&ELEVATION),
+            Cmap::Viridis => Some(&VIRIDIS),
+            Cmap::Vik => Some(&VIK),
+            Cmap::Cyclic => Some(&CYCLIC),
+            Cmap::Categorical => None,
+        }
+    }
+
     pub fn parse(s: &str) -> Option<Cmap> {
         match s {
+            "elevation" => Some(Cmap::Elevation),
             "viridis" => Some(Cmap::Viridis),
             "vik" => Some(Cmap::Vik),
             "categorical" => Some(Cmap::Categorical),
@@ -217,7 +266,8 @@ fn finite_range(data: &LayerData) -> (f32, f32) {
 
 /// Fills in defaults and validates the caller's options against the layer. Code
 /// layers default to categorical, [`AXIAL_UNITS`] layers to cyclic over 0..180,
-/// signed layers to vik over a symmetric range, and the rest to viridis.
+/// surface elevations to the elevation palette, other signed layers to vik over
+/// a symmetric range, and the rest to viridis.
 pub fn resolve(
     spec: &LayerSpec,
     data: &LayerData,
@@ -230,6 +280,13 @@ pub fn resolve(
         Cmap::Categorical
     } else if axial_default {
         Cmap::Cyclic
+    } else if spec.units == "m"
+        && matches!(
+            spec.name,
+            "height" | "elevation" | "base_elevation" | "preview_height"
+        )
+    {
+        Cmap::Elevation
     } else if spec.signed {
         Cmap::Vik
     } else {
@@ -244,6 +301,7 @@ pub fn resolve(
             }
             (lo, hi)
         }
+        None if cmap == Cmap::Elevation => ELEVATION_RANGE,
         None if axial_default => (0.0, 180.0),
         None if spec.signed => {
             let m = data_range.0.abs().max(data_range.1.abs());
@@ -291,6 +349,10 @@ pub fn colour_index(v: f32, r: &Resolved) -> u8 {
     } else {
         (v - lo) / (hi - lo)
     };
+    palette_index(t)
+}
+
+fn palette_index(t: f64) -> u8 {
     // NaN (non-finite input) falls to index 0.
     let t = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) };
     // t in [0, 1], so the rounded product fits in u8.
@@ -311,11 +373,10 @@ pub fn categorical(v: f32) -> [u8; 3] {
 
 /// One pixel per cell, row 0 = north. `shade` (one factor per cell) multiplies RGB.
 pub fn render_layer(data: &LayerData, w: u32, h: u32, r: &Resolved, shade: Option<&[f32]>) -> Rgba {
-    let rgb_of = |v: f32| match r.cmap {
-        Cmap::Categorical => categorical(v),
-        Cmap::Viridis => VIRIDIS[usize::from(colour_index(v, r))],
-        Cmap::Vik => VIK[usize::from(colour_index(v, r))],
-        Cmap::Cyclic => CYCLIC[usize::from(colour_index(v, r))],
+    let table = r.cmap.table();
+    let rgb_of = |v: f32| match table {
+        Some(table) => table[usize::from(colour_index(v, r))],
+        None => categorical(v),
     };
     let values: Box<dyn Iterator<Item = f32>> = match data {
         LayerData::F32(v) => Box::new(v.iter().copied()),
@@ -585,11 +646,9 @@ pub fn legend(
             // t in [0, 1], so the index fits in u8.
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let idx = usize::from((t * 255.0).round() as u8);
-            let rgb = match r.cmap {
-                Cmap::Viridis => VIRIDIS[idx],
-                Cmap::Vik => VIK[idx],
-                Cmap::Cyclic => CYCLIC[idx],
-                Cmap::Categorical => {
+            let rgb = match r.cmap.table() {
+                Some(table) => table[idx],
+                None => {
                     let (lo, hi) = (f64::from(r.range.0), f64::from(r.range.1));
                     // Range values are f32, so the interpolated value is too.
                     #[allow(clippy::cast_possible_truncation)]
@@ -766,6 +825,35 @@ mod tests {
         assert_eq!(r.data_range, (-300.0, 1200.0));
         assert_eq!(r.cmap, Cmap::Vik);
         assert!(matches!(colour_index(0.0, &r), 127 | 128));
+    }
+
+    #[test]
+    fn elevation_maps_share_the_3d_colours_at_sea_level_and_in_the_highlands() {
+        let heights = vec![-6000.0, -0.1, 0.0, 750.0, 4000.0, 7000.0];
+        let data = LayerData::F32(heights.clone());
+        for name in ["height", "elevation", "base_elevation", "preview_height"] {
+            let layer = LayerSpec {
+                name,
+                ..spec(true, DType::F32, "m")
+            };
+            let r = resolve(&layer, &data, &NO_OPTS).unwrap();
+            assert_eq!(r.cmap, Cmap::Elevation);
+            let image = render_layer(&data, heights.len() as u32, 1, &r, None);
+            for (y, pixel) in heights.iter().zip(image.pixels.as_chunks::<4>().0) {
+                assert_eq!(&pixel[..3], &elevation_colour(*y));
+            }
+            let manual = RenderOpts {
+                cmap: Some(Cmap::Vik),
+                ..NO_OPTS
+            };
+            assert_eq!(resolve(&layer, &data, &manual).unwrap().cmap, Cmap::Vik);
+        }
+        let [_, g, b] = elevation_colour(-0.1);
+        assert!(b > g);
+        let [r, g, _] = elevation_colour(0.0);
+        assert!(g > r);
+        let [r, g, _] = elevation_colour(7000.0);
+        assert!(r > g);
     }
 
     #[test]

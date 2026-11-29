@@ -1,20 +1,19 @@
 ---
 gsd_state_version: "1.0"
 milestone: v1.0
-current_phase: 2
-current_phase_name: Native Bridge and First Chunks
-status: verifying
-stopped_at: Phase 02.2 complete, ready to verify Phase 2
-last_updated: "2026-11-27T21:44:38.851Z"
+current_phase: "02.3"
+current_phase_name: Finite World in Game
+status: executing
+stopped_at: Completed 02.3-06-PLAN.md
+last_updated: "2026-11-29T01:47:10.313Z"
 last_activity: 2026-11-27
-last_activity_desc: Phase 02.2 complete, transitioned to Phase 2
-state_head: ffd1069612f554f457c0fbf288465a98eb136109
+last_activity_desc: Phase 02.3 execution started
+state_head: 5152b2cdb55f2d5a0c23ec32ba4484fc50bcb326
 progress:
-  total_phases: 12
+  total_phases: 13
   completed_phases: 4
-  total_plans: 48
-  completed_plans: 48
-  percent: 33
+  total_plans: 55
+  completed_plans: 54
 milestone_name: POC
 ---
 
@@ -25,15 +24,15 @@ milestone_name: POC
 See: .planning/PROJECT.md (updated 2026-11-21)
 
 **Core value:** Geography first, terrain second: a seed becomes a whole continent whose landforms are consequences of simulated processes, and what the viewer inspects is exactly what Minecraft builds.
-**Current focus:** Phase 02.2 — Finite World
+**Current focus:** Phase 02.3 — Finite World in Game
 
 ## Current Position
 
-Phase: 2 — Native Bridge and First Chunks
-Plan: 9
-Status: Phase complete — ready for verification
+Phase: 02.3 (Finite World in Game) — EXECUTING
+Plan: 7 of 7
+Status: Ready to execute
 U14 (more mountain ranges): plans 02.2-01 to 02.2-07 complete. 02.2-06 (Colorado platform plateaus, scaled lift to a 1.5-2 km target top, world key fix) and 02.2-07 (Altiplano: choice A, wedge widened 2.5 times via world_params, fold taper in wide retro-arc belts; world 8, broad 11, region 10) both had their flyovers approved on 2026-11-27. Next: Phase 02.2 close-out (verification)
-Last activity: 2026-11-27 — Phase 02.2 complete, transitioned to Phase 2
+Last activity: 2026-11-27 — Phase 02.3 execution started
 
 Open behind this phase:
 - Phase 02.1: U1–U20 done on `feat/terrain-quality-02.1` (unmerged, no PR); criterion 13 walk skipped by user 2026-11-24, deferred to finite-world terrain
@@ -115,6 +114,12 @@ Progress: [███░░░░░░░] 33%
 | Phase 02.2 P04 | 2h45m | 2 tasks | 6 files |
 | Phase 02.2 P06 | about 3.5 h working (17 h wall clock) | 4 tasks | 12 files |
 | Phase 02.2 P07 | 2.5h | 3 tasks | 5 files |
+| Phase 02.3 P01 | 120 min | 2 tasks | 13 files |
+| Phase 02.3 P02 | 50 min | 2 tasks | 9 files |
+| Phase 02.3 P03 | 140 min | 2 tasks | 11 files |
+| Phase 02.3 P04 | 48 min | 3 tasks | 15 files |
+| Phase 02.3 P05 | 105 min | 3 tasks | 13 files |
+| Phase 02.3 P06 | 40 min | 2 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -233,6 +238,21 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 02.2]: U14 iteration 3: world regime offset 10, neutral 5 (deltas -10, -5 on the world path); rule pick offset 0 tripped the 98,304 seam test by 0.9 m
 - [Phase 02.2]: 02.2-06: plateau lift scaled to a 1.5-2 km target top over smooth land-only local ground; convergent band 180-280 km; world key hashes world_params
 - [Phase 02.2]: 02.2-07: Altiplano choice A (shared crust ceiling kept), wedge widen factor 2.5 via world_params deltas (taper 1.1, cap 375 km), fold taper in world-only uplift_relief; world 8, broad 11, region 10; user approved the flyover
+- [Phase 02.3]: OVERVIEW_MAX_SIDE and CHUNK_CELLS live in tethys-engine world::sample (re-exported from tethys-render::world); WorldLayout methods use them
+- [Phase 02.3]: create keeps its signature: engine::prepare (override check and pin v2) on the JVM thread, OpenWorld::open on a 64 MiB-stack tethys-create thread
+- [Phase 02.3]: OpenWorld::spawn (tracer rule) tries up to 16 nearest gentle-land cells; plan 05 replaces it with the continent census
+- [Phase 02.3]: load_broad takes no BroadSpec argument; OpenWorld::open takes the log sink as &dyn Fn(&str) (not an Arc); reopen also rejects a history whose grid side differs from the world's coarse cells
+- [Phase 02.3]: Saved finite worlds reopen from the history sidecar (world/history-<key16>.bin, layout version 1): 0.4 s at 98,304 blocks, 1.6 s at 196,608; the sidecar stays out of BroadFiles so ENG-08 and region keys do not move
+- [Phase 02.3]: BuildControl::fail and OpenWorld::cancel_builder added: destroy cancels the builder before dropping the world (a blocked waiter holds an Arc, so Drop alone never cancels); BuilderState.queued counts regions not built yet
+- [Phase 02.3]: Probe seed defaults to 2: seed 1 at the 98,304-block probe width spawns on a low coastal cell the spike climate sampler calls frozen_ocean; tethys.overrides writes the JSON double quote as %22 because run-config argument files swallow quotes
+- [Phase 02.3]: Stage ids Reading 1, Tectonics 2, Cut 3, Broad 4, BroadFiles 5, HistoryFiles 6, Spawn 7; creation stages share one rising percent scale (history 0-90); the loading screen polls three JNI atomics and draws from a @Mod(dist = CLIENT) class
+- [Phase 02.3]: The first-run hint is grey like the stage line; TethysProgress.snapshot makes no native call unless TethysWorld is inside its create
+- [Phase 02.3]: Spawn rule: census_labelled over the playable broad land mask picks gentle continent cells (20-1500 m, 3x3 range <= 100 m) nearest the world centre, then a calm dry soil block (range <= 6 over +-8 blocks); islands are the fallback; thresholds only affect new worlds
+- [Phase 02.3]: Open failures travel the vanilla start-failure path as IllegalStateException with tethys.error.old_save (TethysOldSaveException) or tethys.error.create_failed; full cause logged
+- [Phase 02.3]: Probe seed default restored to 1: seed 1 now spawns on sparse_jungle land at 98,304 blocks and passes
+- [Phase 02.3]: LOD reads never demand or wait: a region not Done is left to the broad pass and the exact flag is cleared (D-08)
+- [Phase 02.3]: fillLodTile keeps the add-on patch signature in this repo; columnAt and fillChunk stay exact and may wait (D-07)
+- [Phase 02.3]: DH re-requests (regenerateLeaf) a tile filled from the broad pass only when DH internals are present; DhInternals stays the only class naming them
 
 ### Pending Todos
 
@@ -260,6 +280,8 @@ None yet.
 - Phase 02.1 inserted after Phase 2: Terrain quality after the Phase 2 in-game review failed (DEC-P2-04): relief shape, horizontal scale (DEC-P12-04), old vs young ranges; also carries human check 3 (client join) once terrain passes (URGENT)
 - Phase 02.2 inserted after Phase 02.1 (2026-11-24): Finite World, replacing per-continent tiles with one finite wrapped world per seed after the third 02.1 survey (planned in Compound Engineering)
 - Phase 02.2.1 inserted after Phase 02.2: In-game world creation UI: Tethys world settings screen with live map preview and world creation told as a story (Portolan UI notes + FTF fork preset editor); maps deferred
+- Phase 02.4 inserted after Phase 2: Mountain belts and Minecraft-scale relief: land too flat at block scale and uplift zones too narrow/short to survive Phase 3 erosion (measured 2026-11-28 during the 02.3 walk) (URGENT)
+- Phases 02.4 to 02.8 re-scoped 2026-11-28 (user): the new engine section. The physical simulation route (the DEC-P12-01 fallback) replaces the earlier Phase 02.4 "Mountain belts and Minecraft-scale relief", whose goal, baseline and criteria move to Phase 02.7. 02.4 layered mantle and subduction, 02.5 lithosphere spike, 02.6 history swap, 02.7 belts, foothills and old ranges, 02.8 lithosphere with memory (optional). Four judging rules and the gameplay context are in ROADMAP Phase 02.4
 
 ## Deferred Items
 
@@ -275,6 +297,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-27T20:30:05.637Z
-Stopped at: Phase 02.2 complete, ready to verify Phase 2
+Last session: 2026-11-28T16:42:16.083Z
+Stopped at: Completed 02.3-06-PLAN.md
 Resume file: None
