@@ -2579,7 +2579,31 @@ pub(super) fn relax(plates: &mut [Plate], factor: f64, base_m: f64, t: f64) {
 /// Exact Euclidean distance, in cells, from every cell of an n x n grid to the
 /// nearest `mask` cell (infinite when the mask is empty).
 pub(crate) fn distance_transform(mask: &[bool], n: usize) -> Vec<f64> {
-    feature_transform(mask, n).0
+    // Two vertical sweeps give the exact distance to a site in each column.
+    // The horizontal envelope can then overwrite that same grid, one row at a time.
+    let mut distance = vec![f64::INFINITY; n * n];
+    for i in 0..distance.len() {
+        if mask[i] {
+            distance[i] = 0.0;
+        } else if i >= n {
+            distance[i] = distance[i - n] + 1.0;
+        }
+    }
+    for i in (0..distance.len().saturating_sub(n)).rev() {
+        distance[i] = distance[i].min(distance[i + n] + 1.0);
+    }
+    let scratch = || (vec![0.0; n], vec![0usize; n], Envelope::new(n));
+    crate::par::fill_runs(&mut distance, n, scratch, |(cost, arg, env), _, row| {
+        for (cost, &vertical) in cost.iter_mut().zip(row.iter()) {
+            *cost = vertical * vertical;
+        }
+        if env.transform(cost, row, arg) {
+            for value in row {
+                *value = value.sqrt();
+            }
+        }
+    });
+    distance
 }
 
 /// Exact Euclidean distance transform (Felzenszwalb and Huttenlocher 2012): a 1D
@@ -2682,6 +2706,7 @@ fn envelope_transform(mask: &[bool], n: usize, pad: usize) -> (Vec<f64>, Vec<usi
             }
         }
     });
+    drop(columns);
     rows.into_iter().unzip()
 }
 
@@ -2781,6 +2806,14 @@ mod tests {
                     .fold(f64::INFINITY, f64::min)
             })
             .collect()
+    }
+
+    #[test]
+    fn distance_only_matches_feature_distances_for_every_three_by_three_mask() {
+        for bits in 0u16..512 {
+            let mask: Vec<_> = (0..9).map(|i| bits & (1 << i) != 0).collect();
+            assert_eq!(distance_transform(&mask, 3), feature_transform(&mask, 3).0);
+        }
     }
 
     #[test]

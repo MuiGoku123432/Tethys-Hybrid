@@ -194,12 +194,14 @@ pub fn broad_pass(
     crop: &Crop,
     p: &BroadParams,
 ) -> Result<Broad, EngineError> {
-    broad_pass_tiled(world, h, crop, p, mapfile::TILE_CELLS as usize)
+    // Relief holds several scratch grids per worker. Subdivide large stored
+    // tiles for calculation; each core still reads the full smoothing margin.
+    let tile_cells = (mapfile::TILE_CELLS as usize).min(512);
+    broad_pass_tiled(world, h, crop, p, tile_cells)
 }
 
-/// `broad_pass` with uplift and relief run on tiles of `tile_cells` (the
-/// stored tile size in production); `usize::MAX` runs them once over the
-/// whole grid, which the tiles must match bit for bit.
+/// `broad_pass` with uplift and relief run on tiles of `tile_cells`.
+/// `usize::MAX` runs them over the whole grid, which the tiles must match bit for bit.
 pub fn broad_pass_tiled(
     world: &WorldSpec,
     h: &WorldHistory,
@@ -254,8 +256,6 @@ pub fn broad_pass_tiled(
     let orogeny = codes(&present.orogeny_type);
     let event: Vec<u16> = code.iter().map(|&c| present.event_id[c as usize]).collect();
     let orogeny_age = sample(&sampler, &at, whole, &present.orogeny_age);
-    let wedge = sample(&sampler, &at, whole, &present.wedge_position);
-    let deform_age = sample(&sampler, &at, whole, &present.deform_age);
     let taper: Vec<f32> = map_cells(whole, |x, z| {
         border_taper(world.geometry.playable_blocks, at.x(x), at.z(z)) as f32
     });
@@ -279,17 +279,17 @@ pub fn broad_pass_tiled(
         let crust_age = sample(&sampler, &at, whole, &crust.age_ocean);
         drop(crust);
         let inputs = BroadCrustInputs {
-            share: &share,
-            thickness: &thickness,
-            crust_age: &crust_age,
+            share,
+            thickness,
+            crust_age,
             orogeny_type: &orogeny,
             orogeny_age: &orogeny_age,
-            trench_depth: &sample(&sampler, &at, whole, &present.trench_depth),
-            boundary_type: &boundary,
-            correction: &sample(&sampler, &at, whole, &correction),
+            trench_depth: sample(&sampler, &at, whole, &present.trench_depth),
+            boundary_type: boundary,
+            correction: sample(&sampler, &at, whole, &correction),
             taper: &taper,
         };
-        crust::broad_crust(&inputs, &grid, &p.crust)
+        crust::broad_crust(inputs, &grid, &p.crust)
     };
     let hi = spec.origin + i64::from(spec.cells) * spec.cell_blocks;
     let edifices = edifices(world, h, crop, (spec.origin as f64, hi as f64));
@@ -297,12 +297,14 @@ pub fn broad_pass_tiled(
     crust::draw_edifices(&mut elevation, &grid, &edifices, &taper);
     drop(taper);
 
+    let wedge = sample(&sampler, &at, whole, &present.wedge_position);
     let (zone_depth_m, band_widths_m) =
         uplift::world_zones(&orogeny, &orogeny_age, &wedge, &event, cells, mpc);
     // Back-arc plateau interiors count as plateau where their folds fade.
     for ((strength, &code), &depth) in plateau.iter_mut().zip(&orogeny).zip(&zone_depth_m) {
         *strength = strength.max(1.0 - retro_arc_fold_taper(code, depth));
     }
+    let deform_age = sample(&sampler, &at, whole, &present.deform_age);
     let oldest_widths_m = relief::oldest_widths(
         &elevation,
         &orogeny,
@@ -417,16 +419,22 @@ impl Window {
 
 /// `f(x, z)` at every cell of `win` (broad-grid indices), row-major, with rows
 /// split across threads.
-pub(crate) fn map_cells<T: Send>(win: Window, f: impl Fn(usize, usize) -> T + Sync) -> Vec<T> {
-    crate::par::map_ranges(win.h(), |rows| {
-        let mut out = Vec::with_capacity(rows.len() * win.w());
-        for z in rows {
-            for x in win.x0..win.x1 {
-                out.push(f(x, win.z0 + z));
+pub(crate) fn map_cells<T: Copy + Default + Send>(
+    win: Window,
+    f: impl Fn(usize, usize) -> T + Sync,
+) -> Vec<T> {
+    let mut out = vec![T::default(); win.h() * win.w()];
+    crate::par::fill_runs(
+        &mut out,
+        win.w(),
+        || (),
+        |_, z, row| {
+            for (x, cell) in row.iter_mut().enumerate() {
+                *cell = f(win.x0 + x, win.z0 + z);
             }
-        }
-        out
-    })
+        },
+    );
+    out
 }
 
 pub(crate) fn sample(

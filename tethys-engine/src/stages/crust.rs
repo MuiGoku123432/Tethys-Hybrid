@@ -622,19 +622,35 @@ fn explain_enclosed_water_with(
     let mut low_cause = vec![0u8; elevation.len()];
     let mut open_sea = vec![false; elevation.len()];
     let mut seen = vec![false; elevation.len()];
-    let (mut stack, mut cells) = (Vec::new(), Vec::new());
-    for start in 0..elevation.len() {
+    let mut pending = std::collections::VecDeque::new();
+    let mut cells = Vec::new();
+    // Visit edge-connected water first. The ocean only needs a flood frontier;
+    // enclosed basins keep their original depth-first order for the age sum.
+    if elevation.is_empty() {
+        return (low_cause, open_sea);
+    }
+    let sides = (0..h).flat_map(|z| [z * w, (z + 1) * w - 1]);
+    let ends = (0..w).flat_map(|x| [x, (h - 1) * w + x]);
+    let border = sides.chain(ends).map(|i| (i, true));
+    let interior = (0..elevation.len()).map(|i| (i, false));
+    for (start, ocean) in border.chain(interior) {
         if seen[start] || elevation[start] >= sea {
             continue;
         }
         seen[start] = true;
-        stack.push(start);
+        pending.push_back(start);
         cells.clear();
-        let mut touches_edge = false;
-        while let Some(i) = stack.pop() {
-            cells.push(i);
+        while let Some(i) = if ocean {
+            pending.pop_front()
+        } else {
+            pending.pop_back()
+        } {
+            if ocean {
+                open_sea[i] = true;
+            } else {
+                cells.push(i);
+            }
             let (x, z) = (i % w, i / w);
-            touches_edge |= x == 0 || z == 0 || x + 1 == w || z + 1 == h;
             let neighbours = [
                 (x > 0).then(|| i - 1),
                 (x + 1 < w).then(|| i + 1),
@@ -644,14 +660,11 @@ fn explain_enclosed_water_with(
             for j in neighbours.into_iter().flatten() {
                 if !seen[j] && elevation[j] < sea {
                     seen[j] = true;
-                    stack.push(j);
+                    pending.push_back(j);
                 }
             }
         }
-        if touches_edge {
-            for &i in &cells {
-                open_sea[i] = true;
-            }
+        if ocean {
             continue;
         }
         let cause = causes
@@ -1312,17 +1325,17 @@ fn smooth_te_wrapped(te: &[f64], ocean: &[bool], n: usize, sigma_cells: f64) -> 
 pub(crate) struct BroadCrustInputs<'a> {
     /// Continental share 0..=1 of each cell, from the world crust's smoothed
     /// outline.
-    pub share: &'a [f32],
+    pub share: Vec<f32>,
     /// Crust thickness, m: the share's blend of the two crust types' smoothed
     /// thickness.
-    pub thickness: &'a [f32],
+    pub thickness: Vec<f32>,
     /// Seafloor age, Myr: oceanic crust extended under continents.
-    pub crust_age: &'a [f32],
+    pub crust_age: Vec<f32>,
     pub orogeny_type: &'a [u8],
     pub orogeny_age: &'a [f32],
-    pub trench_depth: &'a [f32],
-    pub boundary_type: &'a [u8],
-    pub correction: &'a [f32],
+    pub trench_depth: Vec<f32>,
+    pub boundary_type: Vec<u8>,
+    pub correction: Vec<f32>,
     pub taper: &'a [f32],
 }
 
@@ -1609,23 +1622,13 @@ fn platform_plateau_lift_m(strength: f64, top_m: f64, ground_m: f64) -> f64 {
 // the two stay separate (two uses).
 fn land_ground_m(e: &[f32], w: usize, radius: usize) -> Vec<f32> {
     let window = |i: usize| (i.saturating_sub(radius), (i + radius + 1).min(w));
-    let mut row_sum = vec![0f32; w * w];
-    let mut row_count = vec![0u16; w * w];
+    // The incoming row is added before the outgoing one is removed. Keep one
+    // extra slot so both are available in the same floating-point order.
+    let rows = w.min(radius.saturating_mul(2).saturating_add(2));
+    let mut row_sum = vec![0f32; rows * w];
+    let mut row_count = vec![0u16; rows * w];
     let mut prefix_sum = vec![0f64; w + 1];
     let mut prefix_count = vec![0u32; w + 1];
-    for z in 0..w {
-        for x in 0..w {
-            let v = e[z * w + x];
-            let land = v > 0.0;
-            prefix_sum[x + 1] = prefix_sum[x] + if land { f64::from(v) } else { 0.0 };
-            prefix_count[x + 1] = prefix_count[x] + u32::from(land);
-        }
-        for x in 0..w {
-            let (lo, hi) = window(x);
-            row_sum[z * w + x] = (prefix_sum[hi] - prefix_sum[lo]) as f32;
-            row_count[z * w + x] = (prefix_count[hi] - prefix_count[lo]) as u16;
-        }
-    }
     let mut out = vec![0f32; w * w];
     let mut sum = vec![0f64; w];
     let mut count = vec![0u32; w];
@@ -1633,16 +1636,27 @@ fn land_ground_m(e: &[f32], w: usize, radius: usize) -> Vec<f32> {
     for z in 0..w {
         let (lo, hi) = window(z);
         while end < hi {
+            let slot = (end % rows) * w;
             for x in 0..w {
-                sum[x] += f64::from(row_sum[end * w + x]);
-                count[x] += u32::from(row_count[end * w + x]);
+                let v = e[end * w + x];
+                let land = v > 0.0;
+                prefix_sum[x + 1] = prefix_sum[x] + if land { f64::from(v) } else { 0.0 };
+                prefix_count[x + 1] = prefix_count[x] + u32::from(land);
+            }
+            for x in 0..w {
+                let (left, right) = window(x);
+                row_sum[slot + x] = (prefix_sum[right] - prefix_sum[left]) as f32;
+                row_count[slot + x] = (prefix_count[right] - prefix_count[left]) as u16;
+                sum[x] += f64::from(row_sum[slot + x]);
+                count[x] += u32::from(row_count[slot + x]);
             }
             end += 1;
         }
         while first < lo {
+            let slot = (first % rows) * w;
             for x in 0..w {
-                sum[x] -= f64::from(row_sum[first * w + x]);
-                count[x] -= u32::from(row_count[first * w + x]);
+                sum[x] -= f64::from(row_sum[slot + x]);
+                count[x] -= u32::from(row_count[slot + x]);
             }
             first += 1;
         }
@@ -1706,7 +1720,7 @@ fn world_shelf_width_at(seed: u64, p: &CrustParams, active_m: f64, x_m: f64, z_m
 /// shelf and slope, faded by the taper. Returns elevation, `low_cause` and
 /// the platform-plateau strength of each cell (`platform_plateau_weight`).
 pub(crate) fn broad_crust(
-    t: &BroadCrustInputs,
+    t: BroadCrustInputs<'_>,
     g: &WorldGrid,
     p: &CrustParams,
 ) -> (Vec<f32>, Vec<u8>, Vec<f32>) {
@@ -1714,7 +1728,7 @@ pub(crate) fn broad_crust(
     let mpc = g.metres_per_cell;
     // Structural elevation: isostasy, flexure with its moats filled, and
     // trenches.
-    let structural: Vec<f64> = (0..w * w)
+    let mut structural: Vec<f64> = (0..w * w)
         .map(|i| {
             let share = f64::from(t.share[i]);
             let reference = f64::from(p.reference_thickness_m);
@@ -1733,6 +1747,16 @@ pub(crate) fn broad_crust(
             e - f64::from(t.trench_depth[i]) * (1.0 - share)
         })
         .collect();
+    // Water classification only needs two predicates from these sampled grids.
+    drop((t.trench_depth, t.crust_age));
+    let foreland: Vec<bool> = t.correction.iter().map(|&c| c < -FORELAND_MIN_M).collect();
+    let thin: Vec<bool> = t
+        .share
+        .iter()
+        .zip(&t.thickness)
+        .map(|(&share, &h)| share >= 0.5 && h < p.thin_crust_m)
+        .collect();
+    drop((t.correction, t.share, t.thickness));
     let water: Vec<bool> = structural.iter().map(|&e| e <= 0.0).collect();
     let shore = distance_transform(&water, w);
     drop(water);
@@ -1743,79 +1767,83 @@ pub(crate) fn broad_crust(
         .iter()
         .map(|&b| b == BOUNDARY_CONVERGENT)
         .collect();
+    drop(t.boundary_type);
     let active_dist = distance_transform(&convergent, w);
     drop(convergent);
     let octaves = coast_octaves(p, mpc);
     let swell_wavelength = f64::from(p.swell_wavelength_m);
     // Pass one: the ground before the plateau term, and the plateau strength.
-    let (before, plateau): (Vec<f32>, Vec<f32>) = crate::par::map_ranges(w, |rows| {
-        let mut out = Vec::with_capacity(rows.len() * w);
-        for z in rows {
+    crate::par::fill_runs(
+        &mut structural,
+        w,
+        || (),
+        |_, z, row| {
             let z_m = g.centre_m(z);
-            for x in 0..w {
+            for (x, e) in row.iter_mut().enumerate() {
                 let i = z * w + x;
-                let x_m = g.centre_m(x);
-                let mut e = structural[i];
-                e += swell_at(g.salt, p, swell_wavelength, (x_m, z_m), shore[i] * mpc, e);
-                e += continental_swell_m(g.salt, (x_m, z_m), shore[i] * mpc, e);
-                e += passive_margin_shoulder_m(
+                let point = (g.centre_m(x), z_m);
+                *e += swell_at(g.salt, p, swell_wavelength, point, shore[i] * mpc, *e);
+                *e += continental_swell_m(g.salt, point, shore[i] * mpc, *e);
+                *e += passive_margin_shoulder_m(
                     g.salt,
-                    (x_m, z_m),
+                    point,
                     shore[i] * mpc,
                     active_dist[i] * mpc,
-                    e,
+                    *e,
                 );
-                let strength = platform_plateau_weight(
-                    g.salt,
-                    (x_m, z_m),
-                    shore[i] * mpc,
-                    active_dist[i] * mpc,
-                    e,
-                );
-                out.push((e as f32, strength as f32));
             }
-        }
-        out
-    })
-    .into_iter()
-    .unzip();
+        },
+    );
+    let mut plateau = vec![0.0; w * w];
+    crate::par::fill_runs(
+        &mut plateau,
+        w,
+        || (),
+        |_, z, row| {
+            let z_m = g.centre_m(z);
+            for (x, weight) in row.iter_mut().enumerate() {
+                let i = z * w + x;
+                *weight = platform_plateau_weight(
+                    g.salt,
+                    (g.centre_m(x), z_m),
+                    shore[i] * mpc,
+                    active_dist[i] * mpc,
+                    structural[i],
+                ) as f32;
+            }
+        },
+    );
     drop(shore);
-    drop(structural);
+    let before: Vec<f32> = structural.into_iter().map(|e| e as f32).collect();
     // Pass two: the plateau lift toward the target top over the smooth local
     // ground, then coast roughness and the border taper.
-    let ground = land_ground_m(
+    let mut elevation = land_ground_m(
         &before,
         w,
         ((PLATFORM_PLATEAU_GROUND_RADIUS_M / mpc).round() as usize).max(1),
     );
-    let mut elevation: Vec<f32> = crate::par::map_ranges(w, |rows| {
-        let mut out = Vec::with_capacity(rows.len() * w);
-        for z in rows {
+    crate::par::fill_runs(
+        &mut elevation,
+        w,
+        || (),
+        |_, z, row| {
             let z_m = g.centre_m(z);
-            for x in 0..w {
+            for (x, ground) in row.iter_mut().enumerate() {
                 let i = z * w + x;
                 let x_m = g.centre_m(x);
                 let mut e = f64::from(before[i]);
                 if plateau[i] > 0.0 {
                     let top = platform_plateau_top_m(g.salt, (x_m, z_m));
-                    e += platform_plateau_lift_m(f64::from(plateau[i]), top, f64::from(ground[i]));
+                    e += platform_plateau_lift_m(f64::from(plateau[i]), top, f64::from(*ground));
                 }
                 e += coast_roughness_m(g.salt, p, octaves, x_m, z_m, e);
                 e += (-ABYSS_DEPTH_M - e) * f64::from(t.taper[i]);
-                out.push(e as f32);
+                *ground = e as f32;
             }
-        }
-        out
-    });
-    drop((before, ground));
+        },
+    );
+    drop(before);
     let rift: Vec<bool> = t.orogeny_type.iter().map(|&o| o == OROGENY_RIFT).collect();
-    let foreland: Vec<bool> = t.correction.iter().map(|&c| c < -FORELAND_MIN_M).collect();
-    let thin: Vec<bool> = t
-        .share
-        .iter()
-        .zip(t.thickness)
-        .map(|(&share, &h)| share >= 0.5 && h < p.thin_crust_m)
-        .collect();
     let causes: [(&[bool], u8); 3] = [
         (&rift, LOW_CAUSE_RIFT),
         (&foreland, LOW_CAUSE_FORELAND),
@@ -2162,6 +2190,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn separate_edge_waters_stay_open_and_a_diagonal_basin_stays_enclosed() {
+        let mut elevation = [1.0; 35];
+        let ocean = [0, 12, 13, 18, 19];
+        for i in ocean {
+            elevation[i] = -10.0;
+        }
+        elevation[8] = -10.0;
+        let (_, open) =
+            explain_enclosed_water_with(&mut elevation, &[], &[0.0; 35], (7, 5), 0.0, usize::MAX);
+        let marked: Vec<_> = (0..35).filter(|&i| open[i]).collect();
+        assert_eq!(marked, ocean);
+        assert!(elevation[8] > 0.0);
     }
 
     #[test]
@@ -2764,18 +2807,18 @@ mod tests {
 
         fn crust(&self, cells: usize) -> (Vec<f32>, Vec<u8>) {
             let inputs = BroadCrustInputs {
-                share: &self.share,
-                thickness: &self.thickness,
-                crust_age: &self.age,
+                share: self.share.clone(),
+                thickness: self.thickness.clone(),
+                crust_age: self.age.clone(),
                 orogeny_type: &self.codes,
                 orogeny_age: &self.zeros,
-                trench_depth: &self.zeros,
-                boundary_type: &self.codes,
-                correction: &self.zeros,
+                trench_depth: self.zeros.clone(),
+                boundary_type: self.codes.clone(),
+                correction: self.zeros.clone(),
                 taper: &self.zeros,
             };
             let (elevation, low_cause, _) =
-                broad_crust(&inputs, &grid(cells), &CrustParams::default());
+                broad_crust(inputs, &grid(cells), &CrustParams::default());
             (elevation, low_cause)
         }
     }
@@ -3041,17 +3084,17 @@ mod tests {
             })
             .collect();
         let inputs = BroadCrustInputs {
-            share: &quiet.share,
-            thickness: &quiet.thickness,
-            crust_age: &quiet.age,
+            share: quiet.share,
+            thickness: quiet.thickness,
+            crust_age: quiet.age,
             orogeny_type: &quiet.codes,
             orogeny_age: &quiet.zeros,
-            trench_depth: &quiet.zeros,
-            boundary_type: &quiet.codes,
-            correction: &correction,
+            trench_depth: quiet.zeros.clone(),
+            boundary_type: quiet.codes.clone(),
+            correction,
             taper: &quiet.zeros,
         };
-        let (elevation, low_cause, _) = broad_crust(&inputs, &grid(cells), &CrustParams::default());
+        let (elevation, low_cause, _) = broad_crust(inputs, &grid(cells), &CrustParams::default());
         let centre = 200 * cells + 230;
         assert_eq!(low_cause[centre], LOW_CAUSE_FORELAND);
         assert!(
