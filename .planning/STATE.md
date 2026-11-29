@@ -4,11 +4,11 @@ milestone: v1.0
 current_phase: "02.4"
 current_phase_name: "Physical engine: layered mantle and subduction"
 status: executing
-stopped_at: Completed 02.4-03-PLAN.md (MAN-02 count and seed-1 swell band unmet)
-last_updated: "2026-11-29T16:42:58.150Z"
+stopped_at: Completed 02.4-03-PLAN.md follow-up (MAN-02 met; one swell +371 m open)
+last_updated: "2026-11-29T17:38:48.221Z"
 last_activity: 2026-11-27
 last_activity_desc: Phase 02.3 execution started
-state_head: 7cb61bff592e74456cf7541b0208f3436f02a0cd
+state_head: dcced6f34b287251c836bd58dc191a6ac4a18562
 progress:
   total_phases: 17
   completed_phases: 4
@@ -263,6 +263,8 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 02.4]: 02.4-02: back-arc band inner edge shifts with each front cell's own arc distance; retro-arc wedge edge stays scalar
 - [Phase 02.4]: 02.4-03: plumes emerge as strict upwelling maxima of a slab-only solve every 10 Myr; at the 98,304-block gate width the field is one mode (92 % of power at wavenumber 1), so each gate seed gets 1 plume, not 3-8 (MAN-02 count unmet; separation cannot fix it, high-passed maxima proposed)
 - [Phase 02.4]: 02.4-03: plume head mass is flux x 4 sigma / plate speed with a 1 mm/yr floor, so a plume over a plate at rest peaks at +1,708 m on seed 1; flux cannot be lowered without breaking the 50 mm/yr unit band
+- [Phase 02.4]: 02.4-03 follow-up (user 2026-11-29): plume pick reads a band-passed slab-only upwelling (modes above 1,600 km removed spectrally, 600 km Gaussian), needs positive raw upwelling; clearance and separation scale with the world side; MAN-02 met with 3, 5 and 3 plumes
+- [Phase 02.4]: 02.4-03 follow-up (user 2026-11-29): plume head speed floored at 20 mm/yr, round and wider below it; 400-800 m swell target for plates faster than 30 mm/yr, up to 1,500 m (1.5x wider) for slower; seed 2 keeps one +371 m swell over a 59.7 mm/yr plate after the tuning round (flux 1,150, factor clamp 0.85-1.15)
 
 ### Pending Todos
 
@@ -307,6 +309,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-29T16:42:57.904Z
-Stopped at: Completed 02.4-03-PLAN.md (MAN-02 count and seed-1 swell band unmet)
+Last session: 2026-11-29T17:38:47.979Z
+Stopped at: Completed 02.4-03-PLAN.md follow-up (MAN-02 met; one swell +371 m open)
 Resume file: None

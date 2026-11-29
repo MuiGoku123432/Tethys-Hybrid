@@ -80,7 +80,7 @@ Scope of milestone v1.0 (the POC, DEC-05). Each maps to exactly one roadmap phas
 ### Physical engine (Phase 02.4)
 
 - [x] **MAN-01**: A layered-viscosity Stokes solve on the wrapped coarse grid turns slab and plume density into dynamic topography, added to broad elevation on land and sea, replacing the continental swell noise by default.
-- [ ] **MAN-02**: Plumes emerge from the solved flow (upwelling maxima away from slabs, an Earth-like count); plates drift over them and hotspot chains age along plate motion.
+- [x] **MAN-02**: Plumes emerge from the solved flow (upwelling maxima away from slabs, an Earth-like count); plates drift over them and hotspot chains age along plate motion.
 - [ ] **MAN-03**: Dynamic topography carries a rate in m/Myr from snapshot differences and an age in Myr uplifted, stored on the history; swell sizes land in the user's target table.
 - [ ] **MAN-04**: Hotspots on continental crust: swell and bulge at the active end, thermal sinking along the track, and a track record with position and age per point.
 - [ ] **MAN-05**: A basal shear traction field under the lid comes from the same solve and is stored for 02.5, consumed by nothing.
@@ -195,7 +195,7 @@ Which phases cover which requirements. Each requirement maps to exactly one phas
 | FWG-09 | Phase 02.3 | Complete |
 | FWG-10 | Phase 02.3 | Pending |
 | MAN-01 | Phase 02.4 | Complete |
-| MAN-02 | Phase 02.4 | Pending |
+| MAN-02 | Phase 02.4 | Complete |
 | MAN-03 | Phase 02.4 | Pending |
 | MAN-04 | Phase 02.4 | Pending |
 | MAN-05 | Phase 02.4 | Pending |
