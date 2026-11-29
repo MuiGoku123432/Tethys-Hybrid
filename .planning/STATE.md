@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "02.4"
 current_phase_name: "Physical engine: layered mantle and subduction"
 status: executing
-stopped_at: Completed 02.4-03-PLAN.md follow-up 3
-last_updated: "2026-11-29T19:21:59.201Z"
+stopped_at: Completed 02.4-04-PLAN.md
+last_updated: "2026-11-29T20:21:57.653Z"
 last_activity: 2026-11-27
 last_activity_desc: Phase 02.3 execution started
-state_head: 935b3e4971633cf400c0bafaf2ebf788b837d1a7
+state_head: b928289d907a7006a70fd4672c975cbe3bcf10f4
 progress:
   total_phases: 17
   completed_phases: 4
   total_plans: 60
-  completed_plans: 57
+  completed_plans: 58
 milestone_name: POC
 ---
 
@@ -123,6 +123,7 @@ Progress: [███░░░░░░░] 33%
 | Phase 02.4 P01 | 7h wall | 2 tasks | 22 files |
 | Phase 02.4 P02 | 49 min | 2 tasks | 11 files |
 | Phase 02.4 P03 | long | 2 tasks | 12 files |
+| Phase 02.4 P04 | 2 h | 2 tasks | 11 files |
 
 ## Accumulated Context
 
@@ -267,6 +268,9 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 02.4]: 02.4-03 follow-up (user 2026-11-29): plume head speed floored at 20 mm/yr, round and wider below it; 400-800 m swell target for plates faster than 30 mm/yr, up to 1,500 m (1.5x wider) for slower; seed 2 keeps one +371 m swell over a 59.7 mm/yr plate after the tuning round (flux 1,150, factor clamp 0.85-1.15)
 - [Phase 02.4]: 02.4-03 follow-up 2 (user 2026-11-29): plume clearance 600 km and separation 1,800 km fixed in km at every width; plume count band scales with area (3-8 default, 1-2 at 98,304 blocks, min 1); plume head reads realised plate motion; fast-plate swell test tolerance 300 m; 78-87 % of plates are stalled at the present day on the gate seeds; subduction module reads nominal velocity (investigated, unchanged)
 - [Phase 02.4]: 02.4-03 follow-up 3 (user 2026-11-29): slab deposits switch to realised closing (78-85 % of slab mass above 660 km was laid down by stalled plates); regime, dip and trench speed stay nominal in 02.4 (known limitation for 02.5/02.6); broad swell/basin lows now weak (dynamic topography minima -164/-322/-192 m), recorded not tuned; every gate seed has a surviving hotspot chain, none deferred
+- [Phase 02.4]: 02.4-04: the uplift rate is a snapshot difference over about 20 Myr and measures 0.7-2.0 m/Myr (positive p99) on the gate seeds, far under the 50-150 target; snapshot_myr cannot reach it (any window 10-60 Myr gives p99 under 7), so no repair was applied
+- [Phase 02.4]: 02.4-04: the hotspot track sink uses the nearest segment of the polyline after dropping volcanoes within 10 km of a younger one, so a plume over a plate at rest keeps its ground unsunk; sink capped at half the ground's height
+- [Phase 02.4]: 02.4-04: Mantle::traction is a separate method over the tau kernel row (i k-hat, k=0 and axis Nyquist zeroed); rate, age, traction, tracks and sink are not in the history sidecar
 
 ### Pending Todos
 
@@ -311,6 +315,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-29T19:21:58.986Z
-Stopped at: Completed 02.4-03-PLAN.md follow-up 3
+Last session: 2026-11-29T20:21:57.425Z
+Stopped at: Completed 02.4-04-PLAN.md
 Resume file: None
