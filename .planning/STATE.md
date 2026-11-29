@@ -1,18 +1,18 @@
 ---
 gsd_state_version: "1.0"
 milestone: v1.0
-current_phase: "02.3"
-current_phase_name: Finite World in Game
+current_phase: "02.4"
+current_phase_name: "Physical engine: layered mantle and subduction"
 status: executing
 stopped_at: Completed 02.3-06-PLAN.md
-last_updated: "2026-11-29T01:47:10.313Z"
+last_updated: "2026-11-29T07:07:18.357Z"
 last_activity: 2026-11-27
 last_activity_desc: Phase 02.3 execution started
-state_head: 5152b2cdb55f2d5a0c23ec32ba4484fc50bcb326
+state_head: b614e3c8c7adfd95200210d0bef023166fd0ef24
 progress:
-  total_phases: 13
+  total_phases: 17
   completed_phases: 4
-  total_plans: 55
+  total_plans: 60
   completed_plans: 54
 milestone_name: POC
 ---
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-11-21)
 
 ## Current Position
 
-Phase: 02.3 (Finite World in Game) — EXECUTING
+Phase: 02.4 (Physical engine: layered mantle and subduction) — READY TO EXECUTE
 Plan: 7 of 7
 Status: Ready to execute
 U14 (more mountain ranges): plans 02.2-01 to 02.2-07 complete. 02.2-06 (Colorado platform plateaus, scaled lift to a 1.5-2 km target top, world key fix) and 02.2-07 (Altiplano: choice A, wedge widened 2.5 times via world_params, fold taper in wide retro-arc belts; world 8, broad 11, region 10) both had their flyovers approved on 2026-11-27. Next: Phase 02.2 close-out (verification)
