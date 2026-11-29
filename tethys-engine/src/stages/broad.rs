@@ -266,27 +266,33 @@ pub fn broad_pass_tiled(
         // The continental share, thickness and seafloor age come from smoothed
         // world fields, not the codes: one pass keeps only what the crust reads.
         let crust = world_crust(&h.crust_type, &present.thickness, &h.age, h.n);
-        let (share, thickness): (Vec<f32>, Vec<f32>) = map_cells(whole, |x, z| {
-            let (x, z) = (at.x(x), at.z(z));
-            let sdf = sampler.continuous(&crust.sdf, x, z);
+        let [share, thickness, crust_age] = map_layers(&at, whole, |x, z| {
+            let [sdf, continental, oceanic, age] = sampler.continuous_fields(
+                [
+                    &crust.sdf,
+                    &crust.thickness_cont,
+                    &crust.thickness_ocean,
+                    &crust.age_ocean,
+                ],
+                x,
+                z,
+            );
             let share = (0.5 - sdf * h.cell_m / WORLD_TYPE_RAMP_M).clamp(0.0, 1.0);
-            let blend = share * sampler.continuous(&crust.thickness_cont, x, z)
-                + (1.0 - share) * sampler.continuous(&crust.thickness_ocean, x, z);
-            (share as f32, blend as f32)
-        })
-        .into_iter()
-        .unzip();
-        let crust_age = sample(&sampler, &at, whole, &crust.age_ocean);
+            let blend = share * continental + (1.0 - share) * oceanic;
+            [share as f32, blend as f32, age as f32]
+        });
         drop(crust);
+        let [trench_depth, correction] =
+            sample_fields(&sampler, &at, whole, [&present.trench_depth, &correction]);
         let inputs = BroadCrustInputs {
             share,
             thickness,
             crust_age,
             orogeny_type: &orogeny,
             orogeny_age: &orogeny_age,
-            trench_depth: sample(&sampler, &at, whole, &present.trench_depth),
+            trench_depth,
             boundary_type: boundary,
-            correction: sample(&sampler, &at, whole, &correction),
+            correction,
             taper: &taper,
         };
         crust::broad_crust(inputs, &grid, &p.crust)
@@ -446,6 +452,55 @@ pub(crate) fn sample(
     map_cells(win, |x, z| {
         sampler.continuous(field, at.x(x), at.z(z)) as f32
     })
+}
+
+/// Sample several continuous layers into their final grids, sharing the warp
+/// and spline taps per cell. Workers borrow disjoint rows of each output.
+pub(crate) fn sample_fields<const N: usize>(
+    sampler: &WorldSampler,
+    at: &Positions,
+    win: Window,
+    fields: [&[f64]; N],
+) -> [Vec<f32>; N] {
+    map_layers(at, win, |x, z| {
+        sampler.continuous_fields(fields, x, z).map(|v| v as f32)
+    })
+}
+
+/// Write each cell's results straight into the separate layer grids.
+fn map_layers<const N: usize>(
+    at: &Positions,
+    win: Window,
+    values_at: impl Fn(f64, f64) -> [f32; N] + Sync,
+) -> [Vec<f32>; N] {
+    let width = win.w();
+    let mut outputs = std::array::from_fn(|_| vec![0.0; width * win.h()]);
+    if width == 0 {
+        return outputs;
+    }
+    let mut layers = outputs.each_mut().map(|grid| grid.chunks_exact_mut(width));
+    let mut rows: Vec<_> = (0..win.h())
+        .map(|_| {
+            layers
+                .each_mut()
+                .map(|layer| layer.next().expect("one row per layer"))
+        })
+        .collect();
+    crate::par::fill_runs(
+        &mut rows,
+        1,
+        || (),
+        |_, j, row| {
+            let z = at.z(win.z0 + j);
+            for i in 0..width {
+                let values = values_at(at.x(win.x0 + i), z);
+                for (dest, value) in row[0].iter_mut().zip(values) {
+                    dest[i] = value;
+                }
+            }
+        },
+    );
+    outputs
 }
 
 /// Number of binomial passes over the world crust fields before the B-spline
@@ -714,7 +769,28 @@ fn tile_height(ctx: &TileCtx, core: Window) -> Vec<f32> {
     };
     let (s, at, wl) = (ctx.sampler, ctx.at, ctx.whole);
     let pf = ctx.present;
-    let present_sample = |field: &[f64]| -> Vec<f32> { sample(s, at, win, field) };
+    let [
+        strain,
+        closing,
+        shear,
+        edge_dist,
+        cover,
+        belt_pos,
+        belt_fill,
+    ] = sample_fields(
+        s,
+        at,
+        win,
+        [
+            &pf.strain,
+            &pf.closing_rate,
+            &pf.shear_rate,
+            &pf.plate_edge_dist,
+            &pf.cover_thickness,
+            &pf.belt_pos,
+            &pf.belt_fill,
+        ],
+    );
     let (cos, sin) = (&ctx.fold_cos[..], &ctx.fold_sin[..]);
     let layers = WindowLayers {
         crust_type: cut(wl.crust_type, cells, win),
@@ -726,14 +802,14 @@ fn tile_height(ctx: &TileCtx, core: Window) -> Vec<f32> {
         orogeny_age: cut(wl.orogeny_age, cells, win),
         wedge: cut(wl.wedge, cells, win),
         deform_age: cut(wl.deform_age, cells, win),
-        strain: present_sample(&pf.strain),
+        strain,
         fold: map_cells(win, |x, z| s.axial((cos, sin), at.x(x), at.z(z)) as f32),
-        closing: present_sample(&pf.closing_rate),
-        shear: present_sample(&pf.shear_rate),
-        edge_dist: present_sample(&pf.plate_edge_dist),
-        cover: present_sample(&pf.cover_thickness),
-        belt_pos: present_sample(&pf.belt_pos),
-        belt_fill: present_sample(&pf.belt_fill),
+        closing,
+        shear,
+        edge_dist,
+        cover,
+        belt_pos,
+        belt_fill,
     };
     let frame = CellFrame {
         w: win.w(),

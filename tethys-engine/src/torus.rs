@@ -92,19 +92,44 @@ pub fn components(mask: &[bool], n: usize) -> (Vec<u32>, u32) {
 /// weights and clamped blend as `grid::upsample_bspline` (along x first, then
 /// z): a constant field samples to exactly that constant.
 pub fn sample_bspline(field: &[f64], n: usize, cell_blocks: f64, x: f64, z: f64) -> f64 {
+    sample_bspline_fields([field], n, cell_blocks, x, z)[0]
+}
+
+/// Sample co-located layers with the same periodic spline indices and weights.
+pub(crate) fn sample_bspline_fields<const N: usize>(
+    fields: [&[f64]; N],
+    n: usize,
+    cell_blocks: f64,
+    x: f64,
+    z: f64,
+) -> [f64; N] {
     let taps = |p: f64| -> ([usize; 4], [f64; 4]) {
         let u = p / cell_blocks - 0.5;
         let base = u.floor();
         let t = u - base;
         let base = base as i64;
         let n = n as i64;
-        let index = [base - 1, base, base + 1, base + 2].map(|k| k.rem_euclid(n) as usize);
+        let indices = [base - 1, base, base + 1, base + 2];
+        let index = if base >= 1 && base < n - 2 {
+            indices.map(|k| k as usize)
+        } else {
+            indices.map(|k| k.rem_euclid(n) as usize)
+        };
         (index, bspline_weights(t))
     };
     let (xi, xw) = taps(x);
     let (zi, zw) = taps(z);
-    let rows = zi.map(|r| clamped_blend(xi.map(|k| field[r * n + k]), &xw));
-    clamped_blend(rows, &zw)
+    let offsets = zi.map(|r| r * n);
+    let [a, b, c, d] = xi;
+    fields.map(|field| {
+        let rows = offsets.map(|r| {
+            clamped_blend(
+                [field[r + a], field[r + b], field[r + c], field[r + d]],
+                &xw,
+            )
+        });
+        clamped_blend(rows, &zw)
+    })
 }
 
 #[cfg(test)]

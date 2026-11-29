@@ -2664,7 +2664,7 @@ fn front_transform(
     }
 }
 
-/// The two envelope passes of the feature transforms. Each line is laid out
+/// The column and row passes of the feature transforms. Each line is laid out
 /// with `pad` cells of its wrapped continuation before and after it (0 for the
 /// box form, n for the fully wrapped one) and its own n cells read back from
 /// the middle. Lines are independent, so they are split across threads
@@ -2673,6 +2673,7 @@ fn envelope_transform(mask: &[bool], n: usize, pad: usize) -> (Vec<f64>, Vec<usi
     let len = n + 2 * pad;
     // Line position q holds cell (q + n - pad mod n) mod n.
     let shift = n - pad % n;
+    let axis: Vec<usize> = (0..len).map(|q| (q + shift) % n).collect();
     let scratch = || {
         (
             vec![f64::INFINITY; len],
@@ -2683,25 +2684,31 @@ fn envelope_transform(mask: &[bool], n: usize, pad: usize) -> (Vec<f64>, Vec<usi
     };
     // Run i holds column i: its squared distances and nearest rows.
     let mut columns = vec![(f64::INFINITY, usize::MAX); n * n];
-    crate::par::fill_runs(&mut columns, n, scratch, |(f, d, arg, env), i, out| {
-        for (q, v) in f.iter_mut().enumerate() {
-            let j = (q + shift) % n;
-            *v = if mask[j * n + i] { 0.0 } else { f64::INFINITY };
-        }
-        if env.transform(f, d, arg) {
-            for (j, o) in out.iter_mut().enumerate() {
-                *o = (d[pad + j], (arg[pad + j] + shift) % n);
+    crate::par::fill_runs(&mut columns, n, Vec::new, |sites, i, out| {
+        sites.clear();
+        sites.extend((0..len).filter(|&q| mask[axis[q] * n + i]));
+        // All column sites have zero cost. Their boundaries are midpoints,
+        // and the earlier padded site wins an exact tie as in the envelope.
+        let mut start = 0;
+        for (k, &site) in sites.iter().enumerate() {
+            let end = sites.get(k + 1).map_or(n, |&next| {
+                (site.midpoint(next) + 1).saturating_sub(pad).min(n)
+            });
+            for (j, value) in out[start..end].iter_mut().enumerate() {
+                let delta = (pad + start + j).abs_diff(site) as f64;
+                *value = (delta * delta, axis[site]);
             }
+            start = end;
         }
     });
     let mut rows = vec![(f64::INFINITY, usize::MAX); n * n];
     crate::par::fill_runs(&mut rows, n, scratch, |(f, d, arg, env), j, out| {
         for (q, v) in f.iter_mut().enumerate() {
-            *v = columns[((q + shift) % n) * n + j].0;
+            *v = columns[axis[q] * n + j].0;
         }
         if env.transform(f, d, arg) {
             for (i, o) in out.iter_mut().enumerate() {
-                let col = (arg[pad + i] + shift) % n;
+                let col = axis[arg[pad + i]];
                 *o = (d[pad + i].sqrt(), columns[col * n + j].1 * n + col);
             }
         }
@@ -2813,6 +2820,19 @@ mod tests {
         for bits in 0u16..512 {
             let mask: Vec<_> = (0..9).map(|i| bits & (1 << i) != 0).collect();
             assert_eq!(distance_transform(&mask, 3), feature_transform(&mask, 3).0);
+        }
+    }
+
+    #[test]
+    fn vertical_ties_choose_the_earlier_site_in_the_padded_column() {
+        let mut mask = [false; 16];
+        mask[4] = true;
+        mask[12] = true;
+        for pad in 0..=4 {
+            let (distance, site) = envelope_transform(&mask, 4, pad);
+            assert_eq!(distance[0], 1.0);
+            assert_eq!(site[0], if pad == 0 { 4 } else { 12 });
+            assert_eq!((distance[8], site[8]), (1.0, 4));
         }
     }
 

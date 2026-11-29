@@ -1308,7 +1308,12 @@ fn world_step(
         })
     };
     let first = scales(&vec![1.0; plates.len()]);
-    let mut second = scales(&first);
+    // If no plate was stopped, the second pass has the same input as the first.
+    let mut second = if first.iter().all(|&scale| scale == 1.0) {
+        first
+    } else {
+        scales(&first)
+    };
     // Welded rift halves share one transform, so they share the smaller scale.
     for w in rifts.iter().filter(|w| w.rift.welded()) {
         let (a, b) = (w.rift.parent, w.rift.child);

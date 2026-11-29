@@ -323,37 +323,37 @@ fn world_candidates(plates: &[Plate], n: usize, feet: &[Footprint]) -> Vec<Liste
     crate::par::map_ranges(n, |rows| {
         let mut out = Vec::new();
         let mut row_images: Vec<RowImage> = Vec::new();
+        let mut by_column: Vec<Vec<Listed>> = (0..n).map(|_| Vec::new()).collect();
         for j in rows {
             row_images.clear();
             for (p, foot) in feet.iter().enumerate() {
                 foot.row_images(p, j as f64 + 0.5, &mut row_images);
             }
-            for i in 0..n {
-                let (x, c) = (i as f64 + 0.5, j * n + i);
-                // `row_images` lists each plate's images of this row in rank
-                // order, then in `Footprint::images` order.
-                let mut first = out.len();
-                for (k, image) in row_images.iter().enumerate() {
-                    if k > 0 && image.plate != row_images[k - 1].plate {
-                        out[first..].sort_unstable_by_key(Listed::raster_index);
-                        first = out.len();
-                    }
-                    if !image.cols.contains(&i) {
-                        continue;
-                    }
-                    let ix = x + image.dx;
+            for image in &row_images {
+                let plate = &plates[image.plate];
+                for (i, hits) in by_column
+                    .iter_mut()
+                    .enumerate()
+                    .take(image.cols.end)
+                    .skip(image.cols.start)
+                {
+                    let ix = (i as f64 + 0.5) + image.dx;
                     if ix < image.lo || ix >= image.hi {
                         continue;
                     }
-                    let plate = &plates[image.plate];
                     let (bx, bz) = plate.to_local(ix, image.z);
                     if let Some(l) = plate.cell_at(bx, bz)
                         && plate.local.owned[l]
                     {
-                        out.push(Listed(c, image.plate, l));
+                        hits.push(Listed(j * n + i, image.plate, l));
                     }
                 }
-                out[first..].sort_unstable_by_key(Listed::raster_index);
+            }
+            // Gather still resolves cells in raster order, then by plate and
+            // local raster index, including overlapping periodic images.
+            for hits in &mut by_column {
+                hits.sort_unstable_by_key(|hit| (hit.1, hit.raster_index()));
+                out.append(hits);
             }
         }
         out
