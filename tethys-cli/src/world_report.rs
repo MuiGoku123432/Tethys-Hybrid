@@ -15,7 +15,9 @@ use tethys_engine::report::world::{
     RANGE_MIN_KM2, RANGE_MIN_LENGTH_KM, SEA_LEVEL_M, SEAM_FACTOR, SEAM_SLACK_M, SLOW_PLATE_MM_YR,
     SWAP_MAX_M, SWAP_MEAN_M, SWAP_WINDOW_M, SWELL_MIN_M, Upland, WorldReport, world_report,
 };
-use tethys_engine::stages::tectonics::history::{EventKind, RETRO_ARC_CODE};
+use tethys_engine::stages::tectonics::history::{
+    EventKind, RECENT_MOTION_MYR, RETRO_ARC_CODE, STALLED_MIN_NOMINAL_MM_YR, STALLED_WALL_SCALE,
+};
 use tethys_engine::world;
 use tethys_render as render;
 
@@ -283,9 +285,9 @@ fn print_report(r: &WorldReport) {
     let plumes = &r.plumes;
     println!(
         "plumes: {}, born {:.0}-{:.0} Myr, flux {:.0}-{:.0} kg/s, {} hotspot volcanoes, {} over \
-         plates slower than {SLOW_PLATE_MM_YR:.0} mm/yr [plumes born at upwelling maxima of \
+         plates moving under {SLOW_PLATE_MM_YR:.0} mm/yr [plumes born at upwelling maxima of \
          band-passed slab-only solves during the history; hashed world-fixed plumes when \
-         physical.rules = kinematic; plates slower than that give a round, wider head]",
+         physical.rules = kinematic; a realised plate speed under that gives a round, wider head]",
         plumes.count,
         plumes.born_myr.0,
         plumes.born_myr.1,
@@ -293,6 +295,14 @@ fn print_report(r: &WorldReport) {
         plumes.flux_kg_s.1,
         plumes.hotspot_volcanoes,
         plumes.slow_plate
+    );
+    let (stalled, plates) = r.stalled_plates;
+    println!(
+        "stalled plates: {stalled} of {plates} [plates owning cells at the end of the history \
+         whose nominal speed is at least {STALLED_MIN_NOMINAL_MM_YR:.0} mm/yr and that the wall \
+         rule let move under {:.0} % of their step on average over the last \
+         {RECENT_MOTION_MYR:.0} Myr; plume heads read the realised motion]",
+        100.0 * STALLED_WALL_SCALE
     );
     match &r.swells {
         Some(swells) => {

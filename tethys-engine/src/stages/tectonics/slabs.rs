@@ -45,18 +45,18 @@ const SECONDS_PER_YEAR: f64 = SECONDS_PER_MYR / 1e6;
 /// A plume site must upwell faster than this share of the strongest upwelling
 /// of the field (RESEARCH A5, ASSUMED).
 const PLUME_W_MIN_FRAC: f64 = 0.5;
-/// A plume site lies at least this far from any heavy slab column, m, in a
-/// world of the default width (`DEFAULT_WORLD_SIDE_M`); smaller worlds scale it
-/// with their side (RESEARCH A5, ASSUMED).
+/// A plume site lies at least this far from any heavy slab column, m, at every
+/// world width (RESEARCH A5, ASSUMED; user decision 2026-11-29).
 pub(super) const PLUME_SLAB_CLEARANCE_M: f64 = 600e3;
 /// Side of the default-width world, m (196,608 blocks of 37.5 m): the world the
-/// plume clearance and separation of RESEARCH were set for.
-pub(super) const DEFAULT_WORLD_SIDE_M: f64 = 7_372_800.0;
+/// plume count band of RESEARCH (3 to 8) was set for.
+pub const DEFAULT_WORLD_SIDE_M: f64 = 7_372_800.0;
 /// The plume pick sees the upwelling without modes longer than this, m: W at
 /// 2,000 km depth has no real signal below about 1,000 km wavelength, and the
 /// longest modes of a small world only say where its slabs are (user decision
-/// 2026-11-29).
-pub(super) const PLUME_LONGEST_WAVELENGTH_M: f64 = 1600e3;
+/// 2026-11-29; 1,250 km, down from a first 1,600 km that left seed 2 with no
+/// maximum outside the slab clearance).
+pub(super) const PLUME_LONGEST_WAVELENGTH_M: f64 = 1250e3;
 /// A solve cell holds a heavy slab column when its placed mass exceeds this
 /// share of the largest column's (RESEARCH A5, ASSUMED).
 const SLAB_COLUMN_FRAC: f64 = 0.1;
@@ -368,6 +368,8 @@ pub(super) struct PlumeRules {
     pub(super) separation_m: f64,
     /// Least distance from a heavy slab column.
     pub(super) clearance_m: f64,
+    /// Fewest and most plumes in the world (`plume_count_band`).
+    pub(super) count: (usize, usize),
 }
 
 /// Plume sites for one check. Candidates are the strict maxima of `band` (the
@@ -378,10 +380,10 @@ pub(super) struct PlumeRules {
 /// `rules.clearance_m` from every cell whose slab `column` mass exceeds
 /// `SLAB_COLUMN_FRAC` of the largest, and at least `rules.separation_m` from
 /// each other and from the `existing` plumes (coarse cells, wrapped). The
-/// strongest come first, up to `PLUMES.1` plumes in all; when fewer than
-/// `PLUMES.0` would exist, the next best maxima are taken whatever their
+/// strongest come first, up to `rules.count.1` plumes in all; when fewer than
+/// `rules.count.0` would exist, the next best maxima are taken whatever their
 /// strength (positivity, clearance and separation still hold), up to
-/// `PLUMES.0`. Returns (site in coarse cells, unfiltered upward speed).
+/// `rules.count.0`. Returns (site in coarse cells, unfiltered upward speed).
 pub(super) fn pick_plume_sites(
     (band, upwelling): (&[f64], &[f64]),
     column: &[f64],
@@ -456,13 +458,13 @@ pub(super) fn pick_plume_sites(
         }
     };
     for &(_, c) in maxima.iter().filter(|&&(w, _)| strong(w)) {
-        if placed.len() >= PLUMES.1 as usize {
+        if placed.len() >= rules.count.1 {
             break;
         }
         take(c, &mut placed);
     }
     for &(_, c) in maxima.iter().filter(|&&(w, _)| !strong(w)) {
-        if placed.len() >= PLUMES.0 as usize {
+        if placed.len() >= rules.count.0 {
             break;
         }
         take(c, &mut placed);
@@ -470,17 +472,16 @@ pub(super) fn pick_plume_sites(
     out
 }
 
-impl SolveGrid {
-    /// Side of the solve domain in metres.
-    pub(super) fn side_m(&self) -> f64 {
-        self.m as f64 * self.cell_m
-    }
-
-    /// The side as a share of the default world's: the factor the plume
-    /// clearance and separation scale with.
-    pub(super) fn world_scale(&self) -> f64 {
-        self.side_m() / DEFAULT_WORLD_SIDE_M
-    }
+/// The plume count band of a world of side `side_m`: the default world's 3 to 8
+/// scaled by area (side over the default side, squared) and rounded to the
+/// nearest whole plume, never below 1, with the upper end never below the lower
+/// (a 98,304-block world, a quarter of the area, gets 1 to 2).
+pub fn plume_count_band(side_m: f64) -> (usize, usize) {
+    let ratio = side_m / DEFAULT_WORLD_SIDE_M;
+    let area = ratio * ratio;
+    let scaled = |n: u64| libm::round(n as f64 * area) as usize;
+    let lo = scaled(PLUMES.0).max(1);
+    (lo, scaled(PLUMES.1).max(lo))
 }
 
 /// A live plume as the present solve sees it.
@@ -760,6 +761,7 @@ mod tests {
         let rules = PlumeRules {
             separation_m,
             clearance_m: PLUME_SLAB_CLEARANCE_M,
+            count: (PLUMES.0 as usize, PLUMES.1 as usize),
         };
         pick_plume_sites((w, w), column, g, existing, rules)
     }
@@ -853,22 +855,27 @@ mod tests {
         let rules = PlumeRules {
             separation_m: 300e3,
             clearance_m: PLUME_SLAB_CLEARANCE_M,
+            count: (PLUMES.0 as usize, PLUMES.1 as usize),
         };
         let sites = pick_plume_sites((&band, &raw), &column, g, &[], rules);
         assert_eq!(sites.len(), 1);
         assert_eq!(sites[0].0, ((150.0 + 0.5) * 4.0, (150.0 + 0.5) * 4.0));
         assert_eq!(sites[0].1, 0.5, "the unfiltered speed is returned");
-        // Scaled to a world half the default side, 600 km becomes 300 km.
-        let small = SolveGrid {
-            m: 192,
-            cell_m: 19.2e3,
-            factor: 4.0,
-        };
-        assert!(
-            (small.world_scale() - 0.5).abs() < 1e-3,
-            "{}",
-            small.world_scale()
-        );
+    }
+
+    /// The count band follows the world's area from the default 3 to 8, never
+    /// under 1, with the top never under the bottom.
+    #[test]
+    fn the_plume_count_band_scales_with_area() {
+        assert_eq!(plume_count_band(DEFAULT_WORLD_SIDE_M), (3, 8));
+        // Half the side, a quarter of the area: 0.75 and 2 round to 1 and 2.
+        assert_eq!(plume_count_band(0.5 * DEFAULT_WORLD_SIDE_M), (1, 2));
+        // Twice the side, four times the area.
+        assert_eq!(plume_count_band(2.0 * DEFAULT_WORLD_SIDE_M), (12, 32));
+        // A small world still gets one.
+        assert_eq!(plume_count_band(0.1 * DEFAULT_WORLD_SIDE_M), (1, 1));
+        let (lo, hi) = plume_count_band(0.3 * DEFAULT_WORLD_SIDE_M);
+        assert!(lo >= 1 && hi >= lo, "{lo} {hi}");
     }
 
     #[test]

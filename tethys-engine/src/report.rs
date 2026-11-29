@@ -2104,6 +2104,7 @@ mod tests {
             present: PresentFields::quiet(n * n),
             margins: Vec::new(),
             mantle: None,
+            plate_motion: Vec::new(),
         }
     }
 

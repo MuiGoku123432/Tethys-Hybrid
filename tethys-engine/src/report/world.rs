@@ -20,7 +20,8 @@ use crate::pipeline::EngineError;
 use crate::stages::tectonics::MantleDiag;
 use crate::stages::tectonics::features::FeatureKind;
 use crate::stages::tectonics::history::{
-    CONTINENTAL, Cause, EventKind, MarginRecord, PlumeRecord, REGIME_EXTENDING, RETRO_ARC_CODE,
+    CONTINENTAL, Cause, EventKind, MarginRecord, PlateMotion, PlumeRecord, REGIME_EXTENDING,
+    RETRO_ARC_CODE,
 };
 use crate::torus::{self, wrap_period};
 use crate::world::{RegionJobs, World, WorldRegions};
@@ -776,6 +777,15 @@ pub struct SwellReport {
     pub lines: Vec<SwellLine>,
 }
 
+/// (Stalled plates, plates owning cells) of `motion`.
+pub fn stalled_plates(motion: &[PlateMotion]) -> (usize, usize) {
+    let present = motion.iter().filter(|m| m.cells > 0);
+    (
+        present.clone().filter(|m| m.stalled).count(),
+        present.count(),
+    )
+}
+
 /// The plume summary of `plumes` and the `hotspots` volcanoes they dropped.
 pub fn plume_summary(plumes: &[PlumeRecord], hotspots: usize) -> PlumeSummary {
     let span = |pick: fn(&PlumeRecord) -> f64| {
@@ -946,6 +956,9 @@ pub struct WorldReport {
     /// The swells and basins of the dynamic topography; `None` under the
     /// kinematic rules.
     pub swells: Option<SwellReport>,
+    /// Plates stalled at the end of the history and plates that own any cells
+    /// (`PlateMotion::stalled`).
+    pub stalled_plates: (usize, usize),
     /// Area in km2 of land broad cells of the playable square that are level
     /// (`level_cells`: height range in the window of about 10 km at most
     /// `LEVEL_UPLAND_RELIEF_M`) and at or above each `LEVEL_UPLAND_HEIGHTS_M`
@@ -1239,6 +1252,7 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
                 .filter(|f| f.kind == FeatureKind::Hotspot)
                 .count(),
         ),
+        stalled_plates: stalled_plates(&world.history.plate_motion),
         swells: world
             .history
             .mantle
@@ -1395,6 +1409,7 @@ mod tests {
             born_myr: 10.0,
             flux_kg_s: 1000.0,
             plate_mm_yr,
+            nominal_mm_yr: plate_mm_yr,
         };
         // 10 km cells are 2.08 coarse cells: coarse (0.5, 5.0) is solve cell (0, 2),
         // inside the plume swell; the second plume lies on no swell.
@@ -1417,12 +1432,32 @@ mod tests {
     }
 
     #[test]
+    fn stalled_plates_count_only_plates_that_own_cells() {
+        let motion = |cells: usize, stalled: bool| PlateMotion {
+            nominal_mm_yr: 30.0,
+            realised_mm_yr: 0.0,
+            wall_scale: 0.0,
+            cells,
+            stalled,
+        };
+        let all = [
+            motion(10, true),
+            motion(0, true),
+            motion(5, false),
+            motion(7, true),
+        ];
+        assert_eq!(stalled_plates(&all), (2, 3));
+        assert_eq!(stalled_plates(&[]), (0, 0));
+    }
+
+    #[test]
     fn the_plume_summary_spans_births_and_fluxes() {
         let plume = |born_myr: f64, flux_kg_s: f64| PlumeRecord {
             at: (0.0, 0.0),
             born_myr,
             flux_kg_s,
             plate_mm_yr: if born_myr > 20.0 { 5.0 } else { 40.0 },
+            nominal_mm_yr: 40.0,
         };
         let none = plume_summary(&[], 0);
         assert_eq!(

@@ -25,7 +25,9 @@ use tethys_engine::stages::region::{
     REGION_LAYERS, RegionWorld, SHALLOW_SEAFLOOR_M, region_key_of, write_region,
 };
 use tethys_engine::stages::tectonics::features::FeatureKind;
-use tethys_engine::stages::tectonics::history::{CONTINENTAL, WorldHistory, world_params};
+use tethys_engine::stages::tectonics::history::{
+    CONTINENTAL, WorldHistory, plume_count_band, world_params,
+};
 use tethys_engine::stages::tectonics::{
     PhysicalParams, TectonicsParams, WorldSampler, code_keys, world_history,
 };
@@ -1013,8 +1015,15 @@ fn emergent_plumes_are_earth_like_in_number() {
             PhysicalParams::default().plume_separation_km,
             births.join(", ")
         );
-        if !(3..=8).contains(&h.plumes.len()) {
-            misses.push(format!("seed {seed}: {} plumes", h.plumes.len()));
+        let band = plume_count_band(h.n as f64 * h.cell_m);
+        eprintln!("  count band for this width: {}-{}", band.0, band.1);
+        if !(band.0..=band.1).contains(&h.plumes.len()) {
+            misses.push(format!(
+                "seed {seed}: {} plumes outside {}-{}",
+                h.plumes.len(),
+                band.0,
+                band.1
+            ));
         }
         // The first check runs at the end of the step nearest 10 Myr.
         let dt = h.t_end_myr / h.steps as f64;
@@ -1119,8 +1128,23 @@ fn hotspot_swells_land_in_the_target_band() {
         );
         for (k, p) in h.plumes.iter().enumerate() {
             eprintln!(
-                "  plume {k}: born {:.0} Myr, {:.0} kg/s, plate {:.1} mm/yr",
-                p.born_myr, p.flux_kg_s, p.plate_mm_yr
+                "  plume {k}: born {:.0} Myr, {:.0} kg/s, plate {:.1} mm/yr realised ({:.1} nominal)",
+                p.born_myr, p.flux_kg_s, p.plate_mm_yr, p.nominal_mm_yr
+            );
+        }
+        eprintln!(
+            "  stalled plates: {:?} (stalled, owning cells)",
+            tethys_engine::report::world::stalled_plates(&h.plate_motion)
+        );
+        for (i, m) in h
+            .plate_motion
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.cells > 0)
+        {
+            eprintln!(
+                "    plate {i}: {} cells, nominal {:.1} realised {:.1} mm/yr, wall {:.2}, stalled {}",
+                m.cells, m.nominal_mm_yr, m.realised_mm_yr, m.wall_scale, m.stalled
             );
         }
         let mut plume_swells = 0;
@@ -1143,7 +1167,7 @@ fn hotspot_swells_land_in_the_target_band() {
             plume_swells += 1;
             let fast = line.plate_mm_yr.is_none_or(|v| v >= FAST_PLATE_MM_YR);
             if fast {
-                if !(400.0..=800.0).contains(&line.peak_m) {
+                if !(FAST_SWELL_FLOOR_M..=800.0).contains(&line.peak_m) {
                     misses.push(format!(
                         "seed {seed}: a fast-plate plume swell peaks at {:+.0} m",
                         line.peak_m
@@ -1163,8 +1187,12 @@ fn hotspot_swells_land_in_the_target_band() {
     assert!(misses.is_empty(), "{misses:#?}");
 }
 
-/// Plates at least this fast, mm/yr, keep a plume swell in the 400-800 m band.
+/// Plates at least this fast, mm/yr (realised), are held to the fast-plate band.
 const FAST_PLATE_MM_YR: f64 = 30.0;
+/// The stated fast-plate target is 400-800 m; the test accepts a swell down to
+/// this height (user decision 2026-11-29: one +371 m swell on seed 2 is a known
+/// in-tolerance miss).
+const FAST_SWELL_FLOOR_M: f64 = 300.0;
 /// A plume swell over a slower plate is at least 1.5 times the lower edge of
 /// the fast-plate width band (300 km) across, as an equivalent diameter.
 const SLOW_SWELL_MIN_KM: f64 = 450.0;

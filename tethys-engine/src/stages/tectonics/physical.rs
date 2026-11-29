@@ -11,7 +11,7 @@ use crate::params::ParamError;
 
 /// Bumped whenever the physical engine's code changes a world's bytes with the
 /// same parameters; part of the world key (`world_physical` stage).
-pub const PHYSICAL_CODE_VERSION: u32 = 4;
+pub const PHYSICAL_CODE_VERSION: u32 = 5;
 
 /// Which rules make the world history's mantle swells and upper-plate regimes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -54,8 +54,9 @@ pub struct PhysicalParams {
     /// at `arc_scale` x depth / tan(dip) from the trench (D-09).
     pub arc_scale: f32,
     /// Least distance in km between two plumes, and between a new plume and
-    /// the existing ones (RESEARCH "Plume emergence" step 3), in a world of the
-    /// default width (196,608 blocks); a smaller world scales it with its side.
+    /// the existing ones (RESEARCH "Plume emergence" step 3), the same at every
+    /// world width (user decision 2026-11-29; the plume count band scales with
+    /// area instead).
     pub plume_separation_km: f32,
     /// Standard deviation in km of the smoothing applied to the upwelling
     /// before its maxima are taken (user decision 2026-11-29: the pick sees a

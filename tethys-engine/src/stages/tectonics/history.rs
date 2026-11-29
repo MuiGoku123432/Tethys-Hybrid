@@ -27,6 +27,7 @@ use super::rules::{
     Episodes, MAX_WORLD_EVENTS, RegimeParams, RetroArcParams, RiftZone, StepCtx, TrenchLaw,
     TrenchParams,
 };
+pub use super::slabs::plume_count_band;
 use super::slabs::{
     PLUME_LONGEST_WAVELENGTH_M, PLUME_SLAB_CLEARANCE_M, PlumeHead, PlumeRules, SlabLedger,
     SlabSource, pick_plume_sites, plume_density_layers,
@@ -1248,8 +1249,9 @@ type Slabs<'a> = Option<(&'a mut SlabLedger, &'a PhysicalParams)>;
 /// gathers with wrapped indexing, boundaries are classified on wrapped
 /// neighbours, and the rules run in `run`'s order, with the thinning of every
 /// microcontinent rift in `rifts` after subduction; welded rift halves move
-/// by the smaller of their two scales. Returns the refreshed composite and
-/// the step's kinematic compression factor.
+/// by the smaller of their two scales. Returns the refreshed composite, the
+/// step's kinematic compression factor and, per plate, the share of its
+/// nominal step it was allowed (1 unless the wall rule held it back).
 fn world_step(
     plates: &mut [Plate],
     set: &StepRules,
@@ -1264,7 +1266,7 @@ fn world_step(
         Slabs<'_>,
     ),
     step_cells: f64,
-) -> (Composite, f64) {
+) -> (Composite, f64, Vec<f64>) {
     let (n, t, dt) = (ctx.n, ctx.t, ctx.dt);
     let side = n as f64;
     let km_per_cell = ctx.cell_m / 1000.0;
@@ -1415,7 +1417,7 @@ fn world_step(
     rules::relax(plates, set.relax_factor, set.collision.base_m, t + dt);
     book.end_step(t + dt);
     comp.refresh(plates);
-    (comp, f)
+    (comp, f, second)
 }
 
 /// Myr between two plume checks: at each multiple of this, plumes are born at
@@ -1465,13 +1467,11 @@ fn check_plumes(
     );
     let column = ledger.column_mass(t, slowdown);
     let live: Vec<(f64, f64)> = plumes.iter().map(|p| p.at).collect();
-    // Separation and clearance are those of the default-width world, scaled to
-    // this world's side.
     let grid = ledger.grid();
-    let scale = grid.world_scale();
     let rules = PlumeRules {
-        separation_m: f64::from(physical.plume_separation_km) * 1e3 * scale,
-        clearance_m: PLUME_SLAB_CLEARANCE_M * scale,
+        separation_m: f64::from(physical.plume_separation_km) * 1e3,
+        clearance_m: PLUME_SLAB_CLEARANCE_M,
+        count: plume_count_band(grid.m as f64 * grid.cell_m),
     };
     let sites = pick_plume_sites((&band, &upwelling), &column, grid, &live, rules);
     if sites.is_empty() {
@@ -1492,6 +1492,7 @@ fn check_plumes(
             born_myr: t,
             flux_kg_s,
             plate_mm_yr: 0.0,
+            nominal_mm_yr: 0.0,
         });
     }
 }
@@ -1506,18 +1507,25 @@ fn plume_heads(
     plates: &[Plate],
     comp: &Composite,
     (n, km_per_cell): (usize, f64),
+    realised: &[f64],
 ) -> Vec<PlumeHead> {
     plumes
         .iter()
         .map(|p| {
             let (x, z) = p.at;
             let c = (z as usize).min(n - 1) * n + (x as usize).min(n - 1);
-            let mm_yr = if comp.local[c] == NO_CELL {
-                (0.0, 0.0)
+            // The plate's nominal velocity at the plume, scaled by how much of
+            // it the plate really moved over the recent window.
+            let (mm_yr, share) = if comp.local[c] == NO_CELL {
+                ((0.0, 0.0), 1.0)
             } else {
-                plates[usize::from(comp.plate_id[c])].velocity_at(x, z, km_per_cell)
+                let id = usize::from(comp.plate_id[c]);
+                (
+                    plates[id].velocity_at(x, z, km_per_cell),
+                    realised.get(id).copied().unwrap_or(1.0),
+                )
             };
-            let scale = 1e-3 / SECONDS_PER_YEAR;
+            let scale = share * 1e-3 / SECONDS_PER_YEAR;
             PlumeHead {
                 at: p.at,
                 flux_kg_s: p.flux_kg_s,
@@ -1525,6 +1533,21 @@ fn plume_heads(
             }
         })
         .collect()
+}
+
+/// The nominal velocity (mm/yr) of the plate over the plume's cell.
+fn plate_nominal_at(
+    plates: &[Plate],
+    comp: &Composite,
+    (x, z): (f64, f64),
+    (n, km_per_cell): (usize, f64),
+) -> (f64, f64) {
+    let c = (z as usize).min(n - 1) * n + (x as usize).min(n - 1);
+    if comp.local[c] == NO_CELL {
+        (0.0, 0.0)
+    } else {
+        plates[usize::from(comp.plate_id[c])].velocity_at(x, z, km_per_cell)
+    }
 }
 
 /// The air-loaded dynamic topography (m, positive up) of the slabs in
@@ -1661,6 +1684,64 @@ pub struct WorldHistory {
     /// The present dynamic topography split by source (slabs, plumes) and by
     /// the mantle layer that drives it; `None` under `Rules::Kinematic`.
     pub mantle: Option<MantleDiag>,
+    /// Every plate's nominal and realised motion over the last
+    /// `RECENT_MOTION_MYR`, indexed by plate (rank order).
+    pub plate_motion: Vec<PlateMotion>,
+}
+
+/// How a plate moved over the last `RECENT_MOTION_MYR` of the history.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlateMotion {
+    /// Speed of the plate's translation as the rules draw it, mm/yr.
+    pub nominal_mm_yr: f64,
+    /// The same as the plate really moved: its mean displacement per step over
+    /// the window, per Myr (the step's compression factor and any hold by the
+    /// wall rule included), mm/yr.
+    pub realised_mm_yr: f64,
+    /// Mean share of its nominal step the wall rule allowed (1 when never held).
+    pub wall_scale: f64,
+    /// Cells the plate owns in the final composite (0 for a plate that is gone).
+    pub cells: usize,
+    /// Held back: it owns cells, its nominal speed is at least
+    /// `STALLED_MIN_NOMINAL_MM_YR` and the wall rule allowed it under
+    /// `STALLED_WALL_SCALE` of its step on average over the window.
+    pub stalled: bool,
+}
+
+/// The window, Myr, over which a plate's realised motion is averaged.
+pub const RECENT_MOTION_MYR: f64 = 10.0;
+/// A plate the wall rule allowed less than this share of its step on average is
+/// stalled.
+pub const STALLED_WALL_SCALE: f64 = 0.25;
+/// A plate nominally slower than this, mm/yr, is at rest, not stalled.
+pub const STALLED_MIN_NOMINAL_MM_YR: f64 = 5.0;
+
+/// Sums of a plate's per-step motion over the window.
+#[derive(Debug, Clone, Copy, Default)]
+struct RecentMotion {
+    wall: f64,
+    realised: f64,
+    steps: usize,
+}
+
+impl RecentMotion {
+    /// Mean share of the nominal step the wall rule allowed (1 with no steps).
+    fn wall_scale(&self) -> f64 {
+        if self.steps == 0 {
+            1.0
+        } else {
+            self.wall / self.steps as f64
+        }
+    }
+
+    /// Mean realised share of the nominal step, the compression factor included.
+    fn realised_scale(&self) -> f64 {
+        if self.steps == 0 {
+            1.0
+        } else {
+            self.realised / self.steps as f64
+        }
+    }
 }
 
 /// A mantle plume of a world history.
@@ -1672,9 +1753,12 @@ pub struct PlumeRecord {
     pub born_myr: f64,
     /// Buoyancy flux in kg/s (0 for a hashed plume, which carries none).
     pub flux_kg_s: f64,
-    /// Speed in mm/yr of the plate over the plume at the end of the history
-    /// (0 for a hashed plume and where no plate lies over it).
+    /// Realised speed in mm/yr of the plate over the plume over the last
+    /// `RECENT_MOTION_MYR` of the history (0 for a hashed plume and where no
+    /// plate lies over it).
     pub plate_mm_yr: f64,
+    /// The same plate's nominal speed, mm/yr.
+    pub nominal_mm_yr: f64,
 }
 
 /// Which term of a margin's regime driver R is larger.
@@ -1983,6 +2067,7 @@ pub fn run_world_reporting(
             born_myr: p.born_myr,
             flux_kg_s: p.flux_kg_s,
             plate_mm_yr: 0.0,
+            nominal_mm_yr: 0.0,
         })
         .collect();
     let mut features = Features::new(salt, n, cell_m, hashed);
@@ -2003,6 +2088,8 @@ pub fn run_world_reporting(
     } else {
         Vec::new()
     };
+    let recent_steps = ((RECENT_MOTION_MYR / dt).ceil() as usize).max(1);
+    let mut motion: Vec<RecentMotion> = Vec::new();
     let mut phase = Phase::Dispersal(world.centre);
     let mut together: Vec<(u8, u8)> = Vec::new();
     let mut carried: Vec<bool> = plate_continental.clone();
@@ -2060,7 +2147,7 @@ pub fn run_world_reporting(
         }
         apply_rift_motions(&mut plates, rifts.iter().map(|w| &w.rift), km_per_cell);
         let ctx = StepCtx { n, cell_m, t, dt };
-        let (comp, f) = world_step(
+        let (comp, f, wall) = world_step(
             &mut plates,
             &set,
             &ctx,
@@ -2076,6 +2163,14 @@ pub fn run_world_reporting(
             WORLD_STEP_CELLS,
         );
         compression += f;
+        if step >= steps.saturating_sub(recent_steps) {
+            motion.resize(plates.len(), RecentMotion::default());
+            for (m, &w) in motion.iter_mut().zip(&wall) {
+                m.wall += w;
+                m.realised += f * w;
+                m.steps += 1;
+            }
+        }
         if converging {
             continental_contacts(&comp, n, &mut contacts);
         }
@@ -2110,12 +2205,39 @@ pub fn run_world_reporting(
     let continental_fraction = continental_fraction(&plates, &comp, n);
     let (mut present, bounds_kind, margins) =
         present_fields(&plates, &comp, bounds, (n, cell_m), (p, &set), &book, t_end);
+    motion.resize(plates.len(), RecentMotion::default());
+    let realised: Vec<f64> = motion.iter().map(RecentMotion::realised_scale).collect();
+    let mut owned = vec![0usize; plates.len()];
+    for &id in &comp.plate_id {
+        if let Some(count) = owned.get_mut(usize::from(id)) {
+            *count += 1;
+        }
+    }
+    let plate_motion: Vec<PlateMotion> = plates
+        .iter()
+        .zip(&motion)
+        .zip(&owned)
+        .map(|((plate, m), &cells)| {
+            let nominal = (plate.vx * plate.vx + plate.vz * plate.vz).sqrt();
+            PlateMotion {
+                nominal_mm_yr: nominal,
+                realised_mm_yr: nominal * m.realised_scale(),
+                wall_scale: m.wall_scale(),
+                cells,
+                stalled: cells > 0
+                    && nominal >= STALLED_MIN_NOMINAL_MM_YR
+                    && m.wall_scale() < STALLED_WALL_SCALE,
+            }
+        })
+        .collect();
     let mut mantle_diag = None;
     if let (Some(ledger), Some(mantle)) = (&ledger, &solver) {
-        let heads = plume_heads(&plumes, &plates, &comp, (n, km_per_cell));
+        let heads = plume_heads(&plumes, &plates, &comp, (n, km_per_cell), &realised);
         for (plume, head) in plumes.iter_mut().zip(&heads) {
             let (vx, vz) = head.motion_m_s;
             plume.plate_mm_yr = (vx * vx + vz * vz).sqrt() * SECONDS_PER_YEAR * 1e3;
+            let (nx, nz) = plate_nominal_at(&plates, &comp, plume.at, (n, km_per_cell));
+            plume.nominal_mm_yr = (nx * nx + nz * nz).sqrt();
         }
         let (field, diag) = dynamic_topography((ledger, mantle), physical, &heads, t_end, n);
         present.dynamic_topography_m = Some(field);
@@ -2164,6 +2286,7 @@ pub fn run_world_reporting(
         present,
         margins,
         mantle: mantle_diag,
+        plate_motion,
     }
 }
 
@@ -3707,7 +3830,21 @@ mod tests {
             );
         }
         for p in &h.plumes {
-            bits.extend([p.at.0, p.at.1, p.born_myr, p.flux_kg_s, p.plate_mm_yr].map(f64::to_bits));
+            bits.extend(
+                [
+                    p.at.0,
+                    p.at.1,
+                    p.born_myr,
+                    p.flux_kg_s,
+                    p.plate_mm_yr,
+                    p.nominal_mm_yr,
+                ]
+                .map(f64::to_bits),
+            );
+        }
+        for m in &h.plate_motion {
+            bits.extend([m.nominal_mm_yr, m.realised_mm_yr, m.wall_scale].map(f64::to_bits));
+            bits.extend([m.cells as u64, u64::from(m.stalled)]);
         }
         if let Some(diag) = &h.mantle {
             bits.push(diag.m as u64);
@@ -3835,7 +3972,7 @@ mod tests {
                 t: step as f64 * dt,
                 dt,
             };
-            let (comp, _) = world_step(
+            let (comp, _, _) = world_step(
                 &mut plates,
                 &set,
                 &ctx,
@@ -4019,7 +4156,7 @@ mod tests {
             };
             let started = std::time::Instant::now();
             let mut travel = vec![0.0; plates.len()];
-            let (comp, f) = world_step(
+            let (comp, f, _) = world_step(
                 &mut plates,
                 &set,
                 &ctx,
@@ -4117,7 +4254,7 @@ mod tests {
                 t: f64::from(step),
                 dt: 1.0,
             };
-            let (comp, _) = world_step(
+            let (comp, _, _) = world_step(
                 &mut plates,
                 &set,
                 &ctx,
