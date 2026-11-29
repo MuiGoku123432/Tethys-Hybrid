@@ -332,7 +332,7 @@ Plans:
 **Requirements**: TBD
 **Depends on:** Phase 02.3 (the game builds the same world as the viewer, so both change together through the shared column function)
 **Decided:** 2026-11-28 (user): Phases 02.4 onward are the new engine section. They replace the earlier Phase 02.4 "Mountain belts and Minecraft-scale relief", whose goal, baseline and criteria are carried in Phase 02.7.
-**Plans:** 0 plans
+**Plans:** 5 plans
 
 **New engine section (Phases 02.4 to 02.8), shared context:**
 - **Decision.** The user wants to try the physical simulation route, in the same repo, by swapping the plate history. This invokes the fallback DEC-P12-01 reserved. The kinematic history stays as the baseline until the physical one wins a flyover.
@@ -363,7 +363,20 @@ Plans:
   4. The user flies both seeds in the viewer and judges swells, volcanic chains and arcs no worse than before, against the four rules (human gate).
 
 Plans:
-- [ ] TBD (run /gsd-plan-phase 02.4 to break down)
+**Wave 1**
+- [ ] 02.4-01-PLAN.md — Tracer: world-only `physical.rules` toggle (hashed into the world key) to slab ledger to layered mantle solve to dynamic topography in broad elevation and the report; Kinematic pinned bit for bit; A/B from viewer, game and CLI; MAN/SUB/PHY IDs recorded
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 02.4-02-PLAN.md — Subduction module: trench velocity from slab buoyancy and plate motion drives the regime (cause traced), dip from age, convergence rate and upper-plate velocity, per-cell arc distance
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 02.4-03-PLAN.md — Plumes emerge at solved upwellings; plume buoyancy raises hotspot swells; swell source (slab or plume, depth, amplitude) in the report
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [ ] 02.4-04-PLAN.md — Snapshot solves give uplift rate and age; basal traction stored for 02.5; continental hotspot tracks and their thermal sinking
+
+**Wave 5** *(blocked on Wave 4 completion)*
+- [ ] 02.4-05-PLAN.md — Gate: default-width confirmation and survey (swell_at verdict), game equals viewer, determinism, ENG-08, time and memory, DEC-P24 records, the user's flyover of both seeds
 
 ### Phase 02.5: Physical engine: lithosphere spike (INSERTED)
 
