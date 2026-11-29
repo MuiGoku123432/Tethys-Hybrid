@@ -10,6 +10,7 @@ mod inspector;
 mod legend;
 mod params;
 mod section;
+mod terrain;
 mod view;
 mod worker;
 mod world;
@@ -25,6 +26,12 @@ use tethys_render::view::parse_k;
 #[derive(Parser)]
 #[command(name = "tethys-viewer", version, about = "Tethys native viewer")]
 struct Args {
+    /// Inspect the float32 height layer of a saved .tmap directly in 3D.
+    #[arg(long, conflicts_with_all = ["tile", "k", "width", "seed", "cache"])]
+    terrain: Option<PathBuf>,
+    /// A second aligned .tmap to inspect using the same camera and scale.
+    #[arg(long, requires = "terrain")]
+    compare: Option<PathBuf>,
     /// World seed (decimal u64).
     #[arg(long, default_value_t = 1)]
     seed: u64,
@@ -50,6 +57,16 @@ struct Args {
 
 fn main() -> ExitCode {
     let args = Args::parse();
+    let saved = match args.terrain.as_deref() {
+        Some(path) => match terrain::SavedApp::open(path, args.compare.as_deref()) {
+            Ok(app) => Some(app),
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        None => None,
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Tethys")
@@ -61,7 +78,9 @@ fn main() -> ExitCode {
         "tethys-viewer",
         options,
         Box::new(move |cc| -> Result<Box<dyn eframe::App>, _> {
-            if args.tile || args.k.is_some() {
+            if let Some(app) = saved {
+                Ok(Box::new(app))
+            } else if args.tile || args.k.is_some() {
                 let app = app::App::new(
                     cc.egui_ctx.clone(),
                     args.seed,

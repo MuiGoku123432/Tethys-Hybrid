@@ -21,6 +21,7 @@ use tethys_render::{RenderOpts, Resolved};
 
 use crate::app::panel::{cmap_combo, stepped_combo};
 use crate::params::ParamForm;
+use crate::terrain::{Camera, Surface};
 use crate::view::random_seed;
 use crate::worker::FieldError;
 use crate::world::{
@@ -77,6 +78,11 @@ pub struct WorldApp {
     /// until the next restyle, reopen or region build.
     failed: BTreeSet<TileId>,
     scene_rect: egui::Rect,
+    /// None in atlas mode. While a snapshot is queued, retain its bounds so
+    /// a newer world or render generation cannot leave a stale preview open.
+    terrain_bounds: Option<[u32; 4]>,
+    terrain_surface: Option<Result<Surface, FieldError>>,
+    terrain_camera: Camera,
     opts: RenderOpts,
     /// The stage and layer the map shows.
     view: WorldView,
@@ -137,6 +143,9 @@ impl WorldApp {
             in_flight: BTreeSet::new(),
             failed: BTreeSet::new(),
             scene_rect: egui::Rect::ZERO,
+            terrain_bounds: None,
+            terrain_surface: None,
+            terrain_camera: Camera::default(),
             opts: RenderOpts {
                 cmap: None,
                 range: None,
@@ -215,6 +224,8 @@ impl WorldApp {
     }
 
     fn clear_tiles(&mut self) {
+        self.terrain_bounds = None;
+        self.terrain_surface = None;
         self.generation += 1;
         self.overview = None;
         self.chunks.clear();
@@ -369,6 +380,15 @@ impl WorldApp {
                     }
                 }
             }
+            RenderOutcome::Surface {
+                generation,
+                bounds,
+                result,
+            } => {
+                if generation == self.generation && self.terrain_bounds == Some(bounds) {
+                    self.terrain_surface = Some(result);
+                }
+            }
             RenderOutcome::Cell { id, result } => {
                 if id == self.latest_cell {
                     self.cell_loading = false;
@@ -446,28 +466,30 @@ impl WorldApp {
             }
         });
         ui.separator();
-        ui.heading("Display");
-        let (restyle, stage_changed) = self.layer_controls(ui);
-        let restyle = ui.checkbox(&mut self.opts.hillshade, "hillshade").changed() || restyle;
-        ui.checkbox(&mut self.overlay, "region states");
-        ui.checkbox(&mut self.block_units, "Minecraft units")
+        if self.terrain_bounds.is_none() {
+            ui.heading("Display");
+            let (restyle, stage_changed) = self.layer_controls(ui);
+            let restyle = ui.checkbox(&mut self.opts.hillshade, "hillshade").changed() || restyle;
+            ui.checkbox(&mut self.overlay, "region states");
+            ui.checkbox(&mut self.block_units, "Minecraft units")
             .on_hover_text("Show heights as block y (25 m blocks, 5 m per block up, sea at y 64, floor y -512).");
-        if self.overlay {
-            ui.label(
+            if self.overlay {
+                ui.label(
                 egui::RichText::new(
                     "grey: queued · yellow: building · red: failed · blue: ocean-only (broad pass)",
                 )
                 .small(),
             );
+            }
+            if restyle {
+                self.restyle(stage_changed);
+            }
+            ui.horizontal(|ui| {
+                ui.toggle_value(&mut self.section_tool, "Cross-section")
+                    .on_hover_text("Drag on the map to draw a profile (or hold Shift).");
+            });
+            ui.separator();
         }
-        if restyle {
-            self.restyle(stage_changed);
-        }
-        ui.horizontal(|ui| {
-            ui.toggle_value(&mut self.section_tool, "Cross-section")
-                .on_hover_text("Drag on the map to draw a profile (or hold Shift).");
-        });
-        ui.separator();
         self.progress_group(ui);
         ui.separator();
         egui::CollapsingHeader::new("Parameters").show(ui, |ui| {
@@ -636,6 +658,24 @@ impl WorldApp {
             }
         });
         ui.ctx().request_repaint_after(Duration::from_millis(250));
+    }
+
+    fn request_surface(&mut self, n: u32) {
+        let last = (n - 1) as f32;
+        let axis = |lo: f32, hi: f32| {
+            let start = lo.floor().clamp(0.0, last - 1.0) as u32;
+            let end = (hi.ceil() - 1.0).clamp(start as f32 + 1.0, last) as u32;
+            (start, end)
+        };
+        let (x0, x1) = axis(self.scene_rect.left(), self.scene_rect.right());
+        let (z0, z1) = axis(self.scene_rect.top(), self.scene_rect.bottom());
+        let bounds = [x0, z0, x1, z1];
+        self.terrain_bounds = Some(bounds);
+        self.terrain_surface = None;
+        self.send(RenderJob::Surface {
+            generation: self.generation,
+            bounds,
+        });
     }
 
     fn map(&mut self, ui: &mut egui::Ui) {
@@ -967,7 +1007,9 @@ impl eframe::App for WorldApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        if let Some(result) = &self.section {
+        if self.terrain_bounds.is_none()
+            && let Some(result) = &self.section
+        {
             let metres = result.as_ref().map_or(400.0, |p| p.metres_per_cell);
             let exaggeration =
                 vertical_exaggeration(metres, DETAIL_CELL_BLOCKS, VERTICAL_M_PER_BLOCK_DEFAULT);
@@ -984,7 +1026,7 @@ impl eframe::App for WorldApp {
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| self.panel(ui));
             });
-        if self.shown.is_some() {
+        if self.shown.is_some() && self.terrain_bounds.is_none() {
             egui::Panel::right("inspector")
                 .resizable(true)
                 .default_size(300.0)
@@ -1004,6 +1046,48 @@ impl eframe::App for WorldApp {
                     });
                 });
         }
-        egui::CentralPanel::default().show(ui, |ui| self.map(ui));
+        egui::CentralPanel::default().show(ui, |ui| {
+            let Some(layout) = self.shown.as_ref().and_then(|s| s.layout.as_ref()) else {
+                self.map(ui);
+                return;
+            };
+            let n = layout.detail_cells;
+            ui.horizontal(|ui| {
+                if ui
+                    .selectable_label(self.terrain_bounds.is_none(), "Map")
+                    .clicked()
+                {
+                    self.terrain_bounds = None;
+                    self.terrain_surface = None;
+                }
+                if ui
+                    .selectable_label(self.terrain_bounds.is_some(), "3D relief")
+                    .on_hover_text("Orbit the elevations inside the current map viewport.")
+                    .clicked()
+                {
+                    self.request_surface(n);
+                }
+                if self.terrain_bounds.is_none() && ui.button("Fit world").clicked() {
+                    self.scene_rect =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(n as f32));
+                }
+            });
+            if self.terrain_bounds.is_some() {
+                self.terrain_camera.toolbar(ui);
+                match &self.terrain_surface {
+                    Some(Ok(surface)) => {
+                        self.terrain_camera.draw(ui, surface, None, surface.range())
+                    }
+                    Some(Err(e)) => {
+                        ui.colored_label(ui.visuals().error_fg_color, &e.message);
+                    }
+                    None => {
+                        ui.spinner();
+                    }
+                }
+            } else {
+                self.map(ui);
+            }
+        });
     }
 }
