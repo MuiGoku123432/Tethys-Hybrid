@@ -15,7 +15,7 @@
 //! at subduction margins (KTD11) reads plate velocities in a separate
 //! no-net-rotation frame (`nnr_frame`), recomputed every step.
 
-use super::features::{self, Feature, Features, Plume};
+use super::features::{self, Feature, Features, HotspotTrack, Plume};
 use super::mantle::{self, Mantle, MantleDiag};
 use super::physical::{PhysicalParams, Rules};
 use super::plates::{
@@ -1826,6 +1826,11 @@ pub struct WorldHistory {
     /// Present-day arc and hotspot volcanoes carried on the plates, in id
     /// (creation) order.
     pub features: Vec<Feature>,
+    /// The tracks the plumes' hotspot volcanoes left on continental crust,
+    /// one per plume that left any, in plume order; empty under
+    /// `Rules::Kinematic`. Recorded for the deferred volcanic landforms and
+    /// drawn by nothing; not persisted in the history sidecar.
+    pub hotspot_tracks: Vec<HotspotTrack>,
     /// The plumes, world-fixed (coarse cells): under `Rules::Kinematic` the
     /// hashed ones with birth and flux 0; under `Rules::Physical` the ones
     /// born during the history, in birth order.
@@ -2054,6 +2059,11 @@ pub struct PresentFields {
     /// rules. Stored for the lithosphere work of 02.5, read by nothing here
     /// and not persisted in the history sidecar.
     pub basal_traction_pa: Option<(Vec<f32>, Vec<f32>)>,
+    /// Metres (at most 0) the ribbons of the hotspot tracks sink continental
+    /// ground by (`features::track_sink_field`); `None` under the kinematic
+    /// rules. The broad pass applies it on continental cells only, capped at
+    /// half the ground's height; not persisted in the history sidecar.
+    pub hotspot_sink_m: Option<Vec<f64>>,
 }
 
 impl PresentFields {
@@ -2083,6 +2093,7 @@ impl PresentFields {
             uplift_rate_m_myr: None,
             uplift_age_myr: None,
             basal_traction_pa: None,
+            hotspot_sink_m: None,
         }
     }
 }
@@ -2504,6 +2515,13 @@ pub fn run_world_reporting(
         .collect();
     let rifted = rifts.iter().map(|w| plates[w.rift.child].rank).collect();
     let features = features.present(&plates);
+    let mut hotspot_tracks = Vec::new();
+    if physical.rules == Rules::Physical {
+        let positions: Vec<(f64, f64)> = plumes.iter().map(|p| p.at).collect();
+        hotspot_tracks =
+            features::continental_tracks(&features, &positions, &continental_fraction, n, t_end);
+        present.hotspot_sink_m = Some(features::track_sink_field(&hotspot_tracks, n, cell_m));
+    }
     WorldHistory {
         n,
         cell_m,
@@ -2531,6 +2549,7 @@ pub fn run_world_reporting(
         event_id: comp.event,
         orogeny_type: comp.orogeny,
         features,
+        hotspot_tracks,
         plumes,
         relict_seeded_km2,
         present,
@@ -2760,6 +2779,7 @@ fn present_fields(
         uplift_rate_m_myr: None,
         uplift_age_myr: None,
         basal_traction_pa: None,
+        hotspot_sink_m: None,
     };
     (fields, bounds.kind, margins)
 }
@@ -4081,11 +4101,21 @@ mod tests {
             .flatten()
             .map(|v| v.to_bits())
             .collect();
-        for field in [&h.present.uplift_rate_m_myr, &h.present.uplift_age_myr] {
+        for field in [
+            &h.present.uplift_rate_m_myr,
+            &h.present.uplift_age_myr,
+            &h.present.hotspot_sink_m,
+        ] {
             bits.extend(field.iter().flatten().map(|v| v.to_bits()));
         }
         if let Some((tx, tz)) = &h.present.basal_traction_pa {
             bits.extend(tx.iter().chain(tz).map(|v| u64::from(v.to_bits())));
+        }
+        for track in &h.hotspot_tracks {
+            bits.push(u64::from(track.plume));
+            for p in &track.points {
+                bits.extend([p.at.0, p.at.1, p.age_myr].map(f64::to_bits));
+            }
         }
         for m in &h.margins {
             bits.extend([m.cell as u64, u64::from(m.regime), m.cause as u64]);

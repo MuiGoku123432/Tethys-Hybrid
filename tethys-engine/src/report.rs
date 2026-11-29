@@ -2099,6 +2099,7 @@ mod tests {
             event_id: vec![0; n * n],
             orogeny_type: vec![0; n * n],
             features: Vec::new(),
+            hotspot_tracks: Vec::new(),
             plumes: Vec::new(),
             relict_seeded_km2: 0.0,
             present: PresentFields::quiet(n * n),

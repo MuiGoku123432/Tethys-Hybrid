@@ -1342,6 +1342,11 @@ pub(crate) struct BroadCrustInputs<'a> {
     /// runs the physical rules. Added to the isostatic elevation before the
     /// sea correction, and in place of the continental swell noise.
     pub dynamic_topography: Option<Vec<f32>>,
+    /// Metres (at most 0) the ribbons of hotspot tracks sink continental
+    /// ground by, when the world runs the physical rules. Added to the same
+    /// air-loaded sum as the dynamic topography, on the continental share only
+    /// and never by more than half the ground's height (`track_sink_term`).
+    pub hotspot_sink: Option<Vec<f32>>,
     pub taper: &'a [f32],
 }
 
@@ -1677,6 +1682,19 @@ fn land_ground_m(e: &[f32], w: usize, radius: usize) -> Vec<f32> {
     out
 }
 
+/// The metres a hotspot track's sink (`sink`, at most 0, times the continental
+/// `share`) takes off air-loaded ground at elevation `e`: the sink, but never
+/// more than half the height of ground above sea level, and nothing at or
+/// below it. The rule `swell_at` keeps for its lowlands, so a track cannot take
+/// land under water.
+fn track_sink_term(e: f64, share: f64, sink: f64) -> f64 {
+    if e > 0.0 {
+        (share * sink).max(-0.5 * e)
+    } else {
+        0.0
+    }
+}
+
 /// Wavelength of the world path's change of shelf width along a coast, and
 /// the natural log of the largest factor it widens or narrows the shelf by
 /// (about four times either way).
@@ -1752,6 +1770,16 @@ pub(crate) fn broad_crust(
                 }
                 None => (AIRY * dh, AIRY * dh + correction),
             };
+            let (air, air_flexed) = match &t.hotspot_sink {
+                Some(sink) => {
+                    let sink = f64::from(sink[i]);
+                    (
+                        air + track_sink_term(air, share, sink),
+                        air_flexed + track_sink_term(air_flexed, share, sink),
+                    )
+                }
+                None => (air, air_flexed),
+            };
             let flexed = water_loaded(air_flexed);
             let e = if correction < 0.0 {
                 let filled = flexed.max(water_loaded(air).min(FORELAND_PLAIN_M));
@@ -1766,7 +1794,12 @@ pub(crate) fn broad_crust(
     // The swell noise stands in for the mantle only where the mantle solve is
     // absent.
     let swell_noise = t.dynamic_topography.is_none();
-    drop((t.trench_depth, t.crust_age, t.dynamic_topography));
+    drop((
+        t.trench_depth,
+        t.crust_age,
+        t.dynamic_topography,
+        t.hotspot_sink,
+    ));
     let foreland: Vec<bool> = t.correction.iter().map(|&c| c < -FORELAND_MIN_M).collect();
     let thin: Vec<bool> = t
         .share
@@ -2836,6 +2869,7 @@ mod tests {
                 boundary_type: self.codes.clone(),
                 correction: self.zeros.clone(),
                 dynamic_topography: None,
+                hotspot_sink: None,
                 taper: &self.zeros,
             };
             let (elevation, low_cause, _) =
@@ -3114,6 +3148,7 @@ mod tests {
             boundary_type: quiet.codes.clone(),
             correction,
             dynamic_topography: None,
+            hotspot_sink: None,
             taper: &quiet.zeros,
         };
         let (elevation, low_cause, _) = broad_crust(inputs, &grid(cells), &CrustParams::default());
@@ -3124,5 +3159,64 @@ mod tests {
             "{}",
             elevation[centre]
         );
+    }
+
+    /// A track's sink takes at most half the ground under it: 150 m of 300 m
+    /// ground for a 400 m sink, nothing at or below sea level, the whole 400 m
+    /// of ground 2,000 m up; a half-continental cell takes half of it.
+    #[test]
+    fn the_track_sink_takes_at_most_half_the_ground_under_it() {
+        assert_eq!(track_sink_term(300.0, 1.0, -400.0), -150.0);
+        assert_eq!(track_sink_term(0.0, 1.0, -400.0), 0.0);
+        assert_eq!(track_sink_term(-80.0, 1.0, -400.0), 0.0);
+        assert_eq!(track_sink_term(2000.0, 1.0, -400.0), -400.0);
+        assert_eq!(track_sink_term(2000.0, 0.5, -400.0), -200.0);
+        assert_eq!(track_sink_term(2000.0, 0.0, -400.0), 0.0);
+    }
+
+    /// Through `broad_crust`: a sunken ribbon lowers continental ground by its
+    /// sink where the ground stands high, by half the ground where it stands
+    /// low, and leaves ocean cells and a world without tracks alone.
+    #[test]
+    fn a_hotspot_sink_lowers_continental_ground_through_the_broad_crust() {
+        let cells = 24;
+        let quiet = Quiet::new(cells, |x, _| {
+            if x < 12 {
+                (CONTINENTAL, 35_000.0, 1000.0)
+            } else {
+                (1, 7000.0, 100.0)
+            }
+        });
+        let mid = 12 * cells;
+        let (before, _) = quiet.crust(cells);
+        let sink = vec![-400.0_f32; cells * cells];
+        let inputs = BroadCrustInputs {
+            share: quiet.share.clone(),
+            thickness: quiet.thickness.clone(),
+            crust_age: quiet.age.clone(),
+            orogeny_type: &quiet.codes,
+            orogeny_age: &quiet.zeros,
+            trench_depth: quiet.zeros.clone(),
+            boundary_type: quiet.codes.clone(),
+            correction: quiet.zeros.clone(),
+            dynamic_topography: Some(quiet.zeros.clone()),
+            hotspot_sink: Some(sink),
+            taper: &quiet.zeros,
+        };
+        let (after, _, _) = broad_crust(inputs, &grid(cells), &CrustParams::default());
+        let (land, sea) = (mid + 3, mid + 20);
+        let drop_at = |c: usize| f64::from(before[c]) - f64::from(after[c]);
+        assert!(before[land] > 0.0 && before[sea] < 0.0);
+        assert!(
+            drop_at(land) > 0.0 && drop_at(land) <= 400.5,
+            "land dropped {} m from {}",
+            drop_at(land),
+            before[land]
+        );
+        assert!(
+            drop_at(land) <= 0.5 * f64::from(before[land]) + 1.0,
+            "never more than half the ground"
+        );
+        assert!(drop_at(sea).abs() < 1.0, "ocean dropped {}", drop_at(sea));
     }
 }

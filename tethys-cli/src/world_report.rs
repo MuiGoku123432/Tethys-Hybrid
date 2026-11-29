@@ -293,6 +293,15 @@ fn print_report(r: &WorldReport) {
         ),
         None => println!("uplift rate: off [physical.rules = kinematic]"),
     }
+    match r.tracks {
+        Some([count, points, oldest_myr, deepest_m]) => println!(
+            "hotspot tracks: {count:.0} on continental crust, {points:.0} points, oldest \
+             {oldest_myr:.0} Myr, deepest sink {deepest_m:.0} m [hotspot volcanoes on cells with \
+             continental fraction at least 0.5, grouped by plume; recorded for the deferred \
+             volcanic landforms, drawn by nothing]"
+        ),
+        None => println!("hotspot tracks: off [physical.rules = kinematic]"),
+    }
     let plumes = &r.plumes;
     println!(
         "plumes: {}, born {:.0}-{:.0} Myr, flux {:.0}-{:.0} kg/s, {} hotspot volcanoes, {} over \

@@ -1068,6 +1068,96 @@ fn uplift_rate_and_age_land_in_the_target_band() {
     assert!(misses.is_empty(), "outside 50-150 m/Myr: {misses:?}");
 }
 
+/// Hotspot tracks on continental crust (MAN-04): every track is ordered
+/// youngest first inside the history, the sink field never rises above 0 or
+/// falls below the 400 m of the law, and the numbers are printed with each
+/// plume's setting: whether it sits under continental crust, and the peak
+/// dynamic topography within 300 km of it (its bulge).
+#[test]
+#[ignore = "three world histories at the gate width; run with --ignored"]
+fn hotspot_tracks_are_recorded_on_the_gate_seeds() {
+    use tethys_engine::torus::wrap_offset;
+    all_threads();
+    let cell_km = COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK / 1000.0;
+    for seed in GATE_SEEDS {
+        let spec = world_at(seed, gate_width());
+        let h = world_history(
+            &spec,
+            &TectonicsParams::default(),
+            &PhysicalParams::default(),
+        )
+        .expect("world history runs");
+        let sink = h
+            .present
+            .hotspot_sink_m
+            .as_ref()
+            .expect("the physical rules sink tracks");
+        let dynamic = h
+            .present
+            .dynamic_topography_m
+            .as_ref()
+            .expect("and solve the mantle");
+        assert!(
+            sink.iter().all(|&v| (-400.0..=0.0).contains(&v)),
+            "seed {seed}"
+        );
+        let w = h.n as f64;
+        for (k, plume) in h.plumes.iter().enumerate() {
+            let cell = (plume.at.1 as usize) * h.n + plume.at.0 as usize;
+            let bulge = (0..h.n * h.n)
+                .filter(|&c| {
+                    let (x, z) = ((c % h.n) as f64 + 0.5, (c / h.n) as f64 + 0.5);
+                    let (dx, dz) = (
+                        wrap_offset(plume.at.0, x, w) * cell_km,
+                        wrap_offset(plume.at.1, z, w) * cell_km,
+                    );
+                    dx * dx + dz * dz <= 300.0 * 300.0
+                })
+                .map(|c| dynamic[c])
+                .fold(f64::MIN, f64::max);
+            let track = h.hotspot_tracks.iter().find(|t| usize::from(t.plume) == k);
+            eprintln!(
+                "seed {seed} plume {k}: born {:.0} Myr, continental fraction {:.2}, bulge \
+                 {bulge:.0} m, track {}",
+                plume.born_myr,
+                h.continental_fraction[cell],
+                track.map_or_else(
+                    || "none".to_owned(),
+                    |t| format!(
+                        "{} points, oldest {:.0} Myr",
+                        t.points.len(),
+                        t.points.last().map_or(0.0, |p| p.age_myr)
+                    )
+                ),
+            );
+        }
+        for track in &h.hotspot_tracks {
+            assert!(
+                track
+                    .points
+                    .windows(2)
+                    .all(|p| p[0].age_myr <= p[1].age_myr),
+                "seed {seed}: plume {} not youngest first",
+                track.plume
+            );
+            assert!(
+                track
+                    .points
+                    .iter()
+                    .all(|p| (0.0..=h.t_end_myr).contains(&p.age_myr)),
+                "seed {seed}: plume {} ages",
+                track.plume
+            );
+        }
+        let points: usize = h.hotspot_tracks.iter().map(|t| t.points.len()).sum();
+        let deepest = sink.iter().copied().fold(0.0, f64::min);
+        eprintln!(
+            "seed {seed}: {} tracks, {points} points, deepest sink {deepest:.0} m",
+            h.hotspot_tracks.len()
+        );
+    }
+}
+
 /// Under the physical rules plumes are born at upwelling maxima during the
 /// history, never before the first check, and their count lies in the 3-8
 /// band of the hashed plumes (MAN-02). A plume's hotspot chain ages away from

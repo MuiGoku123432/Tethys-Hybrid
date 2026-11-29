@@ -21,7 +21,7 @@ use crate::stages::tectonics::MantleDiag;
 use crate::stages::tectonics::features::{Feature, FeatureKind};
 use crate::stages::tectonics::history::{
     CONTINENTAL, Cause, EventKind, MarginRecord, PlateMotion, PlumeRecord, PresentFields,
-    REGIME_EXTENDING, RETRO_ARC_CODE, StallOnset, StallSample,
+    REGIME_EXTENDING, RETRO_ARC_CODE, StallOnset, StallSample, WorldHistory,
 };
 use crate::torus::{self, wrap_period};
 use crate::world::{RegionJobs, World, WorldRegions};
@@ -457,6 +457,18 @@ fn quantile(values: &mut [f64], q: f64) -> f64 {
     values.sort_by(f64::total_cmp);
     let rank = (q * values.len() as f64).ceil() as usize;
     values[rank.clamp(1, values.len()) - 1]
+}
+
+/// The hotspot tracks and their sink (`WorldReport::tracks`).
+fn track_summary(history: &WorldHistory) -> Option<[f64; 4]> {
+    let sink = history.present.hotspot_sink_m.as_ref()?;
+    let points = || history.hotspot_tracks.iter().flat_map(|t| &t.points);
+    Some([
+        history.hotspot_tracks.len() as f64,
+        points().count() as f64,
+        points().map(|p| p.age_myr).fold(0.0, f64::max),
+        sink.iter().copied().fold(0.0, f64::min),
+    ])
 }
 
 /// Percentiles of the present uplift rate and age (`WorldReport::uplift`).
@@ -1133,6 +1145,10 @@ pub struct WorldReport {
     /// (Myr), over the history's n x n cells; `None` under the kinematic
     /// rules.
     pub uplift: Option<[f64; 5]>,
+    /// Hotspot tracks on continental crust: how many, their points in all, the
+    /// oldest point's age (Myr) and the deepest sink of the ribbons (m, at
+    /// most 0); `None` under the kinematic rules.
+    pub tracks: Option<[f64; 4]>,
     /// The plumes and the hotspot volcanoes they dropped.
     pub plumes: PlumeSummary,
     /// The swells and basins of the dynamic topography; `None` under the
@@ -1439,6 +1455,7 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
                 ]
             }),
         uplift: uplift_summary(&world.history.present),
+        tracks: track_summary(&world.history),
         plumes: plume_summary(
             &world.history.plumes,
             world

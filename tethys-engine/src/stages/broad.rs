@@ -290,6 +290,10 @@ pub fn broad_pass_tiled(
             .dynamic_topography_m
             .as_ref()
             .map(|field| sample(&sampler, &at, whole, field));
+        let hotspot_sink = present
+            .hotspot_sink_m
+            .as_ref()
+            .map(|field| sample(&sampler, &at, whole, field));
         let inputs = BroadCrustInputs {
             share,
             thickness,
@@ -300,6 +304,7 @@ pub fn broad_pass_tiled(
             boundary_type: boundary,
             correction,
             dynamic_topography,
+            hotspot_sink,
             taper: &taper,
         };
         crust::broad_crust(inputs, &grid, &p.crust)

@@ -44,6 +44,23 @@ pub(super) const PLUMES: (u64, u64) = (3, 8);
 /// Myr between two volcanoes of one plume.
 pub const PLUME_INTERVAL_MYR: f64 = 2.0;
 
+/// How far below normal ground a hotspot track sinks once it is `TRACK_REF_MYR`
+/// old, in metres (targets note "Tethys target for the track", corrected
+/// 2026-11-29). Its 1,300 m is the total fall from the raised active end, most
+/// of it the bulge going away, not a sink below normal ground.
+pub const TRACK_SINK_TOTAL_M: f64 = 400.0;
+/// Age in Myr at which a track has sunk by `TRACK_SINK_TOTAL_M` and stays.
+pub const TRACK_SINK_REF_MYR: f64 = 16.0;
+/// Half-width in metres of the sunken ribbon, a gaussian's 1/e distance (the
+/// plain is about 100 km wide).
+pub const TRACK_HALF_WIDTH_M: f64 = 50_000.0;
+/// The ribbon is drawn out to this many half-widths and nothing beyond.
+const TRACK_REACH: f64 = 3.0;
+/// Volcanoes of one track closer than this to a younger one add nothing to the
+/// ribbon: a plate at rest under a plume stacks them, and that ground is
+/// still being heated, not cooling away.
+const TRACK_MERGE_M: f64 = 10_000.0;
+
 /// What made a volcano.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FeatureKind {
@@ -352,6 +369,169 @@ impl Features {
     }
 }
 
+/// One point of a hotspot track: where a hotspot volcano lies now and how old
+/// it is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrackPoint {
+    /// Present-day position on the wrapped world, coarse cells.
+    pub at: (f64, f64),
+    /// Myr between its birth and the end of the history.
+    pub age_myr: f64,
+}
+
+/// The hotspot volcanoes one plume left on continental crust, youngest first.
+/// Recorded for the deferred volcanic landforms (D-08): nothing draws it, and
+/// only its sunken ribbon (`track_sink_field`) reaches the elevation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HotspotTrack {
+    /// Index of the plume in `WorldHistory::plumes`.
+    pub plume: u16,
+    pub points: Vec<TrackPoint>,
+}
+
+/// The hotspot tracks on continental crust: for each plume (in order) that
+/// dropped a volcano now on continental crust, those volcanoes youngest first
+/// with their age at `t_end`, led by the plume's own position at age 0 when it
+/// sits on continental crust. Oceanic hotspot volcanoes and arc volcanoes are
+/// left out. `plumes` are the plume positions in coarse cells and
+/// `continental_fraction` the n x n field.
+pub(super) fn continental_tracks(
+    features: &[Feature],
+    plumes: &[(f64, f64)],
+    continental_fraction: &[f64],
+    n: usize,
+    t_end: f64,
+) -> Vec<HotspotTrack> {
+    // note: the continental test (fraction at least 0.5 under the cell) repeats
+    // broad.rs `edifices` (second use).
+    let continental = |(x, z): (f64, f64)| {
+        let cell = (z as usize).min(n - 1) * n + (x as usize).min(n - 1);
+        continental_fraction[cell] >= 0.5
+    };
+    plumes
+        .iter()
+        .enumerate()
+        .filter_map(|(k, &plume_at)| {
+            let mut points: Vec<TrackPoint> = features
+                .iter()
+                .rev()
+                .filter(|f| {
+                    f.kind == FeatureKind::Hotspot && usize::from(f.plume) == k && continental(f.at)
+                })
+                .map(|f| TrackPoint {
+                    at: f.at,
+                    age_myr: t_end - f.birth_myr,
+                })
+                .collect();
+            if points.is_empty() {
+                return None;
+            }
+            if continental(plume_at) {
+                points.insert(
+                    0,
+                    TrackPoint {
+                        at: plume_at,
+                        age_myr: 0.0,
+                    },
+                );
+            }
+            Some(HotspotTrack {
+                plume: k as u16,
+                points,
+            })
+        })
+        .collect()
+}
+
+/// Metres a track of age `age_myr` has sunk below normal ground `distance_m`
+/// from its line (at most 0): `TRACK_SINK_TOTAL_M` times the square root of
+/// the age over `TRACK_SINK_REF_MYR` (half-space cooling, RESEARCH A8), held
+/// from that age on, across a gaussian ribbon of half-width
+/// `TRACK_HALF_WIDTH_M`.
+pub(super) fn track_sink_m(age_myr: f64, distance_m: f64) -> f64 {
+    let age = age_myr.clamp(0.0, TRACK_SINK_REF_MYR);
+    let across = distance_m / TRACK_HALF_WIDTH_M;
+    -TRACK_SINK_TOTAL_M * (age / TRACK_SINK_REF_MYR).sqrt() * libm::exp(-across * across)
+}
+
+/// The sunken ribbons of `tracks` on the n x n coarse grid of `cell_m`-metre
+/// cells, in metres (at most 0; 0 beyond `TRACK_REACH` half-widths of every
+/// track).
+///
+/// Each track is a polyline through its points youngest first, dropping a
+/// point within `TRACK_MERGE_M` of the last one kept. A cell takes `track_sink_m` at
+/// the age interpolated along its nearest segment (the youngest on a tie) and its
+/// distance to it. Tracks combine by the deeper sink, never the sum.
+pub(super) fn track_sink_field(tracks: &[HotspotTrack], n: usize, cell_m: f64) -> Vec<f64> {
+    let side = n as f64;
+    let merge = TRACK_MERGE_M / cell_m;
+    let reach = TRACK_REACH * TRACK_HALF_WIDTH_M / cell_m;
+    let mut out: Vec<f64> = vec![0.0; n * n];
+    for track in tracks {
+        let mut kept: Vec<&TrackPoint> = Vec::new();
+        for point in &track.points {
+            let far = kept.last().is_none_or(|last| {
+                let dx = wrap_offset(last.at.0, point.at.0, side);
+                let dz = wrap_offset(last.at.1, point.at.1, side);
+                dx * dx + dz * dz >= merge * merge
+            });
+            if far {
+                kept.push(point);
+            }
+        }
+        // A lone point is a segment of length 0.
+        let segments: Vec<(&TrackPoint, &TrackPoint)> = if kept.len() == 1 {
+            vec![(kept[0], kept[0])]
+        } else {
+            kept.windows(2).map(|w| (w[0], w[1])).collect()
+        };
+        // Per cell: the nearest segment's distance (cells) and the age there.
+        let mut nearest: Vec<(f64, f64)> = vec![(f64::INFINITY, 0.0); n * n];
+        for (a, b) in segments {
+            let step = (
+                wrap_offset(a.at.0, b.at.0, side),
+                wrap_offset(a.at.1, b.at.1, side),
+            );
+            let length_sq = step.0 * step.0 + step.1 * step.1;
+            // The cells from `reach` before the segment's lower corner to
+            // `reach` past its upper one, at most one lap of the world.
+            let span = |from: f64, delta: f64| -> (i64, usize) {
+                let lo = (from + delta.min(0.0) - reach).floor() as i64;
+                let width = (delta.abs() + 2.0 * reach).ceil() as usize + 1;
+                (lo, width.min(n))
+            };
+            let ((x0, nx), (z0, nz)) = (span(a.at.0, step.0), span(a.at.1, step.1));
+            for dz in 0..nz {
+                let j = (z0 + dz as i64).rem_euclid(n as i64) as usize;
+                for dx in 0..nx {
+                    let i = (x0 + dx as i64).rem_euclid(n as i64) as usize;
+                    let r = (
+                        wrap_offset(a.at.0, i as f64 + 0.5, side),
+                        wrap_offset(a.at.1, j as f64 + 0.5, side),
+                    );
+                    let t = if length_sq == 0.0 {
+                        0.0
+                    } else {
+                        ((r.0 * step.0 + r.1 * step.1) / length_sq).clamp(0.0, 1.0)
+                    };
+                    let (ex, ez) = (r.0 - t * step.0, r.1 - t * step.1);
+                    let distance = (ex * ex + ez * ez).sqrt();
+                    let cell = &mut nearest[j * n + i];
+                    if distance < cell.0 {
+                        *cell = (distance, a.age_myr + t * (b.age_myr - a.age_myr));
+                    }
+                }
+            }
+        }
+        for (sink, &(distance, age)) in out.iter_mut().zip(&nearest) {
+            if distance <= reach {
+                *sink = (*sink).min(track_sink_m(age, distance * cell_m));
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -580,5 +760,146 @@ mod tests {
         assert_eq!(moved.len(), 1);
         assert_eq!(moved[0].plate, 1);
         assert!((moved[0].at.0 - at.0).abs() < 1e-9 && (moved[0].at.1 - at.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_continental_track_sinks_with_the_square_root_of_age() {
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert!(close(track_sink_m(16.0, 0.0), -400.0));
+        assert!(close(track_sink_m(4.0, 0.0), -200.0));
+        assert!(close(track_sink_m(32.0, 0.0), -400.0), "held after 16 Myr");
+        assert!(close(track_sink_m(0.0, 0.0), 0.0));
+        assert!(close(
+            track_sink_m(16.0, TRACK_HALF_WIDTH_M),
+            -400.0 / std::f64::consts::E
+        ));
+    }
+
+    fn volcano(id: u32, kind: FeatureKind, at: (f64, f64), birth_myr: f64, plume: u16) -> Feature {
+        Feature {
+            id,
+            kind,
+            plate: 0,
+            body: at,
+            at,
+            birth_myr,
+            size_km: 20.0,
+            plume,
+        }
+    }
+
+    /// One track per plume that left a hotspot volcano on continental crust,
+    /// youngest first with age = history end - birth, led by the plume's own
+    /// position when that is continental; oceanic and arc volcanoes are left out.
+    #[test]
+    fn hotspot_tracks_record_position_and_age_per_point() {
+        let n = 100;
+        // The west half is continental.
+        let continental_fraction: Vec<f64> = (0..n * n)
+            .map(|c| if c % n < 50 { 1.0 } else { 0.0 })
+            .collect();
+        let hotspot = FeatureKind::Hotspot;
+        let features = [
+            volcano(0, hotspot, (10.5, 10.5), 100.0, 0),
+            volcano(1, hotspot, (12.5, 10.5), 120.0, 0),
+            volcano(2, hotspot, (70.5, 10.5), 130.0, 0),
+            volcano(3, FeatureKind::Arc, (20.5, 20.5), 140.0, NO_PLUME),
+            volcano(4, hotspot, (80.5, 50.5), 140.0, 1),
+            volcano(5, hotspot, (30.5, 40.5), 140.0, 2),
+            volcano(6, hotspot, (31.5, 40.5), 148.0, 2),
+        ];
+        let plumes = [(14.5, 10.5), (80.5, 50.5), (32.0, 41.0)];
+        let tracks = continental_tracks(&features, &plumes, &continental_fraction, n, 150.0);
+        let point = |at: (f64, f64), age_myr: f64| TrackPoint { at, age_myr };
+        assert_eq!(
+            tracks,
+            vec![
+                HotspotTrack {
+                    plume: 0,
+                    points: vec![
+                        point((14.5, 10.5), 0.0),
+                        point((12.5, 10.5), 30.0),
+                        point((10.5, 10.5), 50.0),
+                    ],
+                },
+                HotspotTrack {
+                    plume: 2,
+                    points: vec![
+                        point((32.0, 41.0), 0.0),
+                        point((31.5, 40.5), 2.0),
+                        point((30.5, 40.5), 10.0),
+                    ],
+                },
+            ]
+        );
+    }
+
+    /// The ribbon takes the law at the age along the nearest segment and the
+    /// distance to it; tracks combine by the deeper value; a plate at rest
+    /// stacks volcanoes on its plume and leaves that ground unsunk.
+    #[test]
+    fn the_sink_ribbon_follows_the_track_polyline() {
+        let (n, cell_m) = (120, 4800.0);
+        let at = |i: usize, j: usize| j * n + i;
+        let point = |x: f64, z: f64, age_myr: f64| TrackPoint {
+            at: (x, z),
+            age_myr,
+        };
+        let line = |plume: u16, points: Vec<TrackPoint>| HotspotTrack { plume, points };
+        let one = vec![line(
+            0,
+            vec![point(10.5, 30.5, 0.0), point(30.5, 30.5, 16.0)],
+        )];
+        let field = track_sink_field(&one, n, cell_m);
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        // On the line half way along: age 8.
+        assert!(close(field[at(20, 30)], track_sink_m(8.0, 0.0)));
+        // Five cells to the side of it.
+        assert!(close(field[at(20, 35)], track_sink_m(8.0, 5.0 * cell_m)));
+        // Past the old end: that end's age, the distance to it.
+        assert!(close(field[at(35, 30)], track_sink_m(16.0, 5.0 * cell_m)));
+        // Past the young end: age 0, no sink.
+        assert!(close(field[at(5, 30)], 0.0));
+        // Beyond three half-widths: nothing, and nothing is ever above 0.
+        assert_eq!(field[at(20, 90)], 0.0);
+        assert!(field.iter().all(|&v| v <= 0.0));
+
+        // The same line again under another plume, and a second one crossing
+        // it that runs older: the deeper wins, never the sum.
+        let again = vec![
+            line(0, one[0].points.clone()),
+            line(1, one[0].points.clone()),
+        ];
+        assert_eq!(track_sink_field(&again, n, cell_m), field);
+        let across = line(2, vec![point(20.5, 20.5, 12.0), point(20.5, 40.5, 16.0)]);
+        let crossing = track_sink_field(std::slice::from_ref(&across), n, cell_m);
+        let both = track_sink_field(&[one[0].clone(), across], n, cell_m);
+        for c in 0..n * n {
+            assert_eq!(both[c], field[c].min(crossing[c]), "cell {c}");
+        }
+        assert!(
+            both[at(20, 30)] < field[at(20, 30)],
+            "the older crossing is deeper"
+        );
+
+        // A track over the seam: eight cells long, half way is age 8.
+        let seam = vec![line(
+            0,
+            vec![point(118.5, 30.5, 0.0), point(6.5, 30.5, 16.0)],
+        )];
+        let wrapped = track_sink_field(&seam, n, cell_m);
+        assert!(close(wrapped[at(2, 30)], track_sink_m(8.0, 0.0)));
+
+        // Volcanoes stacked on the plume of a plate at rest: the youngest
+        // keeps the ground unsunk.
+        let stacked = vec![line(
+            0,
+            vec![
+                point(60.5, 60.5, 0.0),
+                point(60.5, 60.6, 10.0),
+                point(60.6, 60.5, 40.0),
+            ],
+        )];
+        assert_eq!(track_sink_field(&stacked, n, cell_m)[at(60, 60)], 0.0);
     }
 }
