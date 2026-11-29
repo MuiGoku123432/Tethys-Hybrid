@@ -3351,6 +3351,49 @@ mod tests {
         assert!(one.features.windows(2).all(|p| p[0].id < p[1].id));
     }
 
+    /// blake3 of [`world_bits`], little-endian, as hex.
+    fn world_bits_hash(h: &WorldHistory) -> String {
+        let mut hasher = blake3::Hasher::new();
+        for bit in world_bits(h) {
+            hasher.update(&bit.to_le_bytes());
+        }
+        hasher.finalize().to_hex().to_string()
+    }
+
+    /// `world_bits_hash` of `run_world(salt, 160, defaults)` recorded before
+    /// the physical engine existed (phase 02.4); `physical.rules = kinematic`
+    /// must reproduce them for as long as the kinematic rules exist.
+    const KINEMATIC_WORLD_BITS_N160: [(u64, &str); 3] = [
+        (
+            31,
+            "29d961731718ca4656800d8ee3f7b42ba928383f9a03e6e47a1e0a5c2a2a12ec",
+        ),
+        (
+            1,
+            "3edf032b1643c5f9b6edc4fd14e61623aab64dde4504abc419259fd9a03b85d7",
+        ),
+        (
+            7,
+            "4161606a8c798502dbc467829e2686fe382e6b03b666bfb49772106db8371b2e",
+        ),
+    ];
+
+    #[test]
+    fn kinematic_rules_match_the_pinned_baseline() {
+        let p = TectonicsParams::default();
+        crate::par::set_threads(1);
+        let hashes: Vec<(u64, String)> = KINEMATIC_WORLD_BITS_N160
+            .iter()
+            .map(|&(salt, _)| (salt, world_bits_hash(&run_world(salt, 160, &p))))
+            .collect();
+        for ((salt, hash), (_, pinned)) in hashes.iter().zip(KINEMATIC_WORLD_BITS_N160) {
+            assert_eq!(
+                hash, pinned,
+                "salt {salt}: kinematic world bits moved; all: {hashes:?}"
+            );
+        }
+    }
+
     /// Two continents on a 96-cell torus, 20 cells apart, heading at each
     /// other at speed_max over an ocean plate at rest; steps run at
     /// `step_cells` until the first step after which their crust touches.

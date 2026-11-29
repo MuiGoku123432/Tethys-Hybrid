@@ -769,6 +769,116 @@ fn broad_pass_repeats_and_its_tiles_match_the_whole_grid() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// blake3 of every coarse field of a world history, little-endian, as hex.
+// note: deliberately duplicates the private `world_bits` of the history's unit
+// tests, field for field in the same order (two uses, one per test tree).
+fn history_hash(h: &WorldHistory) -> String {
+    let mut bits: Vec<u64> = Vec::new();
+    bits.extend(h.crust_type.iter().map(|&v| u64::from(v)));
+    bits.extend(h.plate_id.iter().map(|&v| u64::from(v)));
+    bits.extend(h.boundary_type.iter().map(|&v| u64::from(v)));
+    for field in [
+        &h.thickness,
+        &h.age,
+        &h.continental_fraction,
+        &h.plate_travel,
+    ] {
+        bits.extend(field.iter().map(|v| v.to_bits()));
+    }
+    bits.extend(
+        h.collisions
+            .iter()
+            .map(|&(a, b)| u64::from(a) << 8 | u64::from(b)),
+    );
+    bits.push(h.compression.to_bits());
+    for f in &h.features {
+        bits.extend([u64::from(f.id), f.kind as u64, u64::from(f.plate)]);
+        for v in [f.body.0, f.body.1, f.at.0, f.at.1, f.birth_myr, f.size_km] {
+            bits.push(v.to_bits());
+        }
+    }
+    let mut hasher = blake3::Hasher::new();
+    for bit in bits {
+        hasher.update(&bit.to_le_bytes());
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
+/// Overrides that run the pre-physical-engine rules.
+fn kinematic_overrides() -> Overrides {
+    Overrides::default()
+}
+
+/// The kinematic-rules configuration of `seed` at `width` blocks.
+fn kinematic_config(seed: u64, width: i64) -> WorldConfig {
+    let mut overrides = kinematic_overrides();
+    overrides
+        .set("world_map.world_width_blocks", &width.to_string())
+        .expect("valid override");
+    WorldConfig::resolve(seed, &overrides).expect("resolves")
+}
+
+/// `history_hash` of the kinematic world history of each gate seed at 98,304
+/// blocks, recorded before the physical engine existed (phase 02.4).
+const KINEMATIC_HISTORY_GATE_SEEDS: [(u64, &str); 3] = [
+    (
+        1,
+        "e1c805403084a3aa2dfc2bba6b82fe94829df12039fb8e2d9ca9164a87e38feb",
+    ),
+    (
+        2,
+        "97043ae37687e9145a66d6c16b3b87b4b135438a47ebdabc089604c336b39e56",
+    ),
+    (
+        2444543505858278042,
+        "da78663b5ccb11f93ff369adaf29add0c3771c16a45c25cadf5ea51c4fbce1a6",
+    ),
+];
+
+/// blake3 of the broad height (f32, little-endian) of seed 1 at 98,304 blocks
+/// with the kinematic rules, recorded before the physical engine existed.
+const KINEMATIC_BROAD_SEED1: &str =
+    "efdea4f4037af2d82f06de6d5fef0ee9b5d9872c6c20f7a7f50e851a876ab564";
+
+/// With the kinematic rules the world history is bit-identical to the one
+/// before the physical engine (phase 02.4, PHY-01).
+#[test]
+#[ignore = "three 98,304-block world histories; run with --ignored"]
+fn kinematic_histories_match_the_pinned_baseline_on_the_gate_seeds() {
+    all_threads();
+    let hashes: Vec<(u64, String)> = KINEMATIC_HISTORY_GATE_SEEDS
+        .iter()
+        .map(|&(seed, _)| {
+            let config = kinematic_config(seed, 100_000);
+            let h = world_history(&config.spec, &config.tectonics).expect("world history runs");
+            (seed, history_hash(&h))
+        })
+        .collect();
+    eprintln!("kinematic histories: {hashes:?}");
+    for ((seed, hash), (_, pinned)) in hashes.iter().zip(KINEMATIC_HISTORY_GATE_SEEDS) {
+        assert_eq!(hash, pinned, "seed {seed}: kinematic history moved");
+    }
+}
+
+/// With the kinematic rules the broad heights of seed 1 at 98,304 blocks are
+/// bit-identical to the ones before the physical engine.
+#[test]
+#[ignore = "a 98,304-block world history and a broad pass; run with --ignored"]
+fn kinematic_broad_heights_match_the_pinned_baseline() {
+    all_threads();
+    let config = kinematic_config(1, 100_000);
+    let h = world_history(&config.spec, &config.tectonics).expect("world history runs");
+    let crop = Crop::from_history(&h, &config.spec.geometry);
+    let broad = broad_pass(&config.spec, &h, &crop, &config.broad).expect("broad pass runs");
+    let mut hasher = blake3::Hasher::new();
+    for v in &broad.height {
+        hasher.update(&v.to_le_bytes());
+    }
+    let hash = hasher.finalize().to_hex().to_string();
+    eprintln!("broad seed 1: {hash}");
+    assert_eq!(hash, KINEMATIC_BROAD_SEED1, "kinematic broad heights moved");
+}
+
 /// With zero detail noise, zero fold amplitude and zero smoothing width, the
 /// broad height is the broad crust elevation bit for bit.
 #[test]
