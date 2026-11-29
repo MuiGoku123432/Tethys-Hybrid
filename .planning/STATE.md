@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "02.4"
 current_phase_name: "Physical engine: layered mantle and subduction"
 status: executing
-stopped_at: Completed 02.3-06-PLAN.md
-last_updated: "2026-11-29T07:07:18.357Z"
+stopped_at: Completed 02.4-01-PLAN.md
+last_updated: "2026-11-29T14:33:18.036Z"
 last_activity: 2026-11-27
 last_activity_desc: Phase 02.3 execution started
-state_head: b614e3c8c7adfd95200210d0bef023166fd0ef24
+state_head: dec17eda2b18dc08e1aa6ddf1c6627f7c8b6dca4
 progress:
   total_phases: 17
   completed_phases: 4
   total_plans: 60
-  completed_plans: 54
+  completed_plans: 55
 milestone_name: POC
 ---
 
@@ -120,6 +120,7 @@ Progress: [███░░░░░░░] 33%
 | Phase 02.3 P04 | 48 min | 3 tasks | 15 files |
 | Phase 02.3 P05 | 105 min | 3 tasks | 13 files |
 | Phase 02.3 P06 | 40 min | 2 tasks | 9 files |
+| Phase 02.4 P01 | 7h wall | 2 tasks | 22 files |
 
 ## Accumulated Context
 
@@ -253,6 +254,9 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 02.3]: LOD reads never demand or wait: a region not Done is left to the broad pass and the exact flag is cleared (D-08)
 - [Phase 02.3]: fillLodTile keeps the add-on patch signature in this repo; columnAt and fillChunk stay exact and may wait (D-07)
 - [Phase 02.3]: DH re-requests (regenerateLeaf) a tile filled from the broad pass only when DH internals are present; DhInternals stays the only class naming them
+- [Phase 02.4]: Physical rules are default; Kinematic reproduces the pre-phase engine bit for bit (pinned world bits, gate-seed histories, seed 1 broad heights)
+- [Phase 02.4]: swell_at stays on in both modes; continental_swell_m is skipped when dynamic topography is present
+- [Phase 02.4]: slab_density_scale default 0.15 kept: gate-seed extremes -576 to +141 m, land share unchanged to one decimal
 
 ### Pending Todos
 
@@ -297,6 +301,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-28T16:42:16.083Z
-Stopped at: Completed 02.3-06-PLAN.md
+Last session: 2026-11-29T14:33:17.842Z
+Stopped at: Completed 02.4-01-PLAN.md
 Resume file: None
