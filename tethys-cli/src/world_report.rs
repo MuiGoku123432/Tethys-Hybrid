@@ -13,7 +13,7 @@ use tethys_engine::report::world::{
     LEVEL_UPLAND_HALF_WINDOW_M, LEVEL_UPLAND_HEIGHTS_M, LEVEL_UPLAND_RELIEF_M,
     PLATEAU_STRENGTH_MIN, PLATEAU_TOP_STRENGTH, RANGE_HEADLINE_M, RANGE_MIN_ELONGATION,
     RANGE_MIN_KM2, RANGE_MIN_LENGTH_KM, SEA_LEVEL_M, SEAM_FACTOR, SEAM_SLACK_M, SWAP_MAX_M,
-    SWAP_MEAN_M, SWAP_WINDOW_M, Upland, WorldReport, world_report,
+    SWAP_MEAN_M, SWAP_WINDOW_M, SWELL_MIN_M, Upland, WorldReport, world_report,
 };
 use tethys_engine::stages::tectonics::history::{EventKind, RETRO_ARC_CODE};
 use tethys_engine::world;
@@ -23,6 +23,8 @@ use crate::{OverrideArgs, ReportArgs, build_options, build_overrides, set_thread
 
 pub(crate) const GIB: f64 = (1u64 << 30) as f64;
 const MIB: f64 = (1u64 << 20) as f64;
+/// The most swells the report lists, largest first.
+const MAX_SWELL_LINES: usize = 8;
 
 fn memory() -> String {
     world::peak_memory_bytes().map_or_else(
@@ -277,6 +279,43 @@ fn print_report(r: &WorldReport) {
             COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK / 1000.0
         ),
         None => println!("dynamic topography: off [physical.rules = kinematic]"),
+    }
+    let plumes = &r.plumes;
+    println!(
+        "plumes: {}, born {:.0}-{:.0} Myr, flux {:.0}-{:.0} kg/s, {} hotspot volcanoes [plumes born \
+         at upwelling maxima of slab-only solves during the history; hashed world-fixed plumes \
+         when physical.rules = kinematic]",
+        plumes.count,
+        plumes.born_myr.0,
+        plumes.born_myr.1,
+        plumes.flux_kg_s.0,
+        plumes.flux_kg_s.1,
+        plumes.hotspot_volcanoes
+    );
+    match &r.swells {
+        Some(swells) => {
+            let highs = swells.lines.iter().filter(|l| l.peak_m > 0.0).count();
+            let lows = swells.lines.len() - highs;
+            println!(
+                "swells: {highs} above +{SWELL_MIN_M:.0} m, {lows} below -{SWELL_MIN_M:.0} m \
+                 [wrapped regions of the air-loaded dynamic topography on the {:.1} km solve grid]",
+                swells.cell_km
+            );
+            for line in swells.lines.iter().take(MAX_SWELL_LINES) {
+                println!(
+                    "swell: {:+.0} m peak over {:.0} km2, {:.0} % plume / {:.0} % slab, depth \
+                     {:.0}-{:.0} km [one wrapped region; source share by summed magnitude; depth = \
+                     the layer contributing most at most of its cells]",
+                    line.peak_m,
+                    line.area_km2,
+                    100.0 * line.plume_share,
+                    100.0 * (1.0 - line.plume_share),
+                    line.top_km,
+                    line.bottom_km
+                );
+            }
+        }
+        None => println!("swells: off [physical.rules = kinematic]"),
     }
     let side_km = r.playable_blocks as f64 * WORLD_METRES_PER_BLOCK / 1000.0;
     let land_km2 = (r.land_share * side_km * side_km).max(f64::MIN_POSITIVE);

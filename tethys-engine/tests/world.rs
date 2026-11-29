@@ -982,6 +982,166 @@ fn physical_dynamic_topography_is_finite_and_bounded_on_the_gate_seeds() {
     }
 }
 
+/// Under the physical rules plumes are born at upwelling maxima during the
+/// history, never before the first check, and their count lies in the 3-8
+/// band of the hashed plumes (MAN-02). A plume's hotspot chain ages away from
+/// it along the plate's motion: among the hotspot volcanoes near a plume,
+/// older ones lie farther from it.
+#[test]
+#[ignore = "three world histories at the gate width; run with --ignored"]
+fn emergent_plumes_are_earth_like_in_number() {
+    use tethys_engine::torus::wrap_offset;
+    all_threads();
+    let cell_km = COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK / 1000.0;
+    let mut misses: Vec<String> = Vec::new();
+    for seed in GATE_SEEDS {
+        let spec = world_at(seed, gate_width());
+        let h = world_history(
+            &spec,
+            &TectonicsParams::default(),
+            &PhysicalParams::default(),
+        )
+        .expect("world history runs");
+        let births: Vec<String> = h
+            .plumes
+            .iter()
+            .map(|p| format!("{:.0} Myr {:.0} kg/s", p.born_myr, p.flux_kg_s))
+            .collect();
+        eprintln!(
+            "seed {seed}: {} plumes (separation {} km): {}",
+            h.plumes.len(),
+            PhysicalParams::default().plume_separation_km,
+            births.join(", ")
+        );
+        if !(3..=8).contains(&h.plumes.len()) {
+            misses.push(format!("seed {seed}: {} plumes", h.plumes.len()));
+        }
+        // The first check runs at the end of the step nearest 10 Myr.
+        let dt = h.t_end_myr / h.steps as f64;
+        if h.plumes.iter().any(|p| p.born_myr < 10.0 - dt) {
+            misses.push(format!("seed {seed}: a plume before the first check"));
+        }
+        let w = h.n as f64;
+        let hotspots: Vec<_> = h
+            .features
+            .iter()
+            .filter(|f| f.kind == FeatureKind::Hotspot)
+            .collect();
+        for (k, p) in h.plumes.iter().enumerate() {
+            // (distance from the plume in km, age in Myr) of the volcanoes near it.
+            let mut near: Vec<(f64, f64)> = hotspots
+                .iter()
+                .map(|f| {
+                    let (dx, dz) = (
+                        wrap_offset(p.at.0, f.at.0, w),
+                        wrap_offset(p.at.1, f.at.1, w),
+                    );
+                    (
+                        (dx * dx + dz * dz).sqrt() * cell_km,
+                        h.t_end_myr - f.birth_myr,
+                    )
+                })
+                .filter(|&(d, age)| {
+                    d <= CHAIN_RADIUS_KM && age <= CHAIN_AGE_MYR && age <= h.t_end_myr - p.born_myr
+                })
+                .collect();
+            near.sort_by(|a, b| a.0.total_cmp(&b.0).then(b.1.total_cmp(&a.1)));
+            let spread_km = near.last().map_or(0.0, |v| v.0);
+            if near.len() < 3 || spread_km < CHAIN_MIN_SPREAD_KM {
+                eprintln!(
+                    "  plume {k}: {} volcanoes near, spread {spread_km:.0} km: the plate over it \
+                     is at rest, no chain to judge",
+                    near.len()
+                );
+                continue;
+            }
+            let (mut ordered, mut pairs) = (0usize, 0usize);
+            for (a, va) in near.iter().enumerate() {
+                for vb in &near[a + 1..] {
+                    pairs += 1;
+                    ordered += usize::from(va.1 <= vb.1);
+                }
+            }
+            let share = ordered as f64 / pairs as f64;
+            eprintln!(
+                "  plume {k}: {} volcanoes near, {:.0} % of pairs older with distance",
+                near.len(),
+                100.0 * share
+            );
+            if share < 0.8 {
+                misses.push(format!(
+                    "seed {seed} plume {k}: ages do not grow with distance ({share:.2})"
+                ));
+            }
+        }
+    }
+    assert!(misses.is_empty(), "{misses:#?}");
+}
+
+/// Hotspot volcanoes within this distance of a plume and no older than
+/// `CHAIN_AGE_MYR` are taken to be its chain (older ones may have come round
+/// the wrapped world and back).
+const CHAIN_RADIUS_KM: f64 = 1000.0;
+const CHAIN_AGE_MYR: f64 = 20.0;
+/// A chain shorter than this has not spread along any plate motion.
+const CHAIN_MIN_SPREAD_KM: f64 = 50.0;
+
+/// Under the physical rules a swell that plumes mostly make (plume share of at
+/// least one half) rises 300-1,000 m, a band around the 400-800 m target that
+/// leaves room for the slab troughs superposed on it, and every gate seed has
+/// at least one such swell (D-04).
+#[test]
+#[ignore = "three world histories at the gate width; run with --ignored"]
+fn hotspot_swells_land_in_the_target_band() {
+    use tethys_engine::report::world::swells;
+    all_threads();
+    let mut misses: Vec<String> = Vec::new();
+    for seed in GATE_SEEDS {
+        let spec = world_at(seed, gate_width());
+        let h = world_history(
+            &spec,
+            &TectonicsParams::default(),
+            &PhysicalParams::default(),
+        )
+        .expect("world history runs");
+        let diag = h
+            .mantle
+            .as_ref()
+            .expect("the physical rules solve the mantle");
+        let report = swells(diag);
+        eprintln!(
+            "seed {seed}: {} plumes, {} swells on the {:.1} km solve grid",
+            h.plumes.len(),
+            report.lines.len(),
+            report.cell_km
+        );
+        let mut plume_swells = 0;
+        for line in &report.lines {
+            eprintln!(
+                "  swell: {:+.0} m peak over {:.0} km2, {:.0} % plume, depth {:.0}-{:.0} km",
+                line.peak_m,
+                line.area_km2,
+                100.0 * line.plume_share,
+                line.top_km,
+                line.bottom_km
+            );
+            if line.plume_share >= 0.5 {
+                plume_swells += 1;
+                if !(300.0..=1000.0).contains(&line.peak_m) {
+                    misses.push(format!(
+                        "seed {seed}: a plume swell peaks at {:+.0} m",
+                        line.peak_m
+                    ));
+                }
+            }
+        }
+        if plume_swells == 0 {
+            misses.push(format!("seed {seed}: no plume-dominated swell"));
+        }
+    }
+    assert!(misses.is_empty(), "{misses:#?}");
+}
+
 /// Under the physical rules every gate seed has all three upper-plate regimes
 /// on continental crust, and its trench margins have both causes (SUB-03).
 #[test]

@@ -17,11 +17,12 @@ use crate::params::{
     COARSE_CELL_BLOCKS, DETAIL_CELL_BLOCKS, REGION_CORE_CELLS, WORLD_METRES_PER_BLOCK,
 };
 use crate::pipeline::EngineError;
+use crate::stages::tectonics::MantleDiag;
 use crate::stages::tectonics::features::FeatureKind;
 use crate::stages::tectonics::history::{
-    CONTINENTAL, Cause, EventKind, MarginRecord, REGIME_EXTENDING, RETRO_ARC_CODE,
+    CONTINENTAL, Cause, EventKind, MarginRecord, PlumeRecord, REGIME_EXTENDING, RETRO_ARC_CODE,
 };
-use crate::torus::wrap_period;
+use crate::torus::{self, wrap_period};
 use crate::world::{RegionJobs, World, WorldRegions};
 
 use super::components;
@@ -73,6 +74,10 @@ pub const HEADROOM_EDGES_M: [f32; 4] = [3000.0, 4000.0, 5000.0, 6000.0];
 /// The headroom line gives the height of belt ground at or above this, in
 /// metres, by history setting.
 pub const HEADROOM_BELT_MIN_M: f32 = 1000.0;
+
+/// A swell or a basin of the dynamic topography is a wrapped region at least
+/// this high (or low) in metres.
+pub const SWELL_MIN_M: f64 = 100.0;
 
 /// Hillshades a `w` x `h` row-major height grid at the given metres per cell,
 /// returning one shade per cell.
@@ -723,6 +728,128 @@ fn belt_heights(heights: &mut [f32], cell_km2: f64) -> BeltHeights {
     }
 }
 
+/// The plumes of a world history.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlumeSummary {
+    pub count: usize,
+    /// Earliest and latest birth, Myr (0 and 0 when there are none).
+    pub born_myr: (f64, f64),
+    /// Smallest and largest buoyancy flux, kg/s (0 and 0 when there are none).
+    pub flux_kg_s: (f64, f64),
+    /// Present hotspot volcanoes, on any crust.
+    pub hotspot_volcanoes: usize,
+}
+
+/// One wrapped region of the present dynamic topography, at least
+/// `SWELL_MIN_M` above or below zero.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SwellLine {
+    /// Largest height in the region (or the lowest, for a basin), metres.
+    pub peak_m: f64,
+    pub area_km2: f64,
+    /// Share of the region's summed magnitude that comes from plumes, the rest
+    /// from slabs.
+    pub plume_share: f64,
+    /// Depth band, km, of the layer that contributes most at most of its cells.
+    pub top_km: f64,
+    pub bottom_km: f64,
+}
+
+/// The swells and basins of the present solve, largest first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SwellReport {
+    /// Kilometres per solve cell.
+    pub cell_km: f64,
+    pub lines: Vec<SwellLine>,
+}
+
+/// The plume summary of `plumes` and the `hotspots` volcanoes they dropped.
+pub fn plume_summary(plumes: &[PlumeRecord], hotspots: usize) -> PlumeSummary {
+    let span = |pick: fn(&PlumeRecord) -> f64| {
+        plumes
+            .iter()
+            .map(pick)
+            .fold(None, |acc: Option<(f64, f64)>, v| {
+                Some(acc.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v))))
+            })
+    };
+    PlumeSummary {
+        count: plumes.len(),
+        born_myr: span(|p| p.born_myr).unwrap_or((0.0, 0.0)),
+        flux_kg_s: span(|p| p.flux_kg_s).unwrap_or((0.0, 0.0)),
+        hotspot_volcanoes: hotspots,
+    }
+}
+
+/// The wrapped regions of `diag`'s slab plus plume topography at or above
+/// `SWELL_MIN_M` and, separately, at or below minus it, largest first (equal
+/// areas keep highs before lows and scan order). Each region's plume share is
+/// its summed plume magnitude over its summed plume and slab magnitudes, and
+/// its depth band that of the layer most often dominant among its cells.
+pub fn swells(diag: &MantleDiag) -> SwellReport {
+    let m = diag.m;
+    let cell_km2 = diag.cell_km * diag.cell_km;
+    let total: Vec<f64> = diag
+        .slab_m
+        .iter()
+        .zip(&diag.plume_m)
+        .map(|(&a, &b)| f64::from(a) + f64::from(b))
+        .collect();
+    let mut lines = Vec::new();
+    for high in [true, false] {
+        let mask: Vec<bool> = total
+            .iter()
+            .map(|&v| {
+                if high {
+                    v >= SWELL_MIN_M
+                } else {
+                    v <= -SWELL_MIN_M
+                }
+            })
+            .collect();
+        let (label, count) = torus::components(&mask, m);
+        let count = count as usize;
+        let layers = usize::from(u8::MAX) + 1;
+        let mut cells = vec![0usize; count];
+        let mut peak = vec![0.0_f64; count];
+        let mut plume = vec![0.0_f64; count];
+        let mut slab = vec![0.0_f64; count];
+        let mut votes = vec![vec![0u32; layers]; count];
+        for (c, &l) in label.iter().enumerate() {
+            if l == u32::MAX {
+                continue;
+            }
+            let l = l as usize;
+            cells[l] += 1;
+            if total[c].abs() > peak[l].abs() {
+                peak[l] = total[c];
+            }
+            plume[l] += f64::from(diag.plume_m[c]).abs();
+            slab[l] += f64::from(diag.slab_m[c]).abs();
+            votes[l][usize::from(diag.dominant_layer[c])] += 1;
+        }
+        for l in 0..count {
+            let layer = (0..layers)
+                .max_by_key(|&k| (votes[l][k], std::cmp::Reverse(k)))
+                .map_or(0, |k| k as u8);
+            let (top_km, bottom_km) = MantleDiag::band_km(layer).unwrap_or((0.0, 0.0));
+            let weight = plume[l] + slab[l];
+            lines.push(SwellLine {
+                peak_m: peak[l],
+                area_km2: cells[l] as f64 * cell_km2,
+                plume_share: if weight > 0.0 { plume[l] / weight } else { 0.0 },
+                top_km,
+                bottom_km,
+            });
+        }
+    }
+    lines.sort_by(|a, b| b.area_km2.total_cmp(&a.area_km2));
+    SwellReport {
+        cell_km: diag.cell_km,
+        lines,
+    }
+}
+
 /// The world report of one created world.
 #[derive(Debug, Clone)]
 pub struct WorldReport {
@@ -761,6 +888,11 @@ pub struct WorldReport {
     /// air-loaded mantle dynamic topography over the history's n x n cells of
     /// the whole wrapped domain; `None` under the kinematic rules.
     pub dynamic_topography_m: Option<[f64; 4]>,
+    /// The plumes and the hotspot volcanoes they dropped.
+    pub plumes: PlumeSummary,
+    /// The swells and basins of the dynamic topography; `None` under the
+    /// kinematic rules.
+    pub swells: Option<SwellReport>,
     /// Area in km2 of land broad cells of the playable square that are level
     /// (`level_cells`: height range in the window of about 10 km at most
     /// `LEVEL_UPLAND_RELIEF_M`) and at or above each `LEVEL_UPLAND_HEIGHTS_M`
@@ -1045,6 +1177,16 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
                     quantile(&mut v, 1.0),
                 ]
             }),
+        plumes: plume_summary(
+            &world.history.plumes,
+            world
+                .history
+                .features
+                .iter()
+                .filter(|f| f.kind == FeatureKind::Hotspot)
+                .count(),
+        ),
+        swells: world.history.mantle.as_ref().map(swells),
         level_upland_km2: level_upland_cells.map(|c| c as f64 * cell_km2),
         level_upland_retro_arc_km2: level_retro_arc_cells as f64 * cell_km2,
         plateau_km2: plateau_cells as f64 * cell_km2,
@@ -1163,6 +1305,68 @@ mod tests {
         ];
         let km = regime_cause_km(&margins, 5.0).expect("margins recorded");
         assert_eq!(km, [[10.0, 0.0], [0.0, 5.0], [5.0, 5.0]]);
+    }
+
+    /// Regions are wrapped, sorted by area, and carry their source share, peak
+    /// and depth band.
+    #[test]
+    fn swells_trace_each_region_to_its_source_and_layer() {
+        let m = 8;
+        let mut diag = MantleDiag {
+            m,
+            cell_km: 10.0,
+            slab_m: vec![0.0; m * m],
+            plume_m: vec![0.0; m * m],
+            dominant_layer: vec![0; m * m],
+        };
+        // A plume swell across the seam: columns 7 and 0, rows 2-3 (4 cells).
+        for (i, j) in [(7, 2), (0, 2), (7, 3), (0, 3)] {
+            diag.plume_m[j * m + i] = 300.0;
+            diag.slab_m[j * m + i] = 50.0;
+            diag.dominant_layer[j * m + i] = 1;
+        }
+        diag.plume_m[2 * m] = 500.0;
+        // A slab basin of 2 cells, dominated by the 410-660 km layer.
+        for i in 3..5 {
+            diag.slab_m[6 * m + i] = -400.0;
+            diag.dominant_layer[6 * m + i] = 3;
+        }
+        // Under the threshold: not a region.
+        diag.slab_m[5 * m + 5] = 99.0;
+        let report = swells(&diag);
+        assert_eq!(report.cell_km, 10.0);
+        assert_eq!(report.lines.len(), 2);
+        let (high, low) = (&report.lines[0], &report.lines[1]);
+        assert_eq!(high.area_km2, 400.0);
+        assert_eq!(high.peak_m, 550.0);
+        assert!((high.plume_share - 1400.0 / 1600.0).abs() < 1e-9);
+        assert_eq!((high.top_km, high.bottom_km), (100.0, 250.0));
+        assert_eq!(low.area_km2, 200.0);
+        assert_eq!(low.peak_m, -400.0);
+        assert_eq!(low.plume_share, 0.0);
+        assert_eq!((low.top_km, low.bottom_km), (410.0, 660.0));
+    }
+
+    #[test]
+    fn the_plume_summary_spans_births_and_fluxes() {
+        let plume = |born_myr: f64, flux_kg_s: f64| PlumeRecord {
+            at: (0.0, 0.0),
+            born_myr,
+            flux_kg_s,
+        };
+        let none = plume_summary(&[], 0);
+        assert_eq!(
+            (none.count, none.born_myr, none.flux_kg_s),
+            (0, (0.0, 0.0), (0.0, 0.0))
+        );
+        let some = plume_summary(
+            &[plume(30.0, 600.0), plume(10.0, 900.0), plume(70.0, 400.0)],
+            12,
+        );
+        assert_eq!(some.count, 3);
+        assert_eq!(some.born_myr, (10.0, 70.0));
+        assert_eq!(some.flux_kg_s, (400.0, 900.0));
+        assert_eq!(some.hotspot_volcanoes, 12);
     }
 
     #[test]
