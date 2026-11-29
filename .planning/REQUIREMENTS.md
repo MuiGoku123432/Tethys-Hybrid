@@ -84,8 +84,8 @@ Scope of milestone v1.0 (the POC, DEC-05). Each maps to exactly one roadmap phas
 - [ ] **MAN-03**: Dynamic topography carries a rate in m/Myr from snapshot differences and an age in Myr uplifted, stored on the history; swell sizes land in the user's target table.
 - [ ] **MAN-04**: Hotspots on continental crust: swell and bulge at the active end, thermal sinking along the track, and a track record with position and age per point.
 - [ ] **MAN-05**: A basal shear traction field under the lid comes from the same solve and is stored for 02.5, consumed by nothing.
-- [ ] **SUB-01**: Per trench front cell, slab buoyancy and plate motion give a trench velocity that replaces the constant regime offset.
-- [ ] **SUB-02**: Slab dip comes from slab age, convergence rate and upper-plate velocity; arc distance = arc_scale 0.5 x slab depth under the arc / tan(dip), varying along strike.
+- [x] **SUB-01**: Per trench front cell, slab buoyancy and plate motion give a trench velocity that replaces the constant regime offset.
+- [x] **SUB-02**: Slab dip comes from slab age, convergence rate and upper-plate velocity; arc distance = arc_scale 0.5 x slab depth under the arc / tan(dip), varying along strike.
 - [ ] **SUB-03**: The upper-plate regime comes from the upper-plate velocity relative to the trench; all three regimes occur on seeds 2444543505858278042 and 1.
 - [x] **PHY-01**: A world-only `physical` section holds the enum `rules` (default Physical) and the physical knobs; it is hashed into the world key; Kinematic reproduces the pre-phase history bit for bit.
 - [ ] **PHY-02**: `tethys report --world` names each swell's source (slab or plume, with depth band and amplitude) and each regime's cause (rollback or upper-plate velocity).
@@ -199,8 +199,8 @@ Which phases cover which requirements. Each requirement maps to exactly one phas
 | MAN-03 | Phase 02.4 | Pending |
 | MAN-04 | Phase 02.4 | Pending |
 | MAN-05 | Phase 02.4 | Pending |
-| SUB-01 | Phase 02.4 | Pending |
-| SUB-02 | Phase 02.4 | Pending |
+| SUB-01 | Phase 02.4 | Complete |
+| SUB-02 | Phase 02.4 | Complete |
 | SUB-03 | Phase 02.4 | Pending |
 | PHY-01 | Phase 02.4 | Complete |
 | PHY-02 | Phase 02.4 | Pending |

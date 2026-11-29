@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "02.4"
 current_phase_name: "Physical engine: layered mantle and subduction"
 status: executing
-stopped_at: Completed 02.4-01-PLAN.md
-last_updated: "2026-11-29T14:33:18.036Z"
+stopped_at: Completed 02.4-02-PLAN.md
+last_updated: "2026-11-29T15:25:23.734Z"
 last_activity: 2026-11-27
 last_activity_desc: Phase 02.3 execution started
-state_head: dec17eda2b18dc08e1aa6ddf1c6627f7c8b6dca4
+state_head: ef2b433a9e2563182429e093c04642fde1f7e324
 progress:
   total_phases: 17
   completed_phases: 4
   total_plans: 60
-  completed_plans: 55
+  completed_plans: 56
 milestone_name: POC
 ---
 
@@ -121,6 +121,7 @@ Progress: [███░░░░░░░] 33%
 | Phase 02.3 P05 | 105 min | 3 tasks | 13 files |
 | Phase 02.3 P06 | 40 min | 2 tasks | 9 files |
 | Phase 02.4 P01 | 7h wall | 2 tasks | 22 files |
+| Phase 02.4 P02 | 49 min | 2 tasks | 11 files |
 
 ## Accumulated Context
 
@@ -257,6 +258,8 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 02.4]: Physical rules are default; Kinematic reproduces the pre-phase engine bit for bit (pinned world bits, gate-seed histories, seed 1 broad heights)
 - [Phase 02.4]: swell_at stays on in both modes; continental_swell_m is skipped when dynamic topography is present
 - [Phase 02.4]: slab_density_scale default 0.15 kept: gate-seed extremes -576 to +141 m, land share unchanged to one decimal
+- [Phase 02.4]: 02.4-02: R stays unclamped in factored form so zero gain and anchor reproduce the kinematic rule bit for bit; the 50 mm/yr cap bounds the reported trench velocity only
+- [Phase 02.4]: 02.4-02: back-arc band inner edge shifts with each front cell's own arc distance; retro-arc wedge edge stays scalar
 
 ### Pending Todos
 
@@ -301,6 +304,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-29T14:33:17.842Z
-Stopped at: Completed 02.4-01-PLAN.md
+Last session: 2026-11-29T15:25:23.533Z
+Stopped at: Completed 02.4-02-PLAN.md
 Resume file: None
