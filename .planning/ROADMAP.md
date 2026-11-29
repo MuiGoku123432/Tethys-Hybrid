@@ -30,7 +30,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [ ] **Phase 02.3: Finite World in Game** (INSERTED) - The mod catches up: Minecraft builds the finite world (JNI, chunk generator, endless ocean past the edge, spawn, background regions, distant terrain)
 - [ ] **Phase 02.4: Physical engine: layered mantle and subduction** (INSERTED) - Mantle flow solved per depth layer and a semi-analytic subduction model replace swell noise, fixed plumes and the regime rule, on today's history
 - [ ] **Phase 02.5: Physical engine: lithosphere spike** (INSERTED) - A small measured test of force-balanced plates and a thin viscous sheet; go or no-go on the swap
-- [ ] **Phase 02.6: Physical engine: history swap** (INSERTED) - The physical history builds whole worlds behind a world setting, with an adapter into `WorldHistory` and an A/B flyover against the kinematic history
+- [ ] **Phase 02.6: Physical engine: history swap** (INSERTED) - The physical history builds whole worlds behind a world setting, passing physical fields straight through with a belt classifier, and an A/B flyover against the kinematic history
 - [ ] **Phase 02.7: Physical engine: belts, foothills and old ranges** (INSERTED) - High-bodied belts with foothills, old worn ranges, gentle uplands and passes; carries the goal and baseline of the earlier Phase 02.4
 - [ ] **Phase 02.8: Physical engine: lithosphere with memory** (INSERTED, optional) - Strength that weakens with strain and heals, so rifts and reactivation follow old scars
 - [ ] **Phase 3: Rivers Drain the Continent** - Lake-aware drainage and implicit erosion over rock strata, with leak and sink checks, tracing, tuning, reports and first measured speeds
@@ -337,7 +337,7 @@ Plans:
 **New engine section (Phases 02.4 to 02.8), shared context:**
 - **Decision.** The user wants to try the physical simulation route, in the same repo, by swapping the plate history. This invokes the fallback DEC-P12-01 reserved. The kinematic history stays as the baseline until the physical one wins a flyover.
 - **Model (front-runner, user 2026-11-28).** Plates moved by force balance (slab pull, ridge push, mantle drag, collision resistance); continental lithosphere as a thin viscous sheet with a strength map, so crust thickens by mass balance; a 3D mantle solved per depth layer (viscosity varies with depth only). True 3D convection is parked on cost.
-- **Swap point.** `world_history_reporting(...)` returning `WorldHistory`; the cut, broad pass, regions, column function, JNI and viewer read only that struct. Crust, uplift, relief, broad and region code branches on rule labels (orogeny codes, `wedge_position`, `belt_pos`, `belt_fill`, `upper_plate_regime`), so the swap is an adapter first and a migration second.
+- **Swap point.** `world_history_reporting(...)` returning `WorldHistory`; the cut, broad pass, regions, column function, JNI and viewer read only that struct. Most crust, uplift, relief, broad and region code reads physical quantities (thickness, age, strain); the rule labels (orogeny codes, `wedge_position`, `belt_pos`, `belt_fill`, `upper_plate_regime`) are read in few places. So there is no full adapter (user 2026-11-28): physical fields pass through, belt type comes from a classifier, and the rule leftovers are uprooted (Phase 02.6).
 - **What the user is building for.** Realistic geography with the grandness of Earth and a fantastical feel; long travel by Create trains (including physics trains, Loconautics) and Create Aeronautics airships; long views with Voxy. The landform list is the [vision register](VISION-REGISTER.md).
 - **Four rules every phase in this section is judged by (user-approved 2026-11-28):**
   1. *Horizon rule:* the next big landform is visible before it is reached.
@@ -394,7 +394,12 @@ Plans:
 
 **Scope:**
 - The physical history behind a world setting that enters the world key, so worlds of both kinds share the cache.
-- An adapter that derives the `WorldHistory` and `PresentFields` values downstream stages read (orogeny codes, ages, fold direction, wedge and belt fields) from physical fields (thickness, velocity, strain, age), so crust, uplift, relief, broad and region run unchanged.
+- No full adapter (user 2026-11-28). Fields that are already physical pass straight through: crust type, thickness, age, strain, fold direction, closing and shear rates, boundary distance, deformation age, sediment cover.
+- A permanent belt classifier derives belt type (the orogeny codes) and the event log from the physical fields, for the viewer, the report and the belts-traced check.
+- Rule leftovers are uprooted, not faked: `wedge_position`, `belt_pos`, `belt_fill` and the regime codes. Their readers (mostly fold and foothill placement in the uplift stage) read strain when the physical history is selected. The kinematic path keeps its own placement for as long as it stays selectable.
+- Flexure, seafloor depth, shelves, coasts and region seams carry over unchanged.
+- Size of the job, rough keyword count 2026-11-28: about 120 lines in crust, uplift, relief, broad and region mention rule labels, against about 480 that read physical fields. One labelled branch can gate a lot of logic, so plan-phase should trace the readers properly.
+- Accepted cost: the A/B flyover compares two changes at once, the history and the fold placement.
 - Tuning of starting conditions and material settings until the world gate passes without steering.
 - Progress reporting, the history sidecar and reopen keep working.
 
@@ -423,11 +428,12 @@ Plans:
 
 **Scope to settle in discuss-phase:**
 - Belt bodies: an orogen size law (belt width, crest height and crust thickness from incoming crust against erosional efficiency) and lower-crust flow at plateau edges, as closures below the sheet's grid.
+- Belt continuity (carried from the earlier Phase 02.4): belts more continuous along strike, with enough crustal thickening that belt bodies stand high (an erosion budget), not just narrow spines of high peaks. Read together with passes: one continuous high body with saddles in it, not a broken chain.
 - Foothills: a foreland fold-thrust belt at each active belt front, stepping down to the basin (register V15.006).
 - Old worn ranges (Appalachian type): old collision belts keep a decayed root, their fold grain and hard and soft rock bands, so Phase 3 can cut ridge-and-valley country (register V09.002, V09.003).
 - Gentle uplands (Ozark type): broad domes and arches that are not fold belts, as the base Phase 3 dissects into hill country (register V09.010, V16.002).
 - Passes: saddles and low gaps along every belt, from segmentation and transfer zones (register V15.004, committed 2026-11-28).
-- Downstream stages (crust, uplift, relief) move from rule labels to physical fields; the rules they replace are deleted.
+- The label readers left after 02.6 in crust, uplift and relief move to physical fields; rules with no reader left are deleted.
 - Erosion inside the history: a coarse erosion and sediment step to feed the size law, or a fixed erosional efficiency until Phase 3 (open).
 - Relief inside a 400 m cell: deterministic detail that follows rock and landform type (orogenic, old shield, basin, plateau, coast), the same function in game and viewer, with DH and Voxy LOD reads still consistent. The findings (`research/2026-11-28-sub-cell-relief-findings.md`, claude.ai Tethys project) recommend that it follows Phase 3 drainage (open).
 - What waits for Phase 3: valleys, drainage and ridge shapes made by erosion (the Phase 3 fold-to-erosion note). This phase supplies structure, rock and uplift and must not author river valleys.
