@@ -323,7 +323,28 @@ as JSON from `tethys serve`. Both use the engine and render core the CLI uses.
 
 ### Native viewer
 
-Run from the repository root (the cache is shared with the CLI):
+The default viewer opens the finite world. Run `cargo run --release -p tethys-viewer -- --seed 42`,
+zoom the map to a range or valley, then choose **3D relief**. Drag to orbit and scroll to zoom.
+The vertical scale is adjustable. At 1×, horizontal and vertical distances use the same units.
+Select **Map** to pick another area or **3D relief** again to refresh a snapshot as regions finish.
+
+To compare generator outputs without starting world generation, open one or two saved height tiles:
+
+```sh
+cargo run --release -p tethys-viewer -- --terrain baseline.tmap --compare candidate.tmap
+```
+
+Both tiles use the same camera, elevation colours and physical scale. A separate Rust
+generator can use `tethys_engine::mapfile::write` to export a single row-major
+`f32` layer named `height` in metres. For comparison, match the seed, origin in blocks,
+grid dimensions, tile coordinates and metres per cell. Engine and stage versions may differ.
+The 2D elevation layers use green lowlands and orange to red mountains. In 3D,
+blue seas give way to green lowlands, tan uplands, grey rock and snow-white peaks.
+Each 3D snapshot samples up to
+1,025 × 1,025 points for colour and hillshade and 385 × 385 for the terrain mesh.
+Zoom into a region on the 2D map before opening 3D to inspect it at finer spacing.
+
+To open the per-tile developer viewer, run from the repository root:
 
 ```sh
 cargo run --release -p tethys-viewer -- --seed 42 --k 0,0

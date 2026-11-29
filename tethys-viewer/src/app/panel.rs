@@ -8,8 +8,9 @@ use tethys_render::{Cmap, format_value};
 use super::App;
 use crate::view::step;
 
-const CMAPS: [Option<Cmap>; 5] = [
+const CMAPS: [Option<Cmap>; 6] = [
     None,
+    Some(Cmap::Elevation),
     Some(Cmap::Viridis),
     Some(Cmap::Vik),
     Some(Cmap::Categorical),
