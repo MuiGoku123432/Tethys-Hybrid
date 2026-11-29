@@ -344,15 +344,17 @@ Plans:
   2. *Walls, not spikes:* ranges rise as high fronts out of flat ground, with high bodies, not narrow spines.
   3. *Routes exist:* every range can be crossed somewhere (passes, valleys) and every basin can be reached; grades and curve room matter for trains.
   4. *Reads from the air:* from altitude the geography makes sense as one system.
-- **Research.** `research/2026-11-28-tectonic-engine-options-findings.md`, `research/2026-11-28-physical-engine-decisions.md` and `research/2026-11-28-intraplate-uplift-findings.md` in the claude.ai Tethys project (not yet in `docs/research/`). Papers were read at abstract level only; each phase starts with a full read of its sources.
+- **Research** (in `docs/research/`, copies of the claude.ai Tethys project docs): `2026-11-28-tectonic-engine-options-findings.md` (options and ranking), `2026-11-28-physical-engine-decisions.md` (the user's decisions), `2026-11-28-mantle-swell-and-hotspot-targets.md` (targets for 02.4), `2026-11-28-intraplate-uplift-findings.md` and `2026-11-28-sub-cell-relief-findings.md`. Papers were read at abstract level only and no PDFs were saved; each phase starts with a full read of its sources.
 - **Fallback.** If the 02.5 spike fails, the section continues as physics modules on the kinematic history: 02.6 is dropped and 02.7 is re-scoped.
 
 **Scope:**
 - Mantle: flow driven by slab and plume density on the wrapped domain, solved per horizontal wave with the engine's own FFT (Hager and O'Connell type). Outputs dynamic topography with a rate and an age, plume positions that plates drift over, and a basal drag field for 02.5.
 - Subduction: trench motion, slab dip and arc distance per margin from slab buoyancy and plate motion (Royden and Husson type), giving the shortening, neutral or extending regime behind the arc.
+- Swell and hotspot targets to tune toward are in `docs/research/2026-11-28-mantle-swell-and-hotspot-targets.md`: broad swells 300-1,000 m high and 400-1,000 km across, hotspot swells 400-800 m and 300-600 km, growth 50-150 m/Myr, each with a rate and an age.
+- Hotspot tracks are recorded on continental crust too (position and age), drawn by nothing yet, so the deferred volcanic landforms can be added later.
 - Start with a full read of Hager and O'Connell (1978, 1981) and Royden and Husson (2006), and a derivation for a flat periodic domain.
 
-**Out of scope:** plate motion (still kinematic here); sub-cell relief; river valleys.
+**Out of scope:** plate motion (still kinematic here); sub-cell relief; river valleys; calderas, hotspot lava plains, flood basalt plateaus, geysers and hot springs (register family V20, deferred until after the POC, user 2026-11-28).
 
 **Success Criteria** (draft, to confirm in discuss-phase):
   1. On the world path, swells come from the mantle solve and regimes from the subduction module; `tethys report` traces each swell and each regime to its cause. The swell noise and the regime offset rule are removed or switched off by default.
@@ -435,7 +437,7 @@ Plans:
 - Passes: saddles and low gaps along every belt, from segmentation and transfer zones (register V15.004, committed 2026-11-28).
 - The label readers left after 02.6 in crust, uplift and relief move to physical fields; rules with no reader left are deleted.
 - Erosion inside the history: a coarse erosion and sediment step to feed the size law, or a fixed erosional efficiency until Phase 3 (open).
-- Relief inside a 400 m cell: deterministic detail that follows rock and landform type (orogenic, old shield, basin, plateau, coast), the same function in game and viewer, with DH and Voxy LOD reads still consistent. The findings (`research/2026-11-28-sub-cell-relief-findings.md`, claude.ai Tethys project) recommend that it follows Phase 3 drainage (open).
+- Relief inside a 400 m cell: deterministic detail that follows rock and landform type (orogenic, old shield, basin, plateau, coast), the same function in game and viewer, with DH and Voxy LOD reads still consistent. The findings (`docs/research/2026-11-28-sub-cell-relief-findings.md`) recommend that it follows Phase 3 drainage (open).
 - What waits for Phase 3: valleys, drainage and ridge shapes made by erosion (the Phase 3 fold-to-erosion note). This phase supplies structure, rock and uplift and must not author river valleys.
 - Out of scope: in-game wrap and the creation screen (02.2.1).
 
