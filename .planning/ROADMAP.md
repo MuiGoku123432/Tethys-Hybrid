@@ -332,7 +332,7 @@ Plans:
 **Requirements**: MAN-01, MAN-02, MAN-03, MAN-04, MAN-05, SUB-01, SUB-02, SUB-03, PHY-01, PHY-02, PHY-03, PHY-04
 **Depends on:** Phase 02.3 (the game builds the same world as the viewer, so both change together through the shared column function)
 **Decided:** 2026-11-28 (user): Phases 02.4 onward are the new engine section. They replace the earlier Phase 02.4 "Mountain belts and Minecraft-scale relief", whose goal, baseline and criteria are carried in Phase 02.7.
-**Plans:** 2/5 plans executed
+**Plans:** 3/5 plans executed
 
 **New engine section (Phases 02.4 to 02.8), shared context:**
 - **Decision.** The user wants to try the physical simulation route, in the same repo, by swapping the plate history. This invokes the fallback DEC-P12-01 reserved. The kinematic history stays as the baseline until the physical one wins a flyover.
@@ -370,7 +370,7 @@ Plans:
 - [x] 02.4-02-PLAN.md — Subduction module: trench velocity from slab buoyancy and plate motion drives the regime (cause traced), dip from age, convergence rate and upper-plate velocity, per-cell arc distance
 
 **Wave 3** *(blocked on Wave 2 completion)*
-- [ ] 02.4-03-PLAN.md — Plumes emerge at solved upwellings; plume buoyancy raises hotspot swells; swell source (slab or plume, depth, amplitude) in the report
+- [x] 02.4-03-PLAN.md — Plumes emerge at solved upwellings; plume buoyancy raises hotspot swells; swell source (slab or plume, depth, amplitude) in the report
 
 **Wave 4** *(blocked on Wave 3 completion)*
 - [ ] 02.4-04-PLAN.md — Snapshot solves give uplift rate and age; basal traction stored for 02.5; continental hotspot tracks and their thermal sinking
@@ -557,7 +557,7 @@ Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 2.1 → 2.2 → 2.2
 | 02.1. Terrain Quality (INSERTED) | 1/1 (U1–U20) | Walk deferred | - |
 | 02.2. Finite World (INSERTED) | 7/7 | Complete    | 2026-11-27 |
 | 02.2.1. In-game World Creation UI (INSERTED) | 0/TBD | Deferred (waits for finite worlds in the mod) | - |
-| 02.4. Physical Engine: Layered Mantle and Subduction (INSERTED) | 2/5 | In Progress | - |
+| 02.4. Physical Engine: Layered Mantle and Subduction (INSERTED) | 3/5 | In Progress | - |
 | 02.5. Physical Engine: Lithosphere Spike (INSERTED) | 0/TBD | Not started | - |
 | 02.6. Physical Engine: History Swap (INSERTED) | 0/TBD | Not started | - |
 | 02.7. Physical Engine: Belts, Foothills and Old Ranges (INSERTED) | 0/TBD | Not started | - |

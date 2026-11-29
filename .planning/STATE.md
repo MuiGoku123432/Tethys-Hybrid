@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "02.4"
 current_phase_name: "Physical engine: layered mantle and subduction"
 status: executing
-stopped_at: Completed 02.4-02-PLAN.md
-last_updated: "2026-11-29T15:25:23.734Z"
+stopped_at: Completed 02.4-03-PLAN.md (MAN-02 count and seed-1 swell band unmet)
+last_updated: "2026-11-29T16:42:58.150Z"
 last_activity: 2026-11-27
 last_activity_desc: Phase 02.3 execution started
-state_head: ef2b433a9e2563182429e093c04642fde1f7e324
+state_head: 7cb61bff592e74456cf7541b0208f3436f02a0cd
 progress:
   total_phases: 17
   completed_phases: 4
   total_plans: 60
-  completed_plans: 56
+  completed_plans: 57
 milestone_name: POC
 ---
 
@@ -122,6 +122,7 @@ Progress: [███░░░░░░░] 33%
 | Phase 02.3 P06 | 40 min | 2 tasks | 9 files |
 | Phase 02.4 P01 | 7h wall | 2 tasks | 22 files |
 | Phase 02.4 P02 | 49 min | 2 tasks | 11 files |
+| Phase 02.4 P03 | long | 2 tasks | 12 files |
 
 ## Accumulated Context
 
@@ -260,6 +261,8 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 02.4]: slab_density_scale default 0.15 kept: gate-seed extremes -576 to +141 m, land share unchanged to one decimal
 - [Phase 02.4]: 02.4-02: R stays unclamped in factored form so zero gain and anchor reproduce the kinematic rule bit for bit; the 50 mm/yr cap bounds the reported trench velocity only
 - [Phase 02.4]: 02.4-02: back-arc band inner edge shifts with each front cell's own arc distance; retro-arc wedge edge stays scalar
+- [Phase 02.4]: 02.4-03: plumes emerge as strict upwelling maxima of a slab-only solve every 10 Myr; at the 98,304-block gate width the field is one mode (92 % of power at wavenumber 1), so each gate seed gets 1 plume, not 3-8 (MAN-02 count unmet; separation cannot fix it, high-passed maxima proposed)
+- [Phase 02.4]: 02.4-03: plume head mass is flux x 4 sigma / plate speed with a 1 mm/yr floor, so a plume over a plate at rest peaks at +1,708 m on seed 1; flux cannot be lowered without breaking the 50 mm/yr unit band
 
 ### Pending Todos
 
@@ -304,6 +307,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-29T15:25:23.533Z
-Stopped at: Completed 02.4-02-PLAN.md
+Last session: 2026-11-29T16:42:57.904Z
+Stopped at: Completed 02.4-03-PLAN.md (MAN-02 count and seed-1 swell band unmet)
 Resume file: None
