@@ -982,6 +982,57 @@ fn physical_dynamic_topography_is_finite_and_bounded_on_the_gate_seeds() {
     }
 }
 
+/// Under the physical rules every gate seed has all three upper-plate regimes
+/// on continental crust, and its trench margins have both causes (SUB-03).
+#[test]
+#[ignore = "three world histories at the gate width; run with --ignored"]
+fn all_three_regimes_occur_on_the_gate_seeds() {
+    use tethys_engine::stages::tectonics::history::{
+        CONTINENTAL, Cause, REGIME_EXTENDING, REGIME_NEUTRAL, REGIME_SHORTENING,
+    };
+    all_threads();
+    for seed in GATE_SEEDS {
+        let spec = world_at(seed, gate_width());
+        let h = world_history(
+            &spec,
+            &TectonicsParams::default(),
+            &PhysicalParams::default(),
+        )
+        .expect("world history runs");
+        let mut cells = [0usize; 3];
+        for (&regime, &crust) in h.present.upper_plate_regime.iter().zip(&h.crust_type) {
+            if crust == CONTINENTAL && (REGIME_SHORTENING..=REGIME_EXTENDING).contains(&regime) {
+                cells[usize::from(regime - REGIME_SHORTENING)] += 1;
+            }
+        }
+        let total = cells.iter().sum::<usize>().max(1) as f64;
+        let share = |code: u8| 100.0 * cells[usize::from(code - REGIME_SHORTENING)] as f64 / total;
+        let (upper, roll) = h
+            .margins
+            .iter()
+            .fold((0usize, 0usize), |(u, r), m| match m.cause {
+                Cause::UpperPlate => (u + 1, r),
+                Cause::Rollback => (u, r + 1),
+            });
+        eprintln!(
+            "seed {seed}: continental regimes shortening {:.1} %, neutral {:.1} %, extending {:.1} % \
+             ({cells:?} cells); {} margins, {upper} upper-plate, {roll} rollback",
+            share(REGIME_SHORTENING),
+            share(REGIME_NEUTRAL),
+            share(REGIME_EXTENDING),
+            h.margins.len(),
+        );
+        assert!(
+            cells.iter().all(|&c| c > 0),
+            "seed {seed}: a regime is missing: {cells:?}"
+        );
+        assert!(
+            upper > 0 && roll > 0,
+            "seed {seed}: causes {upper} upper-plate, {roll} rollback"
+        );
+    }
+}
+
 /// With zero detail noise, zero fold amplitude and zero smoothing width, the
 /// broad height is the broad crust elevation bit for bit.
 #[test]

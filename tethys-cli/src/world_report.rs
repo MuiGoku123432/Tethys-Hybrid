@@ -250,6 +250,17 @@ fn print_report(r: &WorldReport) {
          none beyond it)]",
         COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK / 1000.0
     );
+    let cell_km = COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK / 1000.0;
+    match r.regime_cause_km {
+        Some([[su, sr], [nu, nr], [eu, er]]) => println!(
+            "regime cause: shortening {su:.0} km upper-plate / {sr:.0} km rollback, neutral \
+             {nu:.0} km upper-plate / {nr:.0} km rollback, extending {eu:.0} km upper-plate / \
+             {er:.0} km rollback [present trench front cells by upper-plate regime and by the \
+             larger of the two terms of R: upper-plate velocity (v_up + 0.5 v_sub) or slab \
+             rollback; {cell_km:.1} km per front cell]"
+        ),
+        None => println!("regime cause: off [physical.rules = kinematic]"),
+    }
     match r.dynamic_topography_m {
         Some([min, p1, p99, max]) => println!(
             "dynamic topography: min {min:.0} m, p1 {p1:.0} m, p99 {p99:+.0} m, max {max:+.0} m \

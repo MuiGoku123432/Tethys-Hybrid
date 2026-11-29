@@ -25,7 +25,7 @@ const SLAB_AGE_CAP_MYR: f64 = 100.0;
 /// seafloor depth, and is not placed (RESEARCH pitfall 5).
 const LID_BASE_M: f64 = 100e3;
 /// Depth of the upper mantle's base, m, where slabs slow down.
-const UPPER_MANTLE_BASE_M: f64 = 660e3;
+pub(super) const UPPER_MANTLE_BASE_M: f64 = 660e3;
 /// Width of a ledger time bin, Myr.
 const LEDGER_BIN_MYR: f64 = 1.0;
 /// Seconds in a Myr (Julian years).
@@ -80,7 +80,7 @@ fn sink_depth_m(age_myr: f64, closing_m_myr: f64, dip_rad: f64, slowdown: f64) -
 
 /// Mass of a slab per metre of trench per metre of plate subducted, kg/m2:
 /// the half-space cooling density excess integrated over the plate.
-fn mass_per_area_kg_m2(age_myr: f64) -> f64 {
+pub(super) fn mass_per_area_kg_m2(age_myr: f64) -> f64 {
     let age_s = age_myr.clamp(0.0, SLAB_AGE_CAP_MYR) * SECONDS_PER_MYR;
     SLAB_RHO_ALPHA_DT * 2.0 * (KAPPA_M2_S * age_s / std::f64::consts::PI).sqrt()
 }

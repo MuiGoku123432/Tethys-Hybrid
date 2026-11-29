@@ -18,7 +18,9 @@ use crate::params::{
 };
 use crate::pipeline::EngineError;
 use crate::stages::tectonics::features::FeatureKind;
-use crate::stages::tectonics::history::{CONTINENTAL, EventKind, REGIME_EXTENDING, RETRO_ARC_CODE};
+use crate::stages::tectonics::history::{
+    CONTINENTAL, Cause, EventKind, MarginRecord, REGIME_EXTENDING, RETRO_ARC_CODE,
+};
 use crate::torus::wrap_period;
 use crate::world::{RegionJobs, World, WorldRegions};
 
@@ -747,6 +749,10 @@ pub struct WorldReport {
     /// centre, indexed by `REGIME_*` code (0 none, 1 shortening, 2 neutral,
     /// 3 extending; codes above 3 count under 0).
     pub regime_km2: [f64; 4],
+    /// Km of present trench front by upper-plate regime (shortening, neutral,
+    /// extending) and by the larger term of the regime driver (upper-plate
+    /// velocity, slab rollback); `None` under the kinematic rules.
+    pub regime_cause_km: Option<[[f64; 2]; 3]>,
     /// Minimum, 1st percentile, 99th percentile and maximum, in metres, of the
     /// air-loaded mantle dynamic topography over the history's n x n cells of
     /// the whole wrapped domain; `None` under the kinematic rules.
@@ -1016,6 +1022,10 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
         land_hypsometry,
         ranges,
         regime_km2: regime_cells.map(|c| c as f64 * cell_km2),
+        regime_cause_km: regime_cause_km(
+            &world.history.margins,
+            COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK / 1000.0,
+        ),
         dynamic_topography_m: world
             .history
             .present
@@ -1042,6 +1052,25 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
         broad_bytes: dir_bytes(&world.dirs.world)? + dir_bytes(&world.dirs.broad)?,
         region_bytes,
     })
+}
+
+/// Km of trench front (`cell_km` per front cell) by regime and cause: rows are
+/// shortening, neutral and extending, columns upper-plate velocity and
+/// rollback. `None` when no margin was recorded (the kinematic rules).
+fn regime_cause_km(margins: &[MarginRecord], cell_km: f64) -> Option<[[f64; 2]; 3]> {
+    if margins.is_empty() {
+        return None;
+    }
+    let mut km = [[0.0; 2]; 3];
+    for m in margins {
+        let row = usize::from(m.regime).saturating_sub(1).min(2);
+        let col = match m.cause {
+            Cause::UpperPlate => 0,
+            Cause::Rollback => 1,
+        };
+        km[row][col] += cell_km;
+    }
+    Some(km)
 }
 
 /// Total size of the files directly in `dir`.
@@ -1086,6 +1115,31 @@ mod tests {
                 mask[z * w + x] = true;
             }
         }
+    }
+
+    #[test]
+    fn regime_cause_km_counts_front_cells_by_regime_and_cause() {
+        let record = |regime, cause| MarginRecord {
+            cell: 0,
+            v_up: 0.0,
+            v_sub: 0.0,
+            v_roll: 0.0,
+            v_trench: 0.0,
+            dip_deg: 45.0,
+            arc_km: 50.0,
+            regime,
+            cause,
+        };
+        assert_eq!(regime_cause_km(&[], 4.8), None);
+        let margins = [
+            record(1, Cause::UpperPlate),
+            record(1, Cause::UpperPlate),
+            record(2, Cause::Rollback),
+            record(3, Cause::Rollback),
+            record(3, Cause::UpperPlate),
+        ];
+        let km = regime_cause_km(&margins, 5.0).expect("margins recorded");
+        assert_eq!(km, [[10.0, 0.0], [0.0, 5.0], [5.0, 5.0]]);
     }
 
     #[test]

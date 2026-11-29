@@ -22,6 +22,7 @@ mod physical;
 mod plates;
 pub(crate) mod rules;
 mod slabs;
+mod subduction;
 pub mod world_layout;
 
 pub use physical::{PHYSICAL_CODE_VERSION, PhysicalParams, Rules};

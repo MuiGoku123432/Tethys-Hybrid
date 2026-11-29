@@ -24,9 +24,11 @@ use super::plates::{
 };
 use super::rules::{
     self, AccretionParams, ArcParams, Boundaries, CollisionParams, CouplingParams, CoverParams,
-    Episodes, MAX_WORLD_EVENTS, RegimeParams, RetroArcParams, RiftZone, StepCtx, TrenchParams,
+    Episodes, MAX_WORLD_EVENTS, RegimeParams, RetroArcParams, RiftZone, StepCtx, TrenchLaw,
+    TrenchParams,
 };
 use super::slabs::{SlabLedger, SlabSource};
+use super::subduction::SubductionParams;
 use super::world_layout::{self, RELICT_SPAN_MYR, Relict};
 use super::{
     REGIME_NEUTRAL_MM_YR_BOUNDS, REGIME_OFFSET_MM_YR_BOUNDS, SPEED_LIMIT_MM_YR, TectonicsParams,
@@ -747,14 +749,14 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
     // thickness, so they hold before and after the margin taper.
     let bounds = bounds_of(&plates, &comp);
     let final_frame = nnr_frame(&plates, km_per_cell);
-    let upper_plate_regime = rules::upper_plate_regime(
+    let (upper_plate_regime, _) = rules::upper_plate_regime(
         &plates,
         &comp,
         &bounds,
         (n, cell_m),
         &arc,
         &final_frame,
-        &book,
+        (&book, t_end),
     );
     let wedge_position = rules::wedge_position(
         &plates,
@@ -763,7 +765,7 @@ pub fn run(spec: &ContinentSpec, p: &TectonicsParams) -> History {
         (n, cell_m),
         &arc,
         &final_frame,
-        &book,
+        (&book, t_end),
     );
     taper_margins(
         &mut comp,
@@ -924,6 +926,7 @@ fn step_rules(
             backarc_width_m,
             floor_m: f64::from(p.backarc_min_thickness_m),
         },
+        law: TrenchLaw::Kinematic,
     };
     let cover = CoverParams {
         max_m: f64::from(p.cover_max_m),
@@ -1527,6 +1530,42 @@ pub struct WorldHistory {
     pub relict_seeded_km2: f64,
     /// The present-day fields the broad and regional passes sample.
     pub present: PresentFields,
+    /// What the subduction laws made of every present trench front cell, in
+    /// row-major cell order; empty under `Rules::Kinematic`.
+    pub margins: Vec<MarginRecord>,
+}
+
+/// Which term of a margin's regime driver R is larger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cause {
+    /// The upper plate's motion with the downgoing plate's share
+    /// (`v_up + 0.5 v_sub`).
+    UpperPlate,
+    /// Slab rollback.
+    Rollback,
+}
+
+/// One present trench front cell under the subduction laws (`Rules::Physical`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MarginRecord {
+    /// Row-major coarse cell.
+    pub cell: usize,
+    /// Overriding plate's trench-normal speed, mm/yr, seaward positive.
+    pub v_up: f64,
+    /// Downgoing plate's trench-normal speed, mm/yr, trenchward positive.
+    pub v_sub: f64,
+    /// Slab rollback speed, mm/yr.
+    pub v_roll: f64,
+    /// Trench velocity, mm/yr, seaward positive.
+    pub v_trench: f64,
+    /// Slab dip, degrees.
+    pub dip_deg: f64,
+    /// Distance from the trench to the arc, km.
+    pub arc_km: f64,
+    /// `upper_plate_regime` code of the front cell.
+    pub regime: u8,
+    /// The larger term of the cell's regime driver.
+    pub cause: Cause,
 }
 
 /// Present-day coarse fields of a world history in the form the per-tile
@@ -1769,7 +1808,10 @@ pub fn run_world_reporting(
     // The side-fraction bounds on band widths keep a small per-tile domain's
     // belts inside it; the world has no box to fit, so its bands take their
     // absolute widths whatever its size.
-    let set = step_rules(&wp, (f64::INFINITY, cell_m), (salt, (0, 0)), 0.0);
+    let mut set = step_rules(&wp, (f64::INFINITY, cell_m), (salt, (0, 0)), 0.0);
+    if physical.rules == Rules::Physical {
+        set.arc.law = TrenchLaw::Physical(SubductionParams::from(physical));
+    }
     for plate in &mut plates {
         let local = &mut plate.local;
         for l in 0..local.owned.len() {
@@ -1889,9 +1931,8 @@ pub fn run_world_reporting(
         plates[usize::from(id)].velocity_at(x, z, km_per_cell)
     });
     let continental_fraction = continental_fraction(&plates, &comp, n);
-    let present = present_fields(&plates, &comp, bounds, (n, cell_m), (p, &set), &book, t_end);
-    let bounds_kind = present.1;
-    let mut present = present.0;
+    let (mut present, bounds_kind, margins) =
+        present_fields(&plates, &comp, bounds, (n, cell_m), (p, &set), &book, t_end);
     present.dynamic_topography_m = ledger
         .as_ref()
         .map(|ledger| dynamic_topography(ledger, physical, t_end, (n, cell_m)));
@@ -1936,6 +1977,7 @@ pub fn run_world_reporting(
         plumes: plumes.iter().map(|p| p.at).collect(),
         relict_seeded_km2,
         present,
+        margins,
     }
 }
 
@@ -2040,13 +2082,44 @@ fn present_fields(
     (p, set): (&TectonicsParams, &StepRules),
     book: &Episodes,
     t_end: f64,
-) -> (PresentFields, Vec<u8>) {
+) -> (PresentFields, Vec<u8>, Vec<MarginRecord>) {
     let km_per_cell = cell_m / 1000.0;
     let frame = wrapped_frame(plates, km_per_cell);
-    let upper_plate_regime =
-        rules::upper_plate_regime(plates, comp, &bounds, (n, cell_m), &set.arc, &frame, book);
-    let wedge_position =
-        rules::wedge_position(plates, comp, &bounds, (n, cell_m), &set.arc, &frame, book);
+    let (upper_plate_regime, samples) = rules::upper_plate_regime(
+        plates,
+        comp,
+        &bounds,
+        (n, cell_m),
+        &set.arc,
+        &frame,
+        (book, t_end),
+    );
+    let neutral = set.arc.regime.neutral_mm_yr;
+    let margins = samples
+        .iter()
+        .filter_map(|s| {
+            s.margin.map(|m| MarginRecord {
+                cell: s.cell,
+                v_up: s.v_up,
+                v_sub: s.v_sub,
+                v_roll: m.v_roll,
+                v_trench: m.v_trench,
+                dip_deg: m.dip_deg,
+                arc_km: m.arc_m / 1000.0,
+                regime: rules::regime_of(m.r, neutral),
+                cause: m.cause,
+            })
+        })
+        .collect();
+    let wedge_position = rules::wedge_position(
+        plates,
+        comp,
+        &bounds,
+        (n, cell_m),
+        &set.arc,
+        &frame,
+        (book, t_end),
+    );
     let trench = TrenchParams {
         width_m: f64::from(p.trench_width_m),
         depth_m: f64::from(p.trench_depth_m),
@@ -2121,7 +2194,7 @@ fn present_fields(
         belt_fill,
         dynamic_topography_m: None,
     };
-    (fields, bounds.kind)
+    (fields, bounds.kind, margins)
 }
 
 const SALT_WORLD_RIFT: u64 = 0x5752_4654; // "WRFT"
@@ -3324,6 +3397,7 @@ mod tests {
                 backarc_width_m: 40_000.0,
                 floor_m: 15_000.0,
             },
+            law: TrenchLaw::Kinematic,
         };
         let mut book = Episodes::default();
         for k in 0..steps {
@@ -3433,12 +3507,20 @@ mod tests {
     /// The physical engine's present fields, bit for bit (kept apart from
     /// `world_bits`, which is the frozen pre-physical field set).
     fn physical_bits(h: &WorldHistory) -> Vec<u64> {
-        h.present
+        let mut bits: Vec<u64> = h
+            .present
             .dynamic_topography_m
             .iter()
             .flatten()
             .map(|v| v.to_bits())
-            .collect()
+            .collect();
+        for m in &h.margins {
+            bits.extend([m.cell as u64, u64::from(m.regime), m.cause as u64]);
+            bits.extend(
+                [m.v_up, m.v_sub, m.v_roll, m.v_trench, m.dip_deg, m.arc_km].map(f64::to_bits),
+            );
+        }
+        bits
     }
 
     /// Also covers the feature list: bit-identical across runs and thread

@@ -14,6 +14,7 @@ use super::history::{
     REGIME_NONE, REGIME_SHORTENING, RETRO_ARC_CODE, TRANSFORM,
 };
 use super::plates::{Composite, Local, MAX_THICKNESS_M, NO_CELL, Plate, transfer, wrap_axial};
+use super::subduction::{self, Margin, MarginInput, SubductionParams};
 use crate::hash::{hash, splitmix64, unit_f32};
 use crate::noise::{fbm, smoothstep};
 use crate::torus::{self, wrap_offset};
@@ -1300,6 +1301,9 @@ pub(super) struct FrontSample {
     pub(super) v_up: f64,
     /// Downgoing plate's trench-normal speed, mm/yr, trenchward positive.
     pub(super) v_sub: f64,
+    /// What the subduction laws made of the cell; `None` under
+    /// `TrenchLaw::Kinematic`.
+    pub(super) margin: Option<Margin>,
 }
 
 /// R at every front cell of `fr` (0.0 elsewhere), and one `FrontSample` per
@@ -1309,14 +1313,22 @@ pub(super) struct FrontSample {
 /// curvature but not the raster's stair steps. A front cell with no such cell
 /// in reach (never on a pruned front, whose cells touch the overriding plate)
 /// faces +x.
+///
+/// Under `TrenchLaw::Kinematic` R is the constant-offset rule (`regime_r`);
+/// under `TrenchLaw::Physical` it comes from the subduction laws
+/// (`subduction::margin`), fed the cell's closing rate (`bounds`), the age of
+/// its downgoing crust at `t` and how long its subduction episode in `book`
+/// has run.
 fn front_rs(
     plates: &[Plate],
     comp: &Composite,
     fr: &Fronts,
     frame: &Frame,
     (n, cell_m): (usize, f64),
-    offset: f64,
+    p: &ArcParams,
+    (book, t, bounds): (&Episodes, f64, &Boundaries),
 ) -> (Vec<f64>, Vec<FrontSample>) {
+    let offset = p.regime.offset_mm_yr;
     let r = FRONT_STRIKE_CELLS;
     let mut out = vec![0.0; n * n];
     let mut samples = Vec::new();
@@ -1345,17 +1357,35 @@ fn front_rs(
             (1.0, 0.0)
         };
         let at = ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5);
-        out[c] = front_r(
-            plates,
-            frame,
-            (over, down),
-            at,
-            landward,
-            cell_m / 1000.0,
-            offset,
-        );
         let (v_over, v_down) = front_velocities(plates, frame, (over, down), at, cell_m / 1000.0);
         let (v_up, v_sub) = trench_speeds(v_over, v_down, landward);
+        let margin = match &p.law {
+            TrenchLaw::Kinematic => {
+                out[c] = front_r(
+                    plates,
+                    frame,
+                    (over, down),
+                    at,
+                    landward,
+                    cell_m / 1000.0,
+                    offset,
+                );
+                None
+            }
+            TrenchLaw::Physical(laws) => {
+                let input = MarginInput {
+                    v_up,
+                    v_sub,
+                    closing_mm_yr: bounds.closing[c].max(0.0),
+                    age_myr: t - comp.birth[c],
+                    episode_myr: book.duration(EventKind::Subduction, (down, over), t),
+                    offset_mm_yr: offset,
+                };
+                let m = subduction::margin(&input, laws);
+                out[c] = m.r;
+                Some(m)
+            }
+        };
         samples.push(FrontSample {
             cell: c,
             down,
@@ -1363,9 +1393,20 @@ fn front_rs(
             landward,
             v_up,
             v_sub,
+            margin,
         });
     }
     (out, samples)
+}
+
+/// How a front cell's regime driver R is found.
+pub(super) enum TrenchLaw {
+    /// The constant offset rule R = Vup + 0.5 Vsub - c (`regime_r`): the
+    /// per-tile path and `Rules::Kinematic`.
+    Kinematic,
+    /// The subduction laws (`subduction::margin`): the world path under
+    /// `Rules::Physical`.
+    Physical(SubductionParams),
 }
 
 /// Arc parameters (`TectonicsParams` fields in f64, metres).
@@ -1385,6 +1426,7 @@ pub(super) struct ArcParams {
     pub(super) cap_m: f64,
     pub(super) retro: RetroArcParams,
     pub(super) regime: RegimeParams,
+    pub(super) law: TrenchLaw,
 }
 
 /// Upper-plate shortening parameters (`TectonicsParams` fields in f64, metres;
@@ -1495,7 +1537,8 @@ pub(super) fn subduction_with_front(
         &fr,
         frame,
         (n, ctx.cell_m),
-        p.regime.offset_mm_yr,
+        p,
+        (book, ctx.t_end(), bounds),
     );
     let (short, ext) = regime_rates(plates, &fr, &r, n, p);
     let fronts = TrenchFronts {
@@ -1639,7 +1682,8 @@ fn regime_rates(
 /// front's overriding plate within the reach of the retro-arc and back-arc
 /// bands takes the regime of its nearest front cell; all other cells are
 /// `REGIME_NONE`. `book` is the episode book after the last step, so the
-/// trench polarity matches the arcs.
+/// trench polarity matches the arcs; `t` is the history's end time. Also
+/// returns the front cells' samples in row-major order.
 pub(super) fn upper_plate_regime(
     plates: &[Plate],
     comp: &Composite,
@@ -1647,15 +1691,15 @@ pub(super) fn upper_plate_regime(
     (n, cell_m): (usize, f64),
     p: &ArcParams,
     frame: &Frame,
-    book: &Episodes,
-) -> Vec<u8> {
+    (book, t): (&Episodes, f64),
+) -> (Vec<u8>, Vec<FrontSample>) {
     let mut out = vec![REGIME_NONE; n * n];
     let fr = trench_fronts(n, comp, bounds, book);
     if fr.list.is_empty() {
-        return out;
+        return (out, Vec::new());
     }
     let (dist, site) = front_transform(comp, &fr.mask, n, arc_reach_cells(p, cell_m));
-    let (r, _) = front_rs(plates, comp, &fr, frame, (n, cell_m), p.regime.offset_mm_yr);
+    let (r, samples) = front_rs(plates, comp, &fr, frame, (n, cell_m), p, (book, t, bounds));
     let reach = (p.retro.inner_m + p.retro.cap_m)
         .max(p.regime.backarc_inner_m + p.regime.backarc_width_m)
         / cell_m;
@@ -1667,7 +1711,7 @@ pub(super) fn upper_plate_regime(
             out[c] = regime_of(r[s], p.regime.neutral_mm_yr);
         }
     }
-    out
+    (out, samples)
 }
 
 /// Farthest a trench's rules reach from the trench, in cells: the arc and its
@@ -2190,7 +2234,7 @@ fn retro_wedge(
 /// front active at the end of the history, its distance behind the arc-side
 /// edge over its strip's wedge width (0 at the arc-side edge, toward 1 at the
 /// front); 0 elsewhere. `book` is the episode book after the last step, so the
-/// trench polarity matches the arcs.
+/// trench polarity matches the arcs; `t` is the history's end time.
 pub(super) fn wedge_position(
     plates: &[Plate],
     comp: &Composite,
@@ -2198,14 +2242,14 @@ pub(super) fn wedge_position(
     (n, cell_m): (usize, f64),
     p: &ArcParams,
     frame: &Frame,
-    book: &Episodes,
+    (book, t): (&Episodes, f64),
 ) -> Vec<f64> {
     let fr = trench_fronts(n, comp, bounds, book);
     if fr.list.is_empty() || p.retro.gain <= 0.0 {
         return vec![0.0; n * n];
     }
     let (dist, site) = front_transform(comp, &fr.mask, n, arc_reach_cells(p, cell_m));
-    let (r, _) = front_rs(plates, comp, &fr, frame, (n, cell_m), p.regime.offset_mm_yr);
+    let (r, _) = front_rs(plates, comp, &fr, frame, (n, cell_m), p, (book, t, bounds));
     let (short, _) = regime_rates(plates, &fr, &r, n, p);
     let tf = TrenchFronts {
         fr: &fr,
@@ -3230,6 +3274,7 @@ mod tests {
                 backarc_width_m: 40_000.0,
                 floor_m: 15_000.0,
             },
+            law: TrenchLaw::Kinematic,
         }
     }
 
@@ -3286,6 +3331,65 @@ mod tests {
             &frame,
             &collided,
             &mut book,
+        );
+    }
+
+    /// One subduction step on the margin moving as given, under `law`: the
+    /// bits of every continental cell's thickness, memory and shortening.
+    fn step_under(law: TrenchLaw, land_vx: f64, ocean_vx: f64) -> Vec<u64> {
+        let (mut plates, comp, bounds) = margin_moving(land_vx, ocean_vx);
+        let mut p = arc_params();
+        p.law = law;
+        let mut book = Episodes::default();
+        let collided = vec![false; N * N];
+        subduction(
+            &mut plates,
+            &comp,
+            &bounds,
+            &STEP,
+            &p,
+            &Frame::default(),
+            &collided,
+            &mut book,
+        );
+        let local = &plates[1].local;
+        let mut bits = Vec::new();
+        for l in 0..local.owned.len() {
+            bits.extend([
+                local.thickness[l].to_bits(),
+                u64::from(local.event[l]),
+                u64::from(local.orogeny[l]),
+                local.orogeny_t[l].to_bits(),
+                local.shortening_km[l].to_bits(),
+            ]);
+        }
+        bits
+    }
+
+    /// With no rollback gain and no anchoring the subduction laws are the
+    /// kinematic rule: one step on a shortening and on an extending margin
+    /// leaves the same bits either way.
+    #[test]
+    fn a_physical_margin_with_zero_gain_matches_the_kinematic_margin() {
+        let zero = SubductionParams {
+            rollback_gain_mm_yr: 0.0,
+            trench_anchor: 0.0,
+            arc_scale: 0.5,
+            dip_base_deg: 45.0,
+        };
+        for (land_vx, ocean_vx) in [(-30.0, 40.0), (30.0, 0.0), (0.0, 10.0)] {
+            let kinematic = step_under(TrenchLaw::Kinematic, land_vx, ocean_vx);
+            let physical = step_under(TrenchLaw::Physical(zero), land_vx, ocean_vx);
+            assert_eq!(kinematic, physical, "land {land_vx}, ocean {ocean_vx}");
+        }
+        // The laws are not a no-op: a buoyancy gain moves a neutral margin.
+        let gain = SubductionParams {
+            rollback_gain_mm_yr: 40.0,
+            ..zero
+        };
+        assert_ne!(
+            step_under(TrenchLaw::Kinematic, 0.0, 10.0),
+            step_under(TrenchLaw::Physical(gain), 0.0, 10.0),
         );
     }
 

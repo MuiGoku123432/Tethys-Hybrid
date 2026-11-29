@@ -19,7 +19,7 @@ use crate::pipeline::EngineError;
 use crate::stages::crust::{MixedRadixFft, RHO_M};
 
 // note: duplicates the private gravity constant of `crust::flexure` (two uses).
-const G: f64 = 9.81;
+pub(super) const G: f64 = 9.81;
 
 /// One constant-viscosity layer of the mantle, depths below the surface.
 #[derive(Debug, Clone, Copy, PartialEq)]
