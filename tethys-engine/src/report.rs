@@ -2105,6 +2105,9 @@ mod tests {
             margins: Vec::new(),
             mantle: None,
             plate_motion: Vec::new(),
+            stall_samples: Vec::new(),
+            stall_onsets: Vec::new(),
+            slab_stall: None,
         }
     }
 

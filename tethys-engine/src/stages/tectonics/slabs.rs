@@ -128,6 +128,8 @@ pub(super) struct SlabSource {
     pub(super) age_myr: f64,
     /// Dip of the slab, degrees from horizontal.
     pub(super) dip_deg: f64,
+    /// Whether the downgoing plate was stalled by the wall rule this step.
+    pub(super) stalled: bool,
 }
 
 /// Everything deposited into one (time bin, solve cell): mass and
@@ -141,6 +143,19 @@ struct Bin {
     landward: (f64, f64),
     closing_mm_yr: f64,
     dip_deg: f64,
+    /// Part of `mass` deposited while the downgoing plate was stalled.
+    stalled_mass: f64,
+}
+
+/// The slab mass the ledger holds, and how much of it was deposited while its
+/// downgoing plate was stalled, kg: over the placed depths (below the lid) and
+/// over those above 660 km.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SlabStall {
+    /// (stalled, total) placed between 100 and 660 km.
+    pub above_660_kg: (f64, f64),
+    /// (stalled, total) placed anywhere below the lid.
+    pub all_kg: (f64, f64),
 }
 
 /// Depth in metres a slab has sunk to `age_myr` after it left the surface,
@@ -241,6 +256,7 @@ impl SlabLedger {
                             landward: (0.0, 0.0),
                             closing_mm_yr: 0.0,
                             dip_deg: 0.0,
+                            stalled_mass: 0.0,
                         },
                     );
                     at
@@ -248,6 +264,9 @@ impl SlabLedger {
             };
             let bin = &mut self.bins[at];
             bin.mass += mass;
+            if s.stalled {
+                bin.stalled_mass += mass;
+            }
             bin.x += mass * s.at.0;
             bin.z += mass * s.at.1;
             bin.landward.0 += mass * s.landward.0;
@@ -325,6 +344,45 @@ impl SlabLedger {
             }
         }
         out
+    }
+
+    /// How much of the mass placed at `t_myr` was deposited while its
+    /// downgoing plate was stalled (each bin's stalled share is spread like its
+    /// mass over the layers it has sunk through).
+    pub(super) fn stalled_masses(&self, t_myr: f64, slowdown: f64) -> SlabStall {
+        let bottom_m = LAYERS[LAYERS.len() - 1].bottom_m;
+        let (mut above, mut all) = ((0.0, 0.0), (0.0, 0.0));
+        for bin in &self.bins {
+            let closing = bin.closing_mm_yr / bin.mass * M_PER_MYR_PER_MM_YR;
+            let dip = (bin.dip_deg / bin.mass).to_radians();
+            let edge = f64::from(bin.key.0) * LEDGER_BIN_MYR;
+            let old = (t_myr - edge).max(0.0);
+            let young = (t_myr - edge - LEDGER_BIN_MYR).max(0.0);
+            let z_lo = sink_depth_m(young, closing, dip, slowdown).min(bottom_m);
+            let z_hi = sink_depth_m(old, closing, dip, slowdown).min(bottom_m);
+            let share = |from: usize, to: usize| -> f64 {
+                (from..to)
+                    .map(|layer| {
+                        let l = &LAYERS[layer + 1];
+                        layer_share(
+                            l.top_m.max(LID_BASE_M),
+                            l.bottom_m,
+                            (z_lo, z_hi),
+                            layer + 2 == LAYERS.len(),
+                        )
+                    })
+                    .sum()
+            };
+            let (up, everywhere) = (share(0, 3), share(0, LAYERS.len() - 1));
+            above.0 += bin.stalled_mass * up;
+            above.1 += bin.mass * up;
+            all.0 += bin.stalled_mass * everywhere;
+            all.1 += bin.mass * everywhere;
+        }
+        SlabStall {
+            above_660_kg: above,
+            all_kg: all,
+        }
     }
 
     /// The placed mass in kg summed over every carrying layer, per solve cell,
@@ -636,6 +694,7 @@ mod tests {
             closing_mm_yr: 50.0,
             age_myr: 60.0,
             dip_deg,
+            stalled: false,
         }
     }
 
@@ -710,6 +769,30 @@ mod tests {
         // Past 660 km it is in the lower mantle layers and no further inland.
         let deep = ledger.raster(60.5, 4.0);
         assert!(deep[3..].iter().flatten().sum::<f64>() > 0.99 * deposited);
+    }
+
+    /// Mass laid down while the downgoing plate was stalled is tracked through
+    /// the sinking: with one stalled and one free deposit of equal mass, half the
+    /// placed mass is stalled, whatever depth it has reached.
+    #[test]
+    fn stalled_deposits_are_tracked_through_the_layers() {
+        let mut ledger = SlabLedger::new(N, 50, CELL_M);
+        let mut stalled = source((20.5, 30.5), 45.0);
+        stalled.stalled = true;
+        let free = source((90.5, 80.5), 45.0);
+        ledger.deposit(0.0, 0.1, &[stalled, free], 1.0);
+        // 10.5 Myr in, both are in the 250-410 km layer; 2 Myr in, still in the lid.
+        let st = ledger.stalled_masses(10.5, 4.0);
+        let deposited = ledger.deposited_kg();
+        assert!((st.all_kg.1 - deposited).abs() < 1e-9 * deposited);
+        assert!((st.all_kg.0 - 0.5 * deposited).abs() < 1e-9 * deposited);
+        assert!((st.above_660_kg.0 - st.all_kg.0).abs() < 1e-9 * deposited);
+        let early = ledger.stalled_masses(2.0, 4.0);
+        assert_eq!(early.all_kg, (0.0, 0.0), "nothing is below the lid yet");
+        // Far below 660 km the mass is no longer above it.
+        let late = ledger.stalled_masses(60.5, 4.0);
+        assert!(late.above_660_kg.1 < 0.01 * late.all_kg.1);
+        assert!((late.all_kg.0 - 0.5 * late.all_kg.1).abs() < 1e-9 * deposited);
     }
 
     #[test]

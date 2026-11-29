@@ -70,7 +70,13 @@ pub struct Feature {
     pub birth_myr: f64,
     /// Edifice diameter in km.
     pub size_km: f64,
+    /// Index of the plume that dropped it (a hotspot), in `WorldHistory::plumes`
+    /// order; `NO_PLUME` for an arc volcano.
+    pub plume: u16,
 }
+
+/// The `Feature::plume` of a volcano no plume dropped.
+pub const NO_PLUME: u16 = u16::MAX;
 
 /// A world-fixed mantle plume (coarse cells), dropping volcanoes every
 /// `PLUME_INTERVAL_MYR` from `phase_myr` on.
@@ -95,6 +101,7 @@ struct Live {
     birth_myr: f64,
     size_km: f64,
     spacing_km: f64,
+    plume: u16,
 }
 
 /// The volcanoes of one world history and the plumes that drop them.
@@ -212,7 +219,13 @@ impl Features {
         (x.rem_euclid(w) + 0.0, z.rem_euclid(w) + 0.0)
     }
 
-    fn push(&mut self, kind: FeatureKind, plate: usize, body: (f64, f64), birth_myr: f64) {
+    fn push(
+        &mut self,
+        kind: FeatureKind,
+        plate: usize,
+        body: (f64, f64),
+        (birth_myr, plume): (f64, u16),
+    ) {
         let id = self.next_id;
         self.next_id += 1;
         let (lo, hi) = match kind {
@@ -231,6 +244,7 @@ impl Features {
             birth_myr,
             size_km: lo + draw(self.salt, id, 1) * (hi - lo),
             spacing_km,
+            plume,
         });
     }
 
@@ -292,7 +306,7 @@ impl Features {
             let Some(body) = plates[p].owned_body_at(x, z, n) else {
                 continue;
             };
-            self.push(FeatureKind::Arc, p, body, t);
+            self.push(FeatureKind::Arc, p, body, (t, NO_PLUME));
             let spacing = self.live.last().map_or(0.0, |f| f.spacing_km);
             grid[bj * nb + bi].push((x, z, spacing));
         }
@@ -315,7 +329,7 @@ impl Features {
             }
             let p = usize::from(comp.plate_id[c]);
             if let Some(body) = plates[p].owned_body_at(x, z, n) {
-                self.push(FeatureKind::Hotspot, p, body, t1);
+                self.push(FeatureKind::Hotspot, p, body, (t1, k as u16));
             }
         }
     }
@@ -332,6 +346,7 @@ impl Features {
                 at: self.world_at(f, plates),
                 birth_myr: f.birth_myr,
                 size_km: f.size_km,
+                plume: f.plume,
             })
             .collect()
     }
@@ -527,7 +542,7 @@ mod tests {
         ];
         let mut features = Features::new(3, n, CELL_M, Vec::new());
         let body = plates[0].owned_body_at(25.5, 30.5, n).expect("ocean there");
-        features.push(FeatureKind::Hotspot, 0, body, 0.0);
+        features.push(FeatureKind::Hotspot, 0, body, (0.0, 0));
         let mut gone_at = None;
         for step in 1..=10 {
             plates[0].advance(0.0, 1.0, 0.0);
@@ -554,7 +569,7 @@ mod tests {
         let mut features = Features::new(5, n, CELL_M, Vec::new());
         let at = (5.5, 20.5);
         let body = plates[0].owned_body_at(at.0, at.1, n).expect("owned");
-        features.push(FeatureKind::Arc, 0, body, 0.0);
+        features.push(FeatureKind::Arc, 0, body, (0.0, NO_PLUME));
         let take: Vec<bool> = (0..plates[0].local.owned.len())
             .map(|l| plates[0].cell_centre(l).0 < 10.0)
             .collect();

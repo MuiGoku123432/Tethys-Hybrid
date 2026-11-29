@@ -18,10 +18,10 @@ use crate::params::{
 };
 use crate::pipeline::EngineError;
 use crate::stages::tectonics::MantleDiag;
-use crate::stages::tectonics::features::FeatureKind;
+use crate::stages::tectonics::features::{Feature, FeatureKind};
 use crate::stages::tectonics::history::{
     CONTINENTAL, Cause, EventKind, MarginRecord, PlateMotion, PlumeRecord, REGIME_EXTENDING,
-    RETRO_ARC_CODE,
+    RETRO_ARC_CODE, StallOnset, StallSample,
 };
 use crate::torus::{self, wrap_period};
 use crate::world::{RegionJobs, World, WorldRegions};
@@ -913,6 +913,165 @@ pub fn swells(diag: &MantleDiag, plumes: &[PlumeRecord]) -> SwellReport {
     }
 }
 
+/// A chain of hotspot volcanoes needs at least this many survivors spread over
+/// at least `CHAIN_MIN_KM` to count as one.
+pub const CHAIN_MIN_VOLCANOES: usize = 3;
+/// See `CHAIN_MIN_VOLCANOES`.
+pub const CHAIN_MIN_KM: f64 = 50.0;
+
+/// One plume's surviving hotspot chain over the whole history.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChainLine {
+    /// Index into `WorldHistory::plumes`.
+    pub plume: usize,
+    pub born_myr: f64,
+    /// Surviving volcanoes the plume dropped (the others were consumed at
+    /// trenches or never fell on a plate).
+    pub volcanoes: usize,
+    /// Largest wrapped distance from the plume to one of them, km.
+    pub length_km: f64,
+    /// Youngest and oldest survivor, Myr.
+    pub age_myr: (f64, f64),
+    /// Of the pairs of survivors at least 1 km apart in distance from the
+    /// plume, the share in which the nearer one is the younger; `None` with no
+    /// such pair.
+    pub ordered_share: Option<f64>,
+}
+
+impl ChainLine {
+    /// Whether the survivors form a chain: `CHAIN_MIN_VOLCANOES` or more spread
+    /// over `CHAIN_MIN_KM` or more.
+    pub fn is_chain(&self) -> bool {
+        self.volcanoes >= CHAIN_MIN_VOLCANOES && self.length_km >= CHAIN_MIN_KM
+    }
+}
+
+/// Each plume's surviving chain: its hotspot volcanoes (`Feature::plume`),
+/// their distance from the plume (wrapped, km at `cell_km` per coarse cell on
+/// an `n`-cell side) and their age at `t_end_myr`.
+pub fn plume_chains(
+    features: &[Feature],
+    plumes: &[PlumeRecord],
+    (n, cell_km): (usize, f64),
+    t_end_myr: f64,
+) -> Vec<ChainLine> {
+    let side = n as f64;
+    plumes
+        .iter()
+        .enumerate()
+        .map(|(k, p)| {
+            // (distance km, age Myr) of each survivor.
+            let mut found: Vec<(f64, f64)> = features
+                .iter()
+                .filter(|f| f.kind == FeatureKind::Hotspot && usize::from(f.plume) == k)
+                .map(|f| {
+                    let (dx, dz) = (
+                        torus::wrap_offset(p.at.0, f.at.0, side),
+                        torus::wrap_offset(p.at.1, f.at.1, side),
+                    );
+                    (
+                        (dx * dx + dz * dz).sqrt() * cell_km,
+                        t_end_myr - f.birth_myr,
+                    )
+                })
+                .collect();
+            found.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let (mut ordered, mut pairs) = (0usize, 0usize);
+            for (a, va) in found.iter().enumerate() {
+                for vb in &found[a + 1..] {
+                    if vb.0 - va.0 >= 1.0 {
+                        pairs += 1;
+                        ordered += usize::from(va.1 <= vb.1);
+                    }
+                }
+            }
+            ChainLine {
+                plume: k,
+                born_myr: p.born_myr,
+                volcanoes: found.len(),
+                length_km: found.last().map_or(0.0, |v| v.0),
+                age_myr: found
+                    .iter()
+                    .fold((f64::MAX, 0.0), |(lo, hi), v| (lo.min(v.1), hi.max(v.1))),
+                ordered_share: (pairs > 0).then(|| ordered as f64 / pairs as f64),
+            }
+        })
+        .map(|mut line| {
+            if line.volcanoes == 0 {
+                line.age_myr = (0.0, 0.0);
+            }
+            line
+        })
+        .collect()
+}
+
+/// Share of the plates owning cells that were stalled in each full window,
+/// with the window's end time.
+pub fn stall_timeline(samples: &[StallSample]) -> Vec<(f64, f64)> {
+    samples
+        .iter()
+        .map(|s| (s.t_myr, s.stalled as f64 / s.plates.max(1) as f64))
+        .collect()
+}
+
+/// The shares of present trench front cells whose upper plate only, lower
+/// plate only, both or neither is stalled; `None` with no margin recorded.
+pub fn stalled_trench(margins: &[MarginRecord], motion: &[PlateMotion]) -> Option<[f64; 4]> {
+    if margins.is_empty() {
+        return None;
+    }
+    let stalled = |plate: u8| motion.get(usize::from(plate)).is_some_and(|m| m.stalled);
+    let mut counts = [0usize; 4];
+    for m in margins {
+        let slot = match (stalled(m.over), stalled(m.down)) {
+            (true, false) => 0,
+            (false, true) => 1,
+            (true, true) => 2,
+            (false, false) => 3,
+        };
+        counts[slot] += 1;
+    }
+    Some(counts.map(|c| c as f64 / margins.len() as f64))
+}
+
+/// What the stall onsets say about the blocking contacts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OnsetSummary {
+    pub count: usize,
+    /// Onsets with no cell of their own blocking: stalled with a welded partner.
+    pub welded: usize,
+    /// Median blocking cells as a share of the plate's continental cells, and of
+    /// the cells on the edge of its continent (over the onsets with a blocking
+    /// cell of their own).
+    pub median_of_continent: f64,
+    pub median_of_edge: f64,
+    /// Median blocking cells over the same onsets.
+    pub median_cells: f64,
+    /// Share of those onsets blocked by under 5 % of the continental cells.
+    pub small_share: f64,
+}
+
+/// Summary of `onsets`.
+pub fn onset_summary(onsets: &[StallOnset]) -> OnsetSummary {
+    let own: Vec<&StallOnset> = onsets.iter().filter(|o| o.blocking_cells > 0).collect();
+    let ratio = |f: fn(&StallOnset) -> f64| {
+        let mut v: Vec<f64> = own.iter().map(|o| f(o)).collect();
+        quantile(&mut v, 0.5)
+    };
+    OnsetSummary {
+        count: onsets.len(),
+        welded: onsets.len() - own.len(),
+        median_of_continent: ratio(|o| o.blocking_cells as f64 / o.continental_cells.max(1) as f64),
+        median_of_edge: ratio(|o| o.blocking_cells as f64 / o.edge_cells.max(1) as f64),
+        median_cells: ratio(|o| o.blocking_cells as f64),
+        small_share: own
+            .iter()
+            .filter(|o| (o.blocking_cells as f64) < 0.05 * o.continental_cells as f64)
+            .count() as f64
+            / own.len().max(1) as f64,
+    }
+}
+
 /// The world report of one created world.
 #[derive(Debug, Clone)]
 pub struct WorldReport {
@@ -959,6 +1118,19 @@ pub struct WorldReport {
     /// Plates stalled at the end of the history and plates that own any cells
     /// (`PlateMotion::stalled`).
     pub stalled_plates: (usize, usize),
+    /// Share of plates stalled in each full 10 Myr window, with its end time.
+    pub stall_timeline: Vec<(f64, f64)>,
+    /// Present trench front cells by which plate is stalled: upper only, lower
+    /// only, both, neither; `None` under the kinematic rules.
+    pub stalled_trench: Option<[f64; 4]>,
+    /// Share of the slab mass above 660 km, and of all placed slab mass, that
+    /// was deposited while its downgoing plate was stalled; `None` under the
+    /// kinematic rules.
+    pub slab_stalled: Option<(f64, f64)>,
+    /// What the blocking contacts looked like when plates stalled.
+    pub onsets: OnsetSummary,
+    /// Each plume's surviving hotspot chain.
+    pub chains: Vec<ChainLine>,
     /// Area in km2 of land broad cells of the playable square that are level
     /// (`level_cells`: height range in the window of about 10 km at most
     /// `LEVEL_UPLAND_RELIEF_M`) and at or above each `LEVEL_UPLAND_HEIGHTS_M`
@@ -1253,6 +1425,23 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
                 .count(),
         ),
         stalled_plates: stalled_plates(&world.history.plate_motion),
+        stall_timeline: stall_timeline(&world.history.stall_samples),
+        stalled_trench: stalled_trench(&world.history.margins, &world.history.plate_motion),
+        slab_stalled: world.history.slab_stall.map(|st| {
+            let share =
+                |(stalled, total): (f64, f64)| if total > 0.0 { stalled / total } else { 0.0 };
+            (share(st.above_660_kg), share(st.all_kg))
+        }),
+        onsets: onset_summary(&world.history.stall_onsets),
+        chains: plume_chains(
+            &world.history.features,
+            &world.history.plumes,
+            (
+                h.n,
+                COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK / 1000.0,
+            ),
+            world.history.t_end_myr,
+        ),
         swells: world
             .history
             .mantle
@@ -1365,6 +1554,8 @@ mod tests {
             arc_km: 50.0,
             regime,
             cause,
+            over: 0,
+            down: 1,
         };
         assert_eq!(regime_cause_km(&[], 4.8), None);
         let margins = [
@@ -1451,6 +1642,91 @@ mod tests {
     }
 
     #[test]
+    fn stalled_trench_shares_split_by_which_plate_is_stalled() {
+        let motion = |stalled: bool| PlateMotion {
+            nominal_mm_yr: 30.0,
+            realised_mm_yr: 0.0,
+            wall_scale: 0.0,
+            cells: 10,
+            stalled,
+        };
+        let plates = [motion(true), motion(false), motion(true)];
+        let record = |over: u8, down: u8| MarginRecord {
+            cell: 0,
+            v_up: 0.0,
+            v_sub: 0.0,
+            v_roll: 0.0,
+            v_trench: 0.0,
+            dip_deg: 45.0,
+            arc_km: 50.0,
+            regime: 1,
+            cause: Cause::Rollback,
+            over,
+            down,
+        };
+        // upper only, lower only, both, neither.
+        let margins = [record(0, 1), record(1, 0), record(0, 2), record(1, 1)];
+        assert_eq!(
+            stalled_trench(&margins, &plates),
+            Some([0.25, 0.25, 0.25, 0.25])
+        );
+        assert_eq!(stalled_trench(&[], &plates), None);
+    }
+
+    #[test]
+    fn onsets_and_chains_are_summarised() {
+        let onset = |blocking: usize, continental: usize| StallOnset {
+            t_myr: 1.0,
+            blocking_cells: blocking,
+            continental_cells: continental,
+            edge_cells: continental / 10,
+            owned_cells: continental * 2,
+        };
+        let summary = onset_summary(&[onset(0, 100), onset(2, 100), onset(30, 100), onset(4, 200)]);
+        assert_eq!((summary.count, summary.welded), (4, 1));
+        assert_eq!(summary.median_cells, 4.0);
+        assert!((summary.small_share - 2.0 / 3.0).abs() < 1e-12);
+
+        let plume = PlumeRecord {
+            at: (10.0, 10.0),
+            born_myr: 20.0,
+            flux_kg_s: 1000.0,
+            plate_mm_yr: 0.0,
+            nominal_mm_yr: 0.0,
+        };
+        let volcano = |dx: f64, birth_myr: f64, plume: u16| Feature {
+            id: 0,
+            kind: FeatureKind::Hotspot,
+            plate: 0,
+            body: (0.0, 0.0),
+            at: (10.0 + dx, 10.0),
+            birth_myr,
+            size_km: 20.0,
+            plume,
+        };
+        // Older volcanoes lie farther along (ages at t_end 100: 10, 30, 50; the
+        // fourth breaks the order), and one belongs to no listed plume.
+        let features = [
+            volcano(0.0, 90.0, 0),
+            volcano(10.0, 70.0, 0),
+            volcano(20.0, 50.0, 0),
+            volcano(30.0, 85.0, 0),
+            volcano(5.0, 60.0, 1),
+        ];
+        let chains = plume_chains(&features, &[plume], (200, 5.0), 100.0);
+        assert_eq!(chains.len(), 1);
+        let c = &chains[0];
+        assert_eq!(c.volcanoes, 4);
+        assert!((c.length_km - 150.0).abs() < 1e-9);
+        assert_eq!(c.age_myr, (10.0, 50.0));
+        // Pairs by distance 0, 50, 100, 150 km with ages 10, 30, 50, 15: the
+        // fourth is younger than the second and third, so 2 of 6 pairs break.
+        assert_eq!(c.ordered_share, Some(4.0 / 6.0));
+        assert!(c.is_chain());
+        assert!(!plume_chains(&features[..1], &[plume], (200, 5.0), 100.0)[0].is_chain());
+    }
+
+    #[test]
     fn the_plume_summary_spans_births_and_fluxes() {
         let plume = |born_myr: f64, flux_kg_s: f64| PlumeRecord {
             at: (0.0, 0.0),
@@ -1490,6 +1766,8 @@ mod tests {
             arc_km,
             regime: 2,
             cause: Cause::Rollback,
+            over: 0,
+            down: 1,
         };
         assert_eq!(dip_arc(&[]), None);
         let margins: Vec<MarginRecord> = (1..=10)

@@ -42,6 +42,16 @@ pub(super) const GROW_MARGIN_CELLS: usize = 4;
 /// inside the edge band.
 const WALL_SCALES: [f64; 4] = [1.0, 0.5, 0.25, 0.0];
 
+/// A plate's wall-rule inputs at one step (`Plate::wall_probe`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct WallProbe {
+    pub(super) continental: usize,
+    pub(super) edge_cells: usize,
+    pub(super) owned: usize,
+    pub(super) on_other_now: usize,
+    pub(super) on_other_next: usize,
+}
+
 /// A plate's crust in its own body frame: a `w` x `h` raster, row-major. Local
 /// cell (li, lj) has its centre at body coordinates (li + ox + 0.5, lj + oz +
 /// 0.5).
@@ -827,6 +837,54 @@ impl Plate {
             }
         }
         0.0
+    }
+
+    /// What the wall rule sees for this plate's `step`: its continental cells,
+    /// the ones on the edge of its continent (a 4-neighbour that is not owned
+    /// continental crust), its owned cells, how many continental cell centres
+    /// stand on another continent now, and how many would at the smallest scale
+    /// the rule tries before 0. A diagnostic: it changes nothing.
+    pub(super) fn wall_probe(
+        &self,
+        step: (f64, f64, f64),
+        free: impl Fn(f64, f64) -> bool,
+    ) -> WallProbe {
+        let on_other = |s: f64| {
+            let theta = self.theta + step.0 * s;
+            let rot = (libm::cos(theta), libm::sin(theta));
+            let t = (self.tx + step.1 * s, self.tz + step.2 * s);
+            self.continental_cells()
+                .iter()
+                .filter(|&&(bx, bz)| {
+                    let (x, z) = self.to_global_with(bx, bz, rot, t);
+                    !free(x, z)
+                })
+                .count()
+        };
+        let w = self.local.w;
+        let continental = |l: usize| self.local.owned[l] && self.local.crust_type[l] == CONTINENTAL;
+        let mut edge = 0;
+        for l in (0..self.local.owned.len()).filter(|&l| continental(l)) {
+            let (i, j) = (l % w, l / w);
+            let inside = |di: i64, dj: i64| {
+                let (ni, nj) = (i as i64 + di, j as i64 + dj);
+                ni >= 0
+                    && nj >= 0
+                    && (ni as usize) < w
+                    && (nj as usize) < self.local.h
+                    && continental(nj as usize * w + ni as usize)
+            };
+            if !(inside(1, 0) && inside(-1, 0) && inside(0, 1) && inside(0, -1)) {
+                edge += 1;
+            }
+        }
+        WallProbe {
+            continental: self.continental_cell_count(),
+            edge_cells: edge,
+            owned: self.local.owned.iter().filter(|&&o| o).count(),
+            on_other_now: on_other(0.0),
+            on_other_next: on_other(WALL_SCALES[WALL_SCALES.len() - 2]),
+        }
     }
 
     /// Moves the plate rigidly: rotation about the moving pivot plus translation.

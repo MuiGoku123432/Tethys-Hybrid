@@ -1197,6 +1197,105 @@ const FAST_SWELL_FLOOR_M: f64 = 300.0;
 /// the fast-plate width band (300 km) across, as an equivalent diameter.
 const SLOW_SWELL_MIN_KM: f64 = 450.0;
 
+/// The stall diagnosis and the hotspot chains over each gate seed's whole
+/// history: plates stalled every 10 Myr, the present trench by stalled plate,
+/// the slab mass laid down while stalled, the blocking contacts at each stall
+/// onset, and each plume's surviving chain. The numbers are printed; the
+/// assertions check that they agree with each other. A seed whose plumes leave
+/// no chain at all over the whole history prints DEFERRED (the chain part of
+/// success criterion 2 then waits for 02.6 for that seed).
+#[test]
+#[ignore = "three world histories at the gate width; run with --ignored"]
+fn stalls_and_hotspot_chains_over_the_whole_history_on_the_gate_seeds() {
+    use tethys_engine::report::world::{
+        onset_summary, plume_chains, stall_timeline, stalled_plates, stalled_trench,
+    };
+    all_threads();
+    let cell_km = COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK / 1000.0;
+    for seed in GATE_SEEDS {
+        let spec = world_at(seed, gate_width());
+        let h = world_history(
+            &spec,
+            &TectonicsParams::default(),
+            &PhysicalParams::default(),
+        )
+        .expect("world history runs");
+        eprintln!(
+            "seed {seed}: mean step compression {:.3}, {} plumes",
+            h.compression,
+            h.plumes.len()
+        );
+        let timeline: Vec<String> = stall_timeline(&h.stall_samples)
+            .iter()
+            .map(|(t, share)| format!("{t:.0}:{:.0}%", 100.0 * share))
+            .collect();
+        eprintln!("  (a) stalled plates every window: {}", timeline.join(" "));
+        if let Some([upper, lower, both, neither]) = stalled_trench(&h.margins, &h.plate_motion) {
+            eprintln!(
+                "  (b) trench: upper only {:.0} %, lower only {:.0} %, both {:.0} %, neither {:.0} % ({} cells)",
+                100.0 * upper,
+                100.0 * lower,
+                100.0 * both,
+                100.0 * neither,
+                h.margins.len()
+            );
+        }
+        if let Some(st) = &h.slab_stall {
+            eprintln!(
+                "  (c) slab mass laid down while stalled: {:.1} % above 660 km, {:.1} % of all placed",
+                100.0 * st.above_660_kg.0 / st.above_660_kg.1.max(f64::MIN_POSITIVE),
+                100.0 * st.all_kg.0 / st.all_kg.1.max(f64::MIN_POSITIVE)
+            );
+        }
+        let o = onset_summary(&h.stall_onsets);
+        eprintln!(
+            "  (d) {} stall onsets, {} welded; blocking cells median {:.1} ({:.1} % of continental, {:.0} % of edge, {:.0} km), under 5 % in {:.0} %",
+            o.count,
+            o.welded,
+            o.median_cells,
+            100.0 * o.median_of_continent,
+            100.0 * o.median_of_edge,
+            o.median_cells * cell_km,
+            100.0 * o.small_share
+        );
+        let chains = plume_chains(&h.features, &h.plumes, (h.n, cell_km), h.t_end_myr);
+        let mut any = false;
+        for c in &chains {
+            any |= c.is_chain();
+            eprintln!(
+                "  chain: plume {} born {:.0} Myr, {} volcanoes over {:.0} km, ages {:.0}-{:.0} Myr, ordered {:?}",
+                c.plume,
+                c.born_myr,
+                c.volcanoes,
+                c.length_km,
+                c.age_myr.0,
+                c.age_myr.1,
+                c.ordered_share
+            );
+        }
+        eprintln!(
+            "  chains: {} of {} plumes; criterion 2 chain part: {}",
+            chains.iter().filter(|c| c.is_chain()).count(),
+            chains.len(),
+            if any { "MET" } else { "DEFERRED to 02.6" }
+        );
+        // The windows agree with the present-day count, and no plume owns more
+        // survivors than there are hotspot volcanoes.
+        let last = h.stall_samples.last().expect("a full window exists");
+        assert_eq!(
+            (last.stalled, last.plates),
+            stalled_plates(&h.plate_motion),
+            "seed {seed}"
+        );
+        let hotspots = h
+            .features
+            .iter()
+            .filter(|f| f.kind == FeatureKind::Hotspot)
+            .count();
+        assert!(chains.iter().map(|c| c.volcanoes).sum::<usize>() <= hotspots);
+    }
+}
+
 /// Under the physical rules every gate seed has all three upper-plate regimes
 /// on continental crust, and its trench margins have both causes (SUB-03).
 #[test]

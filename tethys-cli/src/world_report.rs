@@ -9,11 +9,12 @@ use tethys_engine::determinism::check_world_determinism;
 use tethys_engine::params::{COARSE_CELL_BLOCKS, WORLD_METRES_PER_BLOCK};
 use tethys_engine::report::world::CONTINENT_KM2;
 use tethys_engine::report::world::{
-    BeltHeights, GRID_COAST_BAND_M, HEADROOM_BELT_MIN_M, HEADROOM_EDGES_M, HYPSOMETRY_EDGES_M,
-    LEVEL_UPLAND_HALF_WINDOW_M, LEVEL_UPLAND_HEIGHTS_M, LEVEL_UPLAND_RELIEF_M,
-    PLATEAU_STRENGTH_MIN, PLATEAU_TOP_STRENGTH, RANGE_HEADLINE_M, RANGE_MIN_ELONGATION,
-    RANGE_MIN_KM2, RANGE_MIN_LENGTH_KM, SEA_LEVEL_M, SEAM_FACTOR, SEAM_SLACK_M, SLOW_PLATE_MM_YR,
-    SWAP_MAX_M, SWAP_MEAN_M, SWAP_WINDOW_M, SWELL_MIN_M, Upland, WorldReport, world_report,
+    BeltHeights, CHAIN_MIN_KM, CHAIN_MIN_VOLCANOES, GRID_COAST_BAND_M, HEADROOM_BELT_MIN_M,
+    HEADROOM_EDGES_M, HYPSOMETRY_EDGES_M, LEVEL_UPLAND_HALF_WINDOW_M, LEVEL_UPLAND_HEIGHTS_M,
+    LEVEL_UPLAND_RELIEF_M, PLATEAU_STRENGTH_MIN, PLATEAU_TOP_STRENGTH, RANGE_HEADLINE_M,
+    RANGE_MIN_ELONGATION, RANGE_MIN_KM2, RANGE_MIN_LENGTH_KM, SEA_LEVEL_M, SEAM_FACTOR,
+    SEAM_SLACK_M, SLOW_PLATE_MM_YR, SWAP_MAX_M, SWAP_MEAN_M, SWAP_WINDOW_M, SWELL_MIN_M, Upland,
+    WorldReport, world_report,
 };
 use tethys_engine::stages::tectonics::history::{
     EventKind, RECENT_MOTION_MYR, RETRO_ARC_CODE, STALLED_MIN_NOMINAL_MM_YR, STALLED_WALL_SCALE,
@@ -304,6 +305,82 @@ fn print_report(r: &WorldReport) {
          {RECENT_MOTION_MYR:.0} Myr; plume heads read the realised motion]",
         100.0 * STALLED_WALL_SCALE
     );
+    let timeline: Vec<String> = r
+        .stall_timeline
+        .iter()
+        .map(|(t, share)| format!("{t:.0} Myr {:.0} %", 100.0 * share))
+        .collect();
+    println!(
+        "stalled plates over time: {} [share of the plates owning cells that were stalled in \
+         each full {RECENT_MOTION_MYR:.0} Myr window of the history, the last window ending at \
+         the present]",
+        if timeline.is_empty() {
+            "none".to_owned()
+        } else {
+            timeline.join(", ")
+        }
+    );
+    match r.stalled_trench {
+        Some([upper, lower, both, neither]) => println!(
+            "stalled trench: upper plate only {:.0} %, lower plate only {:.0} %, both {:.0} %, \
+             neither {:.0} % [present trench front cells by which plate of the pair is stalled]",
+            100.0 * upper,
+            100.0 * lower,
+            100.0 * both,
+            100.0 * neither
+        ),
+        None => println!("stalled trench: off [physical.rules = kinematic]"),
+    }
+    match r.slab_stalled {
+        Some((above, all)) => println!(
+            "slab mass deposited while stalled: {:.0} % of the mass above 660 km, {:.0} % of all \
+             placed mass [share laid down while its downgoing plate had a wall share under {:.0} \
+             % in the step]",
+            100.0 * above,
+            100.0 * all,
+            100.0 * STALLED_WALL_SCALE
+        ),
+        None => println!("slab mass deposited while stalled: off [physical.rules = kinematic]"),
+    }
+    let o = &r.onsets;
+    println!(
+        "stall onsets: {} plates stalled over the history, {} of them with a welded partner; \
+         for the rest the blocking contact is {:.0} cells at the median ({:.1} % of the plate's \
+         continental cells, {:.0} % of the cells on its continent's edge), under 5 % of the \
+         continental cells in {:.0} % of them [cells that stand on another continent after a \
+         quarter step and do not now]",
+        o.count,
+        o.welded,
+        o.median_cells,
+        100.0 * o.median_of_continent,
+        100.0 * o.median_of_edge,
+        100.0 * o.small_share
+    );
+    let chains = r.chains.iter().filter(|c| c.is_chain()).count();
+    println!(
+        "chains: {chains} of {} plumes have a surviving hotspot chain ({CHAIN_MIN_VOLCANOES} or \
+         more volcanoes over {CHAIN_MIN_KM:.0} km or more) [volcanoes the plume dropped that \
+         survive to the present; consumed ones are gone]",
+        r.chains.len()
+    );
+    for c in &r.chains {
+        println!(
+            "chain: plume {} born {:.0} Myr, {} volcanoes over {:.0} km, ages {:.0}-{:.0} Myr, {} \
+             [distance wrapped, from the plume; share of pairs at least 1 km apart where the \
+             nearer volcano is the younger]",
+            c.plume,
+            c.born_myr,
+            c.volcanoes,
+            c.length_km,
+            c.age_myr.0,
+            c.age_myr.1,
+            c.ordered_share
+                .map_or("no ordered pair".to_owned(), |v| format!(
+                    "{:.0} % of pairs ordered",
+                    100.0 * v
+                ))
+        );
+    }
     match &r.swells {
         Some(swells) => {
             let highs = swells.lines.iter().filter(|l| l.peak_m > 0.0).count();

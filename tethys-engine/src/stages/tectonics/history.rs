@@ -30,7 +30,7 @@ use super::rules::{
 pub use super::slabs::plume_count_band;
 use super::slabs::{
     PLUME_LONGEST_WAVELENGTH_M, PLUME_SLAB_CLEARANCE_M, PlumeHead, PlumeRules, SlabLedger,
-    SlabSource, pick_plume_sites, plume_density_layers,
+    SlabSource, SlabStall, pick_plume_sites, plume_density_layers,
 };
 use super::subduction::SubductionParams;
 use super::world_layout::{self, RELICT_SPAN_MYR, Relict};
@@ -1258,12 +1258,13 @@ fn world_step(
     ctx: &StepCtx,
     p: &TectonicsParams,
     last: Option<&Composite>,
-    (book, travel, rifts, features, slabs): (
+    (book, travel, rifts, features, slabs, diag): (
         &mut Episodes,
         &mut [f64],
         &mut [WorldRift],
         &mut Features,
         Slabs<'_>,
+        &mut WallDiag,
     ),
     step_cells: f64,
 ) -> (Composite, f64, Vec<f64>) {
@@ -1340,6 +1341,25 @@ fn world_step(
         let s = second[a].min(second[b]);
         (second[a], second[b]) = (s, s);
     }
+    // Diagnostic only: what the wall rule saw for each plate that has just
+    // stalled, before anything moves.
+    diag.stalled.resize(plates.len(), false);
+    for i in 0..plates.len() {
+        let moving = nominal[i].1.abs() + nominal[i].2.abs() > 0.0;
+        let stalled = moving && second[i] < STALLED_WALL_SCALE;
+        if stalled && !diag.stalled[i] && plates[i].continental_cell_count() > 0 {
+            let free = |x, z| ahead.as_ref().is_none_or(|a| a.open(i, &second, x, z));
+            let probe = plates[i].wall_probe(nominal[i], free);
+            diag.onsets.push(StallOnset {
+                t_myr: t,
+                blocking_cells: probe.on_other_next.saturating_sub(probe.on_other_now),
+                continental_cells: probe.continental,
+                edge_cells: probe.edge_cells,
+                owned_cells: probe.owned,
+            });
+        }
+        diag.stalled[i] = stalled;
+    }
     let moves: Vec<(f64, f64, f64)> = nominal
         .iter()
         .zip(&second)
@@ -1381,12 +1401,26 @@ fn world_step(
         plates, &comp, &bounds, ctx, &set.arc, &frame, &collided, book,
     );
     if let Some((ledger, physical)) = slabs {
+        // Slab mass follows the seafloor really consumed: the closing rate of the
+        // plates as they moved this step (the wall rule's holds and the step's
+        // compression factor included), not their nominal one (user decision
+        // 2026-11-29: mass must be honest, push may stay nominal). Regime, dip
+        // and trench speed stay nominal in 02.4.
+        let realised = {
+            let plates: &[Plate] = plates;
+            classify(n, &comp.plate_id, p, true, |id, x, z| {
+                let (vx, vz) = plates[usize::from(id)].velocity_at(x, z, km_per_cell);
+                let k = f * second[usize::from(id)];
+                (vx * k, vz * k)
+            })
+        };
         let sources: Vec<SlabSource> = front
             .iter()
             .map(|s| SlabSource {
                 at: ((s.cell % n) as f64 + 0.5, (s.cell / n) as f64 + 0.5),
                 landward: s.landward,
-                closing_mm_yr: bounds.closing[s.cell],
+                closing_mm_yr: realised.closing[s.cell],
+                stalled: second[usize::from(s.down)] < STALLED_WALL_SCALE,
                 // The front cells are the downgoing plate's oceanic cells.
                 age_myr: t - comp.birth[s.cell],
                 dip_deg: s
@@ -1494,6 +1528,50 @@ fn check_plumes(
             plate_mm_yr: 0.0,
             nominal_mm_yr: 0.0,
         });
+    }
+}
+
+/// Every plate's nominal and realised motion over the window `motion` sums.
+fn plate_motions(plates: &[Plate], comp: &Composite, motion: &[RecentMotion]) -> Vec<PlateMotion> {
+    let mut owned = vec![0usize; plates.len()];
+    for &id in &comp.plate_id {
+        if let Some(count) = owned.get_mut(usize::from(id)) {
+            *count += 1;
+        }
+    }
+    plates
+        .iter()
+        .zip(motion)
+        .zip(&owned)
+        .map(|((plate, m), &cells)| {
+            let nominal = (plate.vx * plate.vx + plate.vz * plate.vz).sqrt();
+            PlateMotion {
+                nominal_mm_yr: nominal,
+                realised_mm_yr: nominal * m.realised_scale(),
+                wall_scale: m.wall_scale(),
+                cells,
+                stalled: cells > 0
+                    && nominal >= STALLED_MIN_NOMINAL_MM_YR
+                    && m.wall_scale() < STALLED_WALL_SCALE,
+            }
+        })
+        .collect()
+}
+
+/// The plates stalled over the window that ends at `t_myr`.
+fn stall_sample(
+    t_myr: f64,
+    plates: &[Plate],
+    comp: &Composite,
+    motion: &[RecentMotion],
+) -> StallSample {
+    let mut sized = motion.to_vec();
+    sized.resize(plates.len(), RecentMotion::default());
+    let all = plate_motions(plates, comp, &sized);
+    StallSample {
+        t_myr,
+        stalled: all.iter().filter(|m| m.stalled).count(),
+        plates: all.iter().filter(|m| m.cells > 0).count(),
     }
 }
 
@@ -1687,6 +1765,14 @@ pub struct WorldHistory {
     /// Every plate's nominal and realised motion over the last
     /// `RECENT_MOTION_MYR`, indexed by plate (rank order).
     pub plate_motion: Vec<PlateMotion>,
+    /// Plates stalled in each full `RECENT_MOTION_MYR` window of the history,
+    /// in time order, the last window ending at the present.
+    pub stall_samples: Vec<StallSample>,
+    /// Every moment a plate became stalled.
+    pub stall_onsets: Vec<StallOnset>,
+    /// How much of the slab mass was laid down by stalled downgoing plates;
+    /// `None` under `Rules::Kinematic`.
+    pub slab_stall: Option<SlabStall>,
 }
 
 /// How a plate moved over the last `RECENT_MOTION_MYR` of the history.
@@ -1706,6 +1792,43 @@ pub struct PlateMotion {
     /// `STALLED_MIN_NOMINAL_MM_YR` and the wall rule allowed it under
     /// `STALLED_WALL_SCALE` of its step on average over the window.
     pub stalled: bool,
+}
+
+/// One 10 Myr window of the history: how many plates were stalled in it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StallSample {
+    /// History time at the end of the window, Myr.
+    pub t_myr: f64,
+    /// Plates stalled over the window (`PlateMotion::stalled`'s definition).
+    pub stalled: usize,
+    /// Plates owning cells at the end of the window.
+    pub plates: usize,
+}
+
+/// The moment a plate became stalled (its wall share fell to 0 after a step
+/// when it was not) and what the wall rule saw then.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StallOnset {
+    /// Step start, Myr.
+    pub t_myr: f64,
+    /// Continental cells of the plate that would stand on another continent
+    /// one step further at the smallest scale the rule tries (a quarter step)
+    /// and do not stand there now; 0 when the plate stalled with its welded
+    /// partner.
+    pub blocking_cells: usize,
+    /// The plate's continental cells, cells on the edge of its continent and
+    /// all its owned cells.
+    pub continental_cells: usize,
+    pub edge_cells: usize,
+    pub owned_cells: usize,
+}
+
+/// What `world_step` records about plates as the wall rule holds them.
+#[derive(Debug, Default)]
+struct WallDiag {
+    /// Whether each plate was stalled in the previous step.
+    stalled: Vec<bool>,
+    onsets: Vec<StallOnset>,
 }
 
 /// The window, Myr, over which a plate's realised motion is averaged.
@@ -1792,6 +1915,9 @@ pub struct MarginRecord {
     pub regime: u8,
     /// The larger term of the cell's regime driver.
     pub cause: Cause,
+    /// Plate indices of the overriding and the downgoing plate.
+    pub over: u8,
+    pub down: u8,
 }
 
 /// Present-day coarse fields of a world history in the form the per-tile
@@ -2090,6 +2216,8 @@ pub fn run_world_reporting(
     };
     let recent_steps = ((RECENT_MOTION_MYR / dt).ceil() as usize).max(1);
     let mut motion: Vec<RecentMotion> = Vec::new();
+    let mut stall_samples: Vec<StallSample> = Vec::new();
+    let mut diag = WallDiag::default();
     let mut phase = Phase::Dispersal(world.centre);
     let mut together: Vec<(u8, u8)> = Vec::new();
     let mut carried: Vec<bool> = plate_continental.clone();
@@ -2159,16 +2287,31 @@ pub fn run_world_reporting(
                 &mut rifts,
                 &mut features,
                 ledger.as_mut().map(|ledger| (ledger, physical)),
+                &mut diag,
             ),
             WORLD_STEP_CELLS,
         );
         compression += f;
-        if step >= steps.saturating_sub(recent_steps) {
-            motion.resize(plates.len(), RecentMotion::default());
-            for (m, &w) in motion.iter_mut().zip(&wall) {
-                m.wall += w;
-                m.realised += f * w;
-                m.steps += 1;
+        motion.resize(plates.len(), RecentMotion::default());
+        for (m, &w) in motion.iter_mut().zip(&wall) {
+            m.wall += w;
+            m.realised += f * w;
+            m.steps += 1;
+        }
+        // Windows of `recent_steps` steps end at the last step and every
+        // `recent_steps` before it: count the plates stalled in each full one.
+        let from_end = steps - (step + 1);
+        if from_end.is_multiple_of(recent_steps) {
+            if motion.iter().any(|m| m.steps >= recent_steps) {
+                stall_samples.push(stall_sample(
+                    (step + 1) as f64 * dt,
+                    &plates,
+                    &comp,
+                    &motion,
+                ));
+            }
+            if from_end > 0 {
+                motion.iter_mut().for_each(|m| *m = RecentMotion::default());
             }
         }
         if converging {
@@ -2207,29 +2350,10 @@ pub fn run_world_reporting(
         present_fields(&plates, &comp, bounds, (n, cell_m), (p, &set), &book, t_end);
     motion.resize(plates.len(), RecentMotion::default());
     let realised: Vec<f64> = motion.iter().map(RecentMotion::realised_scale).collect();
-    let mut owned = vec![0usize; plates.len()];
-    for &id in &comp.plate_id {
-        if let Some(count) = owned.get_mut(usize::from(id)) {
-            *count += 1;
-        }
-    }
-    let plate_motion: Vec<PlateMotion> = plates
-        .iter()
-        .zip(&motion)
-        .zip(&owned)
-        .map(|((plate, m), &cells)| {
-            let nominal = (plate.vx * plate.vx + plate.vz * plate.vz).sqrt();
-            PlateMotion {
-                nominal_mm_yr: nominal,
-                realised_mm_yr: nominal * m.realised_scale(),
-                wall_scale: m.wall_scale(),
-                cells,
-                stalled: cells > 0
-                    && nominal >= STALLED_MIN_NOMINAL_MM_YR
-                    && m.wall_scale() < STALLED_WALL_SCALE,
-            }
-        })
-        .collect();
+    let plate_motion = plate_motions(&plates, &comp, &motion);
+    let slab_stall = ledger
+        .as_ref()
+        .map(|ledger| ledger.stalled_masses(t_end, f64::from(physical.lower_mantle_slowdown)));
     let mut mantle_diag = None;
     if let (Some(ledger), Some(mantle)) = (&ledger, &solver) {
         let heads = plume_heads(&plumes, &plates, &comp, (n, km_per_cell), &realised);
@@ -2287,6 +2411,9 @@ pub fn run_world_reporting(
         margins,
         mantle: mantle_diag,
         plate_motion,
+        stall_samples,
+        stall_onsets: diag.onsets,
+        slab_stall,
     }
 }
 
@@ -2417,6 +2544,8 @@ fn present_fields(
                 arc_km: m.arc_m / 1000.0,
                 regime: rules::regime_of(m.r, neutral),
                 cause: m.cause,
+                over: s.over,
+                down: s.down,
             })
         })
         .collect();
@@ -3842,6 +3971,36 @@ mod tests {
                 .map(f64::to_bits),
             );
         }
+        for sample in &h.stall_samples {
+            bits.extend([
+                sample.t_myr.to_bits(),
+                sample.stalled as u64,
+                sample.plates as u64,
+            ]);
+        }
+        for o in &h.stall_onsets {
+            bits.push(o.t_myr.to_bits());
+            bits.extend(
+                [
+                    o.blocking_cells,
+                    o.continental_cells,
+                    o.edge_cells,
+                    o.owned_cells,
+                ]
+                .map(|v| v as u64),
+            );
+        }
+        if let Some(st) = &h.slab_stall {
+            bits.extend(
+                [
+                    st.above_660_kg.0,
+                    st.above_660_kg.1,
+                    st.all_kg.0,
+                    st.all_kg.1,
+                ]
+                .map(f64::to_bits),
+            );
+        }
         for m in &h.plate_motion {
             bits.extend([m.nominal_mm_yr, m.realised_mm_yr, m.wall_scale].map(f64::to_bits));
             bits.extend([m.cells as u64, u64::from(m.stalled)]);
@@ -3984,6 +4143,7 @@ mod tests {
                     &mut [],
                     &mut Features::new(0, n, cell_m, Vec::new()),
                     None,
+                    &mut WallDiag::default(),
                 ),
                 step_cells,
             );
@@ -4168,6 +4328,7 @@ mod tests {
                     &mut [],
                     &mut Features::new(0, n, cell_m, Vec::new()),
                     None,
+                    &mut WallDiag::default(),
                 ),
                 WORLD_STEP_CELLS,
             );
@@ -4266,6 +4427,7 @@ mod tests {
                     &mut rifts,
                     &mut Features::new(0, n, cell_m, Vec::new()),
                     None,
+                    &mut WallDiag::default(),
                 ),
                 WORLD_STEP_CELLS,
             );

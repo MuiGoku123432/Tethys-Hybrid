@@ -11,7 +11,7 @@ use crate::params::ParamError;
 
 /// Bumped whenever the physical engine's code changes a world's bytes with the
 /// same parameters; part of the world key (`world_physical` stage).
-pub const PHYSICAL_CODE_VERSION: u32 = 5;
+pub const PHYSICAL_CODE_VERSION: u32 = 6;
 
 /// Which rules make the world history's mantle swells and upper-plate regimes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
