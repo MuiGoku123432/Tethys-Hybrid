@@ -42,7 +42,7 @@ At 25 m per block across and 5 m per block up, a 600 m swell is 120 blocks of he
 | Plate speed | About one inch per year, so roughly 25 km (1,000 blocks) per Myr | D, E for the conversion |
 | Eruptions | Dozens over 16.5 Myr, each leaving a caldera up to a few tens of miles wide; many overlap | D |
 | Recent calderas | Yellowstone caldera 85 x 45 km (0.64 Ma); Henry's Fork 16 km (1.3 Ma); a 75-95 x 40-60 km set of segments (2.1 Ma) | D |
-| Sinking behind | Elevation falls about 1,300 m in total along the Snake River Plain as the plate cools after passing the hotspot | D |
+| Sinking behind | Elevation falls about 1,300 m in total along the Snake River Plain, measured from the raised active end, as the plate cools after passing the hotspot. Most of that fall is the bulge going away; it is not 1,300 m below the surrounding ground | D; the reading is E |
 | Lava plain | The older calderas are buried under younger basalt and sediment. The eastern Snake River Plain is a low corridor that cuts across the surrounding ranges, parallel to plate motion | D |
 | Bow wave | A parabola of high ground and earthquakes wraps around the low plain | D |
 | Start of the track | The oldest calderas formed 16.5-15.5 Ma in the waning stage of flood basalt volcanism | D |
@@ -50,6 +50,17 @@ At 25 m per block across and 5 m per block up, a 600 m swell is 120 blocks of he
 Caldera sizes in general (D): above about 1 km, the largest tens of km; shield-volcano calderas 1-5 km; resurgent calderas 15-100 km. Crater Lake has 600 m of water with caldera walls another 600 m above it. Valles Caldera's resurgent dome stands about 1,000 m above the caldera floor.
 
 In blocks (E): the Yellowstone caldera is about 3,400 x 1,800 blocks with rim walls of 40-120 blocks.
+
+**Tethys target for the track (E; corrected 2026-11-29, user-approved):**
+
+| Quantity | Target |
+|---|---|
+| Sink below normal ground | About 400 m, reached with the square root of age by about 16 Myr and held after that |
+| Ribbon width | About 100 km in total (half-width 50 km); the real plain is roughly that wide, from memory |
+| Cap | Never more than half the ground's height above sea level, and nothing at or below sea level. This is the rule `swell_at` already uses, so a track cannot take land under water |
+| Total fall along the track | About 1,000-1,200 m, from a 600-800 m bulge at the active end down to the sunken old track |
+
+The first version of this note gave only the 1,300 m figure. The Phase 02.4 plan read it as a sink below normal ground, 300 km wide and never recovering, which would have cut seaways through continents. Plan 02.4-04 and 02.4-RESEARCH.md were corrected with this note.
 
 Why it matters for the four rules (E):
 
