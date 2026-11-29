@@ -28,6 +28,11 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 02.2: Finite World** (INSERTED) - One finite wrapped world per seed (200k blocks default): whole-world tectonics, an 800 m broad pass and 400 m regions refined in the background, judged by viewer flyover (completed 2026-11-27)
 - [ ] **Phase 02.2.1: In-game world creation UI** (INSERTED, deferred) - Waits until the mod builds finite worlds in game (Phase 02.3)
 - [ ] **Phase 02.3: Finite World in Game** (INSERTED) - The mod catches up: Minecraft builds the finite world (JNI, chunk generator, endless ocean past the edge, spawn, background regions, distant terrain)
+- [ ] **Phase 02.4: Physical engine: layered mantle and subduction** (INSERTED) - Mantle flow solved per depth layer and a semi-analytic subduction model replace swell noise, fixed plumes and the regime rule, on today's history
+- [ ] **Phase 02.5: Physical engine: lithosphere spike** (INSERTED) - A small measured test of force-balanced plates and a thin viscous sheet; go or no-go on the swap
+- [ ] **Phase 02.6: Physical engine: history swap** (INSERTED) - The physical history builds whole worlds behind a world setting, with an adapter into `WorldHistory` and an A/B flyover against the kinematic history
+- [ ] **Phase 02.7: Physical engine: belts, foothills and old ranges** (INSERTED) - High-bodied belts with foothills, old worn ranges, gentle uplands and passes; carries the goal and baseline of the earlier Phase 02.4
+- [ ] **Phase 02.8: Physical engine: lithosphere with memory** (INSERTED, optional) - Strength that weakens with strain and heals, so rifts and reactivation follow old scars
 - [ ] **Phase 3: Rivers Drain the Continent** - Lake-aware drainage and implicit erosion over rock strata, with leak and sink checks, tracing, tuning, reports and first measured speeds
 - [ ] **Phase 4: Climate and Coasts, Scenes Emerge** - Climate, glaciation, sea-level change and sediment produce Scene A and Scene C found by seed survey, with biomes in game
 - [ ] **Phase 5: Block-Scale World** - Explicit water, rock-strata blocks, sub-cell refinement and a cave water-safety mask hold at block resolution with 0 leaking river blocks
@@ -321,6 +326,139 @@ Plans:
 **Wave 7** *(blocked on Wave 6 completion)*
 - [ ] 02.3-07-PLAN.md — Gate: default-width game-equals-viewer checks on both seeds, six-target jar, user-gated install into Tethys-Test, the user's walk and flight
 
+### Phase 02.4: Physical engine: layered mantle and subduction (INSERTED)
+
+**Goal:** Two physics modules that do not depend on the plate model run on today's kinematic history: a depth-layered mantle flow solve and a semi-analytic subduction model. They replace the swell noise, the world-fixed plumes, the upper-plate regime rule and the fixed arc offset, and they stay useful whether or not the lithosphere swap (02.5, 02.6) goes ahead.
+**Requirements**: TBD
+**Depends on:** Phase 02.3 (the game builds the same world as the viewer, so both change together through the shared column function)
+**Decided:** 2026-11-28 (user): Phases 02.4 onward are the new engine section. They replace the earlier Phase 02.4 "Mountain belts and Minecraft-scale relief", whose goal, baseline and criteria are carried in Phase 02.7.
+**Plans:** 0 plans
+
+**New engine section (Phases 02.4 to 02.8), shared context:**
+- **Decision.** The user wants to try the physical simulation route, in the same repo, by swapping the plate history. This invokes the fallback DEC-P12-01 reserved. The kinematic history stays as the baseline until the physical one wins a flyover.
+- **Model (front-runner, user 2026-11-28).** Plates moved by force balance (slab pull, ridge push, mantle drag, collision resistance); continental lithosphere as a thin viscous sheet with a strength map, so crust thickens by mass balance; a 3D mantle solved per depth layer (viscosity varies with depth only). True 3D convection is parked on cost.
+- **Swap point.** `world_history_reporting(...)` returning `WorldHistory`; the cut, broad pass, regions, column function, JNI and viewer read only that struct. Crust, uplift, relief, broad and region code branches on rule labels (orogeny codes, `wedge_position`, `belt_pos`, `belt_fill`, `upper_plate_regime`), so the swap is an adapter first and a migration second.
+- **What the user is building for.** Realistic geography with the grandness of Earth and a fantastical feel; long travel by Create trains (including physics trains, Loconautics) and Create Aeronautics airships; long views with Voxy. The landform list is the [vision register](VISION-REGISTER.md).
+- **Four rules every phase in this section is judged by (user-approved 2026-11-28):**
+  1. *Horizon rule:* the next big landform is visible before it is reached.
+  2. *Walls, not spikes:* ranges rise as high fronts out of flat ground, with high bodies, not narrow spines.
+  3. *Routes exist:* every range can be crossed somewhere (passes, valleys) and every basin can be reached; grades and curve room matter for trains.
+  4. *Reads from the air:* from altitude the geography makes sense as one system.
+- **Research.** `research/2026-11-28-tectonic-engine-options-findings.md`, `research/2026-11-28-physical-engine-decisions.md` and `research/2026-11-28-intraplate-uplift-findings.md` in the claude.ai Tethys project (not yet in `docs/research/`). Papers were read at abstract level only; each phase starts with a full read of its sources.
+- **Fallback.** If the 02.5 spike fails, the section continues as physics modules on the kinematic history: 02.6 is dropped and 02.7 is re-scoped.
+
+**Scope:**
+- Mantle: flow driven by slab and plume density on the wrapped domain, solved per horizontal wave with the engine's own FFT (Hager and O'Connell type). Outputs dynamic topography with a rate and an age, plume positions that plates drift over, and a basal drag field for 02.5.
+- Subduction: trench motion, slab dip and arc distance per margin from slab buoyancy and plate motion (Royden and Husson type), giving the shortening, neutral or extending regime behind the arc.
+- Start with a full read of Hager and O'Connell (1978, 1981) and Royden and Husson (2006), and a derivation for a flat periodic domain.
+
+**Out of scope:** plate motion (still kinematic here); sub-cell relief; river valleys.
+
+**Success Criteria** (draft, to confirm in discuss-phase):
+  1. On the world path, swells come from the mantle solve and regimes from the subduction module; `tethys report` traces each swell and each regime to its cause. The swell noise and the regime offset rule are removed or switched off by default.
+  2. On seeds 2444543505858278042 and 1: hotspot chains age along plate motion, arc distance varies with slab dip, and all three upper-plate regimes still occur.
+  3. Game columns equal viewer columns (0 differences); ENG-08 manifests and determinism hold; creation stays within 10 min and 16 GB at the default width.
+  4. The user flies both seeds in the viewer and judges swells, volcanic chains and arcs no worse than before, against the four rules (human gate).
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 02.4 to break down)
+
+### Phase 02.5: Physical engine: lithosphere spike (INSERTED)
+
+**Goal:** A small, measured test answers whether force-balanced plates and a thin viscous sheet can replace the kinematic history: does the physics produce the landforms without rules naming them, and what does it cost at world size.
+**Requirements**: TBD
+**Depends on:** Phase 02.4 (the mantle drag field and the subduction module feed the plate forces)
+**Plans:** 0 plans
+
+**Scope:**
+- Force-balanced plates and a thin viscous sheet with a strength map (old sutures, rifts, cratons) on a small wrapped grid, outside the world pipeline, rendered through `tethys-render`.
+- Written under the engine's determinism rules and on its grid types so it can be promoted, not discarded (PROJECT working rules).
+- Cost measured and extrapolated to the default world; the grid the sheet can afford is stated.
+- Read first: England and McKenzie (1982, with the 1983 correction), the plate force papers, and the Tectonic Explorer source (MIT) as a working reference for force-balanced plates.
+
+**Success Criteria** (draft, to confirm in discuss-phase):
+  1. On at least one seed, with no rule naming them: a wide belt with a plateau behind it, a range raised on a weak zone far from the plate boundary, and a rift.
+  2. Measured time and memory, with an extrapolation to the default width against the 10 min and 16 GB bars, or a stated coarser grid that fits.
+  3. Byte-identical output on macOS and Linux.
+  4. A recorded go or no-go by the user. Go leads to 02.6; no-go takes the fallback in the shared context above.
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 02.5 to break down)
+
+### Phase 02.6: Physical engine: history swap (INSERTED)
+
+**Goal:** The physical history builds whole worlds through the existing pipeline. A world setting selects it, the kinematic history stays selectable as the baseline, and both can be flown side by side on the same seed.
+**Requirements**: TBD
+**Depends on:** Phase 02.5 (go decision)
+**Plans:** 0 plans
+
+**Scope:**
+- The physical history behind a world setting that enters the world key, so worlds of both kinds share the cache.
+- An adapter that derives the `WorldHistory` and `PresentFields` values downstream stages read (orogeny codes, ages, fold direction, wedge and belt fields) from physical fields (thickness, velocity, strain, age), so crust, uplift, relief, broad and region run unchanged.
+- Tuning of starting conditions and material settings until the world gate passes without steering.
+- Progress reporting, the history sidecar and reopen keep working.
+
+**Success Criteria** (draft, to confirm in discuss-phase):
+  1. Seeds 1, 2 and 2444543505858278042 build with either history; the viewer can show both for one seed.
+  2. The world gate (land share, continent sizes per DEC-P22-06, plate travel, collisions) passes on the three seeds with the physical history, or the user records revised bars.
+  3. Game columns equal viewer columns (0 differences); ENG-08 manifests and determinism hold; creation stays within 10 min and 16 GB at the default width, or within a bar the user has changed.
+  4. The user flies both histories on seeds 1 and 2444543505858278042 and judges the physical one no worse overall and better on belt bodies (human gate).
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 02.6 to break down)
+
+### Phase 02.7: Physical engine: belts, foothills and old ranges (INSERTED)
+
+**Goal:** Land stops reading as a tilted plain at Minecraft scale, and the history leaves mountain belts with enough width, length and crustal mass that Phase 3 erosion can carve them into good ranges: high walls with foothills in front, old worn ranges, gentle uplands, and passes through all of them. This carries the goal of the earlier Phase 02.4. Tectonics delivers the uplift and mass budget; erosion (Phase 3) delivers the final shapes.
+**Requirements**: TBD
+**Depends on:** Phase 02.6 (or Phase 02.4 on the fallback path)
+**Plans:** 0 plans
+
+**Why (user, 2026-11-28, after the 02.3 game-equals-viewer gate; carried from the earlier Phase 02.4):** "there is far too much flatness … think about this on the minecraft scale", and: thicken and lengthen the uplift zones, the future mountain ranges that will eventually look good after erosion.
+
+**Baseline measured 2026-11-28** (default width 196,608, built regions in `tethys-cache`, sampling scripts kept outside the repo; repeat on the same seeds as the before/after check):
+- Block scale (300 random 272 x 272-block land windows; slope between 16-block cells): 57-63% of land rises at most 1 block per 16 (0.7 degrees real), 76-82% at most 1 per 8. Median relief is 8-9 blocks within 64 blocks and 21-30 blocks within 272 blocks. Every 16 x 16 patch is a bilinear plane, so nothing smaller than 400 m exists in game or viewer.
+- Belts (review seed, 9.6 km grid; collision, arc and retro-arc land): 104 belts. The largest is about 1,690 x 340 km; most are 300-650 km long and 100-150 km wide. Young belts have tall peaks (top y 1,160-1,625) but low bodies (median y 130-800, about 0.3-3.7 km). Orogenic types cover 27% of land (collision 9%, arc 7%, retro-arc 11%); rifts another 18%.
+- Width sources: `collision_zone_m` 20 km (up to 75 km one side with widening), `arc_width_m` 10 km, `arc_massif_width_m` 100 km, `backarc_width_m` 40 km, `wedge_max_width_m` 150 km.
+
+**Scope to settle in discuss-phase:**
+- Belt bodies: an orogen size law (belt width, crest height and crust thickness from incoming crust against erosional efficiency) and lower-crust flow at plateau edges, as closures below the sheet's grid.
+- Foothills: a foreland fold-thrust belt at each active belt front, stepping down to the basin (register V15.006).
+- Old worn ranges (Appalachian type): old collision belts keep a decayed root, their fold grain and hard and soft rock bands, so Phase 3 can cut ridge-and-valley country (register V09.002, V09.003).
+- Gentle uplands (Ozark type): broad domes and arches that are not fold belts, as the base Phase 3 dissects into hill country (register V09.010, V16.002).
+- Passes: saddles and low gaps along every belt, from segmentation and transfer zones (register V15.004, committed 2026-11-28).
+- Downstream stages (crust, uplift, relief) move from rule labels to physical fields; the rules they replace are deleted.
+- Erosion inside the history: a coarse erosion and sediment step to feed the size law, or a fixed erosional efficiency until Phase 3 (open).
+- Relief inside a 400 m cell: deterministic detail that follows rock and landform type (orogenic, old shield, basin, plateau, coast), the same function in game and viewer, with DH and Voxy LOD reads still consistent. The findings (`research/2026-11-28-sub-cell-relief-findings.md`, claude.ai Tethys project) recommend that it follows Phase 3 drainage (open).
+- What waits for Phase 3: valleys, drainage and ridge shapes made by erosion (the Phase 3 fold-to-erosion note). This phase supplies structure, rock and uplift and must not author river valleys.
+- Out of scope: in-game wrap and the creation screen (02.2.1).
+
+**Success Criteria** (draft, to confirm in discuss-phase):
+  1. On seeds 2444543505858278042 and 1, the block-scale sample shows clearly rougher land than the baseline above. Targets are set in discuss-phase against real-terrain statistics at 25 m (horizontal) and 5 m (vertical) per block.
+  2. Belt length, width and median body height on both seeds move toward the Earth references (Andes, Himalaya-Tibet, Alps, Appalachians, scaled to the world), measured by a repeatable `tethys report` or `world` check.
+  3. Game columns still equal viewer columns (0 differences); ENG-08 manifests and determinism hold; peaks keep headroom under the build top; creation stays within 10 min and 16 GB at the default width.
+  4. Passes: a repeatable `tethys report` check shows every long belt can be crossed (a saddle well below crest height at a set spacing; numbers set in discuss-phase).
+  5. On the survey seeds there is at least one old worn belt with preserved fold grain and at least one broad domed upland, visible with the erosion preview on.
+  6. The user flies the viewer and walks in game on both seeds and judges the four rules, and that the land no longer reads flat and the belts read as future ranges (human gate).
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 02.7 to break down)
+
+### Phase 02.8: Physical engine: lithosphere with memory (INSERTED, optional)
+
+**Goal:** Lithosphere strength evolves: rock weakens where it is strained and heals slowly, so rifts reuse old sutures and old belts reactivate without a rule. If boundaries stay stable, fixed plate outlines can be dropped.
+**Requirements**: TBD
+**Depends on:** Phase 02.7. Optional: started only by a user decision after 02.7.
+**Plans:** 0 plans
+
+**Success Criteria** (draft, to confirm in discuss-phase):
+  1. With evolving strength, plate boundaries persist over the history and new rifts follow old sutures on the survey seeds.
+  2. The world gate, determinism and the creation bars still hold.
+  3. The user judges the result at least as good as 02.7 on the four rules (human gate).
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 02.8 to break down)
+
 ### Phase 3: Rivers Drain the Continent
 **Goal**: Rivers evolve with the finite world’s terrain and exposed rock. Headwaters join into trunks, rivers incise valleys and plateaus, and each system reaches the sea or a lake. The viewer and report show how the network formed and how its water levels connect.
 **Depends on**: Phase 1 and Phase 01.2 (erosion is tuned on the tectonic base; sequenced after Phase 2 to retire native and biome risk first; no technical dependency on Phase 2)
@@ -387,7 +525,7 @@ Plans:
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 2.1 → 2.2 → 2.2.1 → 3 → 4 → 5 → 6
+Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 2.1 → 2.2 → 2.2.1 → 2.3 → 2.4 → 2.5 → 2.6 → 2.7 → 2.8 → 3 → 4 → 5 → 6
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
@@ -398,6 +536,11 @@ Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 2.1 → 2.2 → 2.2
 | 02.1. Terrain Quality (INSERTED) | 1/1 (U1–U20) | Walk deferred | - |
 | 02.2. Finite World (INSERTED) | 7/7 | Complete    | 2026-11-27 |
 | 02.2.1. In-game World Creation UI (INSERTED) | 0/TBD | Deferred (waits for finite worlds in the mod) | - |
+| 02.4. Physical Engine: Layered Mantle and Subduction (INSERTED) | 0/TBD | Not started | - |
+| 02.5. Physical Engine: Lithosphere Spike (INSERTED) | 0/TBD | Not started | - |
+| 02.6. Physical Engine: History Swap (INSERTED) | 0/TBD | Not started | - |
+| 02.7. Physical Engine: Belts, Foothills and Old Ranges (INSERTED) | 0/TBD | Not started | - |
+| 02.8. Physical Engine: Lithosphere with Memory (INSERTED, optional) | 0/TBD | Not started | - |
 | 3. Rivers Drain the Continent | 0/TBD | Not started | - |
 | 4. Climate and Coasts, Scenes Emerge | 0/TBD | Not started | - |
 | 5. Block-Scale World | 0/TBD | Not started | - |

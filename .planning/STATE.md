@@ -5,12 +5,12 @@ current_phase: "02.3"
 current_phase_name: Finite World in Game
 status: executing
 stopped_at: Completed 02.3-06-PLAN.md
-last_updated: "2026-11-28T16:42:16.281Z"
+last_updated: "2026-11-29T01:47:10.313Z"
 last_activity: 2026-11-27
 last_activity_desc: Phase 02.3 execution started
-state_head: ac6a356760d7651b0da7f259019e25592daca63c
+state_head: 5152b2cdb55f2d5a0c23ec32ba4484fc50bcb326
 progress:
-  total_phases: 12
+  total_phases: 13
   completed_phases: 4
   total_plans: 55
   completed_plans: 54
@@ -280,6 +280,8 @@ None yet.
 - Phase 02.1 inserted after Phase 2: Terrain quality after the Phase 2 in-game review failed (DEC-P2-04): relief shape, horizontal scale (DEC-P12-04), old vs young ranges; also carries human check 3 (client join) once terrain passes (URGENT)
 - Phase 02.2 inserted after Phase 02.1 (2026-11-24): Finite World, replacing per-continent tiles with one finite wrapped world per seed after the third 02.1 survey (planned in Compound Engineering)
 - Phase 02.2.1 inserted after Phase 02.2: In-game world creation UI: Tethys world settings screen with live map preview and world creation told as a story (Portolan UI notes + FTF fork preset editor); maps deferred
+- Phase 02.4 inserted after Phase 2: Mountain belts and Minecraft-scale relief: land too flat at block scale and uplift zones too narrow/short to survive Phase 3 erosion (measured 2026-11-28 during the 02.3 walk) (URGENT)
+- Phases 02.4 to 02.8 re-scoped 2026-11-28 (user): the new engine section. The physical simulation route (the DEC-P12-01 fallback) replaces the earlier Phase 02.4 "Mountain belts and Minecraft-scale relief", whose goal, baseline and criteria move to Phase 02.7. 02.4 layered mantle and subduction, 02.5 lithosphere spike, 02.6 history swap, 02.7 belts, foothills and old ranges, 02.8 lithosphere with memory (optional). Four judging rules and the gameplay context are in ROADMAP Phase 02.4
 
 ## Deferred Items
 
