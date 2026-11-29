@@ -9,7 +9,9 @@
 //!   gamma-distributed spacing.
 //! - Hotspot plumes are fixed in the world frame and drop a volcano onto the
 //!   plate passing over them at a set interval, so a moving plate carries a
-//!   chain that ages away from the plume.
+//!   chain that ages away from the plume. Kinematic worlds place them by hash
+//!   from the start; physical worlds add them during the history where the
+//!   mantle solve upwells (`Features::add_plume`).
 //! - A volcano whose crust is consumed at a trench is removed on that step; one
 //!   whose crust passes to another plate (a docking terrane, a rifted sliver)
 //!   moves with it.
@@ -38,7 +40,7 @@ const ARC_SPACING_CAP: f64 = 3.0;
 const ARC_SIZE_KM: (f64, f64) = (5.0, 25.0);
 const HOTSPOT_SIZE_KM: (f64, f64) = (15.0, 50.0);
 /// Plumes per world, inclusive.
-const PLUMES: (u64, u64) = (3, 8);
+pub(super) const PLUMES: (u64, u64) = (3, 8);
 /// Myr between two volcanoes of one plume.
 pub const PLUME_INTERVAL_MYR: f64 = 2.0;
 
@@ -76,6 +78,10 @@ pub struct Feature {
 pub(super) struct Plume {
     pub(super) at: (f64, f64),
     pub(super) phase_myr: f64,
+    /// History time the plume was born, Myr; hashed plumes exist from 0.
+    pub(super) born_myr: f64,
+    /// Buoyancy flux, kg/s; hashed plumes carry none.
+    pub(super) flux_kg_s: f64,
 }
 
 /// A live volcano during the history: a `Feature` on a plate index, with the
@@ -126,6 +132,8 @@ pub(super) fn plumes(salt: u64, n: usize) -> Vec<Plume> {
         .map(|k| Plume {
             at: (h(1 + 3 * k) * n as f64, h(2 + 3 * k) * n as f64),
             phase_myr: h(3 + 3 * k) * PLUME_INTERVAL_MYR,
+            born_myr: 0.0,
+            flux_kg_s: 0.0,
         })
         .collect()
 }
@@ -140,6 +148,13 @@ impl Features {
             live: Vec::new(),
             next_id: 0,
         }
+    }
+
+    /// Adds a plume that was born during the history. Pass `phase_myr` equal
+    /// to `born_myr` so its first volcano falls one interval after birth and
+    /// `drop_plumes` needs no special case.
+    pub(super) fn add_plume(&mut self, plume: Plume) {
+        self.plumes.push(plume);
     }
 
     /// The live volcano count.
@@ -382,6 +397,8 @@ mod tests {
             vec![Plume {
                 at: plume,
                 phase_myr: 0.0,
+                born_myr: 0.0,
+                flux_kg_s: 0.0,
             }],
         );
         let dt = 0.5;
@@ -412,6 +429,56 @@ mod tests {
             // Ids count up, so births do; the younger lies nearer the plume.
             assert!(pair[1].0 > pair[0].0 && pair[1].1 < pair[0].1, "{along:?}");
             assert!((pair[0].1 - pair[1].1 - 4.0).abs() < 1e-6, "{along:?}");
+        }
+    }
+
+    /// Covers a plume born during the history: it drops nothing before its
+    /// birth, then a chain along the plate's motion whose volcanoes are older
+    /// the farther they lie from it.
+    #[test]
+    fn an_emergent_plume_leaves_a_chain_aging_along_plate_motion() {
+        let n = 120;
+        let mut plates = vec![plate(0, n, &all(n), OCEANIC)];
+        let plume = (30.5, 60.5);
+        let born = 10.0;
+        let mut features = Features::new(7, n, CELL_M, Vec::new());
+        let dt = 0.5;
+        for step in 0..60 {
+            let t = f64::from(step) * dt;
+            plates[0].advance(0.0, 1.0, 0.5);
+            let comp = compose(&mut plates, n, t + dt);
+            features.prune(&plates);
+            features.drop_plumes(&plates, &comp, (t, t + dt));
+            if t + dt < born {
+                assert_eq!(features.len(), 0, "step {step}: nothing before birth");
+            }
+            if (t + dt - born).abs() < 1e-9 {
+                features.add_plume(Plume {
+                    at: plume,
+                    phase_myr: born,
+                    born_myr: born,
+                    flux_kg_s: 750.0,
+                });
+            }
+        }
+        let chain = features.present(&plates);
+        // Volcanoes at 12, 14, ... 30 Myr.
+        assert_eq!(chain.len(), 10);
+        assert!(chain.iter().all(|f| f.birth_myr > born));
+        let w = n as f64;
+        let along: Vec<(f64, f64)> = chain
+            .iter()
+            .map(|f| {
+                let (dx, dz) = (
+                    wrap_offset(plume.0, f.at.0, w),
+                    wrap_offset(plume.1, f.at.1, w),
+                );
+                assert!((dx * 0.5 - dz).abs() < 1e-6, "{dx}, {dz}");
+                (f.birth_myr, dx)
+            })
+            .collect();
+        for pair in along.windows(2) {
+            assert!(pair[1].0 > pair[0].0 && pair[1].1 < pair[0].1, "{along:?}");
         }
     }
 

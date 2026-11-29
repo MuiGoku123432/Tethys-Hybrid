@@ -283,6 +283,7 @@ pub(super) fn solve_cells(n: usize) -> Result<usize, EngineError> {
 /// every (wavenumber magnitude, carrying layer) and the transform.
 pub(super) struct Mantle {
     m: usize,
+    cell_m: f64,
     fft: MixedRadixFft,
     /// For every cell of the grid, the index of its wavenumber magnitude in
     /// the sorted table of distinct ones.
@@ -351,10 +352,62 @@ impl Mantle {
         }
         Ok(Mantle {
             m,
+            cell_m,
             fft,
             class,
             kernels,
         })
+    }
+
+    /// The transform of layer `layer`'s density field (`layer` indexes the
+    /// carrying layers) times the kernel `component`; `None` for a field of
+    /// zeros.
+    fn weighted_spectrum(
+        &self,
+        layer: usize,
+        field: &[f64],
+        component: usize,
+    ) -> Option<(Vec<f64>, Vec<f64>)> {
+        let cells = self.m * self.m;
+        assert_eq!(field.len(), cells, "density layer {layer} is the grid");
+        if field.iter().all(|&v| v == 0.0) {
+            return None;
+        }
+        let mut re = field.to_vec();
+        let mut im = vec![0.0; cells];
+        self.fft.transform2(&mut re, &mut im, false);
+        for c in 0..cells {
+            let weight = self.kernels[self.class[c] as usize * CARRYING + layer][component];
+            re[c] *= weight;
+            im[c] *= weight;
+        }
+        Some((re, im))
+    }
+
+    /// The real field of a spectrum.
+    fn invert(&self, mut re: Vec<f64>, mut im: Vec<f64>) -> Vec<f64> {
+        self.fft.transform2(&mut re, &mut im, true);
+        re
+    }
+
+    /// The sum over layers of the kernel `component` applied to `density`.
+    fn solve_component(&self, density: &[Vec<f64>], component: usize) -> Vec<f64> {
+        assert_eq!(
+            density.len(),
+            CARRYING,
+            "one density field per carrying layer"
+        );
+        let cells = self.m * self.m;
+        let (mut acc_re, mut acc_im) = (vec![0.0; cells], vec![0.0; cells]);
+        for (layer, field) in density.iter().enumerate() {
+            if let Some((re, im)) = self.weighted_spectrum(layer, field, component) {
+                for c in 0..cells {
+                    acc_re[c] += re[c];
+                    acc_im[c] += im[c];
+                }
+            }
+        }
+        self.invert(acc_re, acc_im)
     }
 
     /// Air-loaded dynamic topography in metres (positive up) on the solve grid
@@ -362,29 +415,77 @@ impl Mantle {
     /// carrying layer (layers 1.. of `LAYERS`, shallowest first). The mean
     /// (`k = 0`) mode carries no flow and is dropped.
     pub(super) fn solve(&self, density: &[Vec<f64>]) -> Vec<f64> {
+        self.solve_component(density, 0)
+    }
+
+    /// Upward velocity in m/s at the top of the deepest layer (2,000 km) on
+    /// the solve grid, from the same density fields as `solve`.
+    pub(super) fn upwelling(&self, density: &[Vec<f64>]) -> Vec<f64> {
+        let mut w = self.solve_component(density, 3);
+        for v in &mut w {
+            *v = -*v;
+        }
+        w
+    }
+
+    /// The dynamic topography of two sources, each on its own and the layer
+    /// that contributes most at every cell of their sum. `slab` and `plume`
+    /// are density fields as for `solve`.
+    pub(super) fn solve_split(&self, slab: &[Vec<f64>], plume: &[Vec<f64>]) -> MantleDiag {
         let cells = self.m * self.m;
-        assert_eq!(
-            density.len(),
-            CARRYING,
-            "one density field per carrying layer"
-        );
-        let (mut acc_re, mut acc_im) = (vec![0.0; cells], vec![0.0; cells]);
-        for (layer, field) in density.iter().enumerate() {
-            assert_eq!(field.len(), cells, "density layer {layer} is the grid");
-            if field.iter().all(|&v| v == 0.0) {
+        let slab_m = self.solve(slab);
+        let plume_m = self.solve(plume);
+        let mut best = vec![0.0_f64; cells];
+        let mut dominant_layer = vec![0_u8; cells];
+        for (layer, (a, b)) in slab.iter().zip(plume).enumerate() {
+            let total: Vec<f64> = a.iter().zip(b).map(|(x, y)| x + y).collect();
+            let Some((re, im)) = self.weighted_spectrum(layer, &total, 0) else {
                 continue;
-            }
-            let mut re = field.clone();
-            let mut im = vec![0.0; cells];
-            self.fft.transform2(&mut re, &mut im, false);
+            };
+            let own = self.invert(re, im);
             for c in 0..cells {
-                let h = self.kernels[self.class[c] as usize * CARRYING + layer][0];
-                acc_re[c] += h * re[c];
-                acc_im[c] += h * im[c];
+                if own[c].abs() > best[c] {
+                    best[c] = own[c].abs();
+                    dominant_layer[c] = layer as u8 + 1;
+                }
             }
         }
-        self.fft.transform2(&mut acc_re, &mut acc_im, true);
-        acc_re
+        MantleDiag {
+            m: self.m,
+            cell_km: self.cell_m / 1000.0,
+            slab_m: slab_m.iter().map(|&v| v as f32).collect(),
+            plume_m: plume_m.iter().map(|&v| v as f32).collect(),
+            dominant_layer,
+        }
+    }
+}
+
+/// The present dynamic topography split by source, on the `m` x `m` solve
+/// grid (row-major, periodic): what the slabs and the plumes each contribute,
+/// and which layer of the mantle contributes most at each cell.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MantleDiag {
+    /// Cells a side of the solve grid.
+    pub m: usize,
+    /// Kilometres per solve cell.
+    pub cell_km: f64,
+    /// Air-loaded topography of the slabs alone, metres, positive up.
+    pub slab_m: Vec<f32>,
+    /// Air-loaded topography of the plume heads and conduits alone, metres.
+    pub plume_m: Vec<f32>,
+    /// Index into the layer table (1 is the shallowest density-carrying
+    /// layer) of the layer whose own contribution to the total is largest in
+    /// magnitude; 0 where no layer contributes.
+    pub dominant_layer: Vec<u8>,
+}
+
+impl MantleDiag {
+    /// The depth band of layer `layer` of the layer table, as (top, bottom) in
+    /// kilometres; `None` for an index outside the table.
+    pub fn band_km(layer: u8) -> Option<(f64, f64)> {
+        LAYERS
+            .get(usize::from(layer))
+            .map(|l| (l.top_m / 1000.0, l.bottom_m / 1000.0))
     }
 }
 
@@ -595,5 +696,73 @@ mod tests {
             h.iter().all(|&v| v >= centre),
             "the minimum is under the blob"
         );
+    }
+
+    /// The solve is linear: slab plus plume equals the two solved apart, and a
+    /// source in one layer has that layer as its dominant one.
+    #[test]
+    fn slab_and_plume_parts_sum_to_the_total() {
+        let (m, cell_m) = (48, 20e3);
+        let mantle = Mantle::new(m, cell_m).expect("builds");
+        let mut slab: Vec<Vec<f64>> = vec![vec![0.0; m * m]; CARRYING];
+        let mut plume: Vec<Vec<f64>> = vec![vec![0.0; m * m]; CARRYING];
+        for (layer, (s, p)) in slab.iter_mut().zip(&mut plume).enumerate() {
+            for c in 0..m * m {
+                let (i, j) = ((c % m) as f64, (c / m) as f64);
+                if layer % 2 == 1 {
+                    s[c] = 3.0 * libm::sin(0.31 * i + 0.17 * j + layer as f64);
+                }
+                if layer % 3 != 1 {
+                    p[c] = -2.0 * libm::cos(0.23 * i - 0.11 * j + layer as f64);
+                }
+            }
+        }
+        let sum: Vec<Vec<f64>> = slab
+            .iter()
+            .zip(&plume)
+            .map(|(a, b)| a.iter().zip(b).map(|(x, y)| x + y).collect())
+            .collect();
+        let whole = mantle.solve(&sum);
+        let diag = mantle.solve_split(&slab, &plume);
+        for c in 0..m * m {
+            let parts = f64::from(diag.slab_m[c]) + f64::from(diag.plume_m[c]);
+            assert!(
+                (parts - whole[c]).abs() < 1e-5 * whole[c].abs().max(1.0),
+                "cell {c}: {parts} vs {}",
+                whole[c]
+            );
+        }
+        assert_eq!(diag.m, m);
+        assert!((diag.cell_km - 20.0).abs() < 1e-12);
+
+        let mut one: Vec<Vec<f64>> = vec![vec![0.0; m * m]; CARRYING];
+        one[2][(m / 2) * m + m / 2] = -40.0;
+        let none: Vec<Vec<f64>> = vec![vec![0.0; m * m]; CARRYING];
+        let diag = mantle.solve_split(&none, &one);
+        let layer = 3_u8;
+        let total = mantle.solve(&one);
+        for (c, &d) in diag.dominant_layer.iter().enumerate() {
+            if total[c].abs() > 1e-9 {
+                assert_eq!(d, layer, "cell {c}");
+            }
+        }
+        assert_eq!(MantleDiag::band_km(layer), Some((410.0, 660.0)));
+        assert_eq!(MantleDiag::band_km(LAYERS.len() as u8), None);
+    }
+
+    /// A buoyant (light) deep blob drives the flow up above it, and the
+    /// vertical velocity is the kernel's, signed upward.
+    #[test]
+    fn a_light_deep_blob_upwells_above_itself() {
+        let (m, cell_m) = (48, 20e3);
+        let mantle = Mantle::new(m, cell_m).expect("builds");
+        let mut density: Vec<Vec<f64>> = vec![vec![0.0; m * m]; CARRYING];
+        density[5][(m / 2) * m + m / 2] = -30.0;
+        let w = mantle.upwelling(&density);
+        let centre = w[(m / 2) * m + m / 2];
+        assert!(centre > 0.0, "centre {centre}");
+        assert!(w.iter().all(|&v| v <= centre), "the maximum is above it");
+        let mean = w.iter().sum::<f64>() / w.len() as f64;
+        assert!(mean.abs() < 1e-18, "mean {mean}");
     }
 }

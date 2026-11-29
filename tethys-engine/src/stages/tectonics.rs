@@ -25,6 +25,7 @@ mod slabs;
 mod subduction;
 pub mod world_layout;
 
+pub use mantle::MantleDiag;
 pub use physical::{PHYSICAL_CODE_VERSION, PhysicalParams, Rules};
 
 use history::{History, WorldHistory};

@@ -2103,6 +2103,7 @@ mod tests {
             relict_seeded_km2: 0.0,
             present: PresentFields::quiet(n * n),
             margins: Vec::new(),
+            mantle: None,
         }
     }
 

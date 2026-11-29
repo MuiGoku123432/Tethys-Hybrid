@@ -15,11 +15,11 @@
 //! at subduction margins (KTD11) reads plate velocities in a separate
 //! no-net-rotation frame (`nnr_frame`), recomputed every step.
 
-use super::features::{self, Feature, Features};
-use super::mantle::{self, Mantle};
+use super::features::{self, Feature, Features, Plume};
+use super::mantle::{self, Mantle, MantleDiag};
 use super::physical::{PhysicalParams, Rules};
 use super::plates::{
-    Cell, Composite, GapRule, MAX_THICKNESS_M, Plate, composite, composite_wrapped,
+    Cell, Composite, GapRule, MAX_THICKNESS_M, NO_CELL, Plate, composite, composite_wrapped,
     continental_fraction, suture_hole_cap_cells,
 };
 use super::rules::{
@@ -27,7 +27,7 @@ use super::rules::{
     Episodes, MAX_WORLD_EVENTS, RegimeParams, RetroArcParams, RiftZone, StepCtx, TrenchLaw,
     TrenchParams,
 };
-use super::slabs::{SlabLedger, SlabSource};
+use super::slabs::{PlumeHead, SlabLedger, SlabSource, pick_plume_sites, plume_density_layers};
 use super::subduction::SubductionParams;
 use super::world_layout::{self, RELICT_SPAN_MYR, Relict};
 use super::{
@@ -1415,23 +1415,122 @@ fn world_step(
     (comp, f)
 }
 
-/// The air-loaded dynamic topography (m, positive up) of the slabs in
-/// `ledger` at `t_end` Myr on the n x n coarse grid: one layered solve on the
-/// ledger's solve grid, sampled back with the periodic cubic B-spline.
-fn dynamic_topography(
-    ledger: &SlabLedger,
+/// Myr between two plume checks: at each multiple of this, plumes are born at
+/// the upwelling maxima of a slab-only solve.
+const PLUME_CHECK_MYR: f64 = 10.0;
+
+/// History steps at whose end a plume check runs: for k = 1, 2, ... while
+/// `k x PLUME_CHECK_MYR` is at most `t_end`, the step whose end time is
+/// nearest that multiple. Integers, so no step is skipped or doubled by
+/// rounding in the loop.
+fn plume_check_steps(dt: f64, steps: usize) -> Vec<usize> {
+    let t_end = steps as f64 * dt;
+    let mut out = Vec::new();
+    let mut k = 1.0;
+    while k * PLUME_CHECK_MYR <= t_end {
+        let end = libm::round(k * PLUME_CHECK_MYR / dt) as usize;
+        if end >= 1 && end <= steps {
+            out.push(end - 1);
+        }
+        k += 1.0;
+    }
+    out
+}
+
+/// One plume check at the end of a step (history time `t`): a slab-only solve,
+/// its upwelling maxima, and every new plume added to `features` and
+/// `plumes`. A plume's flux is `physical.plume_flux_kg_s` times its upwelling
+/// over the mean of this check's sites, between one half and one and a half.
+fn check_plumes(
+    (ledger, mantle): (&SlabLedger, &Mantle),
     physical: &PhysicalParams,
+    t: f64,
+    (features, plumes): (&mut Features, &mut Vec<PlumeRecord>),
+) {
+    let slowdown = f64::from(physical.lower_mantle_slowdown);
+    let upwelling = mantle.upwelling(&ledger.density_layers(t, slowdown));
+    let column = ledger.column_mass(t, slowdown);
+    let live: Vec<(f64, f64)> = plumes.iter().map(|p| p.at).collect();
+    let sites = pick_plume_sites(
+        &upwelling,
+        &column,
+        ledger.grid(),
+        &live,
+        f64::from(physical.plume_separation_km) * 1e3,
+    );
+    if sites.is_empty() {
+        return;
+    }
+    let mean = sites.iter().map(|s| s.1).sum::<f64>() / sites.len() as f64;
+    for (at, w) in sites {
+        let flux_kg_s = f64::from(physical.plume_flux_kg_s) * (w / mean).clamp(0.5, 1.5);
+        features.add_plume(Plume {
+            at,
+            phase_myr: t,
+            born_myr: t,
+            flux_kg_s,
+        });
+        plumes.push(PlumeRecord {
+            at,
+            born_myr: t,
+            flux_kg_s,
+        });
+    }
+}
+
+/// The plume heads of the present solve: each plume with the motion of the
+/// plate over it at the end of the history.
+fn plume_heads(
+    plumes: &[PlumeRecord],
+    plates: &[Plate],
+    comp: &Composite,
+    (n, km_per_cell): (usize, f64),
+) -> Vec<PlumeHead> {
+    plumes
+        .iter()
+        .map(|p| {
+            let (x, z) = p.at;
+            let c = (z as usize).min(n - 1) * n + (x as usize).min(n - 1);
+            let mm_yr = if comp.local[c] == NO_CELL {
+                (0.0, 0.0)
+            } else {
+                plates[usize::from(comp.plate_id[c])].velocity_at(x, z, km_per_cell)
+            };
+            // mm/yr to m/s.
+            let scale = 1e-3 / (365.25 * 86_400.0);
+            PlumeHead {
+                at: p.at,
+                flux_kg_s: p.flux_kg_s,
+                motion_m_s: (mm_yr.0 * scale, mm_yr.1 * scale),
+            }
+        })
+        .collect()
+}
+
+/// The air-loaded dynamic topography (m, positive up) of the slabs in
+/// `ledger` and the plumes `heads` at `t_end` Myr on the n x n coarse grid:
+/// one layered solve on the ledger's solve grid split by source, and the sum
+/// sampled back with the periodic cubic B-spline.
+fn dynamic_topography(
+    (ledger, mantle): (&SlabLedger, &Mantle),
+    physical: &PhysicalParams,
+    heads: &[PlumeHead],
     t_end: f64,
-    (n, cell_m): (usize, f64),
-) -> Vec<f64> {
+    n: usize,
+) -> (Vec<f64>, MantleDiag) {
     let m = ledger.solve_cells();
-    let solve_cell_m = cell_m * (n / m) as f64;
-    let mantle = Mantle::new(m, solve_cell_m).expect("the world path checks the domain size");
-    let density = ledger.density_layers(t_end, f64::from(physical.lower_mantle_slowdown));
-    let field = mantle.solve(&density);
+    let slab = ledger.density_layers(t_end, f64::from(physical.lower_mantle_slowdown));
+    let plume = plume_density_layers(heads, ledger.grid());
+    let diag = mantle.solve_split(&slab, &plume);
+    let field: Vec<f64> = diag
+        .slab_m
+        .iter()
+        .zip(&diag.plume_m)
+        .map(|(&a, &b)| f64::from(a) + f64::from(b))
+        .collect();
     let cell_blocks = COARSE_CELL_BLOCKS as f64;
     let solve_blocks = cell_blocks * (n / m) as f64;
-    crate::par::map_ranges(n, |rows| {
+    let sampled = crate::par::map_ranges(n, |rows| {
         let mut out = Vec::with_capacity(rows.len() * n);
         for j in rows {
             for i in 0..n {
@@ -1445,7 +1544,8 @@ fn dynamic_topography(
             }
         }
         out
-    })
+    });
+    (sampled, diag)
 }
 
 /// Largest displacement of any point in one world step, in coarse cells. Two
@@ -1526,8 +1626,10 @@ pub struct WorldHistory {
     /// Present-day arc and hotspot volcanoes carried on the plates, in id
     /// (creation) order.
     pub features: Vec<Feature>,
-    /// World-fixed hotspot plumes (coarse cells).
-    pub plumes: Vec<(f64, f64)>,
+    /// The plumes, world-fixed (coarse cells): under `Rules::Kinematic` the
+    /// hashed ones with birth and flux 0; under `Rules::Physical` the ones
+    /// born during the history, in birth order.
+    pub plumes: Vec<PlumeRecord>,
     /// Continental crust the relict belts were seeded on at t0, km2; 0 when
     /// none.
     pub relict_seeded_km2: f64,
@@ -1536,6 +1638,20 @@ pub struct WorldHistory {
     /// What the subduction laws made of every present trench front cell, in
     /// row-major cell order; empty under `Rules::Kinematic`.
     pub margins: Vec<MarginRecord>,
+    /// The present dynamic topography split by source (slabs, plumes) and by
+    /// the mantle layer that drives it; `None` under `Rules::Kinematic`.
+    pub mantle: Option<MantleDiag>,
+}
+
+/// A mantle plume of a world history.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlumeRecord {
+    /// World-fixed position in coarse cells.
+    pub at: (f64, f64),
+    /// History time it was born, Myr (0 for a hashed plume).
+    pub born_myr: f64,
+    /// Buoyancy flux in kg/s (0 for a hashed plume, which carries none).
+    pub flux_kg_s: f64,
 }
 
 /// Which term of a margin's regime driver R is larger.
@@ -1830,8 +1946,22 @@ pub fn run_world_reporting(
     let rift_steps = micro_rift_steps(salt, dispersal_steps);
     let mut book = Episodes::with_cap(MAX_WORLD_EVENTS);
     let relict_seeded_km2 = seed_relicts(&mut plates, &world.relict, &mut book, n, cell_m);
-    let plumes = features::plumes(salt, n);
-    let mut features = Features::new(salt, n, cell_m, plumes.clone());
+    // Kinematic worlds hash their plumes into place; physical ones grow them
+    // during the history (`check_plumes`), so start with none.
+    let hashed = if physical.rules == Rules::Physical {
+        Vec::new()
+    } else {
+        features::plumes(salt, n)
+    };
+    let mut plumes: Vec<PlumeRecord> = hashed
+        .iter()
+        .map(|p| PlumeRecord {
+            at: p.at,
+            born_myr: p.born_myr,
+            flux_kg_s: p.flux_kg_s,
+        })
+        .collect();
+    let mut features = Features::new(salt, n, cell_m, hashed);
     let mut last: Option<Composite> = None;
     let mut compression = 0.0;
     let steer = ((STEER_FRAC * n as f64 / WORLD_STEP_CELLS).ceil() as usize).max(1);
@@ -1839,6 +1969,16 @@ pub fn run_world_reporting(
         let m = mantle::solve_cells(n).expect("the world path checks the domain size");
         SlabLedger::new(n, m, cell_m)
     });
+    let solver = ledger.as_ref().map(|ledger| {
+        let solve_cell_m = cell_m * (n / ledger.solve_cells()) as f64;
+        Mantle::new(ledger.solve_cells(), solve_cell_m)
+            .expect("the world path checks the domain size")
+    });
+    let plume_checks = if physical.rules == Rules::Physical {
+        plume_check_steps(dt, steps)
+    } else {
+        Vec::new()
+    };
     let mut phase = Phase::Dispersal(world.centre);
     let mut together: Vec<(u8, u8)> = Vec::new();
     let mut carried: Vec<bool> = plate_continental.clone();
@@ -1915,6 +2055,16 @@ pub fn run_world_reporting(
         if converging {
             continental_contacts(&comp, n, &mut contacts);
         }
+        if let (Some(ledger), Some(mantle)) = (&ledger, &solver)
+            && plume_checks.binary_search(&step).is_ok()
+        {
+            check_plumes(
+                (ledger, mantle),
+                physical,
+                (step + 1) as f64 * dt,
+                (&mut features, &mut plumes),
+            );
+        }
         last = Some(comp);
         on_step(step + 1, steps);
     }
@@ -1936,9 +2086,13 @@ pub fn run_world_reporting(
     let continental_fraction = continental_fraction(&plates, &comp, n);
     let (mut present, bounds_kind, margins) =
         present_fields(&plates, &comp, bounds, (n, cell_m), (p, &set), &book, t_end);
-    present.dynamic_topography_m = ledger
-        .as_ref()
-        .map(|ledger| dynamic_topography(ledger, physical, t_end, (n, cell_m)));
+    let mut mantle_diag = None;
+    if let (Some(ledger), Some(mantle)) = (&ledger, &solver) {
+        let heads = plume_heads(&plumes, &plates, &comp, (n, km_per_cell));
+        let (field, diag) = dynamic_topography((ledger, mantle), physical, &heads, t_end, n);
+        present.dynamic_topography_m = Some(field);
+        mantle_diag = Some(diag);
+    }
     // A plate rifted off after dispersal ended was not apart from anything
     // then, so its contacts are not collisions of parted continents.
     let was_carried = |plate: u8| carried.get(usize::from(plate)).copied().unwrap_or(false);
@@ -1977,10 +2131,11 @@ pub fn run_world_reporting(
         event_id: comp.event,
         orogeny_type: comp.orogeny,
         features,
-        plumes: plumes.iter().map(|p| p.at).collect(),
+        plumes,
         relict_seeded_km2,
         present,
         margins,
+        mantle: mantle_diag,
     }
 }
 
@@ -3522,6 +3677,15 @@ mod tests {
             bits.extend(
                 [m.v_up, m.v_sub, m.v_roll, m.v_trench, m.dip_deg, m.arc_km].map(f64::to_bits),
             );
+        }
+        for p in &h.plumes {
+            bits.extend([p.at.0, p.at.1, p.born_myr, p.flux_kg_s].map(f64::to_bits));
+        }
+        if let Some(diag) = &h.mantle {
+            bits.push(diag.m as u64);
+            bits.extend(diag.slab_m.iter().map(|v| u64::from(v.to_bits())));
+            bits.extend(diag.plume_m.iter().map(|v| u64::from(v.to_bits())));
+            bits.extend(diag.dominant_layer.iter().map(|&l| u64::from(l)));
         }
         bits
     }

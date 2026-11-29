@@ -11,7 +11,7 @@ use crate::params::ParamError;
 
 /// Bumped whenever the physical engine's code changes a world's bytes with the
 /// same parameters; part of the world key (`world_physical` stage).
-pub const PHYSICAL_CODE_VERSION: u32 = 2;
+pub const PHYSICAL_CODE_VERSION: u32 = 3;
 
 /// Which rules make the world history's mantle swells and upper-plate regimes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -53,6 +53,13 @@ pub struct PhysicalParams {
     /// Share of the slab depth under the arc that places the arc: the arc sits
     /// at `arc_scale` x depth / tan(dip) from the trench (D-09).
     pub arc_scale: f32,
+    /// Least distance in km between two plumes, and between a new plume and
+    /// the existing ones (RESEARCH "Plume emergence" step 3).
+    pub plume_separation_km: f32,
+    /// Buoyancy flux of a plume in kg/s before its strength factor (Sleep
+    /// 1990 puts hotspot fluxes at about 500 to 1,000 kg/s for the strong
+    /// ones; RESEARCH "Plume emergence" step 4).
+    pub plume_flux_kg_s: f32,
 }
 
 impl Default for PhysicalParams {
@@ -65,6 +72,8 @@ impl Default for PhysicalParams {
             trench_anchor: 0.0,
             rollback_gain_mm_yr: 10.0,
             arc_scale: 0.5,
+            plume_separation_km: 1800.0,
+            plume_flux_kg_s: 750.0,
         }
     }
 }
@@ -76,7 +85,7 @@ impl PhysicalParams {
     ///
     /// The first field outside its range.
     pub fn validate(&self) -> Result<(), ParamError> {
-        let ranges: [(&str, f32, f32, f32); 6] = [
+        let ranges: [(&str, f32, f32, f32); 8] = [
             ("slab_density_scale", self.slab_density_scale, 0.0, 1.0),
             (
                 "lower_mantle_slowdown",
@@ -88,6 +97,13 @@ impl PhysicalParams {
             ("trench_anchor", self.trench_anchor, 0.0, 1.0),
             ("rollback_gain_mm_yr", self.rollback_gain_mm_yr, 0.0, 50.0),
             ("arc_scale", self.arc_scale, 0.1, 2.0),
+            (
+                "plume_separation_km",
+                self.plume_separation_km,
+                300.0,
+                5000.0,
+            ),
+            ("plume_flux_kg_s", self.plume_flux_kg_s, 0.0, 5000.0),
         ];
         for (field, value, lo, hi) in ranges {
             if !(lo..=hi).contains(&value) {
@@ -113,7 +129,7 @@ mod tests {
 
     #[test]
     fn nan_fails_range_checks() {
-        for field in 0..6 {
+        for field in 0..8 {
             let mut p = PhysicalParams::default();
             match field {
                 0 => p.slab_density_scale = f32::NAN,
@@ -121,7 +137,9 @@ mod tests {
                 2 => p.dip_base_deg = f32::NAN,
                 3 => p.trench_anchor = f32::NAN,
                 4 => p.rollback_gain_mm_yr = f32::NAN,
-                _ => p.arc_scale = f32::NAN,
+                5 => p.arc_scale = f32::NAN,
+                6 => p.plume_separation_km = f32::NAN,
+                _ => p.plume_flux_kg_s = f32::NAN,
             }
             let err = p.validate().expect_err("NaN is out of range");
             assert!(err.field.starts_with("physical."), "{err:?}");

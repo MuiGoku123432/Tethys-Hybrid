@@ -1157,7 +1157,8 @@ fn seafloor_image(h: &WorldHistory) -> render::Rgba {
         put(f.at.0, f.at.1, rgb);
     }
     let w = n as f64;
-    for &(x, z) in &h.plumes {
+    for plume in &h.plumes {
+        let (x, z) = plume.at;
         for d in -3..=3 {
             let d = f64::from(d);
             put((x + d).rem_euclid(w), z, [255, 255, 255]);
