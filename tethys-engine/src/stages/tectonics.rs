@@ -17,9 +17,14 @@ use crate::pipeline::{EngineError, Inputs, LayerSpec, Stage, StageCtx, WorldSpec
 
 pub mod features;
 pub mod history;
+mod mantle;
+mod physical;
 mod plates;
 pub(crate) mod rules;
+mod slabs;
 pub mod world_layout;
+
+pub use physical::{PHYSICAL_CODE_VERSION, PhysicalParams, Rules};
 
 use history::{History, WorldHistory};
 
@@ -219,7 +224,7 @@ const _: () = assert!(world_layout::WORLD_PLATES_MAX <= MAX_WORLD_PLATES);
 /// Code version of the world tectonics history, the `world_tectonics` stage
 /// of the world key. It changes when world history bytes change; the
 /// per-tile stage keeps its own `code_version`.
-pub const WORLD_CODE_VERSION: u32 = 8;
+pub const WORLD_CODE_VERSION: u32 = 9;
 
 /// The world's `event_id` layer: a world history logs more than the 255
 /// episodes a per-tile u8 layer can name, so world files store it as u16.
@@ -900,8 +905,12 @@ pub fn history_for(spec: &ContinentSpec, params_json: &[u8]) -> Result<History, 
 /// Runs the whole-world plate history of `spec` on its wrapped domain at the
 /// world's 4.8 km coarse cell (`history::run_world`). Coarse fields only: the
 /// broad and regional passes sample them later.
-pub fn world_history(spec: &WorldSpec, p: &TectonicsParams) -> Result<WorldHistory, EngineError> {
-    world_history_reporting(spec, p, &|_, _| {})
+pub fn world_history(
+    spec: &WorldSpec,
+    p: &TectonicsParams,
+    physical: &PhysicalParams,
+) -> Result<WorldHistory, EngineError> {
+    world_history_reporting(spec, p, physical, &|_, _| {})
 }
 
 /// [`world_history`] that calls `on_step(done, total)` after every history
@@ -909,9 +918,11 @@ pub fn world_history(spec: &WorldSpec, p: &TectonicsParams) -> Result<WorldHisto
 pub fn world_history_reporting(
     spec: &WorldSpec,
     p: &TectonicsParams,
+    physical: &PhysicalParams,
     on_step: &dyn Fn(usize, usize),
 ) -> Result<WorldHistory, EngineError> {
     p.validate().map_err(EngineError::Param)?;
+    physical.validate().map_err(EngineError::Param)?;
     let n = spec.geometry.domain_coarse_cells();
     let n = u64::try_from(n)
         .ok()
@@ -923,8 +934,11 @@ pub fn world_history_reporting(
                  {MIN_COARSE_CELLS}..={MAX_WORLD_COARSE_CELLS}"
             ),
         })?;
+    if physical.rules == Rules::Physical {
+        mantle::solve_cells(n as usize)?;
+    }
     Ok(history::run_world_reporting(
-        spec.salt, n as usize, p, on_step,
+        spec.salt, n as usize, p, physical, on_step,
     ))
 }
 

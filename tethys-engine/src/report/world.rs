@@ -747,6 +747,10 @@ pub struct WorldReport {
     /// centre, indexed by `REGIME_*` code (0 none, 1 shortening, 2 neutral,
     /// 3 extending; codes above 3 count under 0).
     pub regime_km2: [f64; 4],
+    /// Minimum, 1st percentile, 99th percentile and maximum, in metres, of the
+    /// air-loaded mantle dynamic topography over the history's n x n cells of
+    /// the whole wrapped domain; `None` under the kinematic rules.
+    pub dynamic_topography_m: Option<[f64; 4]>,
     /// Area in km2 of land broad cells of the playable square that are level
     /// (`level_cells`: height range in the window of about 10 km at most
     /// `LEVEL_UPLAND_RELIEF_M`) and at or above each `LEVEL_UPLAND_HEIGHTS_M`
@@ -1012,6 +1016,20 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
         land_hypsometry,
         ranges,
         regime_km2: regime_cells.map(|c| c as f64 * cell_km2),
+        dynamic_topography_m: world
+            .history
+            .present
+            .dynamic_topography_m
+            .as_ref()
+            .map(|field| {
+                let mut v = field.clone();
+                [
+                    quantile(&mut v, 0.0),
+                    quantile(&mut v, 0.01),
+                    quantile(&mut v, 0.99),
+                    quantile(&mut v, 1.0),
+                ]
+            }),
         level_upland_km2: level_upland_cells.map(|c| c as f64 * cell_km2),
         level_upland_retro_arc_km2: level_retro_arc_cells as f64 * cell_km2,
         plateau_km2: plateau_cells as f64 * cell_km2,

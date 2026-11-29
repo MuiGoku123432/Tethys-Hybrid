@@ -335,7 +335,7 @@ fn fft2(re: &mut [f64], im: &mut [f64], size: usize, inverse: bool) {
 /// bit-identical on every target. The forward transform uses e^(-i 2 pi jk/n);
 /// the inverse uses e^(+i ...) and scales by 1/n. The radix-2 padded path
 /// above stays for the per-tile grid.
-pub(super) struct MixedRadixFft {
+pub(crate) struct MixedRadixFft {
     n: usize,
     /// Radices in the order the passes apply them.
     factors: Vec<usize>,
@@ -346,7 +346,7 @@ pub(super) struct MixedRadixFft {
 impl MixedRadixFft {
     /// The transform of size `n`, or `None` when `n` is zero or has a prime
     /// factor other than 2, 3 and 5.
-    pub(super) fn new(n: usize) -> Option<MixedRadixFft> {
+    pub(crate) fn new(n: usize) -> Option<MixedRadixFft> {
         if n == 0 {
             return None;
         }
@@ -429,7 +429,7 @@ impl MixedRadixFft {
 
     /// In-place 2D transform of an n x n row-major field: every row, then every
     /// column, in fixed order.
-    pub(super) fn transform2(&self, re: &mut [f64], im: &mut [f64], inverse: bool) {
+    pub(crate) fn transform2(&self, re: &mut [f64], im: &mut [f64], inverse: bool) {
         let n = self.n;
         for z in 0..n {
             let row = z * n..(z + 1) * n;

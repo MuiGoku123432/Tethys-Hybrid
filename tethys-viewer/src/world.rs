@@ -219,7 +219,7 @@ pub fn create(
         return Ok(None);
     }
     let Some(history) = step(1, cancel, send, || {
-        world_history(&config.spec, &config.tectonics)
+        world_history(&config.spec, &config.tectonics, &config.physical)
     })?
     else {
         return Ok(None);

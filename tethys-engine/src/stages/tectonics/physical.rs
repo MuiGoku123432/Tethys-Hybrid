@@ -1,0 +1,140 @@
+//! The world-only `physical` parameter section: which rules drive the world
+//! history's swells and regimes, and the knobs of the physical ones.
+//!
+//! It lives beside `TectonicsParams`, not in it: the per-tile cache keys hash
+//! the whole tectonics section and are pinned, while the world key hashes this
+//! section's canonical bytes as a stage of its own (`world_physical`).
+
+use serde::{Deserialize, Serialize};
+
+use crate::params::ParamError;
+
+/// Bumped whenever the physical engine's code changes a world's bytes with the
+/// same parameters; part of the world key (`world_physical` stage).
+pub const PHYSICAL_CODE_VERSION: u32 = 1;
+
+/// Which rules make the world history's mantle swells and upper-plate regimes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rules {
+    /// Dynamic topography from a layered-viscosity Stokes solve driven by the
+    /// slab ledger replaces the continental swell noise.
+    #[default]
+    Physical,
+    /// The pre-physical-engine rules, bit for bit: swell noise and the
+    /// constant regime offset (the A/B switch, accepted debt until the
+    /// physical rules win the flyover).
+    Kinematic,
+}
+
+/// The `physical` parameter section (world-only).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PhysicalParams {
+    /// The rules in force.
+    pub rules: Rules,
+    /// Share of a subducted slab's thermal mass anomaly the mantle solve sees:
+    /// slab warming by diffusion, phase-change density effects and the
+    /// reduction tomography finds, folded into one factor (RESEARCH A3).
+    pub slab_density_scale: f32,
+    /// How many times slower slabs sink below 660 km than above it (Ricard et
+    /// al. 1993 find a tomography match for factors 2 to 5; RESEARCH A4).
+    pub lower_mantle_slowdown: f32,
+    /// Base slab dip in degrees (the dip law's `dip_0`; RESEARCH "Dip and arc
+    /// distance").
+    pub dip_base_deg: f32,
+}
+
+impl Default for PhysicalParams {
+    fn default() -> Self {
+        PhysicalParams {
+            rules: Rules::Physical,
+            slab_density_scale: 0.15,
+            lower_mantle_slowdown: 4.0,
+            dip_base_deg: 45.0,
+        }
+    }
+}
+
+impl PhysicalParams {
+    /// Range checks naming `physical.{field}`. NaN fails every range check.
+    ///
+    /// # Errors
+    ///
+    /// The first field outside its range.
+    pub fn validate(&self) -> Result<(), ParamError> {
+        let ranges: [(&str, f32, f32, f32); 3] = [
+            ("slab_density_scale", self.slab_density_scale, 0.0, 1.0),
+            (
+                "lower_mantle_slowdown",
+                self.lower_mantle_slowdown,
+                1.0,
+                10.0,
+            ),
+            ("dip_base_deg", self.dip_base_deg, 20.0, 80.0),
+        ];
+        for (field, value, lo, hi) in ranges {
+            if !(lo..=hi).contains(&value) {
+                return Err(ParamError {
+                    field: format!("physical.{field}"),
+                    message: format!("must be finite and in {lo}..={hi}"),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::params::{Overrides, resolve_section};
+
+    #[test]
+    fn defaults_pass_validation() {
+        PhysicalParams::default().validate().expect("defaults pass");
+    }
+
+    #[test]
+    fn nan_fails_range_checks() {
+        for field in 0..3 {
+            let mut p = PhysicalParams::default();
+            match field {
+                0 => p.slab_density_scale = f32::NAN,
+                1 => p.lower_mantle_slowdown = f32::NAN,
+                _ => p.dip_base_deg = f32::NAN,
+            }
+            let err = p.validate().expect_err("NaN is out of range");
+            assert!(err.field.starts_with("physical."), "{err:?}");
+        }
+        let low = PhysicalParams {
+            dip_base_deg: 10.0,
+            ..PhysicalParams::default()
+        };
+        assert_eq!(low.validate().unwrap_err().field, "physical.dip_base_deg");
+    }
+
+    #[test]
+    fn unknown_fields_are_rejected() {
+        let overrides =
+            Overrides::from_json_bytes(br#"{"physical":{"sideways":1}}"#).expect("parses");
+        let err = resolve_section::<PhysicalParams>(overrides.section("physical"), "physical")
+            .expect_err("unknown field");
+        assert_eq!(err.field, "physical.sideways");
+    }
+
+    #[test]
+    fn rules_parse_from_snake_case_text() {
+        let mut overrides = Overrides::default();
+        overrides.set("physical.rules", "kinematic").expect("valid");
+        let (p, _) = resolve_section::<PhysicalParams>(overrides.section("physical"), "physical")
+            .expect("resolves");
+        assert_eq!(p.rules, Rules::Kinematic);
+        let mut bad = Overrides::default();
+        bad.set("physical.rules", "sideways")
+            .expect("parses as text");
+        let err = resolve_section::<PhysicalParams>(bad.section("physical"), "physical")
+            .expect_err("not a rule");
+        assert_eq!(err.field, "physical.rules");
+    }
+}

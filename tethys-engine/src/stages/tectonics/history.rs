@@ -16,6 +16,8 @@
 //! no-net-rotation frame (`nnr_frame`), recomputed every step.
 
 use super::features::{self, Feature, Features};
+use super::mantle::{self, Mantle};
+use super::physical::{PhysicalParams, Rules};
 use super::plates::{
     Cell, Composite, GapRule, MAX_THICKNESS_M, Plate, composite, composite_wrapped,
     continental_fraction, suture_hole_cap_cells,
@@ -24,6 +26,7 @@ use super::rules::{
     self, AccretionParams, ArcParams, Boundaries, CollisionParams, CouplingParams, CoverParams,
     Episodes, MAX_WORLD_EVENTS, RegimeParams, RetroArcParams, RiftZone, StepCtx, TrenchParams,
 };
+use super::slabs::{SlabLedger, SlabSource};
 use super::world_layout::{self, RELICT_SPAN_MYR, Relict};
 use super::{
     REGIME_NEUTRAL_MM_YR_BOUNDS, REGIME_OFFSET_MM_YR_BOUNDS, SPEED_LIMIT_MM_YR, TectonicsParams,
@@ -1225,6 +1228,9 @@ impl<'a> Ahead<'a> {
     }
 }
 
+/// The slab ledger a physical-rules step deposits into, with its knobs.
+type Slabs<'a> = Option<(&'a mut SlabLedger, &'a PhysicalParams)>;
+
 /// One step of the world history on the `ctx.n`-cell torus, from `ctx.t` Myr,
 /// with plates in rank order (a plate id indexes `plates`) and `last` the
 /// previous step's composite. Plates move by wrapped translation and spin
@@ -1244,7 +1250,13 @@ fn world_step(
     ctx: &StepCtx,
     p: &TectonicsParams,
     last: Option<&Composite>,
-    (book, travel, rifts, features): (&mut Episodes, &mut [f64], &mut [WorldRift], &mut Features),
+    (book, travel, rifts, features, slabs): (
+        &mut Episodes,
+        &mut [f64],
+        &mut [WorldRift],
+        &mut Features,
+        Slabs<'_>,
+    ),
     step_cells: f64,
 ) -> (Composite, f64) {
     let (n, t, dt) = (ctx.n, ctx.t, ctx.dt);
@@ -1357,9 +1369,23 @@ fn world_step(
     rules::transform(plates, &comp, &bounds, ctx, set.transform_zone_m, book);
     let collided = rules::collision(plates, &comp, &bounds, ctx, &set.collision, book);
     let frame = wrapped_frame(plates, km_per_cell);
-    let (foreland, volcanic) = rules::subduction_with_front(
+    let (foreland, volcanic, front) = rules::subduction_with_front(
         plates, &comp, &bounds, ctx, &set.arc, &frame, &collided, book,
     );
+    if let Some((ledger, physical)) = slabs {
+        let sources: Vec<SlabSource> = front
+            .iter()
+            .map(|s| SlabSource {
+                at: ((s.cell % n) as f64 + 0.5, (s.cell / n) as f64 + 0.5),
+                landward: s.landward,
+                closing_mm_yr: bounds.closing[s.cell],
+                // The front cells are the downgoing plate's oceanic cells.
+                age_myr: t - comp.birth[s.cell],
+                dip_deg: f64::from(physical.dip_base_deg),
+            })
+            .collect();
+        ledger.deposit(t, dt, &sources, f64::from(physical.slab_density_scale));
+    }
     features.seed_arcs(plates, &comp, &volcanic, t + dt);
     features.drop_plumes(plates, &comp, (t, t + dt));
     for w in rifts
@@ -1381,6 +1407,39 @@ fn world_step(
     book.end_step(t + dt);
     comp.refresh(plates);
     (comp, f)
+}
+
+/// The air-loaded dynamic topography (m, positive up) of the slabs in
+/// `ledger` at `t_end` Myr on the n x n coarse grid: one layered solve on the
+/// ledger's solve grid, sampled back with the periodic cubic B-spline.
+fn dynamic_topography(
+    ledger: &SlabLedger,
+    physical: &PhysicalParams,
+    t_end: f64,
+    (n, cell_m): (usize, f64),
+) -> Vec<f64> {
+    let m = ledger.solve_cells();
+    let solve_cell_m = cell_m * (n / m) as f64;
+    let mantle = Mantle::new(m, solve_cell_m).expect("the world path checks the domain size");
+    let density = ledger.density_layers(t_end, f64::from(physical.lower_mantle_slowdown));
+    let field = mantle.solve(&density);
+    let cell_blocks = COARSE_CELL_BLOCKS as f64;
+    let solve_blocks = cell_blocks * (n / m) as f64;
+    crate::par::map_ranges(n, |rows| {
+        let mut out = Vec::with_capacity(rows.len() * n);
+        for j in rows {
+            for i in 0..n {
+                out.push(torus::sample_bspline(
+                    &field,
+                    m,
+                    solve_blocks,
+                    (i as f64 + 0.5) * cell_blocks,
+                    (j as f64 + 0.5) * cell_blocks,
+                ));
+            }
+        }
+        out
+    })
 }
 
 /// Largest displacement of any point in one world step, in coarse cells. Two
@@ -1505,6 +1564,11 @@ pub struct PresentFields {
     pub cover_thickness: Vec<f64>,
     pub belt_pos: Vec<f64>,
     pub belt_fill: Vec<f64>,
+    /// Air-loaded mantle dynamic topography in metres, positive up, from the
+    /// layered Stokes solve over the slab ledger at the end of the history
+    /// (`physical.rules = physical`); `None` under the kinematic rules, which
+    /// use the swell noise instead.
+    pub dynamic_topography_m: Option<Vec<f64>>,
 }
 
 impl PresentFields {
@@ -1530,6 +1594,7 @@ impl PresentFields {
             cover_thickness: zero.clone(),
             belt_pos: vec![1.0; cells],
             belt_fill: zero,
+            dynamic_topography_m: None,
         }
     }
 }
@@ -1659,16 +1724,33 @@ pub fn world_steps(n: usize) -> usize {
 /// share spent dispersing is seeded, which places the present day in the
 /// cycle. Motion is redrawn every `STEER_FRAC` of the side in the
 /// no-net-rotation frame with no reference plate.
-pub fn run_world(salt: u64, n: usize, p: &TectonicsParams) -> WorldHistory {
-    run_world_reporting(salt, n, p, &|_, _| {})
+pub fn run_world(
+    salt: u64,
+    n: usize,
+    p: &TectonicsParams,
+    physical: &PhysicalParams,
+) -> WorldHistory {
+    run_world_reporting(salt, n, p, physical, &|_, _| {})
 }
 
 /// [`run_world`] that calls `on_step(done, steps)` at the end of every step.
 /// It only reports: no arithmetic or order changes.
+///
+/// Under `Rules::Physical` the history also keeps a ledger of what its
+/// trenches subducted and ends with one layered mantle solve over it
+/// (`PresentFields::dynamic_topography_m`); under `Rules::Kinematic` nothing
+/// in the loop or the fields differs from the history before the physical
+/// engine.
+///
+/// # Panics
+///
+/// Under `Rules::Physical` when `n` has a prime factor other than 2, 3 and 5
+/// (`world_history_reporting` checks it first).
 pub fn run_world_reporting(
     salt: u64,
     n: usize,
     p: &TectonicsParams,
+    physical: &PhysicalParams,
     on_step: &dyn Fn(usize, usize),
 ) -> WorldHistory {
     let cell_m = COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK;
@@ -1708,6 +1790,10 @@ pub fn run_world_reporting(
     let mut last: Option<Composite> = None;
     let mut compression = 0.0;
     let steer = ((STEER_FRAC * n as f64 / WORLD_STEP_CELLS).ceil() as usize).max(1);
+    let mut ledger = (physical.rules == Rules::Physical).then(|| {
+        let m = mantle::solve_cells(n).expect("the world path checks the domain size");
+        SlabLedger::new(n, m, cell_m)
+    });
     let mut phase = Phase::Dispersal(world.centre);
     let mut together: Vec<(u8, u8)> = Vec::new();
     let mut carried: Vec<bool> = plate_continental.clone();
@@ -1771,7 +1857,13 @@ pub fn run_world_reporting(
             &ctx,
             &wp,
             last.as_ref(),
-            (&mut book, &mut travel, &mut rifts, &mut features),
+            (
+                &mut book,
+                &mut travel,
+                &mut rifts,
+                &mut features,
+                ledger.as_mut().map(|ledger| (ledger, physical)),
+            ),
             WORLD_STEP_CELLS,
         );
         compression += f;
@@ -1799,7 +1891,10 @@ pub fn run_world_reporting(
     let continental_fraction = continental_fraction(&plates, &comp, n);
     let present = present_fields(&plates, &comp, bounds, (n, cell_m), (p, &set), &book, t_end);
     let bounds_kind = present.1;
-    let present = present.0;
+    let mut present = present.0;
+    present.dynamic_topography_m = ledger
+        .as_ref()
+        .map(|ledger| dynamic_topography(ledger, physical, t_end, (n, cell_m)));
     // A plate rifted off after dispersal ended was not apart from anything
     // then, so its contacts are not collisions of parted continents.
     let was_carried = |plate: u8| carried.get(usize::from(plate)).copied().unwrap_or(false);
@@ -2024,6 +2119,7 @@ fn present_fields(
         cover_thickness: comp.cover.clone(),
         belt_pos,
         belt_fill,
+        dynamic_topography_m: None,
     };
     (fields, bounds.kind)
 }
@@ -3334,18 +3430,32 @@ mod tests {
         bits
     }
 
+    /// The physical engine's present fields, bit for bit (kept apart from
+    /// `world_bits`, which is the frozen pre-physical field set).
+    fn physical_bits(h: &WorldHistory) -> Vec<u64> {
+        h.present
+            .dynamic_topography_m
+            .iter()
+            .flatten()
+            .map(|v| v.to_bits())
+            .collect()
+    }
+
     /// Also covers the feature list: bit-identical across runs and thread
     /// counts, sorted by id.
     #[test]
     fn a_world_history_is_bit_identical_across_runs_and_thread_counts() {
         let p = TectonicsParams::default();
         crate::par::set_threads(1);
-        let one = run_world(31, 160, &p);
+        let physical = PhysicalParams::default();
+        let one = run_world(31, 160, &p, &physical);
         crate::par::set_threads(8);
-        let eight = run_world(31, 160, &p);
+        let eight = run_world(31, 160, &p, &physical);
         crate::par::set_threads(1);
         assert!(one.steps > 0 && one.crust_type.contains(&CONTINENTAL));
         assert_eq!(world_bits(&one), world_bits(&eight));
+        assert!(one.present.dynamic_topography_m.is_some());
+        assert_eq!(physical_bits(&one), physical_bits(&eight));
         // The feature list is sorted by its stable key, the creation id.
         assert!(!one.features.is_empty());
         assert!(one.features.windows(2).all(|p| p[0].id < p[1].id));
@@ -3381,10 +3491,14 @@ mod tests {
     #[test]
     fn kinematic_rules_match_the_pinned_baseline() {
         let p = TectonicsParams::default();
+        let kinematic = PhysicalParams {
+            rules: Rules::Kinematic,
+            ..PhysicalParams::default()
+        };
         crate::par::set_threads(1);
         let hashes: Vec<(u64, String)> = KINEMATIC_WORLD_BITS_N160
             .iter()
-            .map(|&(salt, _)| (salt, world_bits_hash(&run_world(salt, 160, &p))))
+            .map(|&(salt, _)| (salt, world_bits_hash(&run_world(salt, 160, &p, &kinematic))))
             .collect();
         for ((salt, hash), (_, pinned)) in hashes.iter().zip(KINEMATIC_WORLD_BITS_N160) {
             assert_eq!(
@@ -3455,6 +3569,7 @@ mod tests {
                     &mut travel,
                     &mut [],
                     &mut Features::new(0, n, cell_m, Vec::new()),
+                    None,
                 ),
                 step_cells,
             );
@@ -3638,6 +3753,7 @@ mod tests {
                     &mut travel,
                     &mut [],
                     &mut Features::new(0, n, cell_m, Vec::new()),
+                    None,
                 ),
                 WORLD_STEP_CELLS,
             );
@@ -3735,6 +3851,7 @@ mod tests {
                     &mut travel,
                     &mut rifts,
                     &mut Features::new(0, n, cell_m, Vec::new()),
+                    None,
                 ),
                 WORLD_STEP_CELLS,
             );

@@ -38,7 +38,9 @@ use crate::stages::region::{REGION_CODE_VERSION, REGION_STAGE};
 use crate::stages::relief::{self, ReliefInputs, ReliefParams};
 use crate::stages::tectonics::features::FeatureKind;
 use crate::stages::tectonics::history::{CONTINENTAL, PresentFields, RETRO_ARC_CODE, WorldHistory};
-use crate::stages::tectonics::{WORLD_CODE_VERSION, WorldSampler, axial_components, code_keys};
+use crate::stages::tectonics::{
+    PHYSICAL_CODE_VERSION, WORLD_CODE_VERSION, WorldSampler, axial_components, code_keys,
+};
 use crate::stages::uplift::{self, CellFrame, UpliftInputs, UpliftParams, Zones};
 use crate::torus;
 use crate::world::cut::{CUT_CODE_VERSION, Crop, border_taper};
@@ -46,7 +48,7 @@ use crate::{ENGINE_VERSION, grid::WindowSums};
 
 /// Code version of the broad pass, its stage entry in the world key. It
 /// changes when broad tiles or tables change for the same inputs.
-pub const BROAD_CODE_VERSION: u32 = 11;
+pub const BROAD_CODE_VERSION: u32 = 12;
 /// Name of the broad pass in the world key and in its tiles' headers.
 pub const BROAD_STAGE: &str = "broad";
 /// Names of the per-event table sidecars: each band's half-width (uplift) and
@@ -284,6 +286,10 @@ pub fn broad_pass_tiled(
         drop(crust);
         let [trench_depth, correction] =
             sample_fields(&sampler, &at, whole, [&present.trench_depth, &correction]);
+        let dynamic_topography = present
+            .dynamic_topography_m
+            .as_ref()
+            .map(|field| sample(&sampler, &at, whole, field));
         let inputs = BroadCrustInputs {
             share,
             thickness,
@@ -293,6 +299,7 @@ pub fn broad_pass_tiled(
             trench_depth,
             boundary_type: boundary,
             correction,
+            dynamic_topography,
             taper: &taper,
         };
         crust::broad_crust(inputs, &grid, &p.crust)
@@ -942,14 +949,17 @@ pub(crate) fn uplift_relief(
 }
 
 /// The world key of a world whose tectonics ran with parameter bytes
-/// `tectonics` and whose broad pass and regions run with `p`: the world
-/// tectonics, the cut, the broad pass and the region pass, each with its code
-/// version and parameters (the regions run the broad pass's uplift and relief
-/// parameters, so their entry carries none of its own).
+/// `tectonics` and `physical` (the canonical bytes of the `physical`
+/// section) and whose broad pass and regions run with `p`: the world
+/// tectonics, the physical engine, the cut, the broad pass and the region
+/// pass, each with its code version and parameters (the regions run the broad
+/// pass's uplift and relief parameters, so their entry carries none of its
+/// own).
 pub fn broad_world_key(
     world: &WorldSpec,
     world_map_bytes: &[u8],
     tectonics: &[u8],
+    physical: &[u8],
     p: &BroadParams,
 ) -> [u8; 32] {
     world_key(
@@ -961,6 +971,11 @@ pub fn broad_world_key(
                 name: "world_tectonics",
                 code_version: WORLD_CODE_VERSION,
                 params: tectonics,
+            },
+            WorldStageKey {
+                name: "world_physical",
+                code_version: PHYSICAL_CODE_VERSION,
+                params: physical,
             },
             WorldStageKey {
                 name: "cut",

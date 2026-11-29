@@ -26,7 +26,9 @@ use tethys_engine::stages::region::{
 };
 use tethys_engine::stages::tectonics::features::FeatureKind;
 use tethys_engine::stages::tectonics::history::{CONTINENTAL, WorldHistory, world_params};
-use tethys_engine::stages::tectonics::{TectonicsParams, WorldSampler, code_keys, world_history};
+use tethys_engine::stages::tectonics::{
+    PhysicalParams, TectonicsParams, WorldSampler, code_keys, world_history,
+};
 use tethys_engine::world::cut::{BORDER_BAND_BLOCKS, Crop, border_taper, submerge};
 use tethys_engine::world::inputs::RegionInputs;
 use tethys_engine::world::{
@@ -381,6 +383,46 @@ fn world_key_covers_seed_geometry_section_bytes_and_stages() {
 }
 
 #[test]
+fn the_world_key_hashes_the_physical_parameters() {
+    let config = WorldConfig::resolve(1, &Overrides::default()).unwrap();
+    let key = |overrides: &str| {
+        let overrides = Overrides::from_json_bytes(overrides.as_bytes()).unwrap();
+        WorldConfig::resolve(1, &overrides).unwrap().key()
+    };
+    assert_eq!(config.key(), key("{}"));
+    assert_ne!(config.key(), key(r#"{"physical":{"rules":"kinematic"}}"#));
+    assert_ne!(
+        config.key(),
+        key(r#"{"physical":{"slab_density_scale":0.2}}"#)
+    );
+    assert_ne!(
+        config.key(),
+        key(r#"{"physical":{"lower_mantle_slowdown":3.0}}"#)
+    );
+    assert_ne!(config.key(), key(r#"{"physical":{"dip_base_deg":40.0}}"#));
+}
+
+#[test]
+fn physical_rules_resolve_from_set_text() {
+    use tethys_engine::stages::tectonics::Rules;
+    assert_eq!(
+        WorldConfig::resolve(1, &Overrides::default())
+            .unwrap()
+            .physical
+            .rules,
+        Rules::Physical
+    );
+    let mut overrides = Overrides::default();
+    overrides.set("physical.rules", "kinematic").unwrap();
+    let config = WorldConfig::resolve(1, &overrides).unwrap();
+    assert_eq!(config.physical.rules, Rules::Kinematic);
+    let mut bad = Overrides::default();
+    bad.set("physical.rules", "sideways").unwrap();
+    let err = WorldConfig::resolve(1, &bad).unwrap_err().to_string();
+    assert!(err.contains("physical.rules"), "{err}");
+}
+
+#[test]
 fn the_world_key_hashes_the_tectonics_parameters_the_world_runs_with() {
     let config = WorldConfig::resolve(1, &Overrides::default()).unwrap();
     let running = world_params(&config.tectonics);
@@ -491,7 +533,7 @@ fn world_tectonics_gate_passes_at_the_default_width() {
     for seed in GATE_SEEDS {
         let spec = world_at(seed, 200_000);
         let started = std::time::Instant::now();
-        let h = world_history(&spec, &p).expect("world history runs");
+        let h = world_history(&spec, &p, &PhysicalParams::default()).expect("world history runs");
         let seconds = started.elapsed().as_secs_f64();
         let gate = world_gate(&h);
         eprintln!("seed {seed}: {seconds:.1} s, {gate:?}");
@@ -512,7 +554,8 @@ fn present_day_land_share_lands_in_band_on_most_seeds() {
         .iter()
         .chain(&LAND_SEEDS)
         .map(|&seed| {
-            let h = world_history(&world_at(seed, 200_000), &p).expect("world history runs");
+            let h = world_history(&world_at(seed, 200_000), &p, &PhysicalParams::default())
+                .expect("world history runs");
             (seed, world_gate(&h).land_share)
         })
         .collect();
@@ -532,8 +575,8 @@ fn world_history_is_bit_identical_on_two_runs() {
     all_threads();
     let p = TectonicsParams::default();
     let spec = world_at(2, 100_000);
-    let a = world_history(&spec, &p).expect("world history runs");
-    let b = world_history(&spec, &p).expect("world history runs");
+    let a = world_history(&spec, &p, &PhysicalParams::default()).expect("world history runs");
+    let b = world_history(&spec, &p, &PhysicalParams::default()).expect("world history runs");
     assert_eq!(a.crust_type, b.crust_type);
     assert_eq!(a.plate_id, b.plate_id);
     assert_eq!(a.boundary_type, b.boundary_type);
@@ -560,7 +603,8 @@ fn world_histories_keep_distinct_event_ids_and_trace_thickened_crust() {
     use tethys_engine::stages::tectonics::history::{CONTINENTAL, EventKind, RETRO_ARC_CODE};
     all_threads();
     let p = TectonicsParams::default();
-    let h = world_history(&world_at(1, 100_000), &p).expect("world history runs");
+    let h = world_history(&world_at(1, 100_000), &p, &PhysicalParams::default())
+        .expect("world history runs");
     let n = h.n;
     eprintln!(
         "{} events, {} reused, rifted plates {:?}",
@@ -605,8 +649,12 @@ fn relict_belts_survive_to_the_present_as_old_collision_orogens() {
     use tethys_engine::stages::tectonics::history::EventKind;
     all_threads();
     let p = TectonicsParams::default();
-    let h = world_history(&world_at(2_444_543_505_858_278_042, 100_000), &p)
-        .expect("world history runs");
+    let h = world_history(
+        &world_at(2_444_543_505_858_278_042, 100_000),
+        &p,
+        &PhysicalParams::default(),
+    )
+    .expect("world history runs");
     let relict = h.events.iter().filter(|e| e.t_start_myr < 0.0).count();
     assert!(relict > 0, "no relict belt was logged");
     for e in &h.events {
@@ -650,7 +698,7 @@ fn the_border_band_drowns_little_land_on_the_gate_seeds() {
     let p = TectonicsParams::default();
     for seed in GATE_SEEDS {
         let spec = world_at(seed, 200_000);
-        let h = world_history(&spec, &p).expect("world history runs");
+        let h = world_history(&spec, &p, &PhysicalParams::default()).expect("world history runs");
         let crop = Crop::from_history(&h, &spec.geometry);
         let side_km = spec.geometry.playable_blocks as f64 * 0.025;
         let playable_km2 = side_km * side_km;
@@ -687,7 +735,12 @@ fn small_world() -> &'static (WorldSpec, WorldHistory, Crop) {
     WORLD.get_or_init(|| {
         all_threads();
         let spec = world_at(2_444_543_505_858_278_042, 100_000);
-        let h = world_history(&spec, &TectonicsParams::default()).expect("world history runs");
+        let h = world_history(
+            &spec,
+            &TectonicsParams::default(),
+            &PhysicalParams::default(),
+        )
+        .expect("world history runs");
         let crop = Crop::from_history(&h, &spec.geometry);
         (spec, h, crop)
     })
@@ -737,7 +790,7 @@ fn broad_pass_repeats_and_its_tiles_match_the_whole_grid() {
     assert!(moved > 0, "uplift and relief changed nothing");
 
     let dir = fresh_dir("broad-pass");
-    let key = broad_world_key(spec, b"{}", b"{}", &p);
+    let key = broad_world_key(spec, b"{}", b"{}", b"{}", &p);
     let dirs = WorldDirs::new(&dir, spec.seed, &key);
     let files = write_broad(&dirs, &key, spec, crop, &a, &p).expect("writes");
     assert_eq!(files.tiles.len(), 16);
@@ -806,7 +859,7 @@ fn history_hash(h: &WorldHistory) -> String {
 
 /// Overrides that run the pre-physical-engine rules.
 fn kinematic_overrides() -> Overrides {
-    Overrides::default()
+    Overrides::from_json_bytes(br#"{"physical":{"rules":"kinematic"}}"#).expect("valid overrides")
 }
 
 /// The kinematic-rules configuration of `seed` at `width` blocks.
@@ -850,7 +903,8 @@ fn kinematic_histories_match_the_pinned_baseline_on_the_gate_seeds() {
         .iter()
         .map(|&(seed, _)| {
             let config = kinematic_config(seed, 100_000);
-            let h = world_history(&config.spec, &config.tectonics).expect("world history runs");
+            let h = world_history(&config.spec, &config.tectonics, &config.physical)
+                .expect("world history runs");
             (seed, history_hash(&h))
         })
         .collect();
@@ -867,7 +921,8 @@ fn kinematic_histories_match_the_pinned_baseline_on_the_gate_seeds() {
 fn kinematic_broad_heights_match_the_pinned_baseline() {
     all_threads();
     let config = kinematic_config(1, 100_000);
-    let h = world_history(&config.spec, &config.tectonics).expect("world history runs");
+    let h = world_history(&config.spec, &config.tectonics, &config.physical)
+        .expect("world history runs");
     let crop = Crop::from_history(&h, &config.spec.geometry);
     let broad = broad_pass(&config.spec, &h, &crop, &config.broad).expect("broad pass runs");
     let mut hasher = blake3::Hasher::new();
@@ -877,6 +932,54 @@ fn kinematic_broad_heights_match_the_pinned_baseline() {
     let hash = hasher.finalize().to_hex().to_string();
     eprintln!("broad seed 1: {hash}");
     assert_eq!(hash, KINEMATIC_BROAD_SEED1, "kinematic broad heights moved");
+}
+
+/// The width in blocks of the gate worlds: `TETHYS_GATE_WIDTH` when set, else
+/// 100,000 (snapped to 98,304).
+fn gate_width() -> i64 {
+    std::env::var("TETHYS_GATE_WIDTH")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(100_000)
+}
+
+/// Under the physical rules every gate seed's world history carries finite
+/// dynamic topography of both signs, with no cell beyond 3 km (a slab stacked
+/// vertically under a still trench would give 8 to 10 km: RESEARCH pitfall 4).
+#[test]
+#[ignore = "three world histories at the gate width; run with --ignored"]
+fn physical_dynamic_topography_is_finite_and_bounded_on_the_gate_seeds() {
+    all_threads();
+    for seed in GATE_SEEDS {
+        let spec = world_at(seed, gate_width());
+        let h = world_history(
+            &spec,
+            &TectonicsParams::default(),
+            &PhysicalParams::default(),
+        )
+        .expect("world history runs");
+        let field = h
+            .present
+            .dynamic_topography_m
+            .as_ref()
+            .expect("the physical rules solve the mantle");
+        assert_eq!(field.len(), h.n * h.n);
+        assert!(field.iter().all(|v| v.is_finite()), "seed {seed}");
+        let mut sorted = field.clone();
+        sorted.sort_by(f64::total_cmp);
+        let at = |q: f64| sorted[((q * sorted.len() as f64) as usize).min(sorted.len() - 1)];
+        let (min, max) = (sorted[0], sorted[sorted.len() - 1]);
+        eprintln!(
+            "seed {seed}: dynamic topography min {min:.0} m, p1 {:.0} m, p99 {:.0} m, max {max:.0} m",
+            at(0.01),
+            at(0.99)
+        );
+        assert!(min < 0.0 && max > 0.0, "seed {seed}: one sign only");
+        assert!(
+            min.abs().max(max.abs()) < 3000.0,
+            "seed {seed}: {min:.0} to {max:.0} m"
+        );
+    }
 }
 
 /// With zero detail noise, zero fold amplitude and zero smoothing width, the
@@ -1036,7 +1139,7 @@ fn regions_build_alike_in_any_order_meet_without_seams_and_match_the_broad_pass(
     assert!(built.len() >= 8, "only {} regions to build", built.len());
 
     let root = fresh_dir("regions-order");
-    let key = broad_world_key(spec, b"{}", b"{}", p);
+    let key = broad_world_key(spec, b"{}", b"{}", b"{}", p);
     let broad_dirs = WorldDirs::new(&root.join("broad"), spec.seed, &key);
     let files = write_broad(&broad_dirs, &key, spec, crop, broad, p).expect("writes broad");
     let mut east_to_west = built.clone();
@@ -1215,7 +1318,12 @@ fn deep_ocean_regions_are_skipped_and_a_volcano_keeps_its_region() {
     // the review seed's small world holds none, so this test builds its own.
     all_threads();
     let spec = &world_at(1, 100_000);
-    let h = &world_history(spec, &TectonicsParams::default()).expect("world history runs");
+    let h = &world_history(
+        spec,
+        &TectonicsParams::default(),
+        &PhysicalParams::default(),
+    )
+    .expect("world history runs");
     let crop = &Crop::from_history(h, &spec.geometry);
     let p = BroadParams::default();
     let broad = &broad_pass(spec, h, crop, &p).expect("broad pass runs");

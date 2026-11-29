@@ -34,7 +34,7 @@ use crate::stages::broad::{
 };
 use crate::stages::region::{RegionWorld, region_key_of, write_region};
 use crate::stages::tectonics::history::{WorldHistory, world_params};
-use crate::stages::tectonics::{TectonicsParams, world_history_reporting};
+use crate::stages::tectonics::{PhysicalParams, TectonicsParams, world_history_reporting};
 use cut::Crop;
 
 /// Everything that decides a world's bytes, resolved from the overrides.
@@ -48,12 +48,17 @@ pub struct WorldConfig {
     /// `tectonics` section with the world-only deltas of `world_params`
     /// applied; the world key hashes these.
     pub tectonics_bytes: Vec<u8>,
+    /// The world-only `physical` section: which rules make the swells and
+    /// regimes, and the physical knobs.
+    pub physical: PhysicalParams,
+    /// Canonical bytes of the `physical` section; the world key hashes them.
+    pub physical_bytes: Vec<u8>,
     pub broad: BroadParams,
 }
 
 impl WorldConfig {
-    /// Resolves the world of `seed` from the `world_map`, `tectonics` and broad
-    /// stage sections of `overrides`.
+    /// Resolves the world of `seed` from the `world_map`, `tectonics`,
+    /// `physical` and broad stage sections of `overrides`.
     pub fn resolve(seed: u64, overrides: &Overrides) -> Result<WorldConfig, EngineError> {
         let (map, map_bytes): (WorldMapParams, _) =
             resolve_section(overrides.section("world_map"), "world_map")?;
@@ -64,12 +69,17 @@ impl WorldConfig {
                 field: "tectonics".to_owned(),
                 message: e.to_string(),
             })?;
+        let (physical, physical_bytes): (PhysicalParams, _) =
+            resolve_section(overrides.section("physical"), "physical")?;
+        physical.validate()?;
         let broad = BroadParams::resolve(overrides)?;
         Ok(WorldConfig {
             spec: WorldSpec::new(seed, map.geometry()?),
             map_bytes,
             tectonics,
             tectonics_bytes,
+            physical,
+            physical_bytes,
             broad,
         })
     }
@@ -80,6 +90,7 @@ impl WorldConfig {
             &self.spec,
             &self.map_bytes,
             &self.tectonics_bytes,
+            &self.physical_bytes,
             &self.broad,
         )
     }
@@ -183,9 +194,14 @@ pub fn create_world_reporting(
     sweep_tmp(&dirs.world)?;
     sweep_tmp(&dirs.broad)?;
     report(Stage::Tectonics, 0, 1);
-    let history = world_history_reporting(&config.spec, &config.tectonics, &|done, total| {
-        report(Stage::Tectonics, done as u64, total as u64);
-    })?;
+    let history = world_history_reporting(
+        &config.spec,
+        &config.tectonics,
+        &config.physical,
+        &|done, total| {
+            report(Stage::Tectonics, done as u64, total as u64);
+        },
+    )?;
     report(Stage::Cut, 0, 1);
     let crop = Crop::from_history(&history, &config.spec.geometry);
     report(Stage::Cut, 1, 1);

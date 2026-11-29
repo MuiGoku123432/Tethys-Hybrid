@@ -250,6 +250,15 @@ fn print_report(r: &WorldReport) {
          none beyond it)]",
         COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK / 1000.0
     );
+    match r.dynamic_topography_m {
+        Some([min, p1, p99, max]) => println!(
+            "dynamic topography: min {min:.0} m, p1 {p1:.0} m, p99 {p99:+.0} m, max {max:+.0} m \
+             [air-loaded mantle dynamic topography on the {:.1} km history cells of the whole \
+             wrapped domain]",
+            COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK / 1000.0
+        ),
+        None => println!("dynamic topography: off [physical.rules = kinematic]"),
+    }
     let side_km = r.playable_blocks as f64 * WORLD_METRES_PER_BLOCK / 1000.0;
     let land_km2 = (r.land_share * side_km * side_km).max(f64::MIN_POSITIVE);
     let [at_low, at_mid, at_high] = r.level_upland_km2;

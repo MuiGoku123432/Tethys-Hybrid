@@ -649,14 +649,15 @@ fn run_world_tectonics(args: &WorldTectonicsArgs) -> Result<bool, String> {
     if let Some(note) = config.spec.geometry.correction() {
         eprintln!("note: {note}");
     }
-    let (spec, tectonics, broad_params) = (
+    let (spec, tectonics, physical, broad_params) = (
         config.spec.clone(),
         config.tectonics.clone(),
+        config.physical.clone(),
         config.broad.clone(),
     );
     set_threads(args.threads, 1);
     let started = std::time::Instant::now();
-    let h = world_history(&spec, &tectonics).map_err(|e| e.to_string())?;
+    let h = world_history(&spec, &tectonics, &physical).map_err(|e| e.to_string())?;
     let elapsed = started.elapsed();
     let gate = report::world_gate(&h);
     write_png(&args.out, &world_image(&h))?;

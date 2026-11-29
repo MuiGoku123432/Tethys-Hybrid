@@ -25,6 +25,8 @@
 
 mod flexure;
 
+pub(crate) use flexure::MixedRadixFft;
+
 use serde::{Deserialize, Serialize};
 
 use crate::continent::ContinentSpec;
@@ -1336,6 +1338,10 @@ pub(crate) struct BroadCrustInputs<'a> {
     pub trench_depth: Vec<f32>,
     pub boundary_type: Vec<u8>,
     pub correction: Vec<f32>,
+    /// Air-loaded mantle dynamic topography, m, positive up, when the world
+    /// runs the physical rules. Added to the isostatic elevation before the
+    /// sea correction, and in place of the continental swell noise.
+    pub dynamic_topography: Option<Vec<f32>>,
     pub taper: &'a [f32],
 }
 
@@ -1737,9 +1743,18 @@ pub(crate) fn broad_crust(
                 - OCEANIC_REF_M;
             let dh = f64::from(t.thickness[i]) + (1.0 - share) * oceanic_offset - reference;
             let correction = f64::from(t.correction[i]);
-            let flexed = water_loaded(AIRY * dh + correction);
+            // Branches, not an added 0.0: that would turn -0.0 into +0.0 and
+            // move the kinematic rules' bits.
+            let (air, air_flexed) = match &t.dynamic_topography {
+                Some(dynamic) => {
+                    let d = f64::from(dynamic[i]);
+                    (AIRY * dh + d, AIRY * dh + correction + d)
+                }
+                None => (AIRY * dh, AIRY * dh + correction),
+            };
+            let flexed = water_loaded(air_flexed);
             let e = if correction < 0.0 {
-                let filled = flexed.max(water_loaded(AIRY * dh).min(FORELAND_PLAIN_M));
+                let filled = flexed.max(water_loaded(air).min(FORELAND_PLAIN_M));
                 flexed + share * (filled - flexed)
             } else {
                 flexed
@@ -1748,7 +1763,10 @@ pub(crate) fn broad_crust(
         })
         .collect();
     // Water classification only needs two predicates from these sampled grids.
-    drop((t.trench_depth, t.crust_age));
+    // The swell noise stands in for the mantle only where the mantle solve is
+    // absent.
+    let swell_noise = t.dynamic_topography.is_none();
+    drop((t.trench_depth, t.crust_age, t.dynamic_topography));
     let foreland: Vec<bool> = t.correction.iter().map(|&c| c < -FORELAND_MIN_M).collect();
     let thin: Vec<bool> = t
         .share
@@ -1783,7 +1801,9 @@ pub(crate) fn broad_crust(
                 let i = z * w + x;
                 let point = (g.centre_m(x), z_m);
                 *e += swell_at(g.salt, p, swell_wavelength, point, shore[i] * mpc, *e);
-                *e += continental_swell_m(g.salt, point, shore[i] * mpc, *e);
+                if swell_noise {
+                    *e += continental_swell_m(g.salt, point, shore[i] * mpc, *e);
+                }
                 *e += passive_margin_shoulder_m(
                     g.salt,
                     point,
@@ -2815,6 +2835,7 @@ mod tests {
                 trench_depth: self.zeros.clone(),
                 boundary_type: self.codes.clone(),
                 correction: self.zeros.clone(),
+                dynamic_topography: None,
                 taper: &self.zeros,
             };
             let (elevation, low_cause, _) =
@@ -3092,6 +3113,7 @@ mod tests {
             trench_depth: quiet.zeros.clone(),
             boundary_type: quiet.codes.clone(),
             correction,
+            dynamic_topography: None,
             taper: &quiet.zeros,
         };
         let (elevation, low_cause, _) = broad_crust(inputs, &grid(cells), &CrustParams::default());

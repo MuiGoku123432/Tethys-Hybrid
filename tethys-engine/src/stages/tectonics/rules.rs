@@ -1230,9 +1230,16 @@ pub(super) fn regime_r(
     landward: (f64, f64),
     offset: f64,
 ) -> f64 {
+    let (v_up, v_sub) = trench_speeds(v_over, v_down, landward);
+    v_up + 0.5 * v_sub - offset
+}
+
+/// The trench-normal speeds R is made of: Vup, the overriding plate's,
+/// seaward positive, and Vsub, the downgoing plate's, trenchward positive.
+fn trench_speeds(v_over: (f64, f64), v_down: (f64, f64), landward: (f64, f64)) -> (f64, f64) {
     let v_up = -(v_over.0 * landward.0 + v_over.1 * landward.1);
     let v_sub = v_down.0 * landward.0 + v_down.1 * landward.1;
-    v_up + 0.5 * v_sub - offset
+    (v_up, v_sub)
 }
 
 /// The regime code of R with neutral half-band `neutral` (KTD11).
@@ -1258,15 +1265,45 @@ pub(super) fn front_r(
     km_per_cell: f64,
     offset: f64,
 ) -> f64 {
+    let (v_over, v_down) = front_velocities(plates, frame, (over, down), (x, z), km_per_cell);
+    regime_r(v_over, v_down, landward, offset)
+}
+
+/// The velocities (mm/yr) of overriding plate `over` and downgoing plate
+/// `down` at global point (x, z), relative to `frame`.
+fn front_velocities(
+    plates: &[Plate],
+    frame: &Frame,
+    (over, down): (u8, u8),
+    (x, z): (f64, f64),
+    km_per_cell: f64,
+) -> ((f64, f64), (f64, f64)) {
     let (fx, fz) = frame.velocity_at(x, z, km_per_cell);
     let rel = |plate: u8| {
         let (vx, vz) = plates[usize::from(plate)].velocity_at(x, z, km_per_cell);
         (vx - fx, vz - fz)
     };
-    regime_r(rel(over), rel(down), landward, offset)
+    (rel(over), rel(down))
 }
 
-/// R at every front cell of `fr` (0.0 elsewhere). The trench normal at a front
+/// What the world history keeps of one trench front cell per step: where it
+/// is, the plates either side, the trench normal pointing into the overriding
+/// plate, and the two speeds along it that R is made of (`trench_speeds`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct FrontSample {
+    /// Row-major cell index.
+    pub(super) cell: usize,
+    pub(super) down: u8,
+    pub(super) over: u8,
+    pub(super) landward: (f64, f64),
+    /// Overriding plate's trench-normal speed, mm/yr, seaward positive.
+    pub(super) v_up: f64,
+    /// Downgoing plate's trench-normal speed, mm/yr, trenchward positive.
+    pub(super) v_sub: f64,
+}
+
+/// R at every front cell of `fr` (0.0 elsewhere), and one `FrontSample` per
+/// front cell in row-major order. The trench normal at a front
 /// cell points into its overriding plate: the mean unit vector toward that
 /// plate's cells within `FRONT_STRIKE_CELLS`, so it follows the trench's
 /// curvature but not the raster's stair steps. A front cell with no such cell
@@ -1279,9 +1316,10 @@ fn front_rs(
     frame: &Frame,
     (n, cell_m): (usize, f64),
     offset: f64,
-) -> Vec<f64> {
+) -> (Vec<f64>, Vec<FrontSample>) {
     let r = FRONT_STRIKE_CELLS;
     let mut out = vec![0.0; n * n];
+    let mut samples = Vec::new();
     for c in (0..n * n).filter(|&c| fr.mask[c]) {
         let (down, over) = fr.list[fr.front_at[c]].plates;
         let (ci, cj) = ((c % n) as i64, (c / n) as i64);
@@ -1316,8 +1354,18 @@ fn front_rs(
             cell_m / 1000.0,
             offset,
         );
+        let (v_over, v_down) = front_velocities(plates, frame, (over, down), at, cell_m / 1000.0);
+        let (v_up, v_sub) = trench_speeds(v_over, v_down, landward);
+        samples.push(FrontSample {
+            cell: c,
+            down,
+            over,
+            landward,
+            v_up,
+            v_sub,
+        });
     }
-    out
+    (out, samples)
 }
 
 /// Arc parameters (`TectonicsParams` fields in f64, metres).
@@ -1433,15 +1481,15 @@ pub(super) fn subduction_with_front(
     frame: &Frame,
     collided: &[bool],
     book: &mut Episodes,
-) -> (Vec<bool>, Vec<usize>) {
+) -> (Vec<bool>, Vec<usize>, Vec<FrontSample>) {
     let n = ctx.n;
     let fr = trench_fronts(n, comp, bounds, book);
     if fr.list.is_empty() {
-        return (vec![false; n * n], Vec::new());
+        return (vec![false; n * n], Vec::new(), Vec::new());
     }
     let ids = fr.contacts(EventKind::Subduction, ctx, book);
     let (dist, site) = front_transform(comp, &fr.mask, n, arc_reach_cells(p, ctx.cell_m));
-    let r = front_rs(
+    let (r, samples) = front_rs(
         plates,
         comp,
         &fr,
@@ -1557,7 +1605,11 @@ pub(super) fn subduction_with_front(
     let strikes = front_strikes(&fr, n, &wanted_sites(&touch_site, n));
     fill_strikes(&mut touches, &touch_site, &strikes);
     stamp(plates, touches, EventKind::Subduction.code(), ctx.t_end());
-    (retro_wedge(plates, comp, &fronts, ctx, p, &short), volcanic)
+    (
+        retro_wedge(plates, comp, &fronts, ctx, p, &short),
+        volcanic,
+        samples,
+    )
 }
 
 /// Shortening and extension rates (mm/yr) beyond the neutral band at every
@@ -1603,7 +1655,7 @@ pub(super) fn upper_plate_regime(
         return out;
     }
     let (dist, site) = front_transform(comp, &fr.mask, n, arc_reach_cells(p, cell_m));
-    let r = front_rs(plates, comp, &fr, frame, (n, cell_m), p.regime.offset_mm_yr);
+    let (r, _) = front_rs(plates, comp, &fr, frame, (n, cell_m), p.regime.offset_mm_yr);
     let reach = (p.retro.inner_m + p.retro.cap_m)
         .max(p.regime.backarc_inner_m + p.regime.backarc_width_m)
         / cell_m;
@@ -2153,7 +2205,7 @@ pub(super) fn wedge_position(
         return vec![0.0; n * n];
     }
     let (dist, site) = front_transform(comp, &fr.mask, n, arc_reach_cells(p, cell_m));
-    let r = front_rs(plates, comp, &fr, frame, (n, cell_m), p.regime.offset_mm_yr);
+    let (r, _) = front_rs(plates, comp, &fr, frame, (n, cell_m), p.regime.offset_mm_yr);
     let (short, _) = regime_rates(plates, &fr, &r, n, p);
     let tf = TrenchFronts {
         fr: &fr,
