@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use eframe::egui;
 use serde_json::{Map, Value};
 use tethys_engine::params::{Overrides, ParamError, WorldMapParams, WorldParams, resolve_section};
-use tethys_engine::stages::tectonics::TectonicsParams;
+use tethys_engine::stages::tectonics::{PhysicalParams, TectonicsParams};
 use tethys_engine::stages::{self, PIPELINE};
 
 /// The stages whose sections a finite world's broad pass and regions read, after
@@ -44,15 +44,19 @@ impl ParamForm {
     }
 
     /// The sections a finite world reads: `world_map` (its width among them),
-    /// `tectonics`, then the broad pass's stages, each from its resolved defaults.
+    /// `tectonics`, `physical` (the rules switch among them), then the broad
+    /// pass's stages, each from its resolved defaults.
     pub fn for_world() -> Result<ParamForm, String> {
         let (_, map): (WorldMapParams, Vec<u8>) =
             resolve_section(None, "world_map").map_err(|e| e.to_string())?;
         let (_, tectonics): (TectonicsParams, Vec<u8>) =
             resolve_section(None, "tectonics").map_err(|e| e.to_string())?;
+        let (_, physical): (PhysicalParams, Vec<u8>) =
+            resolve_section(None, "physical").map_err(|e| e.to_string())?;
         let mut sections = vec![
             ("world_map".to_owned(), fields_of(&map)?),
             ("tectonics".to_owned(), fields_of(&tectonics)?),
+            ("physical".to_owned(), fields_of(&physical)?),
         ];
         for name in WORLD_STAGES {
             let stage = stages::find(name).ok_or_else(|| format!("no stage {name}"))?;
@@ -269,6 +273,30 @@ mod tests {
             assert_eq!(got, keys, "{name}");
         }
         assert!(f.sections[0].1.iter().any(|(k, _)| k == "size_min_blocks"));
+    }
+
+    #[test]
+    fn for_world_lists_world_map_tectonics_physical_then_the_world_stages() {
+        let mut f = ParamForm::for_world().unwrap();
+        let names: Vec<_> = f.sections.iter().map(|(s, _)| s.as_str()).collect();
+        let expected: Vec<_> = ["world_map", "tectonics", "physical"]
+            .into_iter()
+            .chain(WORLD_STAGES)
+            .collect();
+        assert_eq!(names, expected);
+        let (_, fields) = f.sections.iter().find(|(s, _)| s == "physical").unwrap();
+        let (_, rules) = fields.iter().find(|(k, _)| k == "rules").unwrap();
+        assert_eq!(default_text(rules), "physical");
+        f.edit("physical.rules", "kinematic");
+        let (overrides, flat) = f.overrides().unwrap();
+        assert_eq!(
+            flat,
+            [("physical.rules".to_owned(), "kinematic".to_owned())]
+        );
+        assert_eq!(
+            overrides.section("physical").unwrap()["rules"],
+            Value::String("kinematic".to_owned())
+        );
     }
 
     #[test]

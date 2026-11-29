@@ -32,7 +32,14 @@ const WORLD_PIN_HEADER: &str = "tethys world pin v2";
 const OLD_WORLD_PIN_HEADER: &str = "tethys world pin v1";
 
 /// Override sections the finite world reads; anything else is a typo.
-const OVERRIDE_SECTIONS: [&str; 5] = ["world_map", "tectonics", "crust", "uplift", "relief"];
+const OVERRIDE_SECTIONS: [&str; 6] = [
+    "world_map",
+    "tectonics",
+    "physical",
+    "crust",
+    "uplift",
+    "relief",
+];
 
 /// The columns of one chunk, indexed `(z & 15) * 16 + (x & 15)`.
 pub(crate) struct ChunkColumns {
@@ -241,6 +248,21 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn physical_overrides_pass_the_section_check() {
+        use tethys_engine::stages::tectonics::Rules;
+        let overrides =
+            Overrides::from_json_bytes(br#"{"physical":{"rules":"kinematic"}}"#).expect("parses");
+        overrides
+            .check_sections(&OVERRIDE_SECTIONS)
+            .expect("the physical section is allowed");
+        let config = WorldConfig::resolve(1, &overrides).expect("resolves");
+        assert_eq!(config.physical.rules, Rules::Kinematic);
+        let typo =
+            Overrides::from_json_bytes(br#"{"physcal":{"rules":"kinematic"}}"#).expect("parses");
+        assert!(typo.check_sections(&OVERRIDE_SECTIONS).is_err());
     }
 
     #[test]

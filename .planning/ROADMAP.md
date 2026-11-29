@@ -329,7 +329,7 @@ Plans:
 ### Phase 02.4: Physical engine: layered mantle and subduction (INSERTED)
 
 **Goal:** Two physics modules that do not depend on the plate model run on today's kinematic history: a depth-layered mantle flow solve and a semi-analytic subduction model. They replace the swell noise, the world-fixed plumes, the upper-plate regime rule and the fixed arc offset, and they stay useful whether or not the lithosphere swap (02.5, 02.6) goes ahead.
-**Requirements**: TBD
+**Requirements**: MAN-01, MAN-02, MAN-03, MAN-04, MAN-05, SUB-01, SUB-02, SUB-03, PHY-01, PHY-02, PHY-03, PHY-04
 **Depends on:** Phase 02.3 (the game builds the same world as the viewer, so both change together through the shared column function)
 **Decided:** 2026-11-28 (user): Phases 02.4 onward are the new engine section. They replace the earlier Phase 02.4 "Mountain belts and Minecraft-scale relief", whose goal, baseline and criteria are carried in Phase 02.7.
 **Plans:** 5 plans
