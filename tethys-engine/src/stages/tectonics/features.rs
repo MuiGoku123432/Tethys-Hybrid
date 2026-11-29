@@ -420,7 +420,9 @@ pub(super) fn continental_tracks(
                 })
                 .map(|f| TrackPoint {
                     at: f.at,
-                    age_myr: t_end - f.birth_myr,
+                    // A volcano born at the last step can come out a rounding
+                    // error past the end of the history.
+                    age_myr: (t_end - f.birth_myr).max(0.0),
                 })
                 .collect();
             if points.is_empty() {
@@ -832,6 +834,24 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// A volcano born at the end of the history, a rounding error past it, has
+    /// age 0, never a tiny negative age behind the plume's own point.
+    #[test]
+    fn a_track_age_is_never_negative() {
+        let n = 10;
+        let continental_fraction = vec![1.0; n * n];
+        let features = [volcano(
+            0,
+            FeatureKind::Hotspot,
+            (2.5, 2.5),
+            150.0 + 3.0e-14,
+            0,
+        )];
+        let tracks = continental_tracks(&features, &[(4.5, 4.5)], &continental_fraction, n, 150.0);
+        let ages: Vec<f64> = tracks[0].points.iter().map(|p| p.age_myr).collect();
+        assert_eq!(ages, vec![0.0, 0.0]);
     }
 
     /// The ribbon takes the law at the age along the nearest segment and the

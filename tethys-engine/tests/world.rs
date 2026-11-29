@@ -1137,8 +1137,9 @@ fn hotspot_tracks_are_recorded_on_the_gate_seeds() {
                     .points
                     .windows(2)
                     .all(|p| p[0].age_myr <= p[1].age_myr),
-                "seed {seed}: plume {} not youngest first",
-                track.plume
+                "seed {seed}: plume {} not youngest first: {:?}",
+                track.plume,
+                track.points.iter().map(|p| p.age_myr).collect::<Vec<_>>()
             );
             assert!(
                 track
@@ -1211,9 +1212,12 @@ fn emergent_plumes_are_earth_like_in_number() {
             .filter(|f| f.kind == FeatureKind::Hotspot)
             .collect();
         for (k, p) in h.plumes.iter().enumerate() {
-            // (distance from the plume in km, age in Myr) of the volcanoes near it.
+            // (distance from the plume in km, age in Myr) of the volcanoes it
+            // dropped (by `Feature::plume`, not by nearness: a neighbouring
+            // plume's chain can pass within the radius at the default width).
             let mut near: Vec<(f64, f64)> = hotspots
                 .iter()
+                .filter(|f| usize::from(f.plume) == k)
                 .map(|f| {
                     let (dx, dz) = (
                         wrap_offset(p.at.0, f.at.0, w),
@@ -1467,6 +1471,93 @@ fn stalls_and_hotspot_chains_over_the_whole_history_on_the_gate_seeds() {
             .filter(|f| f.kind == FeatureKind::Hotspot)
             .count();
         assert!(chains.iter().map(|c| c.volcanoes).sum::<usize>() <= hotspots);
+    }
+}
+
+/// The continent-scale interior swell (`swell_at`, `crust.swell_m`) is the one
+/// piece of the old swell code the physical path keeps (D-11). This measures
+/// whether it blurs the mantle's swells: two Physical broad passes over the
+/// same history, one with `crust.swell_m` at its default and one at 0, differ
+/// over continental land by the `swell_at` contribution; its RMS and 99th
+/// percentile of magnitude are printed beside the same statistics of the
+/// dynamic topography over the same cells, and their ratio. Every number is
+/// asserted finite; the decision stays with Phase 02.7.
+#[test]
+#[ignore = "three world histories and six broad passes at the gate width; run with --ignored"]
+fn swell_at_against_the_mantle_swells_on_the_gate_seeds() {
+    all_threads();
+    for seed in GATE_SEEDS {
+        let config = |swell_off: bool| {
+            let mut overrides = Overrides::default();
+            overrides
+                .set("world_map.world_width_blocks", &gate_width().to_string())
+                .expect("valid override");
+            if swell_off {
+                overrides.set("crust.swell_m", "0").expect("valid override");
+            }
+            WorldConfig::resolve(seed, &overrides).expect("resolves")
+        };
+        let (on, off) = (config(false), config(true));
+        let h = world_history(&on.spec, &on.tectonics, &on.physical).expect("world history runs");
+        let crop = Crop::from_history(&h, &on.spec.geometry);
+        let with = broad_pass(&on.spec, &h, &crop, &on.broad).expect("broad pass runs");
+        let without = broad_pass(&on.spec, &h, &crop, &off.broad).expect("broad pass runs");
+        let dynamic = h
+            .present
+            .dynamic_topography_m
+            .as_ref()
+            .expect("the physical rules solve the mantle");
+        let sampler = WorldSampler::new(
+            h.n,
+            on.spec.salt,
+            crop.offset_blocks,
+            on.spec.geometry.domain_blocks,
+        );
+        let keys = code_keys(&h.crust_type, &h.present.orogeny_type, &h.present.event_id);
+        let spec = on.spec.broad();
+        let cells = spec.cells as usize;
+        let at = |i: usize| spec.origin as f64 + (i as f64 + 0.5) * spec.cell_blocks as f64;
+        // Every fourth cell on both axes: the fields are smooth over many cells.
+        let (mut swell, mut dyn_at) = (Vec::new(), Vec::new());
+        for z in (0..cells).step_by(4) {
+            for x in (0..cells).step_by(4) {
+                let i = z * cells + x;
+                let (e_on, e_off) = (with.elevation[i], without.elevation[i]);
+                if e_on <= 0.0 || e_off <= 0.0 {
+                    continue;
+                }
+                let (bx, bz) = (at(x), at(z));
+                if h.crust_type[sampler.code_cell(&keys, bx, bz)] != CONTINENTAL {
+                    continue;
+                }
+                swell.push(f64::from(e_on - e_off));
+                dyn_at.push(sampler.continuous(dynamic, bx, bz));
+            }
+        }
+        assert!(
+            swell.len() > 1000,
+            "seed {seed}: {} land cells",
+            swell.len()
+        );
+        let rms = |v: &[f64]| (v.iter().map(|x| x * x).sum::<f64>() / v.len() as f64).sqrt();
+        let p99 = |v: &[f64]| {
+            let mut m: Vec<f64> = v.iter().map(|x| x.abs()).collect();
+            m.sort_by(f64::total_cmp);
+            m[((0.99 * m.len() as f64) as usize).min(m.len() - 1)]
+        };
+        let (swell_rms, dyn_rms) = (rms(&swell), rms(&dyn_at));
+        let (swell_p99, dyn_p99) = (p99(&swell), p99(&dyn_at));
+        eprintln!(
+            "seed {seed}: swell_at over {} continental land cells: RMS {swell_rms:.1} m, p99 {swell_p99:.1} m; \
+             dynamic topography over the same cells: RMS {dyn_rms:.1} m, p99 {dyn_p99:.1} m; \
+             swell_at / dynamic: RMS {:.2}, p99 {:.2}",
+            swell.len(),
+            swell_rms / dyn_rms,
+            swell_p99 / dyn_p99
+        );
+        for v in [swell_rms, swell_p99, dyn_rms, dyn_p99] {
+            assert!(v.is_finite(), "seed {seed}: a non-finite statistic");
+        }
     }
 }
 
