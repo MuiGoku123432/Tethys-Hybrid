@@ -261,6 +261,14 @@ fn print_report(r: &WorldReport) {
         ),
         None => println!("regime cause: off [physical.rules = kinematic]"),
     }
+    match r.dip_arc {
+        Some([d10, d50, d90, a10, a50, a90]) => println!(
+            "slab dip: p10 {d10:.0} deg, p50 {d50:.0} deg, p90 {d90:.0} deg; arc distance p10 \
+             {a10:.0} km, p50 {a50:.0} km, p90 {a90:.0} km [present trench front cells; arc \
+             distance = arc_scale x slab depth under the arc / tan(dip)]"
+        ),
+        None => println!("slab dip: off [physical.rules = kinematic]"),
+    }
     match r.dynamic_topography_m {
         Some([min, p1, p99, max]) => println!(
             "dynamic topography: min {min:.0} m, p1 {p1:.0} m, p99 {p99:+.0} m, max {max:+.0} m \

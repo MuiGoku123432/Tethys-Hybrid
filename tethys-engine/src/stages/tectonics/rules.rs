@@ -1530,7 +1530,6 @@ pub(super) fn subduction_with_front(
         return (vec![false; n * n], Vec::new(), Vec::new());
     }
     let ids = fr.contacts(EventKind::Subduction, ctx, book);
-    let (dist, site) = front_transform(comp, &fr.mask, n, arc_reach_cells(p, ctx.cell_m));
     let (r, samples) = front_rs(
         plates,
         comp,
@@ -1540,19 +1539,17 @@ pub(super) fn subduction_with_front(
         p,
         (book, ctx.t_end(), bounds),
     );
+    let shift = arc_shift_cells(p, &samples, (n, ctx.cell_m));
+    let reach = arc_reach_cells(p, ctx.cell_m) + farthest_shift(&shift);
+    let (dist, site) = front_transform(comp, &fr.mask, n, reach);
     let (short, ext) = regime_rates(plates, &fr, &r, n, p);
     let fronts = TrenchFronts {
         fr: &fr,
         ids: &ids,
         dist: &dist,
         site: &site,
-        strike: BandStrike::new(
-            (&site, &dist),
-            n,
-            ctx.cell_m,
-            comp.wrapped,
-            arc_reach_cells(p, ctx.cell_m),
-        ),
+        arc_shift: &shift,
+        strike: BandStrike::new((&site, &dist), n, ctx.cell_m, comp.wrapped, reach),
     };
     back_arc(
         plates,
@@ -1569,8 +1566,9 @@ pub(super) fn subduction_with_front(
     let mut touch_site = Vec::new();
     let mut volcanic = Vec::new();
     for c in 0..n * n {
-        // Signed distance from the volcanic front, positive inland.
-        let off = dist[c] - centre;
+        // Signed distance from the volcanic front, positive inland. Under the
+        // physical law each front cell has its own arc distance.
+        let off = dist[c] - (centre + shift.get(site[c]).copied().unwrap_or(0.0));
         // An island arc keeps to its band: only continental crust spreads a
         // massif (oceanic crust inland of the band is the arc's own plate).
         let continental = comp.crust_type[c] == CONTINENTAL;
@@ -1698,11 +1696,13 @@ pub(super) fn upper_plate_regime(
     if fr.list.is_empty() {
         return (out, Vec::new());
     }
-    let (dist, site) = front_transform(comp, &fr.mask, n, arc_reach_cells(p, cell_m));
     let (r, samples) = front_rs(plates, comp, &fr, frame, (n, cell_m), p, (book, t, bounds));
+    let farthest = farthest_shift(&arc_shift_cells(p, &samples, (n, cell_m)));
+    let (dist, site) = front_transform(comp, &fr.mask, n, arc_reach_cells(p, cell_m) + farthest);
     let reach = (p.retro.inner_m + p.retro.cap_m)
         .max(p.regime.backarc_inner_m + p.regime.backarc_width_m)
-        / cell_m;
+        / cell_m
+        + farthest;
     for c in 0..n * n {
         let s = site[c];
         if fr.mask[c] {
@@ -1725,6 +1725,29 @@ fn arc_reach_cells(p: &ArcParams, cell_m: f64) -> f64 {
         + std::f64::consts::SQRT_2 * band_strike_reach(cell_m) as f64
 }
 
+/// Per front cell, how far (cells) its arc lies beyond `p.distance_m`, from the
+/// physical law's per-cell arc distance (`FrontSample::margin`); empty under
+/// `TrenchLaw::Kinematic`, which keeps the scalar distance.
+fn arc_shift_cells(p: &ArcParams, samples: &[FrontSample], (n, cell_m): (usize, f64)) -> Vec<f64> {
+    if !matches!(p.law, TrenchLaw::Physical(_)) {
+        return Vec::new();
+    }
+    let mut shift = vec![0.0; n * n];
+    for s in samples {
+        if let Some(m) = &s.margin {
+            shift[s.cell] = (m.arc_m - p.distance_m) / cell_m;
+        }
+    }
+    shift
+}
+
+/// How much farther than the scalar arc the farthest arc lies, in cells (0.0
+/// when none does or the shifts are empty): the reach rules add it to
+/// `arc_reach_cells`.
+fn farthest_shift(shift: &[f64]) -> f64 {
+    shift.iter().copied().fold(0.0, f64::max)
+}
+
 /// One step's trench fronts with their event ids, the distance (cells) from
 /// every cell to the nearest front cell, that cell, and the strike of the bands
 /// behind the arc.
@@ -1733,6 +1756,11 @@ struct TrenchFronts<'a> {
     ids: &'a [u16],
     dist: &'a [f64],
     site: &'a [usize],
+    /// Per front cell, how far (cells) its arc lies beyond the scalar
+    /// `ArcParams::distance_m` (negative: nearer the trench), from the physical
+    /// law; empty under `TrenchLaw::Kinematic`, where every arc is at
+    /// `distance_m`.
+    arc_shift: &'a [f64],
     strike: BandStrike,
 }
 
@@ -2248,21 +2276,18 @@ pub(super) fn wedge_position(
     if fr.list.is_empty() || p.retro.gain <= 0.0 {
         return vec![0.0; n * n];
     }
-    let (dist, site) = front_transform(comp, &fr.mask, n, arc_reach_cells(p, cell_m));
-    let (r, _) = front_rs(plates, comp, &fr, frame, (n, cell_m), p, (book, t, bounds));
+    let (r, samples) = front_rs(plates, comp, &fr, frame, (n, cell_m), p, (book, t, bounds));
+    let shift = arc_shift_cells(p, &samples, (n, cell_m));
+    let reach = arc_reach_cells(p, cell_m) + farthest_shift(&shift);
+    let (dist, site) = front_transform(comp, &fr.mask, n, reach);
     let (short, _) = regime_rates(plates, &fr, &r, n, p);
     let tf = TrenchFronts {
         fr: &fr,
         ids: &[],
         dist: &dist,
         site: &site,
-        strike: BandStrike::new(
-            (&site, &dist),
-            n,
-            cell_m,
-            comp.wrapped,
-            arc_reach_cells(p, cell_m),
-        ),
+        arc_shift: &shift,
+        strike: BandStrike::new((&site, &dist), n, cell_m, comp.wrapped, reach),
     };
     wedge_geometry(comp, &tf, &short, &p.retro, (n, cell_m))
         .ramp
@@ -2372,12 +2397,14 @@ fn back_arc(
     let mut cuts: Vec<(usize, usize, usize, f64, f64)> = Vec::new();
     let mut rates = vec![(0.0, 0usize); tf.fr.list.len()];
     for c in 0..n * n {
-        let off = (tf.dist[c] - middle).abs();
+        let s = tf.site[c];
+        // The band starts as far beyond the massif as its front cell's arc is
+        // beyond the scalar arc distance.
+        let off = (tf.dist[c] - (middle + tf.arc_shift.get(s).copied().unwrap_or(0.0))).abs();
         let l = comp.local[c];
         if off >= half || l == NO_CELL || comp.crust_type[c] != CONTINENTAL {
             continue;
         }
-        let s = tf.site[c];
         let f = tf.fr.front_at[s];
         let over = tf.fr.list[f].plates.1;
         let rate = ext[s];
@@ -3339,6 +3366,9 @@ mod tests {
     fn step_under(law: TrenchLaw, land_vx: f64, ocean_vx: f64) -> Vec<u64> {
         let (mut plates, comp, bounds) = margin_moving(land_vx, ocean_vx);
         let mut p = arc_params();
+        // The scalar arc sits at the physical law's 20 km lower bound, so a
+        // margin whose law changes only the regime keeps its arc.
+        p.distance_m = 20_000.0;
         p.law = law;
         let mut book = Episodes::default();
         let collided = vec![false; N * N];
@@ -3371,11 +3401,12 @@ mod tests {
     /// leaves the same bits either way.
     #[test]
     fn a_physical_margin_with_zero_gain_matches_the_kinematic_margin() {
+        // A steep dip and the smallest arc scale clamp the arc to 20 km.
         let zero = SubductionParams {
             rollback_gain_mm_yr: 0.0,
             trench_anchor: 0.0,
-            arc_scale: 0.5,
-            dip_base_deg: 45.0,
+            arc_scale: 0.1,
+            dip_base_deg: 80.0,
         };
         for (land_vx, ocean_vx) in [(-30.0, 40.0), (30.0, 0.0), (0.0, 10.0)] {
             let kinematic = step_under(TrenchLaw::Kinematic, land_vx, ocean_vx);
@@ -3391,6 +3422,58 @@ mod tests {
             step_under(TrenchLaw::Kinematic, 0.0, 10.0),
             step_under(TrenchLaw::Physical(gain), 0.0, 10.0),
         );
+    }
+
+    /// Under the physical law each front cell places its volcanic front at its
+    /// own arc distance, not the scalar `distance_m` (50 km here): with a
+    /// shallow dip the arc sits farther inland, and the arc reach follows it.
+    #[test]
+    fn a_physical_margin_places_its_volcanic_front_at_its_own_arc_distance() {
+        let shallow = SubductionParams {
+            rollback_gain_mm_yr: 0.0,
+            trench_anchor: 0.0,
+            arc_scale: 0.5,
+            dip_base_deg: 40.0,
+        };
+        let (mut plates, comp, bounds) = margin();
+        let mut p = arc_params();
+        p.law = TrenchLaw::Physical(shallow);
+        let mut book = Episodes::default();
+        let (_, volcanic, samples) = subduction_with_front(
+            &mut plates,
+            &comp,
+            &bounds,
+            &STEP,
+            &p,
+            &Frame::default(),
+            &vec![false; N * N],
+            &mut book,
+        );
+        // Away from the tile's edge rows, where the trench normal tilts, a
+        // straight margin has one arc distance.
+        let inner = |c: usize| (10..N - 10).contains(&(c / N));
+        let arc_m = samples
+            .iter()
+            .find(|s| s.cell / N == N / 2)
+            .and_then(|s| s.margin)
+            .expect("physical samples carry margins")
+            .arc_m;
+        assert!(
+            samples
+                .iter()
+                .filter(|s| inner(s.cell))
+                .all(|s| s.margin.is_some_and(|m| (m.arc_m - arc_m).abs() < 1e-6)),
+            "a straight margin has one arc distance"
+        );
+        // The trench is column 9 and the cells are 5 km: the front sits
+        // `arc_m / 5 km` columns inland, well beyond the scalar 50 km.
+        assert!(arc_m > 60_000.0, "{arc_m}");
+        let want = TRENCH_COL as f64 + arc_m / STEP.cell_m;
+        assert!(!volcanic.is_empty());
+        for &c in volcanic.iter().filter(|&&c| inner(c)) {
+            let col = (c % N) as f64;
+            assert!((col - want).abs() <= 1.0, "column {col}, wanted {want}");
+        }
     }
 
     /// Shortening reaches older arc crust inside its band: the cell thickens and

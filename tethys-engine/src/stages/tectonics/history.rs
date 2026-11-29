@@ -1384,7 +1384,10 @@ fn world_step(
                 closing_mm_yr: bounds.closing[s.cell],
                 // The front cells are the downgoing plate's oceanic cells.
                 age_myr: t - comp.birth[s.cell],
-                dip_deg: f64::from(physical.dip_base_deg),
+                dip_deg: s
+                    .margin
+                    .expect("the physical law runs whenever the ledger exists")
+                    .dip_deg,
             })
             .collect();
         ledger.deposit(t, dt, &sources, f64::from(physical.slab_density_scale));

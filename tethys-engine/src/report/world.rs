@@ -753,6 +753,10 @@ pub struct WorldReport {
     /// extending) and by the larger term of the regime driver (upper-plate
     /// velocity, slab rollback); `None` under the kinematic rules.
     pub regime_cause_km: Option<[[f64; 2]; 3]>,
+    /// Slab dip 10th, 50th and 90th percentiles in degrees, then arc distance
+    /// 10th, 50th and 90th percentiles in km, over the present trench front
+    /// cells; `None` under the kinematic rules.
+    pub dip_arc: Option<[f64; 6]>,
     /// Minimum, 1st percentile, 99th percentile and maximum, in metres, of the
     /// air-loaded mantle dynamic topography over the history's n x n cells of
     /// the whole wrapped domain; `None` under the kinematic rules.
@@ -1026,6 +1030,7 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
             &world.history.margins,
             COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK / 1000.0,
         ),
+        dip_arc: dip_arc(&world.history.margins),
         dynamic_topography_m: world
             .history
             .present
@@ -1071,6 +1076,24 @@ fn regime_cause_km(margins: &[MarginRecord], cell_km: f64) -> Option<[[f64; 2]; 
         km[row][col] += cell_km;
     }
     Some(km)
+}
+
+/// Slab dip (degrees) and arc distance (km) 10th, 50th and 90th percentiles
+/// over `margins`; `None` when none was recorded.
+fn dip_arc(margins: &[MarginRecord]) -> Option<[f64; 6]> {
+    if margins.is_empty() {
+        return None;
+    }
+    let mut dip: Vec<f64> = margins.iter().map(|m| m.dip_deg).collect();
+    let mut arc: Vec<f64> = margins.iter().map(|m| m.arc_km).collect();
+    Some([
+        quantile(&mut dip, 0.1),
+        quantile(&mut dip, 0.5),
+        quantile(&mut dip, 0.9),
+        quantile(&mut arc, 0.1),
+        quantile(&mut arc, 0.5),
+        quantile(&mut arc, 0.9),
+    ])
 }
 
 /// Total size of the files directly in `dir`.
@@ -1140,6 +1163,26 @@ mod tests {
         ];
         let km = regime_cause_km(&margins, 5.0).expect("margins recorded");
         assert_eq!(km, [[10.0, 0.0], [0.0, 5.0], [5.0, 5.0]]);
+    }
+
+    #[test]
+    fn dip_arc_takes_percentiles_of_the_recorded_margins() {
+        let record = |dip_deg: f64, arc_km: f64| MarginRecord {
+            cell: 0,
+            v_up: 0.0,
+            v_sub: 0.0,
+            v_roll: 0.0,
+            v_trench: 0.0,
+            dip_deg,
+            arc_km,
+            regime: 2,
+            cause: Cause::Rollback,
+        };
+        assert_eq!(dip_arc(&[]), None);
+        let margins: Vec<MarginRecord> = (1..=10)
+            .map(|k| record(10.0 * f64::from(k), 5.0 * f64::from(k)))
+            .collect();
+        assert_eq!(dip_arc(&margins), Some([10.0, 50.0, 90.0, 5.0, 25.0, 45.0]));
     }
 
     #[test]

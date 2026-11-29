@@ -31,9 +31,32 @@ const BUOYANCY_REF_AGE_MYR: f64 = 60.0;
 const BUOYANCY_REF_LENGTH_M: f64 = 400e3;
 /// Metres of slab per mm/yr of closing over one Myr.
 const M_PER_MM_YR_MYR: f64 = 1e3;
-/// Slab depth under the arc, m, before the dip law adjusts it (England et al.
+/// Slab depth under the arc, m, at the reference closing rate (England et al.
 /// 2004, Syracuse and Abers 2006: about 100 km).
 const ARC_DEPTH_M: f64 = 100e3;
+/// How much shallower the arc's slab depth gets, m, per mm/yr of closing above
+/// the reference (the depth under arcs falls with descent speed).
+const ARC_DEPTH_M_PER_MM_YR: f64 = 500.0;
+/// Range of the slab depth under the arc, m (England et al. 2004: about
+/// 60-200 km observed, 100-130 km typical).
+const ARC_DEPTH_RANGE_M: (f64, f64) = (70e3, 150e3);
+/// Range of the arc distance, m: the validated bounds of `arc_distance_m`.
+const ARC_DISTANCE_RANGE_M: (f64, f64) = (20e3, 300e3);
+/// Range of the slab dip, degrees.
+const DIP_RANGE_DEG: (f64, f64) = (20.0, 80.0);
+/// Dip gained per Myr of slab age above the reference (Cruciani et al. 2005:
+/// age and rate together correlate with dip; coefficient ASSUMED).
+pub(super) const DIP_AGE_DEG_PER_MYR: f64 = 0.15;
+/// Dip lost per mm/yr of closing above the reference (coefficient ASSUMED).
+pub(super) const DIP_RATE_DEG_PER_MM_YR: f64 = 0.2;
+/// Dip lost per mm/yr of seaward-positive upper-plate velocity: an advancing
+/// upper plate flattens the slab (Lallemand et al. 2005 find dip follows the
+/// upper plate's absolute motion; coefficient ASSUMED).
+pub(super) const DIP_UPPER_DEG_PER_MM_YR: f64 = 0.25;
+/// Closing rate at which the rate terms vanish, mm/yr.
+pub(super) const DIP_REF_RATE_MM_YR: f64 = 50.0;
+/// Slab age at which the age term vanishes, Myr.
+pub(super) const DIP_REF_AGE_MYR: f64 = 60.0;
 
 /// The knobs of the subduction laws, from `PhysicalParams`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -102,12 +125,31 @@ fn buoyancy(age_myr: f64, length_m: f64) -> f64 {
     mass_per_area_kg_m2(age_myr) * G * length_m
 }
 
+/// Slab dip in degrees at a front cell: the base dip, steeper for older slabs,
+/// shallower for faster convergence and for an upper plate advancing on the
+/// trench (D-10), within 20 to 80 degrees.
+fn slab_dip_deg(input: &MarginInput, base_deg: f64) -> f64 {
+    (base_deg + DIP_AGE_DEG_PER_MYR * (input.age_myr - DIP_REF_AGE_MYR)
+        - DIP_RATE_DEG_PER_MM_YR * (input.closing_mm_yr - DIP_REF_RATE_MM_YR)
+        - DIP_UPPER_DEG_PER_MM_YR * input.v_up)
+        .clamp(DIP_RANGE_DEG.0, DIP_RANGE_DEG.1)
+}
+
+/// Distance in metres from the trench to the arc: `arc_scale` times the slab
+/// depth under the arc over tan(dip) (D-09, D-20), within 20 to 300 km.
+fn arc_distance_m(closing_mm_yr: f64, dip_deg: f64, arc_scale: f64) -> f64 {
+    let depth = (ARC_DEPTH_M - ARC_DEPTH_M_PER_MM_YR * (closing_mm_yr - DIP_REF_RATE_MM_YR))
+        .clamp(ARC_DEPTH_RANGE_M.0, ARC_DEPTH_RANGE_M.1);
+    (arc_scale * depth / libm::tan(dip_deg.to_radians()))
+        .clamp(ARC_DISTANCE_RANGE_M.0, ARC_DISTANCE_RANGE_M.1)
+}
+
 /// The laws at one front cell.
 ///
 /// With `rollback_gain_mm_yr` and `trench_anchor` both 0 the regime driver is
 /// `v_up + 0.5 * v_sub - offset_mm_yr` to the bit, the kinematic rule.
 pub(super) fn margin(input: &MarginInput, p: &SubductionParams) -> Margin {
-    let dip_deg = p.dip_base_deg;
+    let dip_deg = slab_dip_deg(input, p.dip_base_deg);
     let sin_dip = libm::sin(dip_deg.to_radians());
     let length_m = (UPPER_MANTLE_BASE_M / sin_dip)
         .min(input.closing_mm_yr.max(0.0) * input.episode_myr * M_PER_MM_YR_MYR);
@@ -134,7 +176,7 @@ pub(super) fn margin(input: &MarginInput, p: &SubductionParams) -> Margin {
         v_trench,
         r,
         dip_deg,
-        arc_m: p.arc_scale * ARC_DEPTH_M / libm::tan(dip_deg.to_radians()),
+        arc_m: arc_distance_m(input.closing_mm_yr, dip_deg, p.arc_scale),
         cause,
     }
 }
@@ -200,17 +242,24 @@ mod tests {
             episode_myr: 1000.0,
             ..input(0.0, 0.0)
         };
-        let length = UPPER_MANTLE_BASE_M / libm::sin(45.0f64.to_radians());
+        // The slab's length along its own dip, which the dip law sets from age.
+        let length = |age_myr: f64| {
+            let dip = slab_dip_deg(&long(age_myr), GAIN.dip_base_deg);
+            UPPER_MANTLE_BASE_M / libm::sin(dip.to_radians())
+        };
         for age in [20.0, 40.0, 80.0, 100.0] {
-            let relative = buoyancy(age, length) / reference;
+            let relative = buoyancy(age, length(age)) / reference;
             let m = margin(&long(age), &GAIN);
             let want = (GAIN.rollback_gain_mm_yr * (relative - 1.0)).clamp(-25.0, 25.0);
             assert!((m.v_roll - 10.0 - want).abs() < 1e-9, "age {age}");
         }
-        // Equal steps in buoyancy give equal steps in rollback below the cap.
-        let low = GAIN.rollback_gain_mm_yr * (buoyancy(40.0, length) / reference - 1.0);
-        let high = GAIN.rollback_gain_mm_yr * (buoyancy(80.0, length) / reference - 1.0);
-        assert!(low > -25.0 && high < 25.0 && high > low);
+        // Rollback follows buoyancy linearly below the cap: the same buoyancy
+        // step gives the same rollback step.
+        let roll = |b: f64| GAIN.rollback_gain_mm_yr * (b / reference - 1.0);
+        let (b1, b2) = (buoyancy(40.0, length(40.0)), buoyancy(80.0, length(80.0)));
+        assert!(roll(b1) > -25.0 && roll(b2) < 25.0 && roll(b2) > roll(b1));
+        let mid = 0.5 * (b1 + b2);
+        assert!((roll(mid) - 0.5 * (roll(b1) + roll(b2))).abs() < 1e-9);
         let strong = SubductionParams {
             rollback_gain_mm_yr: 50.0,
             ..KINEMATIC
@@ -240,6 +289,58 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn dip_follows_age_rate_and_upper_plate_motion() {
+        let dip = |age_myr: f64, closing_mm_yr: f64, v_up: f64| {
+            let i = MarginInput {
+                age_myr,
+                closing_mm_yr,
+                ..input(v_up, 0.0)
+            };
+            slab_dip_deg(&i, 45.0)
+        };
+        assert_eq!(
+            dip(60.0, 50.0, 0.0),
+            45.0,
+            "all terms vanish at the references"
+        );
+        assert!(
+            dip(100.0, 50.0, 0.0) > dip(60.0, 50.0, 0.0),
+            "older is steeper"
+        );
+        assert!(
+            dip(60.0, 90.0, 0.0) < dip(60.0, 50.0, 0.0),
+            "faster is shallower"
+        );
+        assert!(
+            dip(60.0, 50.0, 30.0) < dip(60.0, 50.0, 0.0),
+            "an advancing upper plate flattens the slab"
+        );
+        assert!(dip(60.0, 50.0, -30.0) > dip(60.0, 50.0, 0.0));
+        assert_eq!(dip(1000.0, 0.0, -1000.0), 80.0);
+        assert_eq!(dip(0.0, 1000.0, 1000.0), 20.0);
+    }
+
+    #[test]
+    fn arc_distance_varies_with_dip() {
+        let arc = |dip: f64| arc_distance_m(50.0, dip, 0.5);
+        assert!((arc(45.0) - 50e3).abs() < 1e-6, "{}", arc(45.0));
+        let mut last = f64::INFINITY;
+        for dip in [25.0, 30.0, 40.0, 50.0, 60.0, 70.0] {
+            let d = arc(dip);
+            assert!(d < last, "dip {dip}: {d} not below {last}");
+            last = d;
+        }
+        // Faster convergence reaches the arc's depth sooner; the bounds hold.
+        assert!(arc_distance_m(100.0, 45.0, 0.5) < arc(45.0));
+        assert_eq!(arc_distance_m(50.0, 80.0, 0.1), 20e3);
+        assert_eq!(arc_distance_m(50.0, 20.0, 2.0), 300e3);
+        // The arc shifts with the dip law end to end.
+        let steep = margin(&input(-30.0, 0.0), &KINEMATIC);
+        let flat = margin(&input(30.0, 0.0), &KINEMATIC);
+        assert!(steep.dip_deg > flat.dip_deg && steep.arc_m < flat.arc_m);
     }
 
     #[test]

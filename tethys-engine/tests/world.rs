@@ -1033,6 +1033,45 @@ fn all_three_regimes_occur_on_the_gate_seeds() {
     }
 }
 
+/// Under the physical rules the arc sits at its own distance along each
+/// trench: it varies by at least 10 km between the 10th and 90th percentile,
+/// and its mean stays near the kinematic 50 km (D-09).
+#[test]
+#[ignore = "three world histories at the gate width; run with --ignored"]
+fn arc_distance_varies_along_strike_on_the_gate_seeds() {
+    all_threads();
+    for seed in GATE_SEEDS {
+        let spec = world_at(seed, gate_width());
+        let h = world_history(
+            &spec,
+            &TectonicsParams::default(),
+            &PhysicalParams::default(),
+        )
+        .expect("world history runs");
+        assert!(!h.margins.is_empty(), "seed {seed}: no trench margins");
+        let mut arc: Vec<f64> = h.margins.iter().map(|m| m.arc_km).collect();
+        let mut dip: Vec<f64> = h.margins.iter().map(|m| m.dip_deg).collect();
+        arc.sort_by(f64::total_cmp);
+        dip.sort_by(f64::total_cmp);
+        let at = |v: &[f64], q: f64| v[((q * v.len() as f64) as usize).min(v.len() - 1)];
+        let mean = arc.iter().sum::<f64>() / arc.len() as f64;
+        let (p10, p50, p90) = (at(&arc, 0.1), at(&arc, 0.5), at(&arc, 0.9));
+        eprintln!(
+            "seed {seed}: arc distance p10 {p10:.1} km, p50 {p50:.1} km, p90 {p90:.1} km, mean \
+             {mean:.1} km; dip p10 {:.1}, p50 {:.1}, p90 {:.1} deg ({} margins)",
+            at(&dip, 0.1),
+            at(&dip, 0.5),
+            at(&dip, 0.9),
+            arc.len()
+        );
+        assert!(p90 - p10 >= 10.0, "seed {seed}: spread {:.1} km", p90 - p10);
+        assert!(
+            (35.0..=70.0).contains(&mean),
+            "seed {seed}: mean arc distance {mean:.1} km"
+        );
+    }
+}
+
 /// With zero detail noise, zero fold amplitude and zero smoothing width, the
 /// broad height is the broad crust elevation bit for bit.
 #[test]
