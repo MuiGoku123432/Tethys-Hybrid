@@ -283,6 +283,16 @@ fn print_report(r: &WorldReport) {
         ),
         None => println!("dynamic topography: off [physical.rules = kinematic]"),
     }
+    match r.uplift {
+        Some([p1, p99, positive_p99, age_p50, age_p90]) => println!(
+            "uplift rate: p1 {p1:.0} m/Myr, p99 {p99:+.0} m/Myr, positive p99 {positive_p99:.0} \
+             m/Myr; uplift age p50 {age_p50:.0} Myr, p90 {age_p90:.0} Myr [dynamic topography \
+             difference between snapshot solves over 20 Myr; age = consecutive snapshots at or \
+             above +100 m; {:.1} km history cells]",
+            COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK / 1000.0
+        ),
+        None => println!("uplift rate: off [physical.rules = kinematic]"),
+    }
     let plumes = &r.plumes;
     println!(
         "plumes: {}, born {:.0}-{:.0} Myr, flux {:.0}-{:.0} kg/s, {} hotspot volcanoes, {} over \

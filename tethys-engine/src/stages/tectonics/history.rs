@@ -1476,6 +1476,27 @@ fn plume_check_steps(dt: f64, steps: usize) -> Vec<usize> {
     out
 }
 
+/// History steps at whose end a snapshot solve runs, oldest first: for each
+/// k = 1..=`count`, the step whose end time is nearest `t_end - k x
+/// snapshot_myr`. Integers from the step count, so no step is skipped or doubled
+/// by rounding in the loop (RESEARCH pitfall 3). A snapshot before t = 0, or at
+/// the last step (that is the present, snapshot 0), is dropped; entry `i` from
+/// the end is then the snapshot `i + 1` spacings before the present as long as
+/// the step is under half the spacing, which the 2 Myr floor of
+/// `physical.snapshot_myr` guarantees at every world width.
+fn snapshot_steps(dt: f64, steps: usize, snapshot_myr: f64, count: u32) -> Vec<usize> {
+    let t_end = steps as f64 * dt;
+    let mut out: Vec<usize> = (1..=count)
+        .filter_map(|k| {
+            let end = libm::round((t_end - f64::from(k) * snapshot_myr) / dt);
+            (end >= 1.0 && end < steps as f64).then(|| end as usize - 1)
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// Bounds of a plume's flux factor, its upwelling over the mean of its check's
 /// sites. RESEARCH had 0.5 to 1.5; with the head's mass inversely proportional
 /// to plate speed that spread alone is wider than the 400-800 m swell band, so
@@ -1628,6 +1649,46 @@ fn plate_nominal_at(
     }
 }
 
+/// Layer-mean density anomalies (kg/m3), one field per carrying layer on the
+/// ledger's solve grid, of the slabs in `ledger` and the plumes `heads` at `t`
+/// Myr.
+fn total_density(
+    ledger: &SlabLedger,
+    physical: &PhysicalParams,
+    heads: &[PlumeHead],
+    t: f64,
+) -> Vec<Vec<f64>> {
+    let slab = ledger.density_layers(t, f64::from(physical.lower_mantle_slowdown));
+    let plume = plume_density_layers(heads, ledger.grid());
+    slab.iter()
+        .zip(&plume)
+        .map(|(a, b)| a.iter().zip(b).map(|(x, y)| x + y).collect())
+        .collect()
+}
+
+/// `fields` on the `m` x `m` solve grid sampled at the centres of the n x n
+/// coarse cells with the periodic cubic B-spline, one output field each.
+fn upsample_solve<const N: usize>(fields: [&[f64]; N], m: usize, n: usize) -> [Vec<f64>; N] {
+    let cell_blocks = COARSE_CELL_BLOCKS as f64;
+    let solve_blocks = cell_blocks * (n / m) as f64;
+    let sampled = crate::par::map_ranges(n, |rows| {
+        let mut out = Vec::with_capacity(rows.len() * n);
+        for j in rows {
+            for i in 0..n {
+                out.push(torus::sample_bspline_fields(
+                    fields,
+                    m,
+                    solve_blocks,
+                    (i as f64 + 0.5) * cell_blocks,
+                    (j as f64 + 0.5) * cell_blocks,
+                ));
+            }
+        }
+        out
+    });
+    std::array::from_fn(|k| sampled.iter().map(|cell| cell[k]).collect())
+}
+
 /// The air-loaded dynamic topography (m, positive up) of the slabs in
 /// `ledger` and the plumes `heads` at `t_end` Myr on the n x n coarse grid:
 /// one layered solve on the ledger's solve grid split by source, and the sum
@@ -1639,7 +1700,6 @@ fn dynamic_topography(
     t_end: f64,
     n: usize,
 ) -> (Vec<f64>, MantleDiag) {
-    let m = ledger.solve_cells();
     let slab = ledger.density_layers(t_end, f64::from(physical.lower_mantle_slowdown));
     let plume = plume_density_layers(heads, ledger.grid());
     let diag = mantle.solve_split(&slab, &plume);
@@ -1649,24 +1709,43 @@ fn dynamic_topography(
         .zip(&diag.plume_m)
         .map(|(&a, &b)| f64::from(a) + f64::from(b))
         .collect();
-    let cell_blocks = COARSE_CELL_BLOCKS as f64;
-    let solve_blocks = cell_blocks * (n / m) as f64;
-    let sampled = crate::par::map_ranges(n, |rows| {
-        let mut out = Vec::with_capacity(rows.len() * n);
-        for j in rows {
-            for i in 0..n {
-                out.push(torus::sample_bspline(
-                    &field,
-                    m,
-                    solve_blocks,
-                    (i as f64 + 0.5) * cell_blocks,
-                    (j as f64 + 0.5) * cell_blocks,
-                ));
-            }
-        }
-        out
-    });
+    let [sampled] = upsample_solve([&field], ledger.solve_cells(), n);
     (sampled, diag)
+}
+
+/// The uplift rate, uplift age and basal traction of the present on the n x n
+/// coarse grid: the present solve of the slabs and plume `heads` at `t_end`,
+/// differenced against the `earlier` snapshot topographies (oldest first, each
+/// on the solve grid) `physical.snapshot_myr` apart, and the lid-base traction
+/// of the present solve.
+fn uplift_and_traction(
+    (ledger, mantle): (&SlabLedger, &Mantle),
+    physical: &PhysicalParams,
+    (heads, earlier): (&[PlumeHead], Vec<Vec<f64>>),
+    t_end: f64,
+    n: usize,
+) -> UpliftFields {
+    let density = total_density(ledger, physical, heads, t_end);
+    let mut series = vec![mantle.solve(&density)];
+    series.extend(earlier.into_iter().rev());
+    let (rate, age) = mantle::uplift_rate_and_age(&series, f64::from(physical.snapshot_myr));
+    let (tx, tz) = mantle.traction(&density);
+    let [rate, age, tx, tz] = upsample_solve([&rate, &age, &tx, &tz], ledger.solve_cells(), n);
+    UpliftFields {
+        rate,
+        age,
+        traction: (
+            tx.iter().map(|&v| v as f32).collect(),
+            tz.iter().map(|&v| v as f32).collect(),
+        ),
+    }
+}
+
+/// What `uplift_and_traction` returns, on the n x n coarse grid.
+struct UpliftFields {
+    rate: Vec<f64>,
+    age: Vec<f64>,
+    traction: (Vec<f32>, Vec<f32>),
 }
 
 /// Largest displacement of any point in one world step, in coarse cells. Two
@@ -1960,6 +2039,21 @@ pub struct PresentFields {
     /// (`physical.rules = physical`); `None` under the kinematic rules, which
     /// use the swell noise instead.
     pub dynamic_topography_m: Option<Vec<f64>>,
+    /// Uplift rate of the dynamic topography in m/Myr: its difference between
+    /// the present solve and the one `RATE_WINDOW_MYR` earlier, over that
+    /// window; `None` under the kinematic rules. Stored for Phase 3 erosion,
+    /// read by nothing yet, and not persisted in the history sidecar.
+    pub uplift_rate_m_myr: Option<Vec<f64>>,
+    /// Myr the cell has been uplifted: `physical.snapshot_myr` times the
+    /// consecutive snapshots, back from the present, at or above
+    /// `UPLIFT_THRESHOLD_M`; `None` under the kinematic rules. Same status as
+    /// the rate.
+    pub uplift_age_myr: Option<Vec<f64>>,
+    /// Shear traction of the mantle flow on the base of the lid in Pa, as (x,
+    /// z) components, from the present solve; `None` under the kinematic
+    /// rules. Stored for the lithosphere work of 02.5, read by nothing here
+    /// and not persisted in the history sidecar.
+    pub basal_traction_pa: Option<(Vec<f32>, Vec<f32>)>,
 }
 
 impl PresentFields {
@@ -1986,6 +2080,9 @@ impl PresentFields {
             belt_pos: vec![1.0; cells],
             belt_fill: zero,
             dynamic_topography_m: None,
+            uplift_rate_m_myr: None,
+            uplift_age_myr: None,
+            basal_traction_pa: None,
         }
     }
 }
@@ -2214,6 +2311,22 @@ pub fn run_world_reporting(
     } else {
         Vec::new()
     };
+    let snapshots = if physical.rules == Rules::Physical {
+        snapshot_steps(
+            dt,
+            steps,
+            f64::from(physical.snapshot_myr),
+            physical.snapshots,
+        )
+    } else {
+        Vec::new()
+    };
+    // Dynamic topography on the solve grid at each snapshot step, oldest first.
+    let mut earlier: Vec<Vec<f64>> = Vec::new();
+    // Each plate's realised share of its nominal step over the last full
+    // window of the loop, which the snapshot plume heads read (the final solve
+    // reads the window that ends at the present).
+    let mut window_realised: Vec<f64> = Vec::new();
     let recent_steps = ((RECENT_MOTION_MYR / dt).ceil() as usize).max(1);
     let mut motion: Vec<RecentMotion> = Vec::new();
     let mut stall_samples: Vec<StallSample> = Vec::new();
@@ -2303,6 +2416,7 @@ pub fn run_world_reporting(
         let from_end = steps - (step + 1);
         if from_end.is_multiple_of(recent_steps) {
             if motion.iter().any(|m| m.steps >= recent_steps) {
+                window_realised = motion.iter().map(RecentMotion::realised_scale).collect();
                 stall_samples.push(stall_sample(
                     (step + 1) as f64 * dt,
                     &plates,
@@ -2326,6 +2440,14 @@ pub fn run_world_reporting(
                 (step + 1) as f64 * dt,
                 (&mut features, &mut plumes),
             );
+        }
+        if let (Some(ledger), Some(mantle)) = (&ledger, &solver)
+            && snapshots.binary_search(&step).is_ok()
+        {
+            let t_snapshot = (step + 1) as f64 * dt;
+            let heads = plume_heads(&plumes, &plates, &comp, (n, km_per_cell), &window_realised);
+            let density = total_density(ledger, physical, &heads, t_snapshot);
+            earlier.push(mantle.solve(&density));
         }
         last = Some(comp);
         on_step(step + 1, steps);
@@ -2366,6 +2488,10 @@ pub fn run_world_reporting(
         let (field, diag) = dynamic_topography((ledger, mantle), physical, &heads, t_end, n);
         present.dynamic_topography_m = Some(field);
         mantle_diag = Some(diag);
+        let uplift = uplift_and_traction((ledger, mantle), physical, (&heads, earlier), t_end, n);
+        present.uplift_rate_m_myr = Some(uplift.rate);
+        present.uplift_age_myr = Some(uplift.age);
+        present.basal_traction_pa = Some(uplift.traction);
     }
     // A plate rifted off after dispersal ended was not apart from anything
     // then, so its contacts are not collisions of parted continents.
@@ -2631,6 +2757,9 @@ fn present_fields(
         belt_pos,
         belt_fill,
         dynamic_topography_m: None,
+        uplift_rate_m_myr: None,
+        uplift_age_myr: None,
+        basal_traction_pa: None,
     };
     (fields, bounds.kind, margins)
 }
@@ -3952,6 +4081,12 @@ mod tests {
             .flatten()
             .map(|v| v.to_bits())
             .collect();
+        for field in [&h.present.uplift_rate_m_myr, &h.present.uplift_age_myr] {
+            bits.extend(field.iter().flatten().map(|v| v.to_bits()));
+        }
+        if let Some((tx, tz)) = &h.present.basal_traction_pa {
+            bits.extend(tx.iter().chain(tz).map(|v| u64::from(v.to_bits())));
+        }
         for m in &h.margins {
             bits.extend([m.cell as u64, u64::from(m.regime), m.cause as u64]);
             bits.extend(
@@ -4014,6 +4149,29 @@ mod tests {
         bits
     }
 
+    /// The snapshot steps are integers derived once from the step count: the
+    /// step whose end time is nearest each spacing back from the end, oldest
+    /// first, with those before t = 0 and the present dropped.
+    #[test]
+    fn snapshot_steps_are_integers_from_the_step_count() {
+        let (dt, steps) = (0.125, 1200);
+        let t_end = dt * steps as f64;
+        let schedule = snapshot_steps(dt, steps, 10.0, 6);
+        assert_eq!(schedule, snapshot_steps(dt, steps, 10.0, 6));
+        assert_eq!(schedule.len(), 6);
+        assert!(schedule.windows(2).all(|w| w[0] < w[1]));
+        for (i, &step) in schedule.iter().enumerate() {
+            let k = (schedule.len() - i) as f64;
+            let end = (step + 1) as f64 * dt;
+            assert!((end - (t_end - 10.0 * k)).abs() <= 0.5 * dt, "k {k}: {end}");
+        }
+        assert_eq!(schedule[5], 1119, "the latest is 10 Myr before the end");
+        // 15 spacings fit before t = 0 exactly; the one at 0 and beyond go.
+        assert_eq!(snapshot_steps(dt, steps, 10.0, 20).len(), 14);
+        // A spacing under half a step would land on the present: dropped.
+        assert!(snapshot_steps(1.0, 100, 0.4, 1).is_empty());
+    }
+
     /// Also covers the feature list: bit-identical across runs and thread
     /// counts, sorted by id.
     #[test]
@@ -4028,6 +4186,7 @@ mod tests {
         assert!(one.steps > 0 && one.crust_type.contains(&CONTINENTAL));
         assert_eq!(world_bits(&one), world_bits(&eight));
         assert!(one.present.dynamic_topography_m.is_some());
+        assert!(one.present.uplift_rate_m_myr.is_some() && one.present.basal_traction_pa.is_some());
         assert_eq!(physical_bits(&one), physical_bits(&eight));
         // The feature list is sorted by its stable key, the creation id.
         assert!(!one.features.is_empty());

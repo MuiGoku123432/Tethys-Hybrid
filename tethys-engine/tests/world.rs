@@ -984,6 +984,90 @@ fn physical_dynamic_topography_is_finite_and_bounded_on_the_gate_seeds() {
     }
 }
 
+/// Under the physical rules every gate seed's swells carry a rate and an age
+/// (MAN-03): the 99th percentile of the positive uplift rate lies in the
+/// 50-150 m/Myr target (RESEARCH "Rate and age": judge the positive tail, not
+/// every rate), ages stay within the snapshot window, and the basal traction
+/// (MAN-05) is finite with a mean far below its RMS.
+#[test]
+#[ignore = "three world histories at the gate width; run with --ignored"]
+fn uplift_rate_and_age_land_in_the_target_band() {
+    all_threads();
+    let physical = PhysicalParams::default();
+    let window_myr = f64::from(physical.snapshots) * f64::from(physical.snapshot_myr);
+    let mut misses: Vec<String> = Vec::new();
+    for seed in GATE_SEEDS {
+        let spec = world_at(seed, gate_width());
+        let h = world_history(&spec, &TectonicsParams::default(), &physical)
+            .expect("world history runs");
+        let rate = h
+            .present
+            .uplift_rate_m_myr
+            .as_ref()
+            .expect("the physical rules difference snapshots");
+        let age = h.present.uplift_age_myr.as_ref().expect("and give an age");
+        let (tx, tz) = h
+            .present
+            .basal_traction_pa
+            .as_ref()
+            .expect("and store the traction");
+        let cells = h.n * h.n;
+        assert!(
+            [rate.len(), age.len(), tx.len(), tz.len()]
+                .iter()
+                .all(|&len| len == cells)
+        );
+        assert!(rate.iter().all(|v| v.is_finite()), "seed {seed}: rate");
+        let percentile = |mut v: Vec<f64>, q: f64| {
+            v.sort_by(f64::total_cmp);
+            v[((q * v.len() as f64) as usize).min(v.len() - 1)]
+        };
+        let positive: Vec<f64> = rate.iter().copied().filter(|&r| r > 0.0).collect();
+        let p99 = percentile(positive, 0.99);
+        let (p1_all, p99_all) = (
+            percentile(rate.clone(), 0.01),
+            percentile(rate.clone(), 0.99),
+        );
+        let (a50, a90, a_max) = (
+            percentile(age.clone(), 0.5),
+            percentile(age.clone(), 0.9),
+            age.iter().copied().fold(0.0, f64::max),
+        );
+        let moments = |field: &[f32]| {
+            let mean = field.iter().map(|&v| f64::from(v)).sum::<f64>() / cells as f64;
+            let rms = (field
+                .iter()
+                .map(|&v| f64::from(v) * f64::from(v))
+                .sum::<f64>()
+                / cells as f64)
+                .sqrt();
+            (mean, rms)
+        };
+        let ((mx, rx), (mz, rz)) = (moments(tx), moments(tz));
+        eprintln!(
+            "seed {seed}: rate p1 {p1_all:.1}, p99 {p99_all:.1}, positive p99 {p99:.1} m/Myr; \
+             age p50 {a50:.0}, p90 {a90:.0}, max {a_max:.0} Myr (window {window_myr:.0}); \
+             traction x mean {mx:.2e} rms {rx:.2e} Pa, z mean {mz:.2e} rms {rz:.2e} Pa"
+        );
+        assert!(
+            tx.iter().chain(tz).all(|v| v.is_finite()),
+            "seed {seed}: traction"
+        );
+        assert!(
+            a_max <= window_myr && age.iter().all(|&a| a >= 0.0),
+            "seed {seed}: age beyond the window"
+        );
+        assert!(
+            mx.abs() < 0.01 * rx && mz.abs() < 0.01 * rz,
+            "seed {seed}: traction mean"
+        );
+        if !(50.0..=150.0).contains(&p99) {
+            misses.push(format!("seed {seed}: positive-rate p99 {p99:.1} m/Myr"));
+        }
+    }
+    assert!(misses.is_empty(), "outside 50-150 m/Myr: {misses:?}");
+}
+
 /// Under the physical rules plumes are born at upwelling maxima during the
 /// history, never before the first check, and their count lies in the 3-8
 /// band of the hashed plumes (MAN-02). A plume's hotspot chain ages away from

@@ -457,6 +457,56 @@ impl Mantle {
         self.invert(re, im)
     }
 
+    /// Shear traction of the mantle flow on the base of the lid, in Pa on the
+    /// solve grid, as (x, z) components, from the same density fields as
+    /// `solve`: the traction kernel times `i k-hat` (RESEARCH "Basal drag for
+    /// 02.5"). The mean mode carries none, and a component is zero where its
+    /// axis index sits at the Nyquist frequency, because `i k-hat` is odd and a
+    /// real field cannot hold that mode (RESEARCH pitfall 7).
+    pub(super) fn traction(&self, density: &[Vec<f64>]) -> (Vec<f64>, Vec<f64>) {
+        assert_eq!(
+            density.len(),
+            CARRYING,
+            "one density field per carrying layer"
+        );
+        let (m, cells) = (self.m, self.m * self.m);
+        let (mut sum_re, mut sum_im) = (vec![0.0; cells], vec![0.0; cells]);
+        for (layer, field) in density.iter().enumerate() {
+            if let Some((re, im)) = self.weighted_spectrum(layer, field, 2) {
+                for c in 0..cells {
+                    sum_re[c] += re[c];
+                    sum_im[c] += im[c];
+                }
+            }
+        }
+        let signed = |i: usize| -> f64 {
+            if i <= m / 2 {
+                i as f64
+            } else {
+                i as f64 - m as f64
+            }
+        };
+        let nyquist = |i: usize| m.is_multiple_of(2) && i == m / 2;
+        // Multiplies the summed spectrum by `i k_axis / |k|` and inverts it.
+        let component = |along_x: bool| -> Vec<f64> {
+            let (mut re, mut im) = (vec![0.0; cells], vec![0.0; cells]);
+            for c in 0..cells {
+                let (a, b) = (c % m, c / m);
+                let axis = if along_x { a } else { b };
+                let (sa, sb) = (signed(a), signed(b));
+                let length = (sa * sa + sb * sb).sqrt();
+                if length == 0.0 || nyquist(axis) {
+                    continue;
+                }
+                let direction = signed(axis) / length;
+                re[c] = -direction * sum_im[c];
+                im[c] = direction * sum_re[c];
+            }
+            self.invert(re, im)
+        };
+        (component(true), component(false))
+    }
+
     /// The dynamic topography of two sources, each on its own and the layer
     /// that contributes most at every cell of their sum. `slab` and `plume`
     /// are density fields as for `solve`.
@@ -487,6 +537,53 @@ impl Mantle {
             dominant_layer,
         }
     }
+}
+
+/// Myr over which the uplift rate is a difference of dynamic topography
+/// (RESEARCH "Rate and age"; the window is rounded to whole snapshots).
+pub(super) const RATE_WINDOW_MYR: f64 = 20.0;
+
+/// A cell counts as uplifted in a snapshot when its dynamic topography is at
+/// least this many metres.
+pub(super) const UPLIFT_THRESHOLD_M: f64 = 100.0;
+
+/// The uplift rate (m/Myr) and age (Myr) of every cell from solves of its
+/// dynamic topography `snapshot_myr` apart: `snapshots[0]` is the present and
+/// `snapshots[k]` the one `k` spacings earlier.
+///
+/// The rate is `(h_0 - h_m) / (m snapshot_myr)` with `m` the snapshots that
+/// span `RATE_WINDOW_MYR`, within the ones there are. The age is
+/// `snapshot_myr` times the consecutive snapshots from the present at or above
+/// `UPLIFT_THRESHOLD_M`, at most as many as there are earlier snapshots. With
+/// no earlier snapshot both are zero.
+pub(super) fn uplift_rate_and_age(
+    snapshots: &[Vec<f64>],
+    snapshot_myr: f64,
+) -> (Vec<f64>, Vec<f64>) {
+    let Some(present) = snapshots.first() else {
+        return (Vec::new(), Vec::new());
+    };
+    let earlier = snapshots.len() - 1;
+    if earlier == 0 {
+        return (vec![0.0; present.len()], vec![0.0; present.len()]);
+    }
+    let window = (libm::round(RATE_WINDOW_MYR / snapshot_myr) as usize).clamp(1, earlier);
+    let span_myr = window as f64 * snapshot_myr;
+    let rate = present
+        .iter()
+        .zip(&snapshots[window])
+        .map(|(now, then)| (now - then) / span_myr)
+        .collect();
+    let age = (0..present.len())
+        .map(|c| {
+            let uplifted = snapshots
+                .iter()
+                .take_while(|h| h[c] >= UPLIFT_THRESHOLD_M)
+                .count();
+            snapshot_myr * uplifted.min(earlier) as f64
+        })
+        .collect();
+    (rate, age)
 }
 
 /// The present dynamic topography split by source, on the `m` x `m` solve
@@ -825,5 +922,135 @@ mod tests {
                 want * at
             );
         }
+    }
+
+    /// One harmonic in one layer gives a traction that is its kernel times
+    /// `i k-hat`: along the harmonic, a quarter cycle off, with no cross
+    /// component, finite, zero mean, and empty at the Nyquist row and column.
+    #[test]
+    fn traction_of_a_single_harmonic_matches_its_kernel() {
+        let (m, cell_m) = (48, 20e3);
+        let mantle = Mantle::new(m, cell_m).expect("builds");
+        let amplitude = 2.0;
+        let mut density: Vec<Vec<f64>> = vec![vec![0.0; m * m]; CARRYING];
+        let theta = |i: usize| TWO_PI * 3.0 * (i as f64 + 0.5) / m as f64;
+        for j in 0..m {
+            for i in 0..m {
+                density[1][j * m + i] = amplitude * libm::cos(theta(i));
+            }
+        }
+        let (tx, tz) = mantle.traction(&density);
+        let k = TWO_PI * 3.0 / (m as f64 * cell_m);
+        let kernel = kernels_at(k, &LAYERS, 7).expect("factors")[2][2];
+        for (i, &got) in tx.iter().take(m).enumerate() {
+            let want = -kernel * amplitude * libm::sin(theta(i));
+            assert!(
+                (got - want).abs() < 1e-9 * kernel.abs().max(1.0),
+                "cell {i}: {got} vs {want}"
+            );
+        }
+        assert!(tz.iter().all(|v| v.abs() < 1e-9 * kernel.abs()));
+        for field in [&tx, &tz] {
+            assert!(field.iter().all(|v| v.is_finite()));
+            let mean = field.iter().sum::<f64>() / field.len() as f64;
+            assert!(mean.abs() < 1e-9 * kernel.abs(), "mean {mean}");
+        }
+        // A cell of white noise has content at every mode: the Nyquist row of
+        // the z component and column of the x component must still be empty.
+        let mut noisy: Vec<Vec<f64>> = vec![vec![0.0; m * m]; CARRYING];
+        for (c, v) in noisy[2].iter_mut().enumerate() {
+            *v = libm::sin(1.7 * c as f64 + 0.3 * (c * c % 97) as f64);
+        }
+        let (nx, nz) = mantle.traction(&noisy);
+        let spectrum = |field: &[f64]| {
+            let (mut re, mut im) = (field.to_vec(), vec![0.0; m * m]);
+            mantle.fft.transform2(&mut re, &mut im, false);
+            re.iter()
+                .zip(&im)
+                .map(|(a, b)| (a * a + b * b).sqrt())
+                .collect::<Vec<f64>>()
+        };
+        let (sx, sz) = (spectrum(&nx), spectrum(&nz));
+        let peak = sx.iter().chain(&sz).fold(0.0_f64, |a, &b| a.max(b));
+        assert!(peak > 0.0);
+        for j in 0..m {
+            assert!(sx[j * m + m / 2] < 1e-9 * peak, "x column row {j}");
+        }
+        for i in 0..m {
+            assert!(sz[(m / 2) * m + i] < 1e-9 * peak, "z row column {i}");
+        }
+    }
+
+    /// A heavy blob in layer 2 depresses the surface and drags the base of the
+    /// lid toward it from every direction within 1,000 km.
+    #[test]
+    fn a_heavy_blob_depresses_and_its_traction_points_toward_it() {
+        let (m, cell_m) = (48, 20e3);
+        let mantle = Mantle::new(m, cell_m).expect("builds");
+        let mut density: Vec<Vec<f64>> = vec![vec![0.0; m * m]; CARRYING];
+        let centre = (m / 2, m / 2);
+        density[2][centre.1 * m + centre.0] = 50.0;
+        let h = mantle.solve(&density);
+        assert!(h[centre.1 * m + centre.0] < 0.0);
+        let (tx, tz) = mantle.traction(&density);
+        let mut checked = 0;
+        for c in 0..m * m {
+            let (dx, dz) = (
+                (c % m) as f64 - centre.0 as f64,
+                (c / m) as f64 - centre.1 as f64,
+            );
+            let distance_km = (dx * dx + dz * dz).sqrt() * cell_m / 1e3;
+            // The Nyquist row and column carry no traction by construction.
+            let edge = dx.abs() == (m / 2) as f64 || dz.abs() == (m / 2) as f64;
+            if edge || !(60.0..=1000.0).contains(&distance_km) {
+                continue;
+            }
+            // The component along the direction to the blob is positive.
+            let toward = -(tx[c] * dx + tz[c] * dz) / (dx * dx + dz * dz).sqrt();
+            assert!(
+                toward > 0.0,
+                "cell ({dx}, {dz}) at {distance_km:.0} km: traction ({:e}, {:e})",
+                tx[c],
+                tz[c]
+            );
+            checked += 1;
+        }
+        assert!(checked > 100, "{checked} cells checked");
+    }
+
+    #[test]
+    fn rate_is_the_snapshot_difference_over_the_window() {
+        let at = |v: f64| vec![v, 2.0 * v];
+        // Present, then 10, 20, 30 Myr earlier.
+        let series = [at(300.0), at(250.0), at(100.0), at(40.0)];
+        let (rate, _) = uplift_rate_and_age(&series, 10.0);
+        // Window 20 Myr is two snapshots.
+        assert_eq!(rate, vec![(300.0 - 100.0) / 20.0, (600.0 - 200.0) / 20.0]);
+        // 30 Myr spacing: the window rounds to one snapshot.
+        let (rate, _) = uplift_rate_and_age(&series, 30.0);
+        assert_eq!(rate[0], (300.0 - 250.0) / 30.0);
+        // Fewer snapshots than the window wants: the whole span there is.
+        let (rate, _) = uplift_rate_and_age(&series[..2], 5.0);
+        assert_eq!(rate[0], (300.0 - 250.0) / 5.0);
+        let (rate, age) = uplift_rate_and_age(&series[..1], 10.0);
+        assert_eq!((rate, age), (vec![0.0; 2], vec![0.0; 2]));
+    }
+
+    #[test]
+    fn uplift_age_counts_consecutive_uplifted_snapshots() {
+        // Per cell: heights at the present and 10, 20, 30, 40 Myr earlier.
+        let heights: [[f64; 5]; 4] = [
+            [150.0, 120.0, 100.0, 90.0, 400.0],
+            [99.9, 500.0, 500.0, 500.0, 500.0],
+            [-20.0, -30.0, -40.0, -50.0, -60.0],
+            [200.0, 200.0, 200.0, 200.0, 200.0],
+        ];
+        let series: Vec<Vec<f64>> = (0..5)
+            .map(|k| heights.iter().map(|cell| cell[k]).collect())
+            .collect();
+        let (_, age) = uplift_rate_and_age(&series, 10.0);
+        // Three in a row (the threshold counts), none, none, and the cap of
+        // four earlier snapshots.
+        assert_eq!(age, vec![30.0, 0.0, 0.0, 40.0]);
     }
 }

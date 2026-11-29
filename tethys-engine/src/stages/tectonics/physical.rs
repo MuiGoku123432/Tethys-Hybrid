@@ -11,7 +11,11 @@ use crate::params::ParamError;
 
 /// Bumped whenever the physical engine's code changes a world's bytes with the
 /// same parameters; part of the world key (`world_physical` stage).
-pub const PHYSICAL_CODE_VERSION: u32 = 6;
+pub const PHYSICAL_CODE_VERSION: u32 = 7;
+
+/// The allowed `physical.snapshots`: at least one earlier solve to difference
+/// against, at most twelve so the extra solves stay inside the creation budget.
+const SNAPSHOT_COUNT: std::ops::RangeInclusive<u32> = 1..=12;
 
 /// Which rules make the world history's mantle swells and upper-plate regimes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -66,6 +70,14 @@ pub struct PhysicalParams {
     /// 1990 puts hotspot fluxes at about 500 to 1,000 kg/s for the strong
     /// ones; RESEARCH "Plume emergence" step 4).
     pub plume_flux_kg_s: f32,
+    /// Myr between the dynamic-topography snapshots whose differences give the
+    /// uplift rate and age (D-16, D-22): the present solve plus `snapshots`
+    /// earlier ones, `snapshot_myr` apart.
+    pub snapshot_myr: f32,
+    /// How many snapshot solves precede the present one; each costs well under
+    /// a third of a second at the default width, and the cap keeps creation
+    /// inside its time budget (D-16).
+    pub snapshots: u32,
 }
 
 impl Default for PhysicalParams {
@@ -81,6 +93,8 @@ impl Default for PhysicalParams {
             plume_separation_km: 1800.0,
             plume_filter_km: 600.0,
             plume_flux_kg_s: 1150.0,
+            snapshot_myr: 10.0,
+            snapshots: 6,
         }
     }
 }
@@ -92,7 +106,7 @@ impl PhysicalParams {
     ///
     /// The first field outside its range.
     pub fn validate(&self) -> Result<(), ParamError> {
-        let ranges: [(&str, f32, f32, f32); 9] = [
+        let ranges: [(&str, f32, f32, f32); 10] = [
             ("slab_density_scale", self.slab_density_scale, 0.0, 1.0),
             (
                 "lower_mantle_slowdown",
@@ -112,6 +126,7 @@ impl PhysicalParams {
             ),
             ("plume_filter_km", self.plume_filter_km, 100.0, 2000.0),
             ("plume_flux_kg_s", self.plume_flux_kg_s, 0.0, 5000.0),
+            ("snapshot_myr", self.snapshot_myr, 2.0, 30.0),
         ];
         for (field, value, lo, hi) in ranges {
             if !(lo..=hi).contains(&value) {
@@ -120,6 +135,16 @@ impl PhysicalParams {
                     message: format!("must be finite and in {lo}..={hi}"),
                 });
             }
+        }
+        if !SNAPSHOT_COUNT.contains(&self.snapshots) {
+            return Err(ParamError {
+                field: "physical.snapshots".to_owned(),
+                message: format!(
+                    "must be in {}..={}",
+                    SNAPSHOT_COUNT.start(),
+                    SNAPSHOT_COUNT.end()
+                ),
+            });
         }
         Ok(())
     }
@@ -137,7 +162,7 @@ mod tests {
 
     #[test]
     fn nan_fails_range_checks() {
-        for field in 0..9 {
+        for field in 0..10 {
             let mut p = PhysicalParams::default();
             match field {
                 0 => p.slab_density_scale = f32::NAN,
@@ -148,7 +173,8 @@ mod tests {
                 5 => p.arc_scale = f32::NAN,
                 6 => p.plume_separation_km = f32::NAN,
                 7 => p.plume_filter_km = f32::NAN,
-                _ => p.plume_flux_kg_s = f32::NAN,
+                8 => p.plume_flux_kg_s = f32::NAN,
+                _ => p.snapshot_myr = f32::NAN,
             }
             let err = p.validate().expect_err("NaN is out of range");
             assert!(err.field.starts_with("physical."), "{err:?}");
@@ -158,6 +184,13 @@ mod tests {
             ..PhysicalParams::default()
         };
         assert_eq!(low.validate().unwrap_err().field, "physical.dip_base_deg");
+        for snapshots in [0, 13] {
+            let many = PhysicalParams {
+                snapshots,
+                ..PhysicalParams::default()
+            };
+            assert_eq!(many.validate().unwrap_err().field, "physical.snapshots");
+        }
     }
 
     #[test]

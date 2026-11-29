@@ -311,6 +311,7 @@ fn the_world_report_prints_every_number_with_its_filter_and_the_world_renders() 
         "regime cause: ",
         "slab dip: ",
         "dynamic topography: ",
+        "uplift rate: ",
         "plumes: ",
         "stalled plates: ",
         "stalled plates over time: ",

@@ -20,8 +20,8 @@ use crate::pipeline::EngineError;
 use crate::stages::tectonics::MantleDiag;
 use crate::stages::tectonics::features::{Feature, FeatureKind};
 use crate::stages::tectonics::history::{
-    CONTINENTAL, Cause, EventKind, MarginRecord, PlateMotion, PlumeRecord, REGIME_EXTENDING,
-    RETRO_ARC_CODE, StallOnset, StallSample,
+    CONTINENTAL, Cause, EventKind, MarginRecord, PlateMotion, PlumeRecord, PresentFields,
+    REGIME_EXTENDING, RETRO_ARC_CODE, StallOnset, StallSample,
 };
 use crate::torus::{self, wrap_period};
 use crate::world::{RegionJobs, World, WorldRegions};
@@ -457,6 +457,24 @@ fn quantile(values: &mut [f64], q: f64) -> f64 {
     values.sort_by(f64::total_cmp);
     let rank = (q * values.len() as f64).ceil() as usize;
     values[rank.clamp(1, values.len()) - 1]
+}
+
+/// Percentiles of the present uplift rate and age (`WorldReport::uplift`).
+fn uplift_summary(present: &PresentFields) -> Option<[f64; 5]> {
+    let (rate, age) = (
+        present.uplift_rate_m_myr.as_ref()?,
+        present.uplift_age_myr.as_ref()?,
+    );
+    let mut all = rate.clone();
+    let mut positive: Vec<f64> = rate.iter().copied().filter(|&r| r > 0.0).collect();
+    let mut ages = age.clone();
+    Some([
+        quantile(&mut all, 0.01),
+        quantile(&mut all, 0.99),
+        quantile(&mut positive, 0.99),
+        quantile(&mut ages, 0.5),
+        quantile(&mut ages, 0.9),
+    ])
 }
 
 /// The broad pass's height over its whole grid, apron included.
@@ -1110,6 +1128,11 @@ pub struct WorldReport {
     /// air-loaded mantle dynamic topography over the history's n x n cells of
     /// the whole wrapped domain; `None` under the kinematic rules.
     pub dynamic_topography_m: Option<[f64; 4]>,
+    /// Uplift rate 1st percentile, 99th percentile and 99th percentile of the
+    /// positive rates (m/Myr), then uplift age 50th and 90th percentiles
+    /// (Myr), over the history's n x n cells; `None` under the kinematic
+    /// rules.
+    pub uplift: Option<[f64; 5]>,
     /// The plumes and the hotspot volcanoes they dropped.
     pub plumes: PlumeSummary,
     /// The swells and basins of the dynamic topography; `None` under the
@@ -1415,6 +1438,7 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
                     quantile(&mut v, 1.0),
                 ]
             }),
+        uplift: uplift_summary(&world.history.present),
         plumes: plume_summary(
             &world.history.plumes,
             world
