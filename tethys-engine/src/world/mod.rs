@@ -658,7 +658,62 @@ pub fn peak_memory_bytes() -> Option<u64> {
     })
 }
 
-#[cfg(not(unix))]
+/// The `PROCESS_MEMORY_COUNTERS` of the Win32 API (psapi.h); the sizes are
+/// `SIZE_T`, pointer-sized.
+#[cfg(windows)]
+#[repr(C)]
+struct ProcessMemoryCounters {
+    cb: u32,
+    page_fault_count: u32,
+    peak_working_set_size: usize,
+    working_set_size: usize,
+    quota_peak_paged_pool_usage: usize,
+    quota_paged_pool_usage: usize,
+    quota_peak_non_paged_pool_usage: usize,
+    quota_non_paged_pool_usage: usize,
+    pagefile_usage: usize,
+    peak_pagefile_usage: usize,
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    /// The pseudo handle of this process (never needs closing).
+    fn GetCurrentProcess() -> *mut core::ffi::c_void;
+    /// psapi's `GetProcessMemoryInfo`, exported by kernel32 since Windows 7;
+    /// non-zero on success.
+    fn K32GetProcessMemoryInfo(
+        process: *mut core::ffi::c_void,
+        counters: *mut ProcessMemoryCounters,
+        cb: u32,
+    ) -> i32;
+}
+
+/// Windows has no `getrusage`: the peak working set is the closest counterpart
+/// of the unix peak resident set.
+#[cfg(windows)]
+pub fn peak_memory_bytes() -> Option<u64> {
+    let size = std::mem::size_of::<ProcessMemoryCounters>();
+    let mut counters = ProcessMemoryCounters {
+        cb: u32::try_from(size).ok()?,
+        page_fault_count: 0,
+        peak_working_set_size: 0,
+        working_set_size: 0,
+        quota_peak_paged_pool_usage: 0,
+        quota_paged_pool_usage: 0,
+        quota_peak_non_paged_pool_usage: 0,
+        quota_non_paged_pool_usage: 0,
+        pagefile_usage: 0,
+        peak_pagefile_usage: 0,
+    };
+    // SAFETY: `counters` is a writable `PROCESS_MEMORY_COUNTERS` whose `cb`
+    // is its size, and the pseudo handle of the current process is always
+    // valid; the call fills `counters` when it returns non-zero.
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
+    (ok != 0).then_some(counters.peak_working_set_size as u64)
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn peak_memory_bytes() -> Option<u64> {
     None
 }
