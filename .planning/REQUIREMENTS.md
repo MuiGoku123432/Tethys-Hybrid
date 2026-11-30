@@ -86,11 +86,11 @@ Scope of milestone v1.0 (the POC, DEC-05). Each maps to exactly one roadmap phas
 - [x] **MAN-05**: A basal shear traction field under the lid comes from the same solve and is stored for 02.5, consumed by nothing.
 - [x] **SUB-01**: Per trench front cell, slab buoyancy and plate motion give a trench velocity that replaces the constant regime offset.
 - [x] **SUB-02**: Slab dip comes from slab age, convergence rate and upper-plate velocity; arc distance = arc_scale 0.5 x slab depth under the arc / tan(dip), varying along strike.
-- [ ] **SUB-03**: The upper-plate regime comes from the upper-plate velocity relative to the trench; all three regimes occur on seeds 2444543505858278042 and 1.
+- [x] **SUB-03**: The upper-plate regime comes from the upper-plate velocity relative to the trench; all three regimes occur on seeds 2444543505858278042 and 1.
 - [x] **PHY-01**: A world-only `physical` section holds the enum `rules` (default Physical) and the physical knobs; it is hashed into the world key; Kinematic reproduces the pre-phase history bit for bit.
 - [x] **PHY-02**: `tethys report --world` names each swell's source (slab or plume, with depth band and amplitude) and each regime's cause (rollback or upper-plate velocity).
 - [ ] **PHY-03**: Game columns equal viewer columns with 0 differences; ENG-08 manifests and determinism hold; creation stays inside 10 min and 16 GB at the default width.
-- [ ] **PHY-04**: The user flies seeds 2444543505858278042 and 1 and judges swells, volcanic chains and arcs no worse than before against the four rules.
+- [x] **PHY-04**: The user flies seeds 2444543505858278042 and 1 and judges swells, volcanic chains and arcs no worse than before against the four rules.
 
 ### Measurement
 
@@ -201,11 +201,11 @@ Which phases cover which requirements. Each requirement maps to exactly one phas
 | MAN-05 | Phase 02.4 | Complete |
 | SUB-01 | Phase 02.4 | Complete |
 | SUB-02 | Phase 02.4 | Complete |
-| SUB-03 | Phase 02.4 | Pending |
+| SUB-03 | Phase 02.4 | Complete |
 | PHY-01 | Phase 02.4 | Complete |
 | PHY-02 | Phase 02.4 | Complete |
 | PHY-03 | Phase 02.4 | Pending |
-| PHY-04 | Phase 02.4 | Pending |
+| PHY-04 | Phase 02.4 | Complete |
 
 VWR-02, VWR-03 and VWR-04 were refined for the native viewer in Phase 01.1 (D-14).
 

@@ -24,7 +24,7 @@ milestone_name: POC
 See: .planning/PROJECT.md (updated 2026-11-21)
 
 **Core value:** Geography first, terrain second: a seed becomes a whole continent whose landforms are consequences of simulated processes, and what the viewer inspects is exactly what Minecraft builds.
-**Current focus:** Phase 02.3 — Finite World in Game
+**Current focus:** Phase 02.5 — Physical engine: lithosphere spike (not started; waits on the 02.4 code review and the six-target CI comparison)
 
 ## Current Position
 
