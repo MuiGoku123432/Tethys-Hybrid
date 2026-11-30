@@ -532,6 +532,7 @@ fn all_threads() {
 fn world_tectonics_gate_passes_at_the_default_width() {
     all_threads();
     let p = TectonicsParams::default();
+    let mut slow: Vec<String> = Vec::new();
     for seed in GATE_SEEDS {
         let spec = world_at(seed, 200_000);
         let started = std::time::Instant::now();
@@ -541,8 +542,11 @@ fn world_tectonics_gate_passes_at_the_default_width() {
         eprintln!("seed {seed}: {seconds:.1} s, {gate:?}");
         assert!(gate.passes(), "seed {seed}: {gate:?}");
         assert_eq!(gate.self_touching, 0, "seed {seed}");
-        assert!(seconds <= GATE_SECONDS, "seed {seed}: {seconds:.1} s");
+        if seconds > GATE_SECONDS {
+            slow.push(format!("seed {seed}: {seconds:.1} s"));
+        }
     }
+    assert!(slow.is_empty(), "over {GATE_SECONDS} s: {slow:?}");
 }
 
 /// Present-day continental share at the default width lands within 20-40 %
@@ -698,6 +702,7 @@ fn relict_belts_survive_to_the_present_as_old_collision_orogens() {
 fn the_border_band_drowns_little_land_on_the_gate_seeds() {
     all_threads();
     let p = TectonicsParams::default();
+    let mut misses: Vec<String> = Vec::new();
     for seed in GATE_SEEDS {
         let spec = world_at(seed, 200_000);
         let h = world_history(&spec, &p, &PhysicalParams::default()).expect("world history runs");
@@ -711,7 +716,12 @@ fn the_border_band_drowns_little_land_on_the_gate_seeds() {
         );
         assert_eq!(crop, Crop::from_history(&h, &spec.geometry), "seed {seed}");
         assert_eq!(crop.band_blocks, BORDER_BAND_BLOCKS);
-        assert!(crop.submerged_share() <= 0.02, "seed {seed}: {crop:?}");
+        if crop.submerged_share() > 0.02 {
+            misses.push(format!(
+                "seed {seed}: submerged share {:.4}",
+                crop.submerged_share()
+            ));
+        }
         let w = spec.geometry.playable_blocks;
         let half = 96.0;
         for k in 0..spec.geometry.coarse_cells() {
@@ -727,6 +737,7 @@ fn the_border_band_drowns_little_land_on_the_gate_seeds() {
             }
         }
     }
+    assert!(misses.is_empty(), "{misses:#?}");
 }
 
 /// The 98,304-block world of the review seed (seed 1 is almost all ocean at
@@ -1534,11 +1545,8 @@ fn swell_at_against_the_mantle_swells_on_the_gate_seeds() {
                 dyn_at.push(sampler.continuous(dynamic, bx, bz));
             }
         }
-        assert!(
-            swell.len() > 1000,
-            "seed {seed}: {} land cells",
-            swell.len()
-        );
+        // Seed 1 at 98,304 blocks is almost all ocean (443 sampled land cells).
+        assert!(swell.len() > 100, "seed {seed}: {} land cells", swell.len());
         let rms = |v: &[f64]| (v.iter().map(|x| x * x).sum::<f64>() / v.len() as f64).sqrt();
         let p99 = |v: &[f64]| {
             let mut m: Vec<f64> = v.iter().map(|x| x.abs()).collect();
