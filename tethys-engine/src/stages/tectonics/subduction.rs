@@ -68,6 +68,9 @@ pub(super) struct SubductionParams {
     pub(super) trench_anchor: f64,
     /// Share of the slab depth under the arc that places the arc (D-09).
     pub(super) arc_scale: f64,
+    /// Length along the trench, m, over which the per-cell arc distance is
+    /// averaged before the volcanic front is placed (`rules::smooth_arcs`).
+    pub(super) arc_smooth_m: f64,
     /// Base slab dip, degrees.
     pub(super) dip_base_deg: f64,
 }
@@ -78,6 +81,7 @@ impl From<&PhysicalParams> for SubductionParams {
             rollback_gain_mm_yr: f64::from(p.rollback_gain_mm_yr),
             trench_anchor: f64::from(p.trench_anchor),
             arc_scale: f64::from(p.arc_scale),
+            arc_smooth_m: f64::from(p.arc_smooth_km) * 1000.0,
             dip_base_deg: f64::from(p.dip_base_deg),
         }
     }
@@ -189,6 +193,7 @@ mod tests {
         rollback_gain_mm_yr: 0.0,
         trench_anchor: 0.0,
         arc_scale: 0.5,
+        arc_smooth_m: 50e3,
         dip_base_deg: 45.0,
     };
     const GAIN: SubductionParams = SubductionParams {

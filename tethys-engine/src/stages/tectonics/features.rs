@@ -375,6 +375,10 @@ impl Features {
 pub struct TrackPoint {
     /// Present-day position on the wrapped world, coarse cells.
     pub at: (f64, f64),
+    /// Rank of the plate that carries it (for the plume's own point, the plate
+    /// over the plume now). The sunken ribbon joins two consecutive points only
+    /// when they share this.
+    pub plate: u8,
     /// Myr between its birth and the end of the history.
     pub age_myr: f64,
 }
@@ -394,10 +398,11 @@ pub struct HotspotTrack {
 /// with their age at `t_end`, led by the plume's own position at age 0 when it
 /// sits on continental crust. Oceanic hotspot volcanoes and arc volcanoes are
 /// left out. `plumes` are the plume positions in coarse cells and
-/// `continental_fraction` the n x n field.
+/// `continental_fraction` the n x n field. Each plume comes with the rank of
+/// the plate over it now (`TrackPoint::plate` of its own point).
 pub(super) fn continental_tracks(
     features: &[Feature],
-    plumes: &[(f64, f64)],
+    plumes: &[((f64, f64), u8)],
     continental_fraction: &[f64],
     n: usize,
     t_end: f64,
@@ -411,7 +416,7 @@ pub(super) fn continental_tracks(
     plumes
         .iter()
         .enumerate()
-        .filter_map(|(k, &plume_at)| {
+        .filter_map(|(k, &(plume_at, plume_plate))| {
             let mut points: Vec<TrackPoint> = features
                 .iter()
                 .rev()
@@ -420,6 +425,7 @@ pub(super) fn continental_tracks(
                 })
                 .map(|f| TrackPoint {
                     at: f.at,
+                    plate: f.plate,
                     // A volcano born at the last step can come out a rounding
                     // error past the end of the history.
                     age_myr: (t_end - f.birth_myr).max(0.0),
@@ -433,6 +439,7 @@ pub(super) fn continental_tracks(
                     0,
                     TrackPoint {
                         at: plume_at,
+                        plate: plume_plate,
                         age_myr: 0.0,
                     },
                 );
@@ -461,7 +468,9 @@ pub(super) fn track_sink_m(age_myr: f64, distance_m: f64) -> f64 {
 /// track).
 ///
 /// Each track is a polyline through its points youngest first, dropping a
-/// point within `TRACK_MERGE_M` of the last one kept. A cell takes `track_sink_m` at
+/// point within `TRACK_MERGE_M` of the last one kept, and drawn only between
+/// consecutive points on the same plate (a track is one plume's, so
+/// the other half of WR-01 holds by construction); a track left with one point is that point. A cell takes `track_sink_m` at
 /// the age interpolated along its nearest segment (the youngest on a tie) and its
 /// distance to it. Tracks combine by the deeper sink, never the sum.
 pub(super) fn track_sink_field(tracks: &[HotspotTrack], n: usize, cell_m: f64) -> Vec<f64> {
@@ -481,11 +490,16 @@ pub(super) fn track_sink_field(tracks: &[HotspotTrack], n: usize, cell_m: f64) -
                 kept.push(point);
             }
         }
-        // A lone point is a segment of length 0.
+        // A lone point is a segment of length 0. Volcanoes on different plates
+        // are not joined: the plume dropped them on whichever plate was over
+        // it, and plates have moved apart since.
         let segments: Vec<(&TrackPoint, &TrackPoint)> = if kept.len() == 1 {
             vec![(kept[0], kept[0])]
         } else {
-            kept.windows(2).map(|w| (w[0], w[1])).collect()
+            kept.windows(2)
+                .filter(|w| w[0].plate == w[1].plate)
+                .map(|w| (w[0], w[1]))
+                .collect()
         };
         // Per cell: the nearest segment's distance (cells) and the age there.
         let mut nearest: Vec<(f64, f64)> = vec![(f64::INFINITY, 0.0); n * n];
@@ -810,9 +824,13 @@ mod tests {
             volcano(5, hotspot, (30.5, 40.5), 140.0, 2),
             volcano(6, hotspot, (31.5, 40.5), 148.0, 2),
         ];
-        let plumes = [(14.5, 10.5), (80.5, 50.5), (32.0, 41.0)];
+        let plumes = [((14.5, 10.5), 0), ((80.5, 50.5), 0), ((32.0, 41.0), 0)];
         let tracks = continental_tracks(&features, &plumes, &continental_fraction, n, 150.0);
-        let point = |at: (f64, f64), age_myr: f64| TrackPoint { at, age_myr };
+        let point = |at: (f64, f64), age_myr: f64| TrackPoint {
+            at,
+            plate: 0,
+            age_myr,
+        };
         assert_eq!(
             tracks,
             vec![
@@ -849,7 +867,13 @@ mod tests {
             150.0 + 3.0e-14,
             0,
         )];
-        let tracks = continental_tracks(&features, &[(4.5, 4.5)], &continental_fraction, n, 150.0);
+        let tracks = continental_tracks(
+            &features,
+            &[((4.5, 4.5), 0)],
+            &continental_fraction,
+            n,
+            150.0,
+        );
         let ages: Vec<f64> = tracks[0].points.iter().map(|p| p.age_myr).collect();
         assert_eq!(ages, vec![0.0, 0.0]);
     }
@@ -863,6 +887,7 @@ mod tests {
         let at = |i: usize, j: usize| j * n + i;
         let point = |x: f64, z: f64, age_myr: f64| TrackPoint {
             at: (x, z),
+            plate: 0,
             age_myr,
         };
         let line = |plume: u16, points: Vec<TrackPoint>| HotspotTrack { plume, points };
@@ -921,5 +946,51 @@ mod tests {
             ],
         )];
         assert_eq!(track_sink_field(&stacked, n, cell_m)[at(60, 60)], 0.0);
+    }
+    /// A hotspot track is drawn only between consecutive volcanoes on the same
+    /// plate (WR-01): the plume dropped them on whichever plate was over it, and
+    /// the plates have since moved apart, so no sink lies between them. The
+    /// points stay recorded.
+    #[test]
+    fn no_sink_is_drawn_between_volcanoes_on_different_plates() {
+        let (n, cell_m) = (160, 4800.0);
+        let at = |i: usize, j: usize| j * n + i;
+        let point = |x: f64, plate: u8, age_myr: f64| TrackPoint {
+            at: (x, 30.5),
+            plate,
+            age_myr,
+        };
+        let line = |points: Vec<TrackPoint>| HotspotTrack { plume: 0, points };
+        // Two pairs: plate 3 carries the young pair, plate 5 the old pair, 80
+        // cells apart.
+        let split = line(vec![
+            point(10.5, 3, 0.0),
+            point(20.5, 3, 8.0),
+            point(100.5, 5, 40.0),
+            point(110.5, 5, 48.0),
+        ]);
+        let field = track_sink_field(std::slice::from_ref(&split), n, cell_m);
+        // Each pair has its own segment...
+        assert!(field[at(15, 30)] < 0.0 && field[at(105, 30)] < 0.0);
+        // ...and the gap between the pairs is level ground, beyond the ribbon's
+        // reach of either end (3 half-widths of 50 km = 31 cells).
+        for i in 53..=68 {
+            assert_eq!(field[at(i, 30)], 0.0, "column {i}");
+        }
+        // The same points on one plate are joined across the gap.
+        let joined = line(
+            split
+                .points
+                .iter()
+                .cloned()
+                .map(|mut p| {
+                    p.plate = 3;
+                    p
+                })
+                .collect(),
+        );
+        let both = track_sink_field(std::slice::from_ref(&joined), n, cell_m);
+        assert!(both[at(60, 30)] < 0.0, "one plate: joined");
+        assert_eq!(split.points.len(), 4, "every point stays recorded");
     }
 }

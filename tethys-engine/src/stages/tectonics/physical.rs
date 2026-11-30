@@ -11,7 +11,7 @@ use crate::params::ParamError;
 
 /// Bumped whenever the physical engine's code changes a world's bytes with the
 /// same parameters; part of the world key (`world_physical` stage).
-pub const PHYSICAL_CODE_VERSION: u32 = 7;
+pub const PHYSICAL_CODE_VERSION: u32 = 8;
 
 /// The allowed `physical.snapshots`: at least one earlier solve to difference
 /// against, at most twelve so the extra solves stay inside the creation budget.
@@ -57,6 +57,12 @@ pub struct PhysicalParams {
     /// Share of the slab depth under the arc that places the arc: the arc sits
     /// at `arc_scale` x depth / tan(dip) from the trench (D-09).
     pub arc_scale: f32,
+    /// Length in km along the trench over which each front cell's arc
+    /// distance is averaged with its neighbours' before the volcanic front is
+    /// placed (WR-03): the raw per-cell closing rate follows the raster's stair
+    /// steps along an oblique trench, so unsmoothed arcs step by several cells
+    /// between neighbouring front cells.
+    pub arc_smooth_km: f32,
     /// Least distance in km between two plumes, and between a new plume and
     /// the existing ones (RESEARCH "Plume emergence" step 3), the same at every
     /// world width (user decision 2026-11-29; the plume count band scales with
@@ -90,6 +96,7 @@ impl Default for PhysicalParams {
             trench_anchor: 0.0,
             rollback_gain_mm_yr: 10.0,
             arc_scale: 0.5,
+            arc_smooth_km: 50.0,
             plume_separation_km: 1800.0,
             plume_filter_km: 600.0,
             plume_flux_kg_s: 1150.0,
@@ -106,7 +113,7 @@ impl PhysicalParams {
     ///
     /// The first field outside its range.
     pub fn validate(&self) -> Result<(), ParamError> {
-        let ranges: [(&str, f32, f32, f32); 10] = [
+        let ranges: [(&str, f32, f32, f32); 11] = [
             ("slab_density_scale", self.slab_density_scale, 0.0, 1.0),
             (
                 "lower_mantle_slowdown",
@@ -118,6 +125,7 @@ impl PhysicalParams {
             ("trench_anchor", self.trench_anchor, 0.0, 1.0),
             ("rollback_gain_mm_yr", self.rollback_gain_mm_yr, 0.0, 50.0),
             ("arc_scale", self.arc_scale, 0.1, 2.0),
+            ("arc_smooth_km", self.arc_smooth_km, 5.0, 200.0),
             (
                 "plume_separation_km",
                 self.plume_separation_km,
@@ -162,7 +170,7 @@ mod tests {
 
     #[test]
     fn nan_fails_range_checks() {
-        for field in 0..10 {
+        for field in 0..11 {
             let mut p = PhysicalParams::default();
             match field {
                 0 => p.slab_density_scale = f32::NAN,
@@ -171,9 +179,10 @@ mod tests {
                 3 => p.trench_anchor = f32::NAN,
                 4 => p.rollback_gain_mm_yr = f32::NAN,
                 5 => p.arc_scale = f32::NAN,
-                6 => p.plume_separation_km = f32::NAN,
-                7 => p.plume_filter_km = f32::NAN,
-                8 => p.plume_flux_kg_s = f32::NAN,
+                6 => p.arc_smooth_km = f32::NAN,
+                7 => p.plume_separation_km = f32::NAN,
+                8 => p.plume_filter_km = f32::NAN,
+                9 => p.plume_flux_kg_s = f32::NAN,
                 _ => p.snapshot_myr = f32::NAN,
             }
             let err = p.validate().expect_err("NaN is out of range");
@@ -184,6 +193,16 @@ mod tests {
             ..PhysicalParams::default()
         };
         assert_eq!(low.validate().unwrap_err().field, "physical.dip_base_deg");
+        for arc_smooth_km in [4.9, 200.1] {
+            let smooth = PhysicalParams {
+                arc_smooth_km,
+                ..PhysicalParams::default()
+            };
+            assert_eq!(
+                smooth.validate().unwrap_err().field,
+                "physical.arc_smooth_km"
+            );
+        }
         for snapshots in [0, 13] {
             let many = PhysicalParams {
                 snapshots,

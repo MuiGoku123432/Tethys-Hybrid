@@ -1396,7 +1396,97 @@ fn front_rs(
             margin,
         });
     }
+    if let TrenchLaw::Physical(laws) = &p.law {
+        smooth_arcs(&mut samples, fr, (n, cell_m), laws.arc_smooth_m);
+    }
     (out, samples)
+}
+
+/// Smooths the arc distance of the physical margins along each trench (WR-03).
+///
+/// The law's closing rate comes from the raster, whose normal follows stair
+/// steps along an oblique trench, and the arc depth is steep in it, so
+/// neighbouring front cells would place the volcanic front several cells apart.
+/// Each front cell's `Margin::arc_m` becomes the mean over the cells of its own
+/// front within `smooth_m` (a disc on the raster, across the seam on the
+/// wrapped world); then the arcs are limited to at most one cell between
+/// neighbouring (8-connected) cells of the same front by taking the highest
+/// one-cell-Lipschitz field below them, which is unique and so independent of
+/// the order the cells are visited in. Does nothing for samples with no margin.
+fn smooth_arcs(samples: &mut [FrontSample], fr: &Fronts, (n, cell_m): (usize, f64), smooth_m: f64) {
+    let mut at = vec![u32::MAX; n * n];
+    for (k, s) in samples.iter().enumerate() {
+        at[s.cell] = k as u32;
+    }
+    // The sample of the same front at unwrapped grid position (i, j), if any.
+    let same_front = |front: usize, i: i64, j: i64| -> Option<usize> {
+        let c = wrap_index(j, n) * n + wrap_index(i, n);
+        (at[c] != u32::MAX && fr.front_at[c] == front).then(|| at[c] as usize)
+    };
+    let radius = smooth_m / cell_m;
+    let reach = radius.ceil() as i64;
+    let arcs: Vec<f64> = samples
+        .iter()
+        .map(|s| s.margin.map_or(0.0, |m| m.arc_m / cell_m))
+        .collect();
+    let mut smooth = arcs.clone();
+    for (k, s) in samples.iter().enumerate() {
+        if s.margin.is_none() {
+            continue;
+        }
+        let (ci, cj) = ((s.cell % n) as i64, (s.cell / n) as i64);
+        let front = fr.front_at[s.cell];
+        let (mut sum, mut count) = (0.0, 0usize);
+        for j in window(cj, reach, n, fr.wrapped) {
+            for i in window(ci, reach, n, fr.wrapped) {
+                let (di, dj) = ((i - ci) as f64, (j - cj) as f64);
+                if di * di + dj * dj > radius * radius {
+                    continue;
+                }
+                if let Some(q) = same_front(front, i, j) {
+                    sum += arcs[q];
+                    count += 1;
+                }
+            }
+        }
+        smooth[k] = sum / count as f64;
+    }
+    // Neighbours: the eight cells around each sample on its own front.
+    let neighbours: Vec<Vec<usize>> = samples
+        .iter()
+        .map(|s| {
+            let (ci, cj) = ((s.cell % n) as i64, (s.cell / n) as i64);
+            let front = fr.front_at[s.cell];
+            let mut list = Vec::new();
+            for j in window(cj, 1, n, fr.wrapped) {
+                for i in window(ci, 1, n, fr.wrapped) {
+                    if (i, j) != (ci, cj) {
+                        list.extend(same_front(front, i, j));
+                    }
+                }
+            }
+            list
+        })
+        .collect();
+    loop {
+        let mut changed = false;
+        for (k, list) in neighbours.iter().enumerate() {
+            for &q in list {
+                if smooth[k] > smooth[q] + 1.0 {
+                    smooth[k] = smooth[q] + 1.0;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for (s, &arc) in samples.iter_mut().zip(&smooth) {
+        if let Some(m) = &mut s.margin {
+            m.arc_m = arc * cell_m;
+        }
+    }
 }
 
 /// How a front cell's regime driver R is found.
@@ -1877,8 +1967,8 @@ struct Wedge {
 /// every front cell's shortening rate (mm/yr, `regime_rates`); every cell
 /// takes the rate of its nearest front cell. A cell of the overriding plate's
 /// continental crust lies in reach when that rate is positive and its distance
-/// d behind the arc-side edge (`RetroArcParams::inner_m` from the trench) is
-/// in 0..`cap_m`. Each cell in reach evaluates W (`wedge_width_m`) from its own
+/// d behind the arc-side edge (`RetroArcParams::inner_m` from the trench, plus
+/// the front cell's arc shift under the physical law) is in 0..`cap_m`. Each cell in reach evaluates W (`wedge_width_m`) from its own
 /// accumulated shortening and cover, and the law places it in the wedge when
 /// d < W. A wedge is contiguous from its arc-side edge: within the strip of
 /// cells sharing a nearest front cell, every cell in reach no farther than the
@@ -1905,7 +1995,7 @@ fn wedge_geometry(
         if s == usize::MAX || comp.local[c] == NO_CELL || comp.crust_type[c] != CONTINENTAL {
             continue;
         }
-        let d = tf.dist[c] - inner;
+        let d = tf.dist[c] - inner - tf.arc_shift.get(s).copied().unwrap_or(0.0);
         let over = tf.fr.list[tf.fr.front_at[s]].plates.1;
         if !(0.0..cap).contains(&d) || comp.plate_id[c] != over || short[s] <= 0.0 {
             continue;
@@ -3406,6 +3496,7 @@ mod tests {
             rollback_gain_mm_yr: 0.0,
             trench_anchor: 0.0,
             arc_scale: 0.1,
+            arc_smooth_m: 50_000.0,
             dip_base_deg: 80.0,
         };
         for (land_vx, ocean_vx) in [(-30.0, 40.0), (30.0, 0.0), (0.0, 10.0)] {
@@ -3433,6 +3524,8 @@ mod tests {
             rollback_gain_mm_yr: 0.0,
             trench_anchor: 0.0,
             arc_scale: 0.5,
+            // Short, so the tile's tilted edge rows stay out of the inner rows.
+            arc_smooth_m: 10_000.0,
             dip_base_deg: 40.0,
         };
         let (mut plates, comp, bounds) = margin();
@@ -3474,6 +3567,156 @@ mod tests {
             let col = (c % N) as f64;
             assert!((col - want).abs() <= 1.0, "column {col}, wanted {want}");
         }
+    }
+
+    /// Along a trench neighbouring front cells' arc distances differ by at most
+    /// one cell (WR-03). An oblique trench's raster normal follows stair steps,
+    /// so the closing rate the laws see swings from cell to cell; here every
+    /// other row of the margin closes at 0 and 150 mm/yr, which alone put the
+    /// arcs several cells apart. Smoothed, none are more than one cell apart
+    /// and the volcanic front follows.
+    #[test]
+    fn along_a_trench_neighbouring_arcs_differ_by_at_most_one_cell() {
+        let (slow, fast) = (0.0, 150.0);
+        let laws = SubductionParams {
+            rollback_gain_mm_yr: 10.0,
+            trench_anchor: 0.0,
+            arc_scale: 0.5,
+            arc_smooth_m: 50_000.0,
+            dip_base_deg: 45.0,
+        };
+        // The premise: the raw laws' arcs are far apart for the two rates.
+        let raw = |closing_mm_yr: f64| {
+            let input = MarginInput {
+                v_up: 0.0,
+                v_sub: 0.0,
+                closing_mm_yr,
+                age_myr: 55.0,
+                episode_myr: 20.0,
+                offset_mm_yr: 0.0,
+            };
+            subduction::margin(&input, &laws).arc_m / STEP.cell_m
+        };
+        assert!(
+            (raw(slow) - raw(fast)).abs() > 3.0,
+            "{} {}",
+            raw(slow),
+            raw(fast)
+        );
+
+        let (mut plates, comp, mut bounds) = margin();
+        for j in 0..N {
+            for i in [TRENCH_COL, TRENCH_COL + 1] {
+                bounds.closing[j * N + i] = if j % 2 == 0 { slow } else { fast };
+            }
+        }
+        let mut p = arc_params();
+        p.law = TrenchLaw::Physical(laws);
+        let (_, volcanic, samples) = subduction_with_front(
+            &mut plates,
+            &comp,
+            &bounds,
+            &STEP,
+            &p,
+            &Frame::default(),
+            &vec![false; N * N],
+            &mut Episodes::default(),
+        );
+        assert!(samples.len() >= N);
+        let arcs: Vec<(usize, f64)> = samples
+            .iter()
+            .map(|s| {
+                (
+                    s.cell,
+                    s.margin.expect("physical margin").arc_m / STEP.cell_m,
+                )
+            })
+            .collect();
+        let mut widest: f64 = 0.0;
+        for &(a, arc_a) in &arcs {
+            for &(b, arc_b) in &arcs {
+                let near = (a % N).abs_diff(b % N) <= 1 && (a / N).abs_diff(b / N) <= 1;
+                if a != b && near {
+                    widest = widest.max((arc_a - arc_b).abs());
+                }
+            }
+        }
+        assert!(widest <= 1.0 + 1e-9, "widest step {widest} cells");
+        // The volcanic front is placed from them: neighbouring rows' fronts are
+        // within a cell of each other, plus the band's half-cell rounding.
+        let col = |j: usize| {
+            volcanic
+                .iter()
+                .find(|&&c| c / N == j && c % N > TRENCH_COL + 1)
+                .map(|&c| c % N)
+        };
+        let mut compared = 0;
+        for j in 1..N - 1 {
+            if let (Some(a), Some(b)) = (col(j), col(j + 1)) {
+                assert!(a.abs_diff(b) <= 2, "rows {j}, {}: {a} then {b}", j + 1);
+                compared += 1;
+            }
+        }
+        assert!(compared > N / 2, "{compared} row pairs compared");
+    }
+
+    /// Under the physical law the retro-arc wedge moves with its own arc (WR-02):
+    /// the wedge's arc-side edge keeps its offset from the arc, so with a
+    /// shallow dip the arc and the wedge both lie inland of where the scalar
+    /// distance puts them. Under the kinematic law the wedge starts where it
+    /// always did (column 17 of this margin).
+    #[test]
+    fn the_physical_wedge_moves_with_its_own_arc() {
+        let first_column = |law: TrenchLaw| -> (usize, f64) {
+            let (plates, comp, bounds) = margin();
+            let mut p = arc_params();
+            p.law = law;
+            let book = Episodes::default();
+            let fr = trench_fronts(N, &comp, &bounds, &book);
+            let (_, samples) = front_rs(
+                &plates,
+                &comp,
+                &fr,
+                &Frame::default(),
+                (N, STEP.cell_m),
+                &p,
+                (&book, STEP.t + STEP.dt, &bounds),
+            );
+            let arc_m = samples
+                .iter()
+                .find(|s| s.cell / N == N / 2)
+                .and_then(|s| s.margin)
+                .map_or(p.distance_m, |m| m.arc_m);
+            let field = wedge_position(
+                &plates,
+                &comp,
+                &bounds,
+                (N, STEP.cell_m),
+                &p,
+                &Frame::default(),
+                (&book, STEP.t + STEP.dt),
+            );
+            let col = (0..N)
+                .find(|&i| field[(N / 2) * N + i] > 0.0)
+                .expect("a mature shortening margin has a wedge");
+            (col, arc_m)
+        };
+        let (kinematic_col, scalar_arc) = first_column(TrenchLaw::Kinematic);
+        let shallow = SubductionParams {
+            rollback_gain_mm_yr: 0.0,
+            trench_anchor: 0.0,
+            arc_scale: 0.5,
+            arc_smooth_m: 10_000.0,
+            dip_base_deg: 40.0,
+        };
+        let (physical_col, arc_m) = first_column(TrenchLaw::Physical(shallow));
+        let moved = (arc_m - scalar_arc) / STEP.cell_m;
+        assert!(moved > 3.0, "the shallow arc is {moved} cells inland");
+        let wanted = kinematic_col as f64 + moved;
+        assert!(
+            (physical_col as f64 - wanted).abs() <= 1.0,
+            "wedge from column {physical_col}, wanted {wanted}"
+        );
     }
 
     /// Shortening reaches older arc crust inside its band: the cell thickens and

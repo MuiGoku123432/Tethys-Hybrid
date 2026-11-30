@@ -2517,7 +2517,14 @@ pub fn run_world_reporting(
     let features = features.present(&plates);
     let mut hotspot_tracks = Vec::new();
     if physical.rules == Rules::Physical {
-        let positions: Vec<(f64, f64)> = plumes.iter().map(|p| p.at).collect();
+        let positions: Vec<((f64, f64), u8)> = plumes
+            .iter()
+            .map(|p| {
+                let (x, z) = p.at;
+                let c = (z as usize).min(n - 1) * n + (x as usize).min(n - 1);
+                (p.at, comp.plate_id[c])
+            })
+            .collect();
         hotspot_tracks =
             features::continental_tracks(&features, &positions, &continental_fraction, n, t_end);
         present.hotspot_sink_m = Some(features::track_sink_field(&hotspot_tracks, n, cell_m));
@@ -4088,6 +4095,47 @@ mod tests {
                 bits.push(v.to_bits());
             }
         }
+        // What the game's region pass reads (`RegionInputs`), the per-cell regime
+        // and the episode log: every present-day field the pre-physical history
+        // had (WR-04).
+        let p = &h.present;
+        for field in [
+            &p.thickness,
+            &p.orogeny_age,
+            &p.fold_dir,
+            &p.closing_rate,
+            &p.shear_rate,
+            &p.plate_edge_dist,
+            &p.trench_depth,
+            &p.strain,
+            &p.wedge_position,
+            &p.deform_age,
+            &p.cover_thickness,
+            &p.belt_pos,
+            &p.belt_fill,
+        ] {
+            bits.extend(field.iter().map(|v| v.to_bits()));
+        }
+        for field in [
+            &p.orogeny_type,
+            &p.upper_plate_regime,
+            &h.orogeny_type,
+            &h.rifted,
+        ] {
+            bits.extend(field.iter().map(|&v| u64::from(v)));
+        }
+        for field in [&p.event_id, &h.event_id] {
+            bits.extend(field.iter().map(|&v| u64::from(v)));
+        }
+        for e in &h.events {
+            bits.extend([
+                u64::from(e.id),
+                e.kind as u64,
+                u64::from(e.plates.0),
+                u64::from(e.plates.1),
+            ]);
+            bits.extend([e.t_start_myr, e.t_end_myr, e.peak_rate_mm_yr].map(f64::to_bits));
+        }
         bits
     }
 
@@ -4232,21 +4280,23 @@ mod tests {
         hasher.finalize().to_hex().to_string()
     }
 
-    /// `world_bits_hash` of `run_world(salt, 160, defaults)` recorded before
-    /// the physical engine existed (phase 02.4); `physical.rules = kinematic`
-    /// must reproduce them for as long as the kinematic rules exist.
+    /// `world_bits_hash` of `run_world(salt, 160, defaults)` recorded on `main`
+    /// before the physical engine existed (phase 02.4, re-recorded for the
+    /// wider field set of WR-04: the present-day fields and the episode log
+    /// too); `physical.rules = kinematic` must reproduce them for as long as
+    /// the kinematic rules exist.
     const KINEMATIC_WORLD_BITS_N160: [(u64, &str); 3] = [
         (
             31,
-            "29d961731718ca4656800d8ee3f7b42ba928383f9a03e6e47a1e0a5c2a2a12ec",
+            "540932e2526fe2ce92fe36e8c87b382cacf6afb6bb44b6b590a4f454bd4b33b0",
         ),
         (
             1,
-            "3edf032b1643c5f9b6edc4fd14e61623aab64dde4504abc419259fd9a03b85d7",
+            "aaafbe254edb696812b19bc833993dfcca5457ae84650b171b455ba349a82eaa",
         ),
         (
             7,
-            "4161606a8c798502dbc467829e2686fe382e6b03b666bfb49772106db8371b2e",
+            "c09450a7005702bfc9840b6cd42434a95f67b385dce666bc20741e7de1fdef5e",
         ),
     ];
 

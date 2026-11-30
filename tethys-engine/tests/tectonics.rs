@@ -2462,3 +2462,85 @@ fn cover_is_bare_on_oceanic_crust_and_thick_on_old_platform_at_16k() {
         assert!(thick * 2 > platform.len(), "seed {seed}");
     }
 }
+
+/// blake3 of every field of a per-tile history, little-endian, as hex.
+fn tile_history_hash(h: &History) -> String {
+    let mut bits: Vec<u64> = vec![h.n as u64, h.cell_m.to_bits(), u64::from(h.reused_episodes)];
+    for field in [
+        &h.thickness,
+        &h.age,
+        &h.closing_rate,
+        &h.shear_rate,
+        &h.orogeny_age,
+        &h.plate_edge_dist,
+        &h.trench_depth,
+        &h.strain,
+        &h.fold_dir,
+        &h.shortening_km,
+        &h.wedge_position,
+        &h.deform_age,
+        &h.cover_thickness,
+        &h.belt_pos,
+        &h.belt_fill,
+    ] {
+        bits.extend(field.iter().map(|v| v.to_bits()));
+    }
+    for field in [
+        &h.crust_type,
+        &h.plate_id,
+        &h.boundary_type,
+        &h.event_id,
+        &h.orogeny_type,
+        &h.upper_plate_regime,
+    ] {
+        bits.extend(field.iter().map(|&v| u64::from(v)));
+    }
+    for e in &h.events {
+        bits.extend([
+            u64::from(e.id),
+            e.kind as u64,
+            u64::from(e.plates.0),
+            u64::from(e.plates.1),
+        ]);
+        bits.extend([e.t_start_myr, e.t_end_myr, e.peak_rate_mm_yr].map(f64::to_bits));
+    }
+    bits.push(h.compression.to_bits());
+    bits.push(h.initial_continental_cells as u64);
+    bits.push(h.microplate.map_or(u64::MAX, u64::from));
+    let mut hasher = blake3::Hasher::new();
+    for bit in bits {
+        hasher.update(&bit.to_le_bytes());
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
+/// `tile_history_hash` of the per-tile history (`history::run`, default
+/// parameters, a 4096-block continent at 50 m per block) of each seed,
+/// recorded on `main` before the physical engine existed (WR-04): the per-tile
+/// path shares `rules.rs` with the world path and must not move.
+const TILE_HISTORY_BASELINE: [(u64, &str); 3] = [
+    (
+        1,
+        "dafe5b4c0dbb1ecc487a09a18af9cddda547ebdd9155dd231e259d45b8d4d7b9",
+    ),
+    (
+        3,
+        "c3c82c382804ea4447cfd96ea1d9e09ef3cbdff4724842f7c79eb1e803617b44",
+    ),
+    (
+        7,
+        "829e34cad8ce13a74222a4c7433fd7094998a3ecaf516fc4844a652f47d1f84e",
+    ),
+];
+
+#[test]
+fn per_tile_histories_match_the_pre_physical_baseline() {
+    let hashes: Vec<(u64, String)> = TILE_HISTORY_BASELINE
+        .iter()
+        .map(|&(seed, _)| (seed, tile_history_hash(&history_at(seed, WORLD_4096, ""))))
+        .collect();
+    eprintln!("per-tile histories: {hashes:?}");
+    for ((seed, hash), (_, pinned)) in hashes.iter().zip(TILE_HISTORY_BASELINE) {
+        assert_eq!(hash, pinned, "seed {seed}: the per-tile history moved");
+    }
+}

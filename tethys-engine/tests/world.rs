@@ -863,6 +863,47 @@ fn history_hash(h: &WorldHistory) -> String {
             bits.push(v.to_bits());
         }
     }
+    // What the game's region pass reads (`RegionInputs`), the per-cell regime
+    // and the episode log: every present-day field the pre-physical history
+    // had (WR-04).
+    let p = &h.present;
+    for field in [
+        &p.thickness,
+        &p.orogeny_age,
+        &p.fold_dir,
+        &p.closing_rate,
+        &p.shear_rate,
+        &p.plate_edge_dist,
+        &p.trench_depth,
+        &p.strain,
+        &p.wedge_position,
+        &p.deform_age,
+        &p.cover_thickness,
+        &p.belt_pos,
+        &p.belt_fill,
+    ] {
+        bits.extend(field.iter().map(|v| v.to_bits()));
+    }
+    for field in [
+        &p.orogeny_type,
+        &p.upper_plate_regime,
+        &h.orogeny_type,
+        &h.rifted,
+    ] {
+        bits.extend(field.iter().map(|&v| u64::from(v)));
+    }
+    for field in [&p.event_id, &h.event_id] {
+        bits.extend(field.iter().map(|&v| u64::from(v)));
+    }
+    for e in &h.events {
+        bits.extend([
+            u64::from(e.id),
+            e.kind as u64,
+            u64::from(e.plates.0),
+            u64::from(e.plates.1),
+        ]);
+        bits.extend([e.t_start_myr, e.t_end_myr, e.peak_rate_mm_yr].map(f64::to_bits));
+    }
     let mut hasher = blake3::Hasher::new();
     for bit in bits {
         hasher.update(&bit.to_le_bytes());
@@ -885,19 +926,21 @@ fn kinematic_config(seed: u64, width: i64) -> WorldConfig {
 }
 
 /// `history_hash` of the kinematic world history of each gate seed at 98,304
-/// blocks, recorded before the physical engine existed (phase 02.4).
+/// blocks, recorded on `main` before the physical engine existed (phase 02.4;
+/// re-recorded for the wider field set of WR-04: the present-day fields the
+/// region pass reads and the episode log too).
 const KINEMATIC_HISTORY_GATE_SEEDS: [(u64, &str); 3] = [
     (
         1,
-        "e1c805403084a3aa2dfc2bba6b82fe94829df12039fb8e2d9ca9164a87e38feb",
+        "5b6aa961f1861b94a499e801c3dfac719b6d4750547c15a5b35deb53449044da",
     ),
     (
         2,
-        "97043ae37687e9145a66d6c16b3b87b4b135438a47ebdabc089604c336b39e56",
+        "61ce583a663b266b8f6178db55dfc6224c1cd0699611ac47e27fb2ed549afe94",
     ),
     (
         2444543505858278042,
-        "da78663b5ccb11f93ff369adaf29add0c3771c16a45c25cadf5ea51c4fbce1a6",
+        "f9d9cf4c134fcb37f84fb33a5901251eac4a33648307d93beed43b8626d417ac",
     ),
 ];
 
@@ -1656,6 +1699,32 @@ fn arc_distance_varies_along_strike_on_the_gate_seeds() {
         assert!(
             (35.0..=70.0).contains(&mean),
             "seed {seed}: mean arc distance {mean:.1} km"
+        );
+        // Neighbouring front cells of one trench lie at most one cell apart
+        // in arc distance (WR-03).
+        let n = h.n;
+        let by_cell: std::collections::BTreeMap<usize, (f64, u8, u8)> = h
+            .margins
+            .iter()
+            .map(|m| (m.cell, (m.arc_km, m.over, m.down)))
+            .collect();
+        let cell_km = h.cell_m / 1000.0;
+        let mut widest = 0.0f64;
+        for (&c, &(arc, over, down)) in &by_cell {
+            let (i, j) = (c % n, c / n);
+            for (di, dj) in [(1, 0), (0, 1), (1, 1), (n - 1, 1)] {
+                let q = ((j + dj) % n) * n + (i + di) % n;
+                if let Some(&(other, o, d)) = by_cell.get(&q)
+                    && (o, d) == (over, down)
+                {
+                    widest = widest.max((arc - other).abs() / cell_km);
+                }
+            }
+        }
+        eprintln!("seed {seed}: widest arc step between neighbours {widest:.3} cells");
+        assert!(
+            widest <= 1.0 + 1e-9,
+            "seed {seed}: arc steps {widest} cells"
         );
     }
 }
