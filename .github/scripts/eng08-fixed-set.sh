@@ -28,7 +28,9 @@ WORLD_SEEDS="1 2"
 # regions) seed 2 holds land in (3,5) but not in (3,2) or (4,4), which gave 42 world lines. The
 # regions with land on both seeds were listed by building all 64 regions of each seed; (2,2),
 # (2,5) and (3,5) are the picks nearest the old ones.
-WORLD_REGIONS="2,2 2,5 3,5"
+# Re-picked again after the 02.4 review follow-up (PHYSICAL_CODE_VERSION 8): seed 1 no longer
+# holds land in (2,5); (2,4) is the nearest region with land on both seeds.
+WORLD_REGIONS="2,2 2,4 3,5"
 
 if [ "$#" -ne 3 ]; then
     echo "usage: $0 <tethys-binary> <out-dir> <manifest-file>" >&2
