@@ -680,7 +680,7 @@ Each `Vss.nnn` row preserves one original list or table entry in its source sect
 
 | ID | Original item | Status | Existing destination or boundary |
 |---|---|---|---|
-| V28.001 | Volcanic island arcs | deferred | DEC-A16/DEC-D04: open-ocean and volcanic/reef islands. |
+| V28.001 | Volcanic island arcs | committed | User decision 2026-11-29 (ROADMAP Phase 02.7 scope and its islands criterion): island arcs as continuous bodies of arc crust built by subduction in the physical engine. Boundary: single-volcano detail, atolls and reefs stay deferred (DEC-A16/DEC-D04); hotspot chains are V28.002 and stay deferred. |
 | V28.002 | Hotspot island chains | deferred | DEC-A16/DEC-D04: open-ocean and volcanic/reef islands. |
 | V28.003 | Continental archipelagos | committed | WAT-05/07 Phase 4 submerged coastal terrain and skerries; exact archipelago subtype selection is not prescribed. |
 | V28.004 | Skerry archipelagos | committed | WAT-05/07 Phase 4 submerged coastal terrain and skerries; exact archipelago subtype selection is not prescribed. |
@@ -688,6 +688,7 @@ Each `Vss.nnn` row preserves one original list or table entry in its source sect
 | V28.006 | Coral archipelagos | deferred | DEC-A16/DEC-D04: open-ocean and volcanic/reef islands. |
 | V28.007 | Deltaic island networks | undecided | No explicit deliverable or disposition for this exact item; retain for a future scope decision. |
 | V28.008 | Drowned-ridge archipelagos | committed | WAT-05/07 Phase 4 submerged coastal terrain and skerries; exact archipelago subtype selection is not prescribed. |
+| V28.009 | Mid-size islands: rifted slivers and stranded terranes (added 2026-11-29 by user decision; not in the vision's list) | committed | User decision 2026-11-29 (ROADMAP Phase 02.7 scope and its islands criterion): islands of continental crust between a volcano and a small continent in size, roughly 100 to 1,000 km across. Boundary: produced by rifting and terrane transfer in the physical engine, never placed. |
 
 ### V29 Climate as a Geographic Consequence
 

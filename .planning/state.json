@@ -39,6 +39,31 @@
       "status": "pending"
     },
     {
+      "number": "02.4",
+      "name": "Physical Engine: Layered Mantle and Subduction (INSERTED)",
+      "status": "pending"
+    },
+    {
+      "number": "02.5",
+      "name": "Physical Engine: Lithosphere Spike (INSERTED)",
+      "status": "pending"
+    },
+    {
+      "number": "02.6",
+      "name": "Physical Engine: History Swap (INSERTED)",
+      "status": "pending"
+    },
+    {
+      "number": "02.7",
+      "name": "Physical Engine: Belts, Foothills and Old Ranges (INSERTED)",
+      "status": "pending"
+    },
+    {
+      "number": "02.8",
+      "name": "Physical Engine: Lithosphere with Memory (INSERTED, optional)",
+      "status": "pending"
+    },
+    {
       "number": "3",
       "name": "Rivers Drain the Continent",
       "status": "pending"
@@ -62,7 +87,7 @@
   "next": {
     "command": "/gsd-progress --next",
     "label": "Advance to the next step",
-    "reason": "Phase 8 of 13 · executing"
+    "reason": "Phase 9 of 17 · executing"
   },
-  "updated_at": "2026-11-29T01:47:09.950Z"
+  "updated_at": "2026-11-29T07:07:18.374Z"
 }

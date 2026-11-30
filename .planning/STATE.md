@@ -3,11 +3,11 @@ gsd_state_version: "1.0"
 milestone: v1.0
 current_phase: "02.4"
 current_phase_name: "Physical engine: layered mantle and subduction"
-status: executing
-stopped_at: 02.4-05 Tasks 1-2 done; Task 3 flyover checkpoint awaiting the user
+status: phase_complete
+stopped_at: Phase 02.4 complete (flyover approved 2026-11-29); 02.5 not started
 last_updated: "2026-11-30T01:27:35.017Z"
-last_activity: 2026-11-27
-last_activity_desc: Phase 02.3 execution started
+last_activity: 2026-11-29
+last_activity_desc: Phase 02.4 flyover approved; open items carried to 02.5-02.7
 state_head: 38fb6626c1a0fd96d4c052184ff76c05c6a8dd23
 progress:
   total_phases: 17
@@ -28,11 +28,11 @@ See: .planning/PROJECT.md (updated 2026-11-21)
 
 ## Current Position
 
-Phase: 02.4 (Physical engine: layered mantle and subduction) — READY TO EXECUTE
-Plan: 7 of 7
-Status: Ready to execute
+Phase: 02.4 (Physical engine: layered mantle and subduction) — COMPLETE
+Plan: 5 of 5
+Status: Complete 2026-11-29 (approved: no worse than kinematic, architecture sound, three target rows open). Next: Phase 02.5 (not started)
 U14 (more mountain ranges): plans 02.2-01 to 02.2-07 complete. 02.2-06 (Colorado platform plateaus, scaled lift to a 1.5-2 km target top, world key fix) and 02.2-07 (Altiplano: choice A, wedge widened 2.5 times via world_params, fold taper in wide retro-arc belts; world 8, broad 11, region 10) both had their flyovers approved on 2026-11-27. Next: Phase 02.2 close-out (verification)
-Last activity: 2026-11-27 — Phase 02.3 execution started
+Last activity: 2026-11-29 — Phase 02.4 flyover approved
 
 Open behind this phase:
 - Phase 02.1: U1–U20 done on `feat/terrain-quality-02.1` (unmerged, no PR); criterion 13 walk skipped by user 2026-11-24, deferred to finite-world terrain
@@ -300,6 +300,7 @@ None yet.
 - Phase 02.2.1 inserted after Phase 02.2: In-game world creation UI: Tethys world settings screen with live map preview and world creation told as a story (Portolan UI notes + FTF fork preset editor); maps deferred
 - Phase 02.4 inserted after Phase 2: Mountain belts and Minecraft-scale relief: land too flat at block scale and uplift zones too narrow/short to survive Phase 3 erosion (measured 2026-11-28 during the 02.3 walk) (URGENT)
 - Phases 02.4 to 02.8 re-scoped 2026-11-28 (user): the new engine section. The physical simulation route (the DEC-P12-01 fallback) replaces the earlier Phase 02.4 "Mountain belts and Minecraft-scale relief", whose goal, baseline and criteria move to Phase 02.7. 02.4 layered mantle and subduction, 02.5 lithosphere spike, 02.6 history swap, 02.7 belts, foothills and old ranges, 02.8 lithosphere with memory (optional). Four judging rules and the gameplay context are in ROADMAP Phase 02.4
+- New engine section amended 2026-11-29 (user, at the 02.4 flyover): a fifth judging rule, "room to breathe", with spacing checks added to the Phase 02.6 gate; island arcs (V28.001) and mid-size islands (V28.009) promoted into Phase 02.7. Hotspot island polish, atolls, reefs and family V20 stay deferred
 
 ## Deferred Items
 

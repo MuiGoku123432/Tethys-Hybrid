@@ -17,6 +17,8 @@ Running log of Connor's decisions for the physical tectonic engine. Research: `r
 | 9 | 2026-11-28 | **Roadmap:** Phases 02.4 onward become the new engine section and replace the earlier Phase 02.4 (mountain belts and Minecraft-scale relief). |
 | 10 | 2026-11-28 | **No full adapter at the swap.** Fields that are already physical pass straight through (crust type, thickness, age, strain, fold direction, closing and shear rates, boundary distance, deformation age, sediment cover). A permanent belt classifier supplies belt type and the event log. The rule leftovers (`wedge_position`, `belt_pos`, `belt_fill`, regime codes) are uprooted, and fold and foothill placement reads strain. Accepted cost: the first A/B flyover compares two changes at once. |
 | 11 | 2026-11-28 | **Calderas, hotspot lava plains, geysers and hot springs stay deferred until after the POC** (register family V20), on the condition that they can be added later. To keep that true, Phase 02.4 records hotspot tracks on continental crust (position and age) even though nothing draws them yet. Swell and hotspot targets: `research/2026-11-28-mantle-swell-and-hotspot-targets.md`. |
+| 12 | 2026-11-29 | **Fifth judging rule, room to breathe:** continents are separated by real seas, not channels, and land is spread across the map, not piled in the middle. Phase 02.6's gate gains spacing checks (sea gap between neighbouring continents, coast facing open sea, evenness of land over the window, share of plates stalled). Decided at the 02.4 flyover: the continents felt cramped. |
+| 13 | 2026-11-29 | **Island arcs and mid-size islands promoted into Phase 02.7.** Register V28.001 moves from deferred to committed; V28.009 (rifted slivers and stranded terranes) is added as committed. Hotspot island polish, atolls and reefs stay deferred with family V20; coastal archipelagos stay with Phase 4. |
 
 ## Proposed by Claude, not yet confirmed
 
@@ -38,3 +40,13 @@ Running log of Connor's decisions for the physical tectonic engine. Research: `r
 - Is physics modules on the kinematic history an acceptable outcome if the spike fails?
 - Numbers for the passes check (saddle depth and spacing).
 - The baseline sampling scripts for the flatness and belt measurements are kept outside the repo; they are needed for the before-and-after check in 02.7.
+- ~~Phase 02.4 flyover verdict~~ Resolved 2026-11-29: the deep enclosed basins beside the tallest belts appear in both modes on seed 2444543505858278042, so 02.4 is approved (no worse than kinematic, architecture sound, three target rows open).
+- Where the extra 160 s of the Physical history goes (373-400 s against 212-235 s); needs a profile before 02.5.
+
+## Findings from Phase 02.4 that shape what comes next
+
+- **The kinematic present day is a traffic jam.** Plates start stalling by 20 Myr (11-19 % of them); 85-98 % are stalled by the end at the default width (78-87 % at 98,304 blocks). The contact that stops a whole plate is about 0.2 % of its continental cells at the median (`02.4-SURVEY.md`).
+- **The pile-up is by construction.** One supercontinent over 55 % of the domain breaks up, then every continent is steered toward one to three attractor points near the middle of the window.
+- **Consequences seen in 02.4:** few present-day slabs once deposits follow realised motion, so slab-driven swells are weak (150-400 m) and uplift rates low (10-16 m/Myr against 50-150); nearly every plume sits under a stalled plate, and those swells are round and 1,300-1,600 km wide at the +100 m edge.
+- **Correction, 2026-11-29: stalled plates are not the whole swell-width story.** The two swells over fast plates (48 and 68 mm/yr) are still 760-860 km at the +100 m edge against a 300-600 km target, so moving plates narrow a swell (about a third of the area) but do not alone bring it into band. The survey measured the whole +100 m region, not the width at half height. For a bell-shaped swell 490-540 m high, the half-height width is about two thirds of the +100 m width, roughly 500-550 km (an estimate, not a measurement). Measure at half height first; touch the plume filter band or head size only if that number is still out of band.
+- **What it means:** plates that slow and deform on contact, with no attractors (02.5, 02.6), are the fix; the kinematic rule is not re-tuned.
