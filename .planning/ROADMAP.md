@@ -368,7 +368,7 @@ Plans:
 **Out of scope:** plate motion (still kinematic here); sub-cell relief; river valleys; calderas, hotspot lava plains, flood basalt plateaus, geysers and hot springs (register family V20, deferred until after the POC, user 2026-11-28).
 
 **Success Criteria** (draft, to confirm in discuss-phase):
-  1. On the world path, swells come from the mantle solve and regimes from the subduction module; `tethys report` traces each swell and each regime to its cause. The swell noise and the regime offset rule are removed or switched off by default.
+  1. On the world path, swells come from the mantle solve and regimes from the subduction module; `tethys report` traces each regime and the largest swells (up to eight, the rest counted) to their causes (reworded 2026-11-29, user). The swell noise and the regime offset rule are removed or switched off by default.
   2. On seeds 2444543505858278042 and 1: hotspot chains age along plate motion, arc distance varies with slab dip, and all three upper-plate regimes still occur.
   3. Game columns equal viewer columns (0 differences); ENG-08 manifests and determinism hold; creation stays within 10 min and 16 GB at the default width.
   4. The user flies both seeds in the viewer and judges swells, volcanic chains and arcs no worse than before, against the four rules (human gate).
