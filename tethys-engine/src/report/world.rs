@@ -787,6 +787,10 @@ pub struct SwellLine {
     /// Largest height in the region (or the lowest, for a basin), metres.
     pub peak_m: f64,
     pub area_km2: f64,
+    /// Equivalent diameter, km, of the cells connected to the peak (inside the
+    /// region) whose magnitude is at least half the peak's: the width at half
+    /// height, which the whole-region `area_km2` overstates.
+    pub half_width_km: f64,
     /// Share of the region's summed magnitude that comes from plumes, the rest
     /// from slabs.
     pub plume_share: f64,
@@ -836,6 +840,35 @@ pub fn plume_summary(plumes: &[PlumeRecord], hotspots: usize) -> PlumeSummary {
             .filter(|p| p.plate_mm_yr < SLOW_PLATE_MM_YR)
             .count(),
     }
+}
+
+/// Cells of region `region` of `label` connected (wrapped, 4-neighbour, inside
+/// the region) to `peak_at` whose value has the peak's sign and at least half
+/// its magnitude. `seen` is scratch of `m * m` flags, left set for the cells
+/// visited, so regions (which are disjoint) can share it.
+fn half_height_cells(
+    total: &[f64],
+    label: &[u32],
+    region: u32,
+    peak_at: usize,
+    m: usize,
+    seen: &mut [bool],
+) -> usize {
+    let half = 0.5 * total[peak_at];
+    let reaches = |c: usize| label[c] == region && total[c] * half >= half * half;
+    let mut count = 0;
+    let mut stack = vec![peak_at];
+    seen[peak_at] = true;
+    while let Some(c) = stack.pop() {
+        count += 1;
+        for nc in torus::neighbours4(c, m) {
+            if !seen[nc] && reaches(nc) {
+                seen[nc] = true;
+                stack.push(nc);
+            }
+        }
+    }
+    count
 }
 
 /// The wrapped regions of `diag`'s slab plus plume topography at or above
@@ -920,7 +953,9 @@ pub fn swells(diag: &MantleDiag, plumes: &[PlumeRecord]) -> SwellReport {
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             *slot = nearest.filter(|&(d, _)| d <= NEAR_PLUME_KM).map(|(_, v)| v);
         }
+        let mut seen = vec![false; m * m];
         for l in 0..count {
+            let half_cells = half_height_cells(&total, &label, l as u32, peak_at[l], m, &mut seen);
             let layer = (0..layers)
                 .max_by_key(|&k| (votes[l][k], std::cmp::Reverse(k)))
                 .map_or(0, |k| k as u8);
@@ -929,6 +964,7 @@ pub fn swells(diag: &MantleDiag, plumes: &[PlumeRecord]) -> SwellReport {
             lines.push(SwellLine {
                 peak_m: peak[l],
                 area_km2: cells[l] as f64 * cell_km2,
+                half_width_km: 2.0 * (half_cells as f64 * cell_km2 / std::f64::consts::PI).sqrt(),
                 plume_share: if weight > 0.0 { plume[l] / weight } else { 0.0 },
                 top_km,
                 bottom_km,
@@ -1661,6 +1697,52 @@ mod tests {
         assert_eq!(low.peak_m, -400.0);
         assert_eq!(low.plume_share, 0.0);
         assert_eq!((low.top_km, low.bottom_km), (410.0, 660.0));
+    }
+
+    /// A Gaussian bump of known sigma: the width at half height is its
+    /// analytic full width at half maximum, within one cell, also when the bump
+    /// straddles the wrap seam; a basin of the same shape measures the same.
+    #[test]
+    fn half_height_width_matches_the_analytic_gaussian_fwhm() {
+        let (m, cell_km, sigma_cells) = (64, 10.0, 5.0_f64);
+        let fwhm_km = 2.0 * sigma_cells * (2.0 * std::f64::consts::LN_2).sqrt() * cell_km;
+        let bump = |cx: usize, cz: usize, sign: f32| {
+            let mut diag = MantleDiag {
+                m,
+                cell_km,
+                slab_m: vec![0.0; m * m],
+                plume_m: vec![0.0; m * m],
+                dominant_layer: vec![0; m * m],
+            };
+            for j in 0..m {
+                for i in 0..m {
+                    let dx = torus::wrap_offset(cx as f64, i as f64, m as f64);
+                    let dz = torus::wrap_offset(cz as f64, j as f64, m as f64);
+                    let r2 = dx * dx + dz * dz;
+                    let v = 1000.0 * libm::exp(-r2 / (2.0 * sigma_cells * sigma_cells));
+                    diag.slab_m[j * m + i] = sign * v as f32;
+                }
+            }
+            swells(&diag, &[])
+        };
+        for (cx, cz, sign) in [
+            (32, 32, 1.0),
+            (0, 0, 1.0),
+            (m - 1, 3, 1.0),
+            (1, m - 1, -1.0),
+        ] {
+            let report = bump(cx, cz, sign);
+            assert_eq!(report.lines.len(), 1);
+            let line = &report.lines[0];
+            assert!(
+                (line.half_width_km - fwhm_km).abs() <= cell_km,
+                "bump at ({cx}, {cz}): half-height width {:.1} km, analytic {fwhm_km:.1} km",
+                line.half_width_km
+            );
+            // The whole region (down to 100 m, 4.29 sigma across) is wider than half height (2.36 sigma).
+            let area_diameter = 2.0 * (line.area_km2 / std::f64::consts::PI).sqrt();
+            assert!(area_diameter > 1.5 * line.half_width_km);
+        }
     }
 
     #[test]

@@ -411,12 +411,15 @@ fn print_report(r: &WorldReport) {
             );
             for line in swells.lines.iter().take(MAX_SWELL_LINES) {
                 println!(
-                    "swell: {:+.0} m peak over {:.0} km2, {:.0} % plume / {:.0} % slab, depth \
-                     {:.0}-{:.0} km{} [one wrapped region; source share by summed magnitude; \
-                     depth = the layer contributing most at most of its cells; plate = the \
-                     slowest plate under a plume in it]",
+                    "swell: {:+.0} m peak over {:.0} km2, half-height width {:.0} km, {:.0} % \
+                     plume / {:.0} % slab, depth {:.0}-{:.0} km{} [one wrapped region; \
+                     half-height width = equivalent diameter of the cells connected to the \
+                     peak at or above half of it; source share by summed magnitude; depth = \
+                     the layer contributing most at most of its cells; plate = the slowest \
+                     plate under a plume in it]",
                     line.peak_m,
                     line.area_km2,
+                    line.half_width_km,
                     100.0 * line.plume_share,
                     100.0 * (1.0 - line.plume_share),
                     line.top_km,

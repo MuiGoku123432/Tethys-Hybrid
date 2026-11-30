@@ -1340,10 +1340,11 @@ fn hotspot_swells_land_in_the_target_band() {
         for line in &report.lines {
             let diameter_km = 2.0 * (line.area_km2 / std::f64::consts::PI).sqrt();
             eprintln!(
-                "  swell: {:+.0} m peak over {:.0} km2 (diameter {diameter_km:.0} km), {:.0} % \
-                 plume, depth {:.0}-{:.0} km, plate {:?} mm/yr",
+                "  swell: {:+.0} m peak over {:.0} km2 (diameter {diameter_km:.0} km), half-height \
+                 width {:.0} km, {:.0} % plume, depth {:.0}-{:.0} km, plate {:?} mm/yr",
                 line.peak_m,
                 line.area_km2,
+                line.half_width_km,
                 100.0 * line.plume_share,
                 line.top_km,
                 line.bottom_km,
