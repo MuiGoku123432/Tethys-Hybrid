@@ -4,11 +4,11 @@ milestone: v1.0
 current_phase: "02.4"
 current_phase_name: "Physical engine: layered mantle and subduction"
 status: executing
-stopped_at: Completed 02.4-04-PLAN.md
-last_updated: "2026-11-29T20:21:57.653Z"
+stopped_at: 02.4-05 Tasks 1-2 done; Task 3 flyover checkpoint awaiting the user
+last_updated: "2026-11-30T01:27:35.017Z"
 last_activity: 2026-11-27
 last_activity_desc: Phase 02.3 execution started
-state_head: b928289d907a7006a70fd4672c975cbe3bcf10f4
+state_head: 38fb6626c1a0fd96d4c052184ff76c05c6a8dd23
 progress:
   total_phases: 17
   completed_phases: 4
@@ -315,6 +315,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-29T20:21:57.425Z
-Stopped at: Completed 02.4-04-PLAN.md
-Resume file: None
+Last session: 2026-11-30T01:27:34.781Z
+Stopped at: 02.4-05 Tasks 1-2 done; Task 3 flyover checkpoint awaiting the user
+Resume file: .planning/phases/02.4-physical-engine-layered-mantle-and-subduction/02.4-05-SUMMARY.md
