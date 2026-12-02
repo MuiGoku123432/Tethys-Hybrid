@@ -30,9 +30,11 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [ ] **Phase 02.3: Finite World in Game** (INSERTED) - The mod catches up: Minecraft builds the finite world (JNI, chunk generator, endless ocean past the edge, spawn, background regions, distant terrain)
 - [x] **Phase 02.4: Physical engine: layered mantle and subduction** (INSERTED) - Mantle flow solved per depth layer and a semi-analytic subduction model replace swell noise, fixed plumes and the regime rule, on today's history (completed 2026-11-29; three target rows open)
 - [x] **Phase 02.5: Physical engine: lithosphere spike** (INSERTED) - A small measured test of force-balanced plates and a thin viscous sheet; go or no-go on the swap (**no-go 2026-12-02**, DEC-P25-04; parked on `spike/02.5-plate-physics`)
-- [ ] ~~**Phase 02.6: Physical engine: history swap**~~ (INSERTED; **dropped by the 02.5 no-go**, 02.6-02.8 to be replanned for the kinematic engine, pending user review) - The physical history builds whole worlds behind a world setting, passing physical fields straight through with a belt classifier, and an A/B flyover against the kinematic history
-- [ ] **Phase 02.7: Physical engine: belts, foothills and old ranges** (INSERTED) - High-bodied belts with foothills, old worn ranges, gentle uplands, passes, island arcs and mid-size islands; carries the goal and baseline of the earlier Phase 02.4
-- [ ] **Phase 02.8: Physical engine: lithosphere with memory** (INSERTED, optional) - Strength that weakens with strain and heals, so rifts and reactivation follow old scars
+- [ ] **Phase 02.6: Room to breathe** (INSERTED, replanned 2026-12-02, DEC-P25-06) - Kinematic history: plates slow on contact instead of freezing, continents disperse without jamming, the attractors and the cut stop piling land in the middle; measured first, flown after the contact rule and at the end
+- [ ] **Phase 02.7: Thin-sheet belts, plateaus and rifts** (INSERTED, replanned 2026-12-02) - The plate-free thin sheet, driven by kinematic plate motion, makes belts, plateaus and rifts instead of fixed zone widths
+- [ ] **Phase 02.8: Interiors, foothills, belt edges, islands** (INSERTED, replanned 2026-12-02) - Relief inside the 400 m cell, foothills and foreland steps, belt edges as walls, mid-size continental islands and island arcs, passes; carries the old 02.7 goal and baseline
+- [ ] **Phase 02.9: Strength with memory** (INSERTED, optional, replanned 2026-12-02) - Strength that weakens with strain and heals, applied to the sheet
+- *Superseded 2026-12-02 (DEC-P25-06):* the old 02.6 "Physical engine: history swap", 02.7 "Physical engine: belts, foothills and old ranges" and 02.8 "Physical engine: lithosphere with memory" scopes, kept below under "Superseded scopes" for the record.
 - [ ] **Phase 3: Rivers Drain the Continent** - Lake-aware drainage and implicit erosion over rock strata, with leak and sink checks, tracing, tuning, reports and first measured speeds
 - [ ] **Phase 4: Climate and Coasts, Scenes Emerge** - Climate, glaciation, sea-level change and sediment produce Scene A and Scene C found by seed survey, with biomes in game
 - [ ] **Phase 5: Block-Scale World** - Explicit water, rock-strata blocks, sub-cell refinement and a cave water-safety mask hold at block resolution with 0 leaking river blocks
@@ -335,7 +337,7 @@ Plans:
 **Plans:** 5/5 plans complete
 **Verdict:** 2026-11-29 (user): approved, no worse than kinematic, architecture sound, three target rows open (broad slab-driven basins and highs, uplift rate, hotspot swell width). The holes inside continents on the review seed appear in both modes, so they are not caused by this phase. Creation met the 10 min bar only with 4 region workers (525.7 s; 661.9 s on the default 1 worker). Open items are listed under "Carried from 02.4" below.
 
-**New engine section (Phases 02.4 to 02.8), shared context:**
+**Engine section (Phases 02.4 to 02.9), shared context:**
 - **Decision.** The user wants to try the physical simulation route, in the same repo, by swapping the plate history. This invokes the fallback DEC-P12-01 reserved. The kinematic history stays as the baseline until the physical one wins a flyover.
 - **Model (front-runner, user 2026-11-28).** Plates moved by force balance (slab pull, ridge push, mantle drag, collision resistance); continental lithosphere as a thin viscous sheet with a strength map, so crust thickens by mass balance; a 3D mantle solved per depth layer (viscosity varies with depth only). True 3D convection is parked on cost.
 - **Swap point.** `world_history_reporting(...)` returning `WorldHistory`; the cut, broad pass, regions, column function, JNI and viewer read only that struct. Most crust, uplift, relief, broad and region code reads physical quantities (thickness, age, strain); the rule labels (orogeny codes, `wedge_position`, `belt_pos`, `belt_fill`, `upper_plate_regime`) are read in few places. So there is no full adapter (user 2026-11-28): physical fields pass through, belt type comes from a classifier, and the rule leftovers are uprooted (Phase 02.6).
@@ -348,7 +350,8 @@ Plans:
   5. *Room to breathe:* continents are separated by real seas, not channels, and land is spread across the map, not piled in the middle.
 - **Research** (in `docs/research/`, copies of the claude.ai Tethys project docs): `2026-11-28-tectonic-engine-options-findings.md` (options and ranking), `2026-11-28-physical-engine-decisions.md` (the user's decisions), `2026-11-28-mantle-swell-and-hotspot-targets.md` (targets for 02.4), `2026-11-28-intraplate-uplift-findings.md` and `2026-11-28-sub-cell-relief-findings.md`. Papers were read at abstract level only and no PDFs were saved; each phase starts with a full read of its sources.
 - **Fallback.** If the 02.5 spike fails, the section continues as physics modules on the kinematic history: 02.6 is dropped and 02.7 is re-scoped. The 02.4 items marked "no-go" below then move into the re-scoped 02.7. Rule 5 (room to breathe) becomes the re-scoped 02.7's first task, before belts (user 2026-11-29). It makes two changes, in Physical mode only (Kinematic stays frozen as the baseline): plates slow on contact in proportion to the contact instead of stopping, and the attractor pull toward the window middle is spread out or removed. It uses the same spacing checks and bars as 02.6.
-- **Baselines and widths (user 2026-11-29).** The baseline for the spacing bars (02.6) and the islands numbers (02.7) is `physical.rules = kinematic` at the default width on the same seed set. Comparisons are over the set (median and worst seed), not seed for seed. Every go/no-go and cost number is taken at the default width; smaller worlds are smoke tests only, because results shift with width (the step compression factor is 0.58 at 98,304 blocks and about 1.15 at the default width; the uplift rate goes from 1-2 to 10-16 m/Myr).
+- **Outcome (2026-12-02).** The 02.5 spike was a no-go (DEC-P25-04). The fallback above is superseded by the replan (DEC-P25-05, DEC-P25-06, `.planning/KINEMATIC-REPLAN.md`): the history rules may be re-tuned on the default path, `physical.rules = kinematic` stays frozen and pinned, and today's Physical is pinned as the selectable legacy setting. Where the items below say "No-go: ... re-scoped 02.7", read the new homes: the freeze, spacing checks and room to breathe go to 02.6; the 02.4 target rows that depend on moving plates (slab basins, uplift rate, slow-plate swell width, seed 3 land share) are re-measured at the end of 02.6 and again in 02.7; belts and the WR-02 remainder go to 02.7; islands, foothills, passes, block-scale relief and the microcontinent test go to 02.8; strength with memory is 02.9.
+- **Baselines and widths (user 2026-11-29).** The baseline for the spacing bars (02.6) and the islands numbers (02.8; 02.7 before the 2026-12-02 replan) is `physical.rules = kinematic` at the default width on the same seed set, beside the pinned legacy Physical (DEC-P25-05). Comparisons are over the set (median and worst seed), not seed for seed. Every go/no-go and cost number is taken at the default width; smaller worlds are smoke tests only, because results shift with width (the step compression factor is 0.58 at 98,304 blocks and about 1.15 at the default width; the uplift rate goes from 1-2 to 10-16 m/Myr).
 - **Carried from 02.4 (open items, 2026-11-29; numbers in `02.4-SURVEY.md`).** Each item names its home phase, and what happens to it if 02.5 is a no-go.
   - *History time.* The physical history takes 373-400 s against the 240 s tectonics bar (about 160 s more than the bar at worst). Creation is 525.7 s with 4 region workers (74 s of headroom under 10 min) and 661.9 s with the default 1 worker (62 s over). Home: first task of 02.5. No-go: still needed before 02.7 adds compute. Budget (user 2026-11-29): no change now; both bars stand until the 02.5 profile. Then choose between 4 region workers by default (only if peak memory stays under 16 GB and output is byte-identical at any worker count) and a revised 240 s history bar. The 10 min creation bar stays. **Resolved in 02.5-01 (2026-11-30):** profiled at the default width: Physical 336.1 s, Kinematic 324.5 s today (the ~160 s does not reproduce; 96 % of the history is the plate machinery the swap replaces); creation 535.3 s with 1 worker, 415.6 s with 4, peak 5.64 GB, output byte-identical. User chose 4 region workers by default; the history bar is 520 s and the spike bar S = 507.8 s (DEC-P25-01).
   - *The freeze.* A contact of about 0.2 % of a plate's continental cells stops the whole plate; 85-98 % of plates are stalled by the end, and 72-92 % of present trench cells have both plates stalled. Regime, dip and trench speed still read nominal motion. Home: 02.5 (main motivation) and 02.6 (realised motion everywhere). No-go: the wall rule needs a softer contact on the kinematic history (plates slow on contact rather than stop), because the open target rows below depend on moving plates.
@@ -358,12 +361,12 @@ Plans:
   - *Seed 3 land share* (watch item): 8.9 % in Physical against the 25-35 % band (Kinematic 18.2 %). Re-checked in the 02.6 world gate. No-go: re-checked in 02.7.
   - *Retro-arc wedge does not follow the arc* (code review WR-02). Under Physical rules the arc and back-arc move to each trench cell's arc distance (20-300 km), but the fold-thrust wedge still starts at the fixed 50 km, so it can overlap the arc or sit trenchward of it. Home: 02.6, where fold placement reads strain. No-go: 02.7. Update 2026-11-30: a one-line change now shifts the wedge's arc-side edge with each front cell's arc, so it follows the arc; what stays for 02.6 is the scalar `tectonics.arc_distance_m` meaning and the massif/back-arc base.
   - *Small test debts.* The Physical-only region seam (0.11 m over its bar), the chain-age check on plates at rest, the fringe piece counted as a slow-plate swell, and two ignored failures that predate 02.4 (no rifted microcontinent on seed 1 at 98,304 blocks; border-band drowning). Home: 02.6. No-go: 02.7. Also: the Windows peak-memory game-bridge test (`thePeakResidentMemoryOfTheProcessIsKnown`) got a fix on 2026-11-30 (`K32GetProcessMemoryInfo`, commit 99dace6). It failed on `main` too, and it has not yet run on Windows: CI run 46373829091 could not start the game-bridge jobs because of an account billing limit. Confirm it on the next CI run with game-bridge jobs.
-- **Carried from 02.5 (open decision, 2026-12-01; `02.5-SPIKE.md` "Contact diagnosis" and "Cap and ridge-split experiment").** Home: 02.6.
-  - *The equal-age trench and the capped synthetic drive.* At a converging seam of equal-age ocean the lower label always wins the claims (`Claim::beats`), so the other plate loses ocean, and the contact setups' synthetic drive, capped per face, falls with it (plate 1 to 0.72-0.90 of its drive). Left for now (user 2026-12-01). Open decision for 02.6: unequal ocean ages so the downgoing side is physical, or a drive that does not fall when a plate subducts. The ridge split (new ridge ocean shared evenly, `c63b3c1`) is done; this is the trench half.
-  - *Weak-band width in km, not cells* (logged 2026-12-01, Extension Gate A). The bands are `plates::BAND_CELLS` = 2 cells a side on every grid, so their width in km, and with it the drive the calibration needs, changes with the grid; that is the cause of the 512-vs-256 contact-bar flip (02.5-SPIKE.md "Extension Gate A" section 1). Set the band width in km.
-  - *Where weak bands come from in a real world run* (logged 2026-12-01). The range and rift tests of plan 07 placed their weak bands by hand; a world run needs a source for them (old sutures, rifts, inherited strength).
-  - *Progress readout during world creation* (user 2026-12-01, with DEC-P25-03). Whenever creation runs past a few minutes, a progress readout during world creation is a requirement, because people wait on a pregen.
-  - *Solver speed research, on hold* (user 2026-12-02). The 1 Myr seed run needed about 6,500 solver passes per solve (40.6 s) against about 1,100 (8.8 s) in the two-plate contact test, so creation was about 97 min. Research leads (rigid-plate deflation, removing plate interiors from the solve, Newton-Krylov, Krylov recycling, matrix-free stencil, threads; GPU ruled out) are in the doc "02.6 research: making the lithosphere solver faster" (https://claude.ai/artifact/SsLPM4JBpykX3aTC7kib7f). Not to be acted on until the seed-run diagnosis (02.5-SPIKE.md "Seed run diagnosis") and the go/no-go.
+- **Carried from 02.5 (2026-12-01/02; `02.5-SPIKE.md`).** The plate-physics items (trench tie, band width in km, solver speed research) are parked with the spike on `spike/02.5-plate-physics` (tag `spike-02.5-final`) and apply only if plate physics is revisited. Where weak bands come from and the progress readout go to 02.7.
+  - *The equal-age trench and the capped synthetic drive.* At a converging seam of equal-age ocean the lower label always wins the claims (`Claim::beats`), so the other plate loses ocean, and the contact setups' synthetic drive, capped per face, falls with it (plate 1 to 0.72-0.90 of its drive). Left for now (user 2026-12-01). Parked with the spike (was an open decision for the old 02.6): unequal ocean ages so the downgoing side is physical, or a drive that does not fall when a plate subducts. The ridge split (new ridge ocean shared evenly, `c63b3c1`) is done; this is the trench half.
+  - *Weak-band width in km, not cells* (logged 2026-12-01, Extension Gate A; parked with the spike, and worth applying to the 02.7 sheet's weak zones). The bands are `plates::BAND_CELLS` = 2 cells a side on every grid, so their width in km, and with it the drive the calibration needs, changes with the grid; that is the cause of the 512-vs-256 contact-bar flip (02.5-SPIKE.md "Extension Gate A" section 1). Set the band width in km.
+  - *Where weak bands come from in a real world run* (logged 2026-12-01; home 02.7). The range and rift tests of plan 07 placed their weak bands by hand; a world run needs a source for them (old sutures, rifts, inherited strength).
+  - *Progress readout during world creation* (user 2026-12-01, with DEC-P25-03; home: whichever phase first makes creation run long, at latest 02.7). Whenever creation runs past a few minutes, a progress readout during world creation is a requirement, because people wait on a pregen.
+  - *Solver speed research, on hold* (user 2026-12-02). The 1 Myr seed run needed about 6,500 solver passes per solve (40.6 s) against about 1,100 (8.8 s) in the two-plate contact test, so creation was about 97 min. Research leads (rigid-plate deflation, removing plate interiors from the solve, Newton-Krylov, Krylov recycling, matrix-free stencil, threads; GPU ruled out) are in the doc "02.6 research: making the lithosphere solver faster" (https://claude.ai/artifact/SsLPM4JBpykX3aTC7kib7f). Parked with the spike after the no-go.
   - *Plate-free thin sheet on the kinematic line* (2026-12-02, after DEC-P25-04). New module `tethys-engine/src/stages/sheet/`, written fresh from tag `spike-02.5-final` without the plate path (no merge, no cherry-pick): `6e7f8b9` sheet core (grid, `sheet.*` params, power-law solve, GPE, crust transport), `ade914c` multigrid + Anderson path (`sheet.solver`), `5495f99` landform setups, detectors and `tethys sheet`. Byte-identical to `tethys spike` for the indenter, Houseman-England, weak zone and rift at 384 / cap 100 on both solvers.
 
 **Scope:**
@@ -449,7 +452,72 @@ Plans (waves run one after another: they share one working tree with no worktree
 **Wave 9** *(blocked on Wave 8 completion)*
 - [~] 02.5-09-PLAN.md — (only the go/no-go recorded; determinism not run) Determinism (threads, macOS against arm64 Docker Linux), no-world-change proof, the go/no-go evidence table and the user's recorded go or no-go
 
-### Phase 02.6: Physical engine: history swap (INSERTED)
+### Phase 02.6: Room to breathe (INSERTED, replanned 2026-12-02)
+
+**Goal:** On the kinematic history, continents are separated by real seas and land is spread across the map: plates slow on contact in proportion to it instead of freezing, dispersing pieces do not jam, and the attractors and the cut stop piling land in the middle. The history rules are re-tuned behind world-only `history` settings; `physical.rules = kinematic` stays frozen and today's Physical stays selectable as the pinned legacy setting (DEC-P25-05).
+**Requirements**: TBD
+**Depends on:** Phase 02.5 (no-go recorded)
+**Plans:** 1 plan (more after the measure step)
+**Context:** `.planning/phases/02.6-room-to-breathe/02.6-CONTEXT.md`; audit and order in `.planning/KINEMATIC-REPLAN.md`.
+
+**Order (DEC-P25-06):**
+1. Measure only: room-to-breathe lines in `tethys report --world`, today's Physical pinned, the "before" numbers and renders on seeds 1, 2 and 2444543505858278042, the audit's two guesses tested, cut options with renders. Stop for the user; the bars are revisited.
+2. Contact rule: slowing in proportion to contact, overlap turned into thickening, welded partners slow; world path only. Then a three-seed flyover, and the remaining steps are re-ranked from it.
+3. Dispersal geometry and the start layout.
+4. Attractors and the cut (change the cut, keep no continent sliced by the border).
+5. Land fraction only if the flyover asks for more sea, within 25-35 % (DEC-P22-06).
+
+**Success Criteria** (starting bars, revisited after step 1; median and worst over the three seeds at the default width):
+  1. Speed-rule stalled (10 Myr mean under 5 mm/yr) under 25 % at 60 Myr and under 40 % at the end.
+  2. Median sea gap at least 500 km, and the worst sea gap above a floor set from the "before" numbers; the share of coast facing open sea is reported.
+  3. Land spread middle/rim at most 1.2, and breakup: at least 3 continents of 40,000 km2 or more with the largest under 50 % of the land.
+  4. Land share stays in 25-35 %; no continent is sliced by the border; the kinematic and legacy pins, the per-tile pins and ENG-08 hold; game columns equal viewer columns; creation within DEC-P25-03.
+  5. The user flies before and after on the three seeds and judges room to breathe better and the other four rules no worse (human gate). Numbers support the flyover and do not replace it.
+
+Plans:
+- [ ] 02.6-01-PLAN.md - Measure only: room-to-breathe report lines, legacy pin, the "before" on three seeds with renders, guesses, bars and cut options
+
+### Phase 02.7: Thin-sheet belts, plateaus and rifts (INSERTED, replanned 2026-12-02)
+
+**Goal:** Belts, plateaus and rifts come from the plate-free thin sheet (`tethys-engine/src/stages/sheet/`, carried from the spike) driven by kinematic plate motion at converging and diverging boundaries, instead of fixed zone widths.
+**Requirements**: TBD
+**Depends on:** Phase 02.6 (a sheet driven by frozen plates sees no convergence)
+**Plans:** 0 plans
+
+**Scope to settle in discuss-phase:** the coupling (kinematic velocities as boundary conditions through the sheet's `Frame`), where weak zones come from (old sutures, rifts), band widths in km, the cost at the default width against DEC-P25-03 with a progress readout if creation runs long, the 02.4 target rows re-measured on moving plates, the WR-02 remainder, and belt width, length and body-height report lines (the old 02.7 belt baseline is the "before").
+
+**Success Criteria** (draft): belt bodies wider and higher than the old 02.7 baseline on the three seeds; plateaus and rifts appear without rules naming them; pins, ENG-08 and the creation bar hold; three-seed before/after flyover judged on the five rules (human gate).
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 02.7 to break down)
+
+### Phase 02.8: Interiors, foothills, belt edges, islands (INSERTED, replanned 2026-12-02)
+
+**Goal:** Land stops reading flat at Minecraft scale and belts rise as walls with foothills in front; mid-size continental islands and continuous island arcs exist; every range can be crossed. Carries the goal, baseline and scope of the superseded 02.7 (block-scale relief, foothills, old worn ranges, gentle uplands, passes, island arcs, mid-size islands, the microcontinent test), now on the kinematic history with the 02.7 sheet.
+**Requirements**: TBD
+**Depends on:** Phase 02.7
+**Plans:** 0 plans
+
+**Success Criteria** (draft): the superseded 02.7 criteria 1, 4, 5 and 6 (block-scale roughness, passes, old worn belt and domed upland, islands against the kinematic baseline), pins and ENG-08, and a three-seed before/after flyover judged on the five rules (human gate).
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 02.8 to break down)
+
+### Phase 02.9: Strength with memory (INSERTED, optional, replanned 2026-12-02)
+
+**Goal:** Strength weakens with strain and heals, applied to the 02.7 sheet, so rifts reuse old sutures and old belts reactivate without a rule. Started only by a user decision after 02.8.
+**Requirements**: TBD
+**Depends on:** Phase 02.8
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD
+
+## Superseded scopes (2026-12-02, DEC-P25-06)
+
+The three sections below are the scopes planned for the physical history before the 02.5 no-go. They are kept for the record and are not active; their content moved as described in the shared context's "Outcome" bullet.
+
+### Superseded: old Phase 02.6, Physical engine: history swap (INSERTED)
 
 **Goal:** The physical history builds whole worlds through the existing pipeline. A world setting selects it, the kinematic history stays selectable as the baseline, and both can be flown side by side on the same seed.
 **Requirements**: TBD
@@ -476,9 +544,9 @@ Plans (waves run one after another: they share one working tree with no worktree
   5. The user flies both histories on seeds 1 and 2444543505858278042 and judges the physical one no worse overall and better on belt bodies and on room to breathe (human gate).
 
 Plans:
-- [ ] TBD (run /gsd-plan-phase 02.6 to break down)
+- (superseded, not planned)
 
-### Phase 02.7: Physical engine: belts, foothills and old ranges (INSERTED)
+### Superseded: old Phase 02.7, Physical engine: belts, foothills and old ranges (INSERTED; content now in Phase 02.8)
 
 **Goal:** Land stops reading as a tilted plain at Minecraft scale, and the history leaves mountain belts with enough width, length and crustal mass that Phase 3 erosion can carve them into good ranges: high walls with foothills in front, old worn ranges, gentle uplands, and passes through all of them. This carries the goal of the earlier Phase 02.4. Tectonics delivers the uplift and mass budget; erosion (Phase 3) delivers the final shapes.
 **Requirements**: TBD
@@ -519,9 +587,9 @@ Plans:
   7. The user flies the viewer and walks in game on both seeds and judges the five rules, and that the land no longer reads flat and the belts read as future ranges (human gate).
 
 Plans:
-- [ ] TBD (run /gsd-plan-phase 02.7 to break down)
+- (superseded, not planned)
 
-### Phase 02.8: Physical engine: lithosphere with memory (INSERTED, optional)
+### Superseded: old Phase 02.8, Physical engine: lithosphere with memory (INSERTED, optional; now Phase 02.9)
 
 **Goal:** Lithosphere strength evolves: rock weakens where it is strained and heals slowly, so rifts reuse old sutures and old belts reactivate without a rule. If boundaries stay stable, fixed plate outlines can be dropped.
 **Requirements**: TBD
@@ -534,7 +602,7 @@ Plans:
   3. The user judges the result at least as good as 02.7 on the five rules (human gate).
 
 Plans:
-- [ ] TBD (run /gsd-plan-phase 02.8 to break down)
+- (superseded, not planned)
 
 ### Phase 3: Rivers Drain the Continent
 **Goal**: Rivers evolve with the finite world’s terrain and exposed rock. Headwaters join into trunks, rivers incise valleys and plateaus, and each system reaches the sea or a lake. The viewer and report show how the network formed and how its water levels connect.
@@ -614,10 +682,11 @@ Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 2.1 → 2.2 → 2.2
 | 02.2. Finite World (INSERTED) | 7/7 | Complete    | 2026-11-27 |
 | 02.2.1. In-game World Creation UI (INSERTED) | 0/TBD | Deferred (waits for finite worlds in the mod) | - |
 | 02.4. Physical Engine: Layered Mantle and Subduction (INSERTED) | 5/5 | Complete    | 2026-11-29 |
-| 02.5. Physical Engine: Lithosphere Spike (INSERTED) | 6/9 | In Progress | - |
-| 02.6. Physical Engine: History Swap (INSERTED) | 0/TBD | Not started | - |
-| 02.7. Physical Engine: Belts, Foothills and Old Ranges (INSERTED) | 0/TBD | Not started | - |
-| 02.8. Physical Engine: Lithosphere with Memory (INSERTED, optional) | 0/TBD | Not started | - |
+| 02.5. Physical Engine: Lithosphere Spike (INSERTED) | 7/9 (08 partial, 09 go/no-go only) | Closed: no-go | 2026-12-02 |
+| 02.6. Room to Breathe (INSERTED) | 0/1+ | Planned (measure step running) | - |
+| 02.7. Thin-sheet Belts, Plateaus and Rifts (INSERTED) | 0/TBD | Not started | - |
+| 02.8. Interiors, Foothills, Belt Edges, Islands (INSERTED) | 0/TBD | Not started | - |
+| 02.9. Strength with Memory (INSERTED, optional) | 0/TBD | Not started | - |
 | 3. Rivers Drain the Continent | 0/TBD | Not started | - |
 | 4. Climate and Coasts, Scenes Emerge | 0/TBD | Not started | - |
 | 5. Block-Scale World | 0/TBD | Not started | - |
