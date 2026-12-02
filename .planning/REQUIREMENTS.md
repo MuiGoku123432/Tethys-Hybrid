@@ -92,6 +92,20 @@ Scope of milestone v1.0 (the POC, DEC-05). Each maps to exactly one roadmap phas
 - [ ] **PHY-03**: Game columns equal viewer columns with 0 differences; ENG-08 manifests and determinism hold; creation stays inside 10 min and 16 GB at the default width.
 - [x] **PHY-04**: The user flies seeds 2444543505858278042 and 1 and judges swells, volcanic chains and arcs no worse than before against the four rules.
 
+### Physical engine: lithosphere spike (Phase 02.5)
+
+The spike runs outside the world pipeline (no world key, no saved world changes). Every go/no-go and cost number is taken at the default width; smaller grids are smoke tests.
+
+- [x] **LIT-01**: Before any new compute, the 02.4 physical history is profiled at the default width: where the time over the 240 s bar goes, the headroom under 10 min with 1 and 4 region workers, peak memory with 4 workers against 16 GB, and byte-identical output with 1 and 4 workers; the user then picks 4 region workers by default or a revised history bar, and the spike's time bar is restated against creation under 10 min.
+- [x] **LIT-02**: A vertically integrated power-law (n = 3) thin viscous sheet on the wrapped grid, built from England and McKenzie's corrected force balance (with the 1983 correction's T_kk term), with a GPE body force, a strength map as a spatially varying coefficient and crust thickening by mass balance; its analytic unit tests pass; it runs through `tethys spike`.
+- [x] **LIT-03**: Rigid oceanic plates are constraints in the same solve (translation only for a plate that wraps the torus), driven by slab pull from the 02.4 slab ledger, ridge push from GPE, mantle traction from the 02.4 solve and basal drag; collision resistance is the sheet's own stress; each plate's force decomposition is reported.
+- [ ] **LIT-04**: Indenter, weak-zone and rift setups at the default width on the sheet grid that meets the time budget show a belt at least 300 km wide with ground at least 2 km high over at least 200 km behind it, a range at least 500 km from the nearest plate boundary standing at least 1,000 m above the ground on both sides and at least 200 km long, and a rift with crust thinned by at least 30 % over at least 50 km by 300 km, each printed by a report line beside a render; the indenter is sanity-checked against Houseman and England (1986); a missed bar is rerun at half and quarter the cell size on the small grid and recorded as a resolution or physics miss.
+- [ ] **LIT-05**: Contact test, speeds before and after reported: a small contact (about 0.2 % of the continental area) leaves both plates at 80 % or more of their earlier speed; a large head-on contact (at least a quarter of the facing margin) slows both more than the small case and neither stops (10 Myr mean under 5 mm/yr) within 20 Myr; slowing scales with contact size.
+- [ ] **LIT-06**: One seed run from the kinematic t=0 supercontinent with the seaways closed (internal plate boundaries as old sutures), no attractors and no scripted rifts, with a starting slab ring reported as a starting condition, reports whether the supercontinent breaks up on its own, the median sea gap, land in the middle against the rim, the share of plates stalled (10 Myr mean under 5 mm/yr) and, separately, slowed (under 25 % of their own best 10 Myr speed), and plate speeds against about 20-100 mm/yr, beside the same numbers for the kinematic history of that seed.
+- [ ] **LIT-07**: Cost and peak memory of plates + sheet + mantle at the default width, measured on 384 and 512 sheet grids before any setup and for the full seed run, against the restated bar; the grid that fits is stated, or the coarser grid that does.
+- [ ] **LIT-08**: Spike output is byte-identical at 1 and N threads and between macOS and a local arm64 Docker Linux run in the CI natives image, with the CPU architecture recorded (the six-target CI run stays a 02.6 requirement).
+- [x] **LIT-09**: The user's recorded go or no-go: go leads to Phase 02.6, no-go takes the ROADMAP fallback.
+
 ### Measurement
 
 - [ ] **PERF-01**: Wall-clock time and peak memory for one continent at 4k, 8k and 16k (cores used noted) are recorded by a repeatable command with no pass threshold; the speed target is then set from these measurements (DEC-08).
@@ -206,16 +220,25 @@ Which phases cover which requirements. Each requirement maps to exactly one phas
 | PHY-02 | Phase 02.4 | Complete |
 | PHY-03 | Phase 02.4 | Pending |
 | PHY-04 | Phase 02.4 | Complete |
+| LIT-01 | Phase 02.5 | Complete |
+| LIT-02 | Phase 02.5 | Complete |
+| LIT-03 | Phase 02.5 | Complete |
+| LIT-04 | Phase 02.5 | Met at 384 (no budget grid: the seed run missed cost) |
+| LIT-05 | Phase 02.5 | Failed at the calibrated drag (small contact 70 %) |
+| LIT-06 | Phase 02.5 | Failed (no breakup, 97 % stalled) |
+| LIT-07 | Phase 02.5 | Failed (creation about 1 h 55 min) |
+| LIT-08 | Phase 02.5 | Not run (no-go) |
+| LIT-09 | Phase 02.5 | Complete (no-go, 2026-12-02) |
 
 VWR-02, VWR-03 and VWR-04 were refined for the native viewer in Phase 01.1 (D-14).
 
 COL-02's per-continent lookup is superseded for the mod by FWG-01 and FWG-03 (Phase 02.3); the engine per-tile path stays as a test harness.
 
 **Coverage:**
-- v1 requirements: 68 total
-- Mapped to phases: 68
+- v1 requirements: 77 total
+- Mapped to phases: 77
 - Unmapped: 0
 
 ---
 *Requirements defined: 2026-11-18*
-*Last updated: 2026-11-29 in Phase 02.4 (MAN, SUB, PHY added)*
+*Last updated: 2026-11-30 in Phase 02.5 planning (LIT added)*

@@ -1,19 +1,19 @@
 ---
 gsd_state_version: "1.0"
 milestone: v1.0
-current_phase: "02.4"
-current_phase_name: "Physical engine: layered mantle and subduction"
+current_phase: "02.5"
+current_phase_name: "Physical engine: lithosphere spike"
 status: phase_complete
-stopped_at: Phase 02.4 complete (flyover approved 2026-11-29); 02.5 not started
-last_updated: "2026-11-30T01:27:35.017Z"
-last_activity: 2026-11-29
-last_activity_desc: Phase 02.4 flyover approved; open items carried to 02.5-02.7
-state_head: 38fb6626c1a0fd96d4c052184ff76c05c6a8dd23
+stopped_at: "02.5 no-go recorded (DEC-P25-04); kinematic replan awaiting user review"
+last_updated: "2026-12-01T03:29:09.850Z"
+last_activity: 2026-12-02
+last_activity_desc: "02.5 spike closed with a no-go; plate physics parked on spike/02.5-plate-physics"
+state_head: 3b13f47b8a6bad6cc472a7a5a5b9e4a365281975
 progress:
   total_phases: 17
-  completed_phases: 4
-  total_plans: 60
-  completed_plans: 58
+  completed_phases: 5
+  total_plans: 69
+  completed_plans: 65
 milestone_name: POC
 ---
 
@@ -24,12 +24,13 @@ milestone_name: POC
 See: .planning/PROJECT.md (updated 2026-11-21)
 
 **Core value:** Geography first, terrain second: a seed becomes a whole continent whose landforms are consequences of simulated processes, and what the viewer inspects is exactly what Minecraft builds.
-**Current focus:** Phase 02.5 — Physical engine: lithosphere spike (not started; waits on the 02.4 code review and the six-target CI comparison)
+**Current focus:** Replan for the kinematic engine (crowding first), after the 02.5 no-go on 2026-12-02 (DEC-P25-04). The proposal waits for the user's review before anything is built.
 
 ## Current Position
 
-Phase: 02.4 (Physical engine: layered mantle and subduction) — COMPLETE
-Plan: 5 of 5
+Phase: 02.5 (Physical engine: lithosphere spike) — CLOSED, NO-GO 2026-12-02 (DEC-P25-04)
+Plan: 1-7 complete; 08 partly run; 09 only the go/no-go
+Previous: Phase 02.4 COMPLETE (5 of 5)
 Status: Complete 2026-11-29 (approved: no worse than kinematic, architecture sound, three target rows open). Next: Phase 02.5 (not started)
 U14 (more mountain ranges): plans 02.2-01 to 02.2-07 complete. 02.2-06 (Colorado platform plateaus, scaled lift to a 1.5-2 km target top, world key fix) and 02.2-07 (Altiplano: choice A, wedge widened 2.5 times via world_params, fold taper in wide retro-arc belts; world 8, broad 11, region 10) both had their flyovers approved on 2026-11-27. Next: Phase 02.2 close-out (verification)
 Last activity: 2026-11-29 — Phase 02.4 flyover approved
@@ -124,6 +125,12 @@ Progress: [███░░░░░░░] 33%
 | Phase 02.4 P02 | 49 min | 2 tasks | 11 files |
 | Phase 02.4 P03 | long | 2 tasks | 12 files |
 | Phase 02.4 P04 | 2 h | 2 tasks | 11 files |
+| Phase 02.5 P01 | 100min | 3 tasks | 6 files |
+| Phase 02.5 P02 | 40 min | 2 tasks | 11 files |
+| Phase 02.5 P03 | 45 min | 3 tasks | 13 files |
+| Phase 02.5 P04 | 150m | 2 tasks | 7 files |
+| Phase 02.5 P05 | 1h | 2 tasks | 8 files |
+| Phase 02.5 P06 | 10h (5 default-width runs of 1.8 h side by side, three designs) | 2 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -271,6 +278,22 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 02.4]: 02.4-04: the uplift rate is a snapshot difference over about 20 Myr and measures 0.7-2.0 m/Myr (positive p99) on the gate seeds, far under the 50-150 target; snapshot_myr cannot reach it (any window 10-60 Myr gives p99 under 7), so no repair was applied
 - [Phase 02.4]: 02.4-04: the hotspot track sink uses the nearest segment of the polyline after dropping volcanoes within 10 km of a younger one, so a plume over a plate at rest keeps its ground unsunk; sink capped at half the ground's height
 - [Phase 02.4]: 02.4-04: Mantle::traction is a separate method over the tau kernel row (i k-hat, k=0 and axis Nyquist zeroed); rate, age, traction, tracks and sink are not in the history sidecar
+- [Phase 02.5]: DEC-P25-01: 4 region workers by default, history gate bar 520 s, spike bar S = 507.8 s (user 2026-11-30)
+- [Phase 02.5]: 02.5-02: the indenter is a conveyor of S0 sheet fed through the box wall, everything outside a 3,000 km box is a fixed zero-velocity frame (geometry assumed); preconditioner packs u + i v into one complex transform
+- [Phase 02.5]: 02.5-03: budget grid 512 cells of 14.4 km with contrast cap 10 (P = 282 s against S = 507.8 s; 512 with cap 30 is 527 s); sheet and 384-cell mantle grid need a 4/3 resampling in plans 05 and 08
+- [Phase 02.5]: 02.5-03: continental GPE body force -grad Gamma added to every sheet solve; spike timing is read by the CLI from SpikeEvent callbacks, the engine does no timing
+- [Phase 02.5]: 02.5-04: plates are exact constraints in the sheet solve (reduced PCG, plate rows are the force balance); finite volume carries the crust excess over the oceanic base in plated runs
+- [Phase 02.5]: 02.5-04: plate labels move by per-plate gathered displacement committed in whole cells; gaps take the nearest claimed cell's label; s_min_m 20 km above s_break_m 15 km
+- [Phase 02.5]: Plan 02.5-05: compensation depth 300 km (not 150) so the 100 Myr thermal anomaly is inside the column; oceanic column cools including crust
+- [Phase 02.5]: Plan 02.5-05: ridge push 4.0e12 N/m at 100 Myr; margin force of a continent on ocean is 2.25e12 N/m (ridge age) up to 6.3e12 (100 Myr), the plan's 1e12 bound is unreachable in its own model, flagged for plan 08
+- [Phase 02.5]: Plan 02.5-05: slab length is the slab a cell swallowed in its episode (integral of closing), not closing x episode; trenches need relative motion from the last solve (first solve has none)
+- [Phase 02.5]: 02.5-06: contact synthetic drive calibrated to ~50 mm/yr before contact (DRIVE_FACTOR 6.5 over the lone-plate drag force), because at 1 the plates crawl at 0.3 mm/yr against their own edge bands; plates 2,300 km, bounded fixed-force drive
+- [Phase 02.5]: 02.5-06: contact test result at default width: plates speed up 1.6-2.6x at contact; small bar met in the wrong direction, large and scaling bars missed; LIT-05 left unchecked; go/no-go is the user's
+- [Phase 02.5]: DEC-P25-02 (user 2026-12-01): plated solves clamp viscosity around a fixed reference (creep at 1e-15 /s, 2.75e27 Pa s), not the cells' geometric mean; the indenter keeps the mean
+- [Phase 02.5]: Extension (user 2026-12-01): the spike is extended once, in gates with a stop after each: Gate A (today's solver: why the contact bars flip between 512 and 256, the contact test at 384 / cap 100 / 1 Myr with the ridge split, plan 07's landforms and Houseman-England at 384 / cap 100 / 1 Myr), Gate B (solver prototype), Gate C (last). After Gate C or any failed gate the answer is go or no-go, never another extension. The equal-age trench and capped drive are left open for 02.6 (unequal ocean ages, or a drive that does not fall when a plate subducts)
+- [Phase 02.5]: Gate A PASS (2026-12-01): the 512/256 contact-bar flip is the calibrated drive's size, set by the 2-cell band width in km (controls: 1-cell bands at 256 behave like 512; the 512 drive at 256 removes the response); at 384 / cap 100 / 1 Myr with the ridge split the contact test meets all three bars (small 91/84 % raw, 91/91 % per drive), shapes hold, 1 Myr matches 0.5 Myr at 256; plan 07 at 384 / cap 100 / 1 Myr: belt, range and rift pass; 384 / cap 100 costs ~150 s per plated solve on today's solver (seed run ~6.3 h); Gate B not started
+- [Phase 02.5]: DEC-P25-03 (user 2026-12-01): creation bar at most 60 min at the default width, ideally 12-20 min (worlds are pregenerated); Gate B kill line T_seed < 3,507.8 s (creation = 92.2 s + T_seed), ideal 627.8-1,107.8 s; per solve over 150 solves under 23.4 s, ideally 4.2-7.4 s; replaces the 508 s line for Gate B
+- [Phase 02.5]: Gate B PASS (2026-12-02): multigrid + Anderson sheet solver (`lithosphere.solver = multigrid`, default stays fft, byte-identical) matches the default solver at 384 / cap 100 / 1 Myr (plate speeds within 6e-4, bars and belt lines identical, 1 vs 4 threads bit-identical); plated solve 150 s -> 8.8 s; measured creation 23.5 min at 1 Myr (T_seed 1,316 s), 12.6 min at 2 Myr (T_seed 663 s, bars and shapes hold at 2 Myr); Newton assessed, not built; 512 timing blocked by the session's permission check; Gate C not started
 
 ### Pending Todos
 
@@ -316,6 +339,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-30T01:27:34.781Z
-Stopped at: 02.4-05 Tasks 1-2 done; Task 3 flyover checkpoint awaiting the user
-Resume file: .planning/phases/02.4-physical-engine-layered-mantle-and-subduction/02.4-05-SUMMARY.md
+Last session: 2026-12-01T03:29:09.563Z
+Stopped at: Extension Gate B done (PASS, 2026-12-02); stop before Gate C
+Resume file: None
