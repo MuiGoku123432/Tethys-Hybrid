@@ -1579,21 +1579,29 @@ fn plate_motions(plates: &[Plate], comp: &Composite, motion: &[RecentMotion]) ->
         .collect()
 }
 
-/// The plates stalled over the window that ends at `t_myr`.
+/// The plates stalled over the window that ends at `t_myr`, and every
+/// plate's realised motion over it.
 fn stall_sample(
     t_myr: f64,
     plates: &[Plate],
     comp: &Composite,
     motion: &[RecentMotion],
-) -> StallSample {
+) -> (StallSample, MotionWindow) {
     let mut sized = motion.to_vec();
     sized.resize(plates.len(), RecentMotion::default());
     let all = plate_motions(plates, comp, &sized);
-    StallSample {
-        t_myr,
-        stalled: all.iter().filter(|m| m.stalled).count(),
-        plates: all.iter().filter(|m| m.cells > 0).count(),
-    }
+    (
+        StallSample {
+            t_myr,
+            stalled: all.iter().filter(|m| m.stalled).count(),
+            plates: all.iter().filter(|m| m.cells > 0).count(),
+        },
+        MotionWindow {
+            t_myr,
+            realised_mm_yr: all.iter().map(|m| m.realised_mm_yr).collect(),
+            owns_cells: all.iter().map(|m| m.cells > 0).collect(),
+        },
+    )
 }
 
 /// Seconds in a (Julian) year: mm/yr times 1e-3 over this is m/s.
@@ -1852,6 +1860,9 @@ pub struct WorldHistory {
     /// Plates stalled in each full `RECENT_MOTION_MYR` window of the history,
     /// in time order, the last window ending at the present.
     pub stall_samples: Vec<StallSample>,
+    /// Every plate's realised speed in the same windows: a measurement for
+    /// stalled and slowed shares over time (it changes no history bit).
+    pub motion_windows: Vec<MotionWindow>,
     /// Every moment a plate became stalled.
     pub stall_onsets: Vec<StallOnset>,
     /// How much of the slab mass was laid down by stalled downgoing plates;
@@ -1887,6 +1898,18 @@ pub struct StallSample {
     pub stalled: usize,
     /// Plates owning cells at the end of the window.
     pub plates: usize,
+}
+
+/// Every plate's realised motion over one `RECENT_MOTION_MYR` window.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MotionWindow {
+    /// History time at the end of the window, Myr.
+    pub t_myr: f64,
+    /// Realised speed of each plate over the window (`PlateMotion::
+    /// realised_mm_yr`), mm/yr, in rank order.
+    pub realised_mm_yr: Vec<f64>,
+    /// Whether each plate owns cells at the end of the window.
+    pub owns_cells: Vec<bool>,
 }
 
 /// The moment a plate became stalled (its wall share fell to 0 after a step
@@ -2341,6 +2364,7 @@ pub fn run_world_reporting(
     let recent_steps = ((RECENT_MOTION_MYR / dt).ceil() as usize).max(1);
     let mut motion: Vec<RecentMotion> = Vec::new();
     let mut stall_samples: Vec<StallSample> = Vec::new();
+    let mut motion_windows: Vec<MotionWindow> = Vec::new();
     let mut diag = WallDiag::default();
     let mut phase = Phase::Dispersal(world.centre);
     let mut together: Vec<(u8, u8)> = Vec::new();
@@ -2428,12 +2452,10 @@ pub fn run_world_reporting(
         if from_end.is_multiple_of(recent_steps) {
             if motion.iter().any(|m| m.steps >= recent_steps) {
                 window_realised = motion.iter().map(RecentMotion::realised_scale).collect();
-                stall_samples.push(stall_sample(
-                    (step + 1) as f64 * dt,
-                    &plates,
-                    &comp,
-                    &motion,
-                ));
+                let (sample, window) =
+                    stall_sample((step + 1) as f64 * dt, &plates, &comp, &motion);
+                stall_samples.push(sample);
+                motion_windows.push(window);
             }
             if from_end > 0 {
                 motion.iter_mut().for_each(|m| *m = RecentMotion::default());
@@ -2564,6 +2586,7 @@ pub fn run_world_reporting(
         mantle: mantle_diag,
         plate_motion,
         stall_samples,
+        motion_windows,
         stall_onsets: diag.onsets,
         slab_stall,
     }
