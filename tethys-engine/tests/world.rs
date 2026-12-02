@@ -991,6 +991,147 @@ fn kinematic_broad_heights_match_the_pinned_baseline() {
     assert_eq!(hash, KINEMATIC_BROAD_SEED1, "kinematic broad heights moved");
 }
 
+/// `history_hash` and, on top of it, every field the physical rules add: the
+/// present dynamic topography, uplift rate and age, basal traction, hotspot
+/// sink, the plumes and the trench margins.
+fn physical_history_hash(h: &WorldHistory) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(history_hash(h).as_bytes());
+    let mut put = |v: f64| {
+        hasher.update(&v.to_bits().to_le_bytes());
+    };
+    let p = &h.present;
+    for field in [
+        &p.dynamic_topography_m,
+        &p.uplift_rate_m_myr,
+        &p.uplift_age_myr,
+        &p.hotspot_sink_m,
+    ] {
+        let values = field.as_deref().unwrap_or(&[]);
+        put(values.len() as f64);
+        values.iter().copied().for_each(&mut put);
+    }
+    let (tx, tz) = p.basal_traction_pa.clone().unwrap_or_default();
+    for field in [&tx, &tz] {
+        put(field.len() as f64);
+        field.iter().for_each(|&v| put(f64::from(v)));
+    }
+    for r in &h.plumes {
+        for v in [
+            r.at.0,
+            r.at.1,
+            r.born_myr,
+            r.flux_kg_s,
+            r.plate_mm_yr,
+            r.nominal_mm_yr,
+        ] {
+            put(v);
+        }
+    }
+    for m in &h.margins {
+        put(m.cell as f64);
+        for v in [m.v_up, m.v_sub, m.v_roll, m.v_trench, m.dip_deg, m.arc_km] {
+            put(v);
+        }
+        put(f64::from(m.regime));
+        put(m.cause as u8 as f64);
+        put(f64::from(m.over));
+        put(f64::from(m.down));
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
+/// The default (Physical) configuration of `seed` at `width` blocks.
+fn physical_config(seed: u64, width: i64) -> WorldConfig {
+    let mut overrides = Overrides::default();
+    overrides
+        .set("world_map.world_width_blocks", &width.to_string())
+        .expect("valid override");
+    WorldConfig::resolve(seed, &overrides).expect("resolves")
+}
+
+/// Threads for the legacy pins: `TETHYS_PIN_THREADS` when set (run them at 1
+/// and at N), else every core.
+fn pin_threads() {
+    match std::env::var("TETHYS_PIN_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+    {
+        Some(n) if n > 0 => tethys_engine::par::set_threads(n),
+        _ => all_threads(),
+    }
+}
+
+/// `physical_history_hash` of the default (Physical) world history of each
+/// gate seed at 98,304 blocks, recorded in phase 02.6 plan 01 before any
+/// history rule was re-tuned (from a `git archive` of 754884f built outside
+/// the repository).
+const PHYSICAL_LEGACY_HISTORY_GATE_SEEDS: [(u64, &str); 3] = [
+    (
+        1,
+        "edaadae691e633186b8a381b30608bf7e94789a6a6ff6abb55d8e744d26c2e92",
+    ),
+    (
+        2,
+        "e78608aae61ef22a4e541699be5841ec2cd1c2fafae2577ed7e7564fa29edfc1",
+    ),
+    (
+        2444543505858278042,
+        "f50afc5042b892d05c293e45ab19b4b05b43711ad2faca6a660da42450363a24",
+    ),
+];
+
+/// blake3 of the broad height (f32, little-endian) of seed 1 at 98,304 blocks
+/// with the default (Physical) rules, recorded with the hashes above.
+const PHYSICAL_LEGACY_BROAD_SEED1: &str =
+    "3af892e5accfc058bcb36190f792036fd609a704c5ed76dab66ac121f2777339";
+
+/// The legacy setting of DEC-P25-05: today's Physical world history (02.4
+/// mantle and subduction on the kinematic history) stays reproducible bit for
+/// bit while the history rules are re-tuned behind world-only `history`
+/// settings.
+#[test]
+#[ignore = "three 98,304-block physical world histories; run with --ignored"]
+fn physical_legacy_histories_match_the_pinned_baseline_on_the_gate_seeds() {
+    pin_threads();
+    let hashes: Vec<(u64, String)> = PHYSICAL_LEGACY_HISTORY_GATE_SEEDS
+        .iter()
+        .map(|&(seed, _)| {
+            let config = physical_config(seed, 100_000);
+            let h = world_history(&config.spec, &config.tectonics, &config.physical)
+                .expect("world history runs");
+            (seed, physical_history_hash(&h))
+        })
+        .collect();
+    eprintln!("physical legacy histories: {hashes:?}");
+    for ((seed, hash), (_, pinned)) in hashes.iter().zip(PHYSICAL_LEGACY_HISTORY_GATE_SEEDS) {
+        assert_eq!(hash, pinned, "seed {seed}: physical legacy history moved");
+    }
+}
+
+/// The legacy setting of DEC-P25-05: today's Physical broad heights of seed 1
+/// at 98,304 blocks stay bit for bit.
+#[test]
+#[ignore = "a 98,304-block physical world history and a broad pass; run with --ignored"]
+fn physical_legacy_broad_heights_match_the_pinned_baseline() {
+    pin_threads();
+    let config = physical_config(1, 100_000);
+    let h = world_history(&config.spec, &config.tectonics, &config.physical)
+        .expect("world history runs");
+    let crop = Crop::from_history(&h, &config.spec.geometry);
+    let broad = broad_pass(&config.spec, &h, &crop, &config.broad).expect("broad pass runs");
+    let mut hasher = blake3::Hasher::new();
+    for v in &broad.height {
+        hasher.update(&v.to_le_bytes());
+    }
+    let hash = hasher.finalize().to_hex().to_string();
+    eprintln!("physical legacy broad seed 1: {hash}");
+    assert_eq!(
+        hash, PHYSICAL_LEGACY_BROAD_SEED1,
+        "physical legacy broad heights moved"
+    );
+}
+
 /// The width in blocks of the gate worlds: `TETHYS_GATE_WIDTH` when set, else
 /// 100,000 (snapped to 98,304).
 fn gate_width() -> i64 {
