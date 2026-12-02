@@ -8,6 +8,8 @@ pub mod crust;
 pub mod preview;
 pub mod region;
 pub mod relief;
+/// The plate-free thin sheet: not a pipeline stage (no `PIPELINE` entry, no world key).
+pub mod sheet;
 pub mod tectonics;
 pub mod uplift;
 

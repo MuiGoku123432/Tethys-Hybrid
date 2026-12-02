@@ -17,7 +17,7 @@ use crate::pipeline::{EngineError, Inputs, LayerSpec, Stage, StageCtx, WorldSpec
 
 pub mod features;
 pub mod history;
-mod mantle;
+pub(crate) mod mantle;
 mod physical;
 mod plates;
 pub(crate) mod rules;

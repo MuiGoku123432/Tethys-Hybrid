@@ -377,7 +377,7 @@ impl MixedRadixFft {
     /// y[t s + k p s + q] = (sum over r of x[q + s (k + r m)] w_p^(r t)) w_len^(k t),
     /// a decimation in frequency whose output is already in natural order
     /// when the last pass ends.
-    pub(super) fn transform(&self, re: &mut [f64], im: &mut [f64], inverse: bool) {
+    pub(crate) fn transform(&self, re: &mut [f64], im: &mut [f64], inverse: bool) {
         let n = self.n;
         assert!(
             re.len() == n && im.len() == n,
