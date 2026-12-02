@@ -12,6 +12,11 @@
 //! world key and no cache. It is written under the engine's determinism rules
 //! (`libm`, fixed-order reductions, results independent of the thread count).
 //!
+//! The spike's landform setups (the indenter, the Houseman and England
+//! sweeps, the weak zone and the rift) and their belt, range and rift
+//! detectors come with it ([`run`], [`belt`], [`range`], [`rift`]); `tethys
+//! sheet` runs them and writes their report lines, renders and field dumps.
+//!
 //! Source status (02.5 D-19). The force balance is derived from England and
 //! McKenzie's assumptions with the 1983 correction's `T_kk` term
 //! (`d_j T_ij + d_i T_kk = d_i Gamma - t_i`, Newtonian form
@@ -22,15 +27,27 @@
 
 mod gpe;
 mod grid;
+mod measure;
 mod multigrid;
 mod params;
+mod setups;
 mod solver;
 mod transport;
 
 use std::fmt;
 
 pub use grid::SheetGrid;
+pub use measure::{
+    BELT_MIN_WIDTH_KM, Belt, PLATEAU_MIN_ELEVATION_M, PLATEAU_MIN_KM,
+    RANGE_MIN_BOUNDARY_DISTANCE_KM, RANGE_MIN_LENGTH_KM, RANGE_MIN_RELIEF_M, RIFT_MIN_LENGTH_KM,
+    RIFT_MIN_THINNING, RIFT_MIN_WIDTH_KM, Range, Rift, SheetFields, Verdict, belt, elevation_m,
+    flatness, l20_km, range, rift, strain_rate_invariant, transcurrent_share,
+};
 pub use params::{SheetParams, SheetSolver};
+pub use setups::{
+    Domain, HE_AR, HE_N, HeCase, IndenterPlace, Setup, houseman_england_b_ref, indenter_place, run,
+    weak_zone_boundary,
+};
 
 use solver::{Constraints, Sheet};
 

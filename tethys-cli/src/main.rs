@@ -1,6 +1,7 @@
 //! `tethys`: command-line front door to the Tethys engine.
 
 mod serve;
+mod sheet;
 mod world_report;
 
 use std::io::Write;
@@ -63,6 +64,9 @@ enum Cmd {
     /// Run the whole-world plate history for SEED on the wrapped domain, write a coarse
     /// world PNG and print the outline, travel and collision gate statistics.
     WorldTectonics(WorldTectonicsArgs),
+    /// Run a landform setup of the plate-free thin sheet outside the world pipeline:
+    /// report lines, PNGs and field dumps under --out (no world key, no cache).
+    Sheet(sheet::SheetArgs),
     /// Create a finite world and build its regions in the background.
     #[command(subcommand)]
     World(WorldCmd),
@@ -405,6 +409,13 @@ fn main() -> ExitCode {
             }
         },
         Cmd::Serve(args) => match serve::run(args.port, args.cache) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("error: {message}");
+                ExitCode::FAILURE
+            }
+        },
+        Cmd::Sheet(args) => match sheet::run_sheet(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("error: {message}");
