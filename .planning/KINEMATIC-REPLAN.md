@@ -1,6 +1,6 @@
 # Replan: improving the kinematic engine (proposal, 2026-12-02)
 
-**Status: proposal for the user's review. Nothing here is built, and ROADMAP.md is not changed yet.** It follows the 02.5 no-go (DEC-P25-04). Source: the read-only audit of 2026-12-02 (02.4-SURVEY.md, the 02.1-02.4 flyover notes, 02.5-SPIKE.md and the code). Code line numbers are from that audit.
+**Status: reviewed by the user 2026-12-02 (answers in section 6; recorded as DEC-P25-05 and DEC-P25-06).** Section 6 overrides sections 1-5 where they differ. It follows the 02.5 no-go (DEC-P25-04). Source: the read-only audit of 2026-12-02 (02.4-SURVEY.md, the 02.1-02.4 flyover notes, 02.5-SPIKE.md and the code). Code line numbers are from that audit.
 
 ## 1. The decision to reopen: "the kinematic rule is not re-tuned"
 
@@ -103,3 +103,13 @@ The old 02.8 (strength that weakens with strain and heals), now applied to the s
 4. The border band: relax the 0.02 bar, or change the cut, when land spreads toward the rim?
 5. Land fraction: keep DEC-P22-06's 25-35 % band?
 6. Phase numbering: reuse 02.6-02.9 as above, or new numbers?
+
+## 6. User answers (2026-12-02)
+1. DEC-P25-05 accepted as worded.
+2. (a) and (b) merged, freeze first, the measure-only plan before any change.
+3. The three bars accepted as starting points, plus a **breakup bar** (at least 3 continents of 40,000 km2 or more, the largest under 50 % of the land, because the middle-to-rim ratio passes on a single blob) and a **floor on the worst sea gap** (number proposed from the "before" measurements). All bars are revisited after the measure-only step.
+4. **Change the cut, don't only relax the bar.** The intent stays: no continent sliced by the border. After the measure step, options with renders (for example straddling continents kept wholly in or wholly out).
+5. Keep the 25-35 % land band (DEC-P22-06).
+6. Reuse 02.6-02.9; mark the old 02.6-02.8 scopes superseded and fix references to them (spacing checks, islands now in 02.8).
+7. **Change to 02.6:** a three-seed flyover right after the contact rule (step 2), before the dispersal and attractor work; the remaining steps are re-ranked from what it shows.
+8. Go ahead with the measure-only plan once the thin-sheet carry-over reports byte-identical; stop after the "before" numbers and renders.
