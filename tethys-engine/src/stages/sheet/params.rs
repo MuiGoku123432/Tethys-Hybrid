@@ -50,6 +50,24 @@ pub struct SheetParams {
     pub picard_tol: f64,
     /// Most Picard passes per solve.
     pub picard_max: u32,
+    /// The sheet solver: `fft` (the default: damped Picard passes, each a
+    /// conjugate gradient preconditioned by the FFT inverse of the
+    /// constant-coefficient operator) or `multigrid` (02.5 Extension Gate B:
+    /// Anderson-accelerated passes, each preconditioned by a multigrid V-cycle
+    /// of the operator itself; the grid must halve down to 16 cells or fewer).
+    pub solver: SheetSolver,
+}
+
+/// Which solver the sheet uses (`sheet.solver`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SheetSolver {
+    /// Damped Picard with the FFT-preconditioned conjugate gradient.
+    #[default]
+    Fft,
+    /// Anderson-accelerated Picard with the multigrid-preconditioned
+    /// conjugate gradient.
+    Multigrid,
 }
 
 impl Default for SheetParams {
@@ -70,6 +88,7 @@ impl Default for SheetParams {
             e_floor_s: 1e-18,
             picard_tol: 3e-2,
             picard_max: 30,
+            solver: SheetSolver::Fft,
         }
     }
 }
@@ -115,6 +134,12 @@ impl SheetParams {
             return Err(error(
                 "solve_myr",
                 format!("myr / solve_myr must round to 1..={MAX_SOLVES}"),
+            ));
+        }
+        if self.solver == SheetSolver::Multigrid && !super::multigrid::grid_supported(self.grid) {
+            return Err(error(
+                "grid",
+                "must halve down to 16 cells or fewer for the multigrid solver".to_owned(),
             ));
         }
         if !(1..=5000).contains(&self.pcg_max) {
@@ -188,5 +213,24 @@ mod tests {
             };
             assert_eq!(p.validate().expect_err("not smooth").field, "sheet.grid");
         }
+    }
+
+    #[test]
+    fn the_solver_is_read_from_its_section_and_checks_the_grid() {
+        let overrides = Overrides::from_json_bytes(br#"{"sheet":{"solver":"multigrid"}}"#)
+            .expect("a well-formed document");
+        let (p, _): (SheetParams, _) =
+            resolve_section(overrides.section("sheet"), "sheet").expect("a known value");
+        assert_eq!(p.solver, SheetSolver::Multigrid);
+        p.validate().expect("512 halves to 16");
+        // 360 halves to 45: too large a coarsest grid for the dense solve.
+        let p = SheetParams { grid: 360, ..p };
+        assert_eq!(p.validate().expect_err("no coarsest").field, "sheet.grid");
+        SheetParams {
+            solver: SheetSolver::Fft,
+            ..p
+        }
+        .validate()
+        .expect("the FFT path takes 360");
     }
 }

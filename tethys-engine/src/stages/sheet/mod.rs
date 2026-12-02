@@ -22,6 +22,7 @@
 
 mod gpe;
 mod grid;
+mod multigrid;
 mod params;
 mod solver;
 mod transport;
@@ -29,7 +30,7 @@ mod transport;
 use std::fmt;
 
 pub use grid::SheetGrid;
-pub use params::SheetParams;
+pub use params::{SheetParams, SheetSolver};
 
 use solver::{Constraints, Sheet};
 
@@ -295,5 +296,147 @@ mod tests {
         let grid = SheetGrid::new(64, 64.0 * 20_000.0);
         let err = run_frame(grid, &small(), (&Vice, true), &|_| {}).expect_err("mismatch");
         assert!(matches!(err, SheetError::Params(_)), "{err}");
+    }
+
+    /// A ram 1,500 km wide held at the west wall of a 3,000 km box in a
+    /// rigid frame, pushing east at 50 mm/yr (the indenter of the landform
+    /// setups before its front advances): prescribed faces that make the
+    /// right-hand side large against the change one Picard pass makes.
+    struct Ram {
+        box_start: usize,
+        box_cells: usize,
+        rows: (usize, usize),
+    }
+
+    impl Ram {
+        fn new(grid: &SheetGrid) -> Ram {
+            let cells_of = |km: f64| (km * 1000.0 / grid.cell_m).floor() as usize;
+            let (box_cells, width) = (cells_of(3_000.0), cells_of(1_500.0));
+            let box_start = (grid.m - box_cells) / 2;
+            let first = box_start + (box_cells - width) / 2;
+            Ram {
+                box_start,
+                box_cells,
+                rows: (first, first + width),
+            }
+        }
+    }
+
+    impl Frame for Ram {
+        fn fix_faces(&self, grid: &SheetGrid, _t_myr: f64, w: &mut [f64]) -> Vec<bool> {
+            let inside = self.box_start..self.box_start + self.box_cells;
+            let mut fixed = vec![true; w.len()];
+            for j in inside.clone() {
+                for i in inside.clone() {
+                    fixed[grid.u_at(i, j)] = i == self.box_start;
+                    fixed[grid.v_at(i, j)] = j == self.box_start;
+                }
+            }
+            for (face, &is_fixed) in fixed.iter().enumerate() {
+                if is_fixed {
+                    w[face] = 0.0;
+                }
+            }
+            let speed = 50.0 * 1e-3 / (SECONDS_PER_MYR / 1e6);
+            for j in self.rows.0..self.rows.1 {
+                w[grid.u_at(self.box_start, j)] = speed;
+            }
+            fixed
+        }
+    }
+
+    /// The ram on `m` cells over the 3,686.4 km domain with the settings `p`.
+    fn ram(m: usize, p: &SheetParams) -> SheetOutput {
+        let grid = SheetGrid::new(m, 3_686_400.0);
+        run_frame(grid, p, (&Ram::new(&grid), true), &|_| {}).expect("runs")
+    }
+
+    /// Every number of an output as bits: floats by `to_bits`, so a sign of
+    /// zero or a last-place difference counts.
+    fn bits(out: &SheetOutput) -> Vec<u64> {
+        let fields = [
+            &out.thickness_m,
+            &out.initial_thickness_m,
+            &out.velocity_m_s.0,
+            &out.velocity_m_s.1,
+        ];
+        let mut all: Vec<u64> = fields
+            .iter()
+            .flat_map(|f| f.iter().map(|x| x.to_bits()))
+            .collect();
+        for s in &out.stats {
+            all.extend([
+                u64::from(s.solve),
+                s.t_myr.to_bits(),
+                u64::from(s.picard),
+                u64::from(s.pcg),
+                s.residual.to_bits(),
+                s.clamped.to_bits(),
+            ]);
+        }
+        all
+    }
+
+    #[test]
+    fn both_solver_paths_are_bit_identical_on_one_and_four_threads() {
+        for solver in [SheetSolver::Fft, SheetSolver::Multigrid] {
+            let p = SheetParams {
+                grid: 64,
+                myr: 2.0,
+                solver,
+                ..small()
+            };
+            crate::par::set_threads(1);
+            let one = ram(64, &p);
+            crate::par::set_threads(4);
+            let four = ram(64, &p);
+            crate::par::set_threads(1);
+            assert_eq!(one.stats.len(), 2);
+            assert!(
+                bits(&one) == bits(&four),
+                "{solver:?}: the thread count changed the bits"
+            );
+        }
+    }
+
+    #[test]
+    fn the_multigrid_path_meets_the_picard_stop_and_matches_the_fft_path() {
+        // Prescribed faces make the right-hand side large against the change a
+        // pass makes: a loose solve measured on it alone stopped before moving
+        // and the passes ran to the cap (02.5 de5e1e8). The multigrid path must
+        // stop on its own test, within Gate B's tolerance of the default path
+        // (the Picard stop, 0.03 in ln H, allows a 3 % ratio in viscosity).
+        let p = SheetParams {
+            solver: SheetSolver::Multigrid,
+            contrast_cap: 100.0,
+            grid: 96,
+            ..small()
+        };
+        let mg = ram(96, &p);
+        let fft = ram(
+            96,
+            &SheetParams {
+                solver: SheetSolver::Fft,
+                ..p.clone()
+            },
+        );
+        for s in &mg.stats {
+            assert!(s.picard < p.picard_max, "solve {} ran to the cap", s.solve);
+        }
+        let change = fft
+            .thickness_m
+            .iter()
+            .zip(&fft.initial_thickness_m)
+            .fold(0.0f64, |m, (s, s0)| m.max((s - s0).abs()));
+        let diff = mg
+            .thickness_m
+            .iter()
+            .zip(&fft.thickness_m)
+            .fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
+        assert!(change > 0.0);
+        assert!(
+            diff <= 0.03 * change,
+            "thickness differs by {diff} of {change} m"
+        );
     }
 }

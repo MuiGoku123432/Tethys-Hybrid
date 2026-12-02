@@ -123,7 +123,7 @@ fn basis(s: f64, sp: f64) -> [[f64; 4]; 4] {
 
 /// LU factors of a dense square matrix (row-major, `n` x `n`) with partial
 /// pivoting in fixed order, and the row permutation.
-struct Lu {
+pub(crate) struct Lu {
     n: usize,
     a: Vec<f64>,
     perm: Vec<usize>,
@@ -131,7 +131,7 @@ struct Lu {
 
 impl Lu {
     /// Factors `a`, or `None` when a pivot is zero or not finite.
-    fn factor(mut a: Vec<f64>, n: usize) -> Option<Lu> {
+    pub(crate) fn factor(mut a: Vec<f64>, n: usize) -> Option<Lu> {
         let mut perm: Vec<usize> = (0..n).collect();
         for col in 0..n {
             let mut best = col;
@@ -162,7 +162,7 @@ impl Lu {
     }
 
     /// Solves `A x = b`.
-    fn solve(&self, b: &[f64]) -> Vec<f64> {
+    pub(crate) fn solve(&self, b: &[f64]) -> Vec<f64> {
         let n = self.n;
         let mut x: Vec<f64> = self.perm.iter().map(|&p| b[p]).collect();
         for row in 1..n {

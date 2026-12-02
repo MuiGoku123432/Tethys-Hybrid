@@ -7,10 +7,12 @@
 //! right-hand side, and the search directions and the preconditioned residual
 //! are zero there.
 
-use super::SheetParams;
 use super::grid::SheetGrid;
+use super::multigrid::Multigrid;
+use super::{SheetParams, SheetSolver};
 use crate::par::{fill_runs, map_ranges};
 use crate::stages::crust::MixedRadixFft;
+use crate::stages::tectonics::mantle::Lu;
 
 /// `a . b` over two face vectors: one partial per row run, then the partials
 /// summed in row order, so the value does not depend on the thread count.
@@ -208,6 +210,20 @@ impl System<'_> {
         w: &mut [f64],
         (tol, max_iter): (f64, u32),
     ) -> Result<CgStats, CgStats> {
+        self.solve_to(pre, rhs, w, (tol, 0.0, max_iter))
+    }
+
+    /// [`System::solve`] that also stops once the residual has fallen to
+    /// `reduce` times the warm start's: a loose solve that still answers a
+    /// change of the viscosity (a tolerance on the right-hand side alone can be
+    /// met by the warm start before the solve has moved).
+    pub fn solve_to(
+        &self,
+        pre: &impl Precondition,
+        rhs: &[f64],
+        w: &mut [f64],
+        (tol, reduce, max_iter): (f64, f64, u32),
+    ) -> Result<CgStats, CgStats> {
         let m = self.grid.m;
         let n = w.len();
         let mut aw = vec![0.0; n];
@@ -245,6 +261,7 @@ impl System<'_> {
             iterations: 0,
             residual: dot(m, &r, &r).sqrt() / b_norm,
         };
+        let tol = tol.max(reduce * stats.residual);
         while stats.residual > tol {
             if stats.iterations == max_iter {
                 return Err(stats);
@@ -406,6 +423,8 @@ pub(super) struct Sheet {
     pub picard: (f64, u32),
     /// Conjugate-gradient tolerance and iteration cap.
     pub pcg: (f64, u32),
+    /// Which solver path [`Sheet::solve`] takes.
+    pub solver: SheetSolver,
 }
 
 impl Sheet {
@@ -422,6 +441,7 @@ impl Sheet {
             contrast_cap: p.contrast_cap,
             picard: (p.picard_tol, p.picard_max),
             pcg: (p.pcg_tol, p.pcg_max),
+            solver: p.solver,
         }
     }
 
@@ -454,6 +474,9 @@ impl Sheet {
         w: &mut [f64],
         h: &mut [f64],
     ) -> Result<PicardStats, CgStats> {
+        if self.solver == SheetSolver::Multigrid {
+            return self.solve_multigrid(cons, rhs, w, h);
+        }
         let m = self.grid.m;
         let mut stats = PicardStats {
             passes: 0,
@@ -485,6 +508,171 @@ impl Sheet {
             }
         }
     }
+
+    /// The `multigrid` path of [`Sheet::solve`]: the same power-law sheet, the
+    /// same viscosity map (creep, strength, clamp) and the same stop (no
+    /// cell's `ln h` would move by `picard.0`), but each linear solve is
+    /// preconditioned by a multigrid V-cycle of the operator itself, passes far
+    /// from the stop are solved loosely (the stopping pass to `pcg.0`), and
+    /// the passes are Anderson-accelerated instead of damped by a half.
+    fn solve_multigrid(
+        &self,
+        cons: &Constraints<'_>,
+        rhs: &[f64],
+        w: &mut [f64],
+        h: &mut [f64],
+    ) -> Result<PicardStats, CgStats> {
+        let m = self.grid.m;
+        let mut stats = PicardStats {
+            passes: 0,
+            pcg: 0,
+            residual: 0.0,
+            clamped: 0.0,
+        };
+        let mut anderson = Anderson::default();
+        // The last pass's change: a pass far from the stop needs only a loose
+        // linear solve; the pass that stops is always solved to `pcg.0`.
+        let mut last_change = f64::INFINITY;
+        loop {
+            stats.passes += 1;
+            let far = last_change / (LOOSE_FROM * self.picard.0);
+            let reduce = if far > 1.0 {
+                (self.pcg.0 * far * far).min(LOOSE_TOL)
+            } else {
+                0.0
+            };
+            let pre = Multigrid::new(&self.grid, h, &self.drag, cons.fixed);
+            let system = System {
+                grid: &self.grid,
+                h_c: h,
+                drag: &self.drag,
+                fixed: cons.fixed,
+            };
+            let cg = system.solve_to(&pre, rhs, w, (self.pcg.0, reduce, self.pcg.1))?;
+            stats.pcg += cg.iterations;
+            stats.residual = cg.residual;
+            let mut h_new = self.creep.viscosity(&self.grid, w);
+            if let Some(strength) = cons.strength {
+                for (x, f) in h_new.iter_mut().zip(strength) {
+                    *x *= f;
+                }
+            }
+            let geo = geometric_mean(m, &h_new);
+            stats.clamped = clamp_contrast(m, &mut h_new, self.contrast_cap);
+            // The Picard residual in ln h.
+            let x: Vec<f64> = h.iter().map(|v| libm::log(*v)).collect();
+            let mut f = vec![0.0; h.len()];
+            let mut change = 0.0f64;
+            for c in 0..h.len() {
+                f[c] = libm::log(h_new[c]) - x[c];
+                change = change.max(f[c].abs());
+            }
+            last_change = change;
+            if (change < self.picard.0 && reduce == 0.0) || stats.passes == self.picard.1 {
+                // Leave `h` where the damped pass of the default path would.
+                for (old, new) in h.iter_mut().zip(&h_new) {
+                    *old = libm::exp(0.5 * (libm::log(*old) + libm::log(*new)));
+                }
+                return Ok(stats);
+            }
+            let next = anderson.next(m, &x, &f);
+            let (lo, hi) = (
+                libm::log(geo / self.contrast_cap),
+                libm::log(geo * self.contrast_cap),
+            );
+            for (old, next) in h.iter_mut().zip(&next) {
+                *old = libm::exp(next.clamp(lo, hi));
+            }
+        }
+    }
+}
+
+/// A pass whose predecessor moved `ln h` by `LOOSE_FROM` times the Picard
+/// tolerance or less is solved to the full PCG tolerance; further out it stops
+/// once its residual is `pcg_tol` times the square of that move over the warm
+/// start's, or [`LOOSE_TOL`] when that is larger than it.
+const LOOSE_FROM: f64 = 4.0;
+/// The loosest a pass may stop: its residual at 1/100 of the warm start's.
+const LOOSE_TOL: f64 = 1e-2;
+/// Passes the Anderson acceleration remembers.
+const ANDERSON_DEPTH: usize = 3;
+/// The share of the Picard residual each Anderson step mixes in: undamped. The
+/// Picard map of an n = 3 sheet contracts by at most (n - 1)/n = 2/3, so the
+/// half step of the default path only slows it (measured at 384 / cap 100: 7-8
+/// passes a warm solve against 11 at 0.5 and depth 5).
+const ANDERSON_MIXING: f64 = 1.0;
+
+/// Anderson acceleration of the fixed point `x = g(x)` in `ln h` (type II,
+/// least squares on the last [`ANDERSON_DEPTH`] residual differences, by the
+/// normal equations in a fixed order).
+#[derive(Default)]
+struct Anderson {
+    last: Option<(Vec<f64>, Vec<f64>)>,
+    dx: Vec<Vec<f64>>,
+    df: Vec<Vec<f64>>,
+}
+
+impl Anderson {
+    /// The next iterate from `x` and its residual `f = g(x) - x` (per cell).
+    fn next(&mut self, m: usize, x: &[f64], f: &[f64]) -> Vec<f64> {
+        if let Some((xl, fl)) = self.last.take() {
+            if self.dx.len() == ANDERSON_DEPTH {
+                self.dx.remove(0);
+                self.df.remove(0);
+            }
+            self.dx
+                .push(x.iter().zip(&xl).map(|(a, b)| a - b).collect());
+            self.df
+                .push(f.iter().zip(&fl).map(|(a, b)| a - b).collect());
+        }
+        self.last = Some((x.to_vec(), f.to_vec()));
+        let mut next: Vec<f64> = x
+            .iter()
+            .zip(f)
+            .map(|(x, f)| x + ANDERSON_MIXING * f)
+            .collect();
+        let k = self.df.len();
+        if k == 0 {
+            return next;
+        }
+        let mut gram = vec![0.0; k * k];
+        for a in 0..k {
+            for b in 0..k {
+                gram[a * k + b] = cell_dot(m, &self.df[a], &self.df[b]);
+            }
+        }
+        let trace = (0..k).fold(0.0, |acc, a| acc + gram[a * k + a]);
+        for a in 0..k {
+            gram[a * k + a] += 1e-10 * trace;
+        }
+        let rhs: Vec<f64> = self.df.iter().map(|d| cell_dot(m, d, f)).collect();
+        let Some(gamma) = Lu::factor(gram, k).map(|lu| lu.solve(&rhs)) else {
+            self.dx.clear();
+            self.df.clear();
+            return next;
+        };
+        for (g, (dx, df)) in gamma.iter().zip(self.dx.iter().zip(&self.df)) {
+            for (n, (a, b)) in next.iter_mut().zip(dx.iter().zip(df)) {
+                *n -= g * (a + ANDERSON_MIXING * b);
+            }
+        }
+        next
+    }
+}
+
+/// `a . b` over two cell fields: one partial per row, summed in row order.
+fn cell_dot(m: usize, a: &[f64], b: &[f64]) -> f64 {
+    let rows = map_ranges(m, |range| {
+        range
+            .map(|j| {
+                a[j * m..(j + 1) * m]
+                    .iter()
+                    .zip(&b[j * m..(j + 1) * m])
+                    .fold(0.0, |acc, (x, y)| acc + x * y)
+            })
+            .collect()
+    });
+    rows.iter().fold(0.0, |acc, row| acc + row)
 }
 
 #[cfg(test)]
@@ -543,6 +731,39 @@ mod tests {
             .zip(&truth)
             .fold(0.0f64, |e, (a, b)| e.max((a - b).abs()));
         assert!(err < 1e-6, "max error {err}");
+    }
+
+    #[test]
+    fn multigrid_cg_recovers_a_known_field_with_prescribed_faces() {
+        let m = 32;
+        let g = SheetGrid::new(m, m as f64 * 20_000.0);
+        let n = 2 * g.cells();
+        let h = random_lognormal(g.cells(), 7, 0.5, 3e26);
+        let truth = random(n, 8);
+        let fixed: Vec<bool> = (0..n)
+            .map(|i| i % 7 == 0 || (i % (2 * m) < 6 && i < 8 * 2 * m))
+            .collect();
+        let mut rhs = vec![0.0; n];
+        let drag = vec![6.7e14; n];
+        g.apply(&h, &drag, &truth, &mut rhs);
+        let mut w: Vec<f64> = (0..n)
+            .map(|i| if fixed[i] { truth[i] } else { 0.0 })
+            .collect();
+        let system = System {
+            grid: &g,
+            h_c: &h,
+            drag: &drag,
+            fixed: &fixed,
+        };
+        let pre = Multigrid::new(&g, &h, &drag, &fixed);
+        let stats = system
+            .solve(&pre, &rhs, &mut w, (1e-10, 200))
+            .expect("converges");
+        let err = w
+            .iter()
+            .zip(&truth)
+            .fold(0.0f64, |e, (a, b)| e.max((a - b).abs()));
+        assert!(err < 1e-6, "max error {err} after {stats:?}");
     }
 
     #[test]
