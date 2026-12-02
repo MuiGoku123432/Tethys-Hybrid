@@ -118,7 +118,7 @@ struct WorldRegionsArgs {
     #[command(flatten)]
     world: WorldGenerateArgs,
     /// Regions built at once. Output does not depend on it.
-    #[arg(long, default_value_t = 1)]
+    #[arg(long, default_value_t = 4)]
     workers: usize,
     /// Focus in playable blocks `X,Z` (default: the world centre); nearest regions
     /// build first.

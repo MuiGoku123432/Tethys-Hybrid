@@ -501,8 +501,9 @@ fn sidecars_round_trip_and_one_byte_changes_the_region_key() {
 const GATE_SEEDS: [u64; 3] = [1, 2, 2444543505858278042];
 /// Seven more seeds for the land-share check, recorded in the survey file.
 const LAND_SEEDS: [u64; 7] = [3, 5, 8, 13, 21, 34, 55];
-/// World tectonics at the default width must finish within this many seconds.
-const GATE_SECONDS: f64 = 240.0;
+/// World tectonics at the default width must finish within this many seconds: 600 s
+/// creation minus everything but the history (02.5-SPIKE.md, Budget decision, DEC-P25-01).
+const GATE_SECONDS: f64 = 520.0;
 
 fn world_at(seed: u64, width: i64) -> WorldSpec {
     let map = WorldMapParams {
