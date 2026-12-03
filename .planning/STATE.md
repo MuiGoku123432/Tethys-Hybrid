@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "02.6"
 current_phase_name: "Room to breathe (the freeze and crowding)"
 status: waiting_for_user
-stopped_at: "02.6 plan 03 (one thickening, overlap cap, dispersal options) complete; waiting for the user to pick a dispersal option and confirm the overlap rule (02.6-DISPERSAL-OPTIONS.md)"
-last_updated: "2026-12-03T17:54:11.000Z"
+stopped_at: "02.6 plan 04 (diagnoses and history.overlap = stiff on (c)) complete; waiting for the user on 02.6-STIFF.md"
+last_updated: "2026-12-03T20:00:00.000Z"
 last_activity: 2026-12-03
-last_activity_desc: "02.6-03: collision thickened once, history.overlap (keep | cap), history.dispersal.* options, 35-world comparison"
-state_head: 15feaef
+last_activity_desc: "02.6-04: travel / placement / straight-step diagnoses, history.overlap = stiff with stiff_residual and stiff_radius_km, three seeds on (c)"
+state_head: 3c3e064
 progress:
   total_phases: 17
   completed_phases: 5
-  total_plans: 70
-  completed_plans: 67
+  total_plans: 71
+  completed_plans: 68
 milestone_name: POC
 ---
 
@@ -24,12 +24,13 @@ milestone_name: POC
 See: .planning/PROJECT.md (updated 2026-11-21)
 
 **Core value:** Geography first, terrain second: a seed becomes a whole continent whose landforms are consequences of simulated processes, and what the viewer inspects is exactly what Minecraft builds.
-**Current focus:** Phase 02.6 room to breathe on the kinematic engine (DEC-P25-06): plan 03 fixed the double thickening, measured the overlap cap beside keep-all and compared dispersal options on three seeds; the user picks a dispersal option and confirms the overlap rule (nothing made default).
+**Current focus:** Phase 02.6 room to breathe on the kinematic engine (DEC-P25-06): plan 04 diagnosed the ploughing after contact, the thickening placement and the straight steps, and tested `history.overlap = stiff` on dispersal (c) against the user's targets; the user decides the next step (nothing made default).
 
 ## Current Position
 
-Phase: 02.6 (Room to breathe) — plan 03 (one thickening, overlap cap, dispersal options) COMPLETE 2026-12-03; waiting for the user to pick a dispersal option and confirm the overlap rule
-Read-out: `.planning/phases/02.6-room-to-breathe/02.6-DISPERSAL-OPTIONS.md` (recommended: `history.dispersal.budget = 0.5`, pile-up gone and both stall bars met at the median; runner-up landmass 0.50 + budget; overlap: keep recommended, cap halves the plateau but also the land; the double-thickening fix was 0.4 % of the volume).
+Phase: 02.6 (Room to breathe) — plan 04 (diagnoses, overlap = stiff on (c)) COMPLETE 2026-12-03; waiting for the user
+Read-out: `.planning/phases/02.6-room-to-breathe/02.6-STIFF.md` (89-94 % of keep's consumption comes after 200 km of travel past first contact; the straight steps are the edge of keep's widened thickening inside one plate; stiff at 100 km and residual 0.05: land above 3 km 26-33 % of land (target 5-15), median crust 40 km (50 on seed 1), domain land 20-23 %, stall bars lost; belts at contacts visible but too wide and high).
+Plan 03 read-out: `.planning/phases/02.6-room-to-breathe/02.6-DISPERSAL-OPTIONS.md` (recommended: `history.dispersal.budget = 0.5`, pile-up gone and both stall bars met at the median; runner-up landmass 0.50 + budget; overlap: keep recommended, cap halves the plateau but also the land; the double-thickening fix was 0.4 % of the volume).
 Plan 02 read-out: `.planning/phases/02.6-room-to-breathe/02.6-FLYOVER-1.md` (bars before and after, far seam, stalls over time, thickening budget, creation time, renders, cut options on land above sea, proposed re-ranking: dispersal geometry next, then the cut with the attractors, then the overlap budget and land fraction). Plan 01 read-out: `02.6-BEFORE.md`.
 
 Phase: 02.5 (Physical engine: lithosphere spike) — CLOSED, NO-GO 2026-12-02 (DEC-P25-04)
@@ -299,6 +300,7 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 02.5]: DEC-P25-03 (user 2026-12-01): creation bar at most 60 min at the default width, ideally 12-20 min (worlds are pregenerated); Gate B kill line T_seed < 3,507.8 s (creation = 92.2 s + T_seed), ideal 627.8-1,107.8 s; per solve over 150 solves under 23.4 s, ideally 4.2-7.4 s; replaces the 508 s line for Gate B
 - [Phase 02.5]: Gate B PASS (2026-12-02): multigrid + Anderson sheet solver (`lithosphere.solver = multigrid`, default stays fft, byte-identical) matches the default solver at 384 / cap 100 / 1 Myr (plate speeds within 6e-4, bars and belt lines identical, 1 vs 4 threads bit-identical); plated solve 150 s -> 8.8 s; measured creation 23.5 min at 1 Myr (T_seed 1,316 s), 12.6 min at 2 Myr (T_seed 663 s, bars and shapes hold at 2 Myr); Newton assessed, not built; 512 timing blocked by the session's permission check; Gate C not started
 - [Phase 02.6]: 02.6-02: history.contact = legacy | proportional (world-only, keyed only when not legacy); proportional factor 1/(1 + 4c/A), room term A within 400 km added so the thickening can absorb the residual; overlap thickening within 100 km, balance tolerance 1 %; proportional is not the default
+- [Phase 02.6]: 02.6-04: history.overlap = stiff (world-only): thickens within history.stiff_radius_km (100/200/400, default 200) up to the cap, returns the rest, spreads the returned volume as a virtual fill so thickness + fill = keep's thickness (the contact stiffens as under keep); history.stiff_residual (default 0.1, keep 0.2) sets the resistance under stiff only; tuned round 2 = residual 0.05, 100 km; not default
 - [Phase 02.6]: 02.6-03: under proportional the overlap thickening replaces the collision rule's nominal-rate thickening (it was 0.4 % of the volume); history.overlap = keep | cap and history.dispersal.{landmass, landmasses, budget, swirl_deg, sideways} are world-only options, legacy values bit for bit; none made default; recommended budget 0.5 with keep, user to decide
 
 ### Pending Todos
@@ -345,6 +347,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-03T17:54:11.000Z
-Stopped at: Completed 02.6-03-PLAN.md (waiting for the user to pick a dispersal option and confirm the overlap rule)
+Last session: 2026-12-03T20:00:00.000Z
+Stopped at: Completed 02.6-04-PLAN.md (waiting for the user on 02.6-STIFF.md)
 Resume file: None

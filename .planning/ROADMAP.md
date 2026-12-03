@@ -478,6 +478,7 @@ Plans:
 - [x] 02.6-01-PLAN.md - Measure only: room-to-breathe report lines, legacy pin, the "before" on three seeds with renders, guesses, bars and cut options
 - [x] 02.6-02-PLAN.md - Contact rule behind `history.contact = proportional` (legacy default), far-seam line, land-above-sea cut options, three-seed flyover (02.6-FLYOVER-1.md) and re-ranking proposal; waiting for the user
 - [x] 02.6-03-PLAN.md - Collision thickened once under proportional, `history.overlap = keep | cap` measured, dispersal options behind `history.dispersal.*` compared on three seeds (02.6-DISPERSAL-OPTIONS.md, recommended budget 0.5); waiting for the user to pick an option and confirm the overlap rule
+- [x] 02.6-04-PLAN.md - Travel-after-contact, placement and straight-step diagnoses; `history.overlap = stiff` (cap near the contact, returned volume still fills the belt) with `history.stiff_residual` / `stiff_radius_km`, judged on (c) on three seeds against the user's targets (02.6-STIFF.md); waiting for the user
 
 ### Phase 02.7: Thin-sheet belts, plateaus and rifts (INSERTED, replanned 2026-12-02)
 
