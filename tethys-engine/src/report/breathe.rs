@@ -13,8 +13,9 @@
 
 use crate::stages::tectonics::HistoryParams;
 use crate::stages::tectonics::history::{
-    AfterContact, CONTINENTAL, ContactDiag, MotionWindow, NEAR_CONTACT_KM, OnsetPlate,
-    OverlapBudget, STALLED_MIN_NOMINAL_MM_YR, STALLED_WALL_SCALE, StallOnset, WorldHistory,
+    AfterContact, CONTINENTAL, Consumer, ContactDiag, MotionWindow, NEAR_CONTACT_KM, NO_SOURCE,
+    OnsetPlate, OverlapBudget, Partner, STALLED_MIN_NOMINAL_MM_YR, STALLED_WALL_SCALE, StallOnset,
+    StallSplit, WorldHistory,
 };
 use crate::torus::{components, distance_transform, feature_transform, wrap_offset, wrap_period};
 use crate::world::cut::planned_centre;
@@ -910,7 +911,22 @@ pub struct AfterContactStats {
     /// Median contact factor in each 10 Myr window after first contact
     /// (`AFTER_CONTACT_WINDOW_MYR`), with the plates that reach it.
     pub factor_windows: Vec<(f64, usize)>,
+    /// Plates that travelled more than `TAIL_KM` (plan 02.6-05's tail).
+    pub over_tail: usize,
+    /// The `TAIL_LIST` longest travels: travel km, weld-group area km2 and
+    /// continental area km2 at the start, mean contact length km.
+    pub longest: Vec<(f64, f64, f64, f64)>,
+    /// Median weld-group area at the start, km2, and median of the mean
+    /// contact length while in contact, km.
+    pub area_km2: f64,
+    pub length_km: f64,
 }
+
+/// The travel past which a collision counts in the tail, km (plan 02.6-05:
+/// the largest one or two collisions of a world may run to 1,000 km or more).
+pub const TAIL_KM: f64 = 1000.0;
+/// How many of the longest travels the tail lists.
+pub const TAIL_LIST: usize = 3;
 
 impl AfterContactStats {
     pub fn of(plates: &[AfterContact]) -> AfterContactStats {
@@ -962,6 +978,17 @@ impl AfterContactStats {
                     (median(&mut f), count)
                 })
                 .collect(),
+            over_tail: plates.iter().filter(|p| p.travel_km > TAIL_KM).count(),
+            longest: {
+                let mut by: Vec<&AfterContact> = plates.iter().collect();
+                by.sort_by(|a, b| b.travel_km.total_cmp(&a.travel_km));
+                by.iter()
+                    .take(TAIL_LIST)
+                    .map(|p| (p.travel_km, p.area_km2, p.continental_km2, p.mean_length_km))
+                    .collect()
+            },
+            area_km2: median(&mut col(&|p| p.area_km2)),
+            length_km: median(&mut col(&|p| p.mean_length_km)),
         }
     }
 }
@@ -1089,12 +1116,266 @@ impl Placement {
     }
 }
 
-/// Plan 02.6-04's contact diagnoses of a proportional world.
+/// Plan 02.6-04's contact diagnoses of a proportional world, with plan
+/// 02.6-05's firm contact by share or length, stall split and coast belts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ContactReport {
     pub after_contact: AfterContactStats,
     pub after_firm_contact: AfterContactStats,
+    pub after_firm_length: AfterContactStats,
     pub placement: Placement,
+    pub stall_split: Vec<StallSplit>,
+    pub coast_belts: CoastBelts,
+    pub consumption: Consumption,
+}
+
+/// Who consumed the crust (plan 02.6-05): the plates under whose continents
+/// overlaps consumed it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Consumption {
+    /// Crust consumed under any continent, km2, and how many plates took it.
+    pub total_km2: f64,
+    pub plates: usize,
+    /// The `CONSUMER_LIST` largest consumers.
+    pub top: Vec<Consumer>,
+    /// Share of the total under the `CONSUMER_LIST` largest; under weld
+    /// groups larger than `drive_km2` at their first consumption; under
+    /// plates whose continent was under `MICRO_KM2` then.
+    pub top_share: f64,
+    pub large_group_share: f64,
+    pub small_continent_share: f64,
+    pub drive_km2: f64,
+}
+
+/// How many of the largest consumers the consumption line lists.
+pub const CONSUMER_LIST: usize = 5;
+
+impl Consumption {
+    /// The consumption of `d`, with groups above `drive_km2` counted as
+    /// large (0: none).
+    pub fn of(d: &ContactDiag, drive_km2: f64) -> Consumption {
+        let total: f64 = d.consumers.iter().map(|c| c.consumed_km2).sum();
+        let mut top: Vec<Consumer> = d.consumers.clone();
+        top.sort_by(|a, b| b.consumed_km2.total_cmp(&a.consumed_km2));
+        top.truncate(CONSUMER_LIST);
+        let part = |f: &dyn Fn(&Consumer) -> bool| {
+            ratio(
+                d.consumers
+                    .iter()
+                    .filter(|c| f(c))
+                    .map(|c| c.consumed_km2)
+                    .sum(),
+                total,
+            )
+        };
+        Consumption {
+            total_km2: total,
+            plates: d.consumers.len(),
+            top_share: ratio(top.iter().map(|c| c.consumed_km2).sum(), total),
+            top,
+            large_group_share: part(&|c| drive_km2 > 0.0 && c.area_km2 > drive_km2),
+            small_continent_share: part(&|c| c.continental_km2 < MICRO_KM2),
+            drive_km2,
+        }
+    }
+}
+
+/// Overlap thickening, m, from which a present land cell counts as belt
+/// (plan 02.6-05's coast belts): about 1.6 km of Airy uplift.
+pub const BELT_PLACED_M: f64 = 10_000.0;
+/// Belt cells a consumed plate must have placed most of before the coast
+/// belts list it as a belt of its own.
+pub const BELT_MIN_CELLS: usize = 10;
+/// Continental area at first loss under which a consumed plate counts as a
+/// microcontinent, km2: about 500 km across, the middle of
+/// VISION-REGISTER V28.009's mid-size islands (100-1,000 km across). Most
+/// continental plates of these worlds hold well under 1,000,000 km2, so the
+/// top of V28.009's range would call nearly every plate one.
+pub const MICRO_KM2: f64 = 250_000.0;
+/// The larger stranded-terrane threshold the weld estimate also gives, km2
+/// (about 1,000 km across, the top of V28.009's range).
+pub const TERRANE_LARGE_KM2: f64 = 1_000_000.0;
+/// A consumed plate is mostly consumed when it lost at least this share of
+/// its continental area at its first loss.
+pub const MOSTLY_CONSUMED: f64 = 0.75;
+/// Distance from a present suture within which a coast-belt cell counts as
+/// still having both sides, km: twice the stiff radius.
+pub const SUTURE_NEAR_KM: f64 = 200.0;
+/// A consumed plate is fully consumed when it ends with less than this share
+/// of its continental area at its first loss.
+pub const FULLY_CONSUMED_LEFT: f64 = 0.1;
+
+/// The belts on coasts facing open sea and what was on the other side of
+/// them (plan 02.6-05).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CoastBelts {
+    /// Present land cells within `OPEN_COAST_BAND_KM` of an open-sea coast
+    /// with at least `BELT_PLACED_M` of overlap thickening, and their placed
+    /// volume, km3.
+    pub cells: usize,
+    pub km3: f64,
+    /// Every consumed plate that placed most of at least `BELT_MIN_CELLS` of
+    /// them: its belt's cells and placed volume (km3), the plate, and the
+    /// distance from the belt to the nearest present continental crust of
+    /// that plate, km (`None` when none is left).
+    pub belts: Vec<(usize, f64, Partner, Option<f64>)>,
+    /// Shares of the coast-belt volume whose dominant source was fully
+    /// consumed; a microcontinent (under `MICRO_KM2` at first loss); a rift
+    /// sliver; with no recorded source.
+    pub fully_consumed_share: f64,
+    /// ... that lost at least `MOSTLY_CONSUMED` of its area at first loss.
+    pub mostly_share: f64,
+    pub micro_share: f64,
+    pub sliver_share: f64,
+    pub unattributed_share: f64,
+    /// Share of the coast-belt volume within `SUTURE_NEAR_KM` of a present
+    /// suture (continental crust of two plates side by side): the belt still
+    /// has both sides; the rest faces where its other side was.
+    pub paired_share: f64,
+    /// Share of the coast-belt volume on the dominant source's own crust.
+    pub own_share: f64,
+    /// Over the whole world: consumed plates, the fully consumed among them,
+    /// and of those the ones under `MICRO_KM2` and under
+    /// `TERRANE_LARGE_KM2` at first loss, with the crust they lost, km2.
+    pub partners: usize,
+    pub fully: usize,
+    pub weld_micro: (usize, f64),
+    pub weld_large: (usize, f64),
+    /// A weld at the first contact instead: every consumed plate under
+    /// `MICRO_KM2` (and under `TERRANE_LARGE_KM2`) at first loss, fully
+    /// consumed or not, with the crust it lost, km2, and its share of the
+    /// coast-belt volume.
+    pub weld_first_micro: (usize, f64, f64),
+    pub weld_first_large: (usize, f64, f64),
+    /// The domain's area, km2, and its present land (structural elevation
+    /// above 0 m), km2.
+    pub domain_km2: f64,
+    pub land_km2: f64,
+    /// Of the coast-belt volume, the share whose source is fully consumed
+    /// and under `MICRO_KM2`, and under `TERRANE_LARGE_KM2`.
+    pub weld_micro_belt_share: f64,
+    pub weld_large_belt_share: f64,
+}
+
+impl CoastBelts {
+    /// The coast belts of `d` on the `n`-cell domain of `cell_km` cells, with
+    /// `elevation_m` the coarse structural elevation.
+    pub fn of(h: &WorldHistory, d: &ContactDiag, cell_km: f64, elevation_m: &[f64]) -> CoastBelts {
+        let n = h.n;
+        let cell_km2 = cell_km * cell_km;
+        let land: Vec<bool> = elevation_m.iter().map(|&e| e > 0.0).collect();
+        let coast = open_coast_cells(&land, n, cell_km);
+        let to_coast = distance_transform(&coast, n);
+        let placed = |c: usize| d.placed_near_m[c] + d.placed_far_m[c];
+        let belt: Vec<usize> = (0..n * n)
+            .filter(|&c| {
+                land[c] && to_coast[c] * cell_km <= OPEN_COAST_BAND_KM && placed(c) >= BELT_PLACED_M
+            })
+            .collect();
+        let km3 = |m: f64| m / 1000.0 * cell_km2;
+        let suture: Vec<bool> = (0..n * n)
+            .map(|c| {
+                h.crust_type[c] == CONTINENTAL
+                    && crate::torus::neighbours4(c, n)
+                        .iter()
+                        .any(|&o| h.crust_type[o] == CONTINENTAL && h.plate_id[o] != h.plate_id[c])
+            })
+            .collect();
+        let to_suture = distance_transform(&suture, n);
+        let partner = |rank: u16| d.partners.iter().find(|p| u16::from(p.rank) == rank);
+        let fully = |p: &Partner| p.end_km2 < FULLY_CONSUMED_LEFT * p.first_km2;
+        let mut by: std::collections::BTreeMap<u16, (usize, f64)> = Default::default();
+        let total: f64 = belt.iter().map(|&c| placed(c)).sum();
+        for &c in &belt {
+            let e = by.entry(d.placed_src[c]).or_default();
+            e.0 += 1;
+            e.1 += placed(c);
+        }
+        let share = |f: &dyn Fn(Option<&Partner>, u16) -> bool| {
+            ratio(
+                by.iter()
+                    .filter(|&(&src, _)| f(partner(src), src))
+                    .map(|(_, v)| v.1)
+                    .sum(),
+                total,
+            )
+        };
+        let remnant = |rank: u8, src: u16| -> Option<f64> {
+            let mask: Vec<bool> = (0..n * n)
+                .map(|c| h.plate_id[c] == rank && h.crust_type[c] == CONTINENTAL)
+                .collect();
+            if !mask.iter().any(|&m| m) {
+                return None;
+            }
+            let dist = distance_transform(&mask, n);
+            belt.iter()
+                .filter(|&&c| d.placed_src[c] == src)
+                .map(|&c| dist[c] * cell_km)
+                .min_by(f64::total_cmp)
+        };
+        let mut belts: Vec<(usize, f64, Partner, Option<f64>)> = by
+            .iter()
+            .filter(|&(&src, v)| src != NO_SOURCE && v.0 >= BELT_MIN_CELLS)
+            .filter_map(|(&src, v)| partner(src).map(|p| (v.0, km3(v.1), *p, remnant(p.rank, src))))
+            .collect();
+        belts.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let weld = |max: f64| {
+            let set: Vec<&Partner> = d
+                .partners
+                .iter()
+                .filter(|p| fully(p) && p.first_km2 < max)
+                .collect();
+            (set.len(), set.iter().map(|p| p.lost_km2).sum::<f64>())
+        };
+        let weld_first = |max: f64| {
+            let set: Vec<&Partner> = d.partners.iter().filter(|p| p.first_km2 < max).collect();
+            (
+                set.len(),
+                set.iter().map(|p| p.lost_km2).sum::<f64>(),
+                share(&|p, _| p.is_some_and(|p| p.first_km2 < max)),
+            )
+        };
+        CoastBelts {
+            cells: belt.len(),
+            km3: km3(total),
+            belts,
+            fully_consumed_share: share(&|p, _| p.is_some_and(fully)),
+            mostly_share: share(&|p, _| {
+                p.is_some_and(|p| p.lost_km2 >= MOSTLY_CONSUMED * p.first_km2)
+            }),
+            micro_share: share(&|p, _| p.is_some_and(|p| p.first_km2 < MICRO_KM2)),
+            sliver_share: share(&|p, _| p.is_some_and(|p| p.rift_child)),
+            unattributed_share: share(&|p, src| src == NO_SOURCE || p.is_none()),
+            paired_share: ratio(
+                belt.iter()
+                    .filter(|&&c| to_suture[c] * cell_km <= SUTURE_NEAR_KM)
+                    .map(|&c| placed(c))
+                    .sum(),
+                total,
+            ),
+            own_share: ratio(
+                belt.iter()
+                    .filter(|&&c| u16::from(h.plate_id[c]) == d.placed_src[c])
+                    .map(|&c| placed(c))
+                    .sum(),
+                total,
+            ),
+            partners: d.partners.len(),
+            fully: d.partners.iter().filter(|p| fully(p)).count(),
+            weld_micro: weld(MICRO_KM2),
+            weld_large: weld(TERRANE_LARGE_KM2),
+            weld_first_micro: weld_first(MICRO_KM2),
+            weld_first_large: weld_first(TERRANE_LARGE_KM2),
+            domain_km2: (n * n) as f64 * cell_km2,
+            land_km2: land.iter().filter(|&&l| l).count() as f64 * cell_km2,
+            weld_micro_belt_share: share(&|p, _| {
+                p.is_some_and(|p| fully(p) && p.first_km2 < MICRO_KM2)
+            }),
+            weld_large_belt_share: share(&|p, _| {
+                p.is_some_and(|p| fully(p) && p.first_km2 < TERRANE_LARGE_KM2)
+            }),
+        }
+    }
 }
 
 /// The room-to-breathe numbers of one world.
@@ -1200,7 +1481,11 @@ pub fn breathe_report(h: &WorldHistory, frame: &Frame, elevation_m: &[f64]) -> B
         contact: h.contact_diag.as_ref().map(|d| ContactReport {
             after_contact: AfterContactStats::of(&d.after_contact),
             after_firm_contact: AfterContactStats::of(&d.after_firm_contact),
+            after_firm_length: AfterContactStats::of(&d.after_firm_length),
             placement: Placement::of(d, n, cell_km, elevation_m),
+            stall_split: d.stall_split.clone(),
+            coast_belts: CoastBelts::of(h, d, cell_km, elevation_m),
+            consumption: Consumption::of(d, h.history.contact_drive_km2),
         }),
     }
 }

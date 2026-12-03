@@ -8,9 +8,11 @@ use std::time::Instant;
 use tethys_engine::determinism::check_world_determinism;
 use tethys_engine::params::{COARSE_CELL_BLOCKS, WORLD_METRES_PER_BLOCK};
 use tethys_engine::report::breathe::{
-    AfterContactStats, BREAKUP_LARGEST_SHARE, BREAKUP_MIN_CONTINENTS, BreatheReport, HIGH_M,
-    ONSET_BIN_MYR, ONSET_DISTANCE_EDGES, OPEN_COAST_BAND_KM, OPEN_SEA_KM, SEAM_RING_EDGES,
-    SPEED_BAND_MM_YR, SpeedWindow,
+    AfterContactStats, BELT_MIN_CELLS, BELT_PLACED_M, BREAKUP_LARGEST_SHARE,
+    BREAKUP_MIN_CONTINENTS, BreatheReport, CONSUMER_LIST, CoastBelts, Consumption,
+    FULLY_CONSUMED_LEFT, HIGH_M, MICRO_KM2, MOSTLY_CONSUMED, ONSET_BIN_MYR, ONSET_DISTANCE_EDGES,
+    OPEN_COAST_BAND_KM, OPEN_SEA_KM, SEAM_RING_EDGES, SPEED_BAND_MM_YR, SUTURE_NEAR_KM,
+    SpeedWindow, TAIL_KM, TAIL_LIST, TERRANE_LARGE_KM2,
 };
 use tethys_engine::report::world::CONTINENT_KM2;
 use tethys_engine::report::world::{
@@ -22,12 +24,12 @@ use tethys_engine::report::world::{
     WorldReport, world_report,
 };
 use tethys_engine::stages::tectonics::history::{
-    AFTER_CONTACT_WINDOW_MYR, EventKind, FIRM_CONTACT_SHARE, LATE_TRAVEL_KM, NEAR_CONTACT_KM,
-    OVERLAP_BALANCE_TOLERANCE, RECENT_MOTION_MYR, RETRO_ARC_CODE, ROOM_RADIUS_KM,
-    STALLED_MIN_NOMINAL_MM_YR, STALLED_WALL_SCALE, THICKEN_CAP_M, THICKEN_RADIUS_KM,
-    THICKEN_WIDENINGS,
+    AFTER_CONTACT_WINDOW_MYR, EventKind, FIRM_CONTACT_KM, FIRM_CONTACT_SHARE, LATE_TRAVEL_KM,
+    LENGTH_MIN_STEP_CELLS, NEAR_CONTACT_KM, OVERLAP_BALANCE_TOLERANCE, RECENT_MOTION_MYR,
+    RETRO_ARC_CODE, ROOM_RADIUS_KM, STALLED_MIN_NOMINAL_MM_YR, STALLED_WALL_SCALE, StallSplit,
+    THICKEN_CAP_M, THICKEN_RADIUS_KM, THICKEN_WIDENINGS,
 };
-use tethys_engine::stages::tectonics::{Contact, OverlapRule};
+use tethys_engine::stages::tectonics::{Contact, ContactMeasure, OverlapRule};
 use tethys_engine::world;
 use tethys_render as render;
 
@@ -586,9 +588,11 @@ fn print_overlap(b: &BreatheReport) {
     println!(
         "history settings: contact {:?}, overlap {:?}, dispersal.landmass {}, \
          dispersal.landmasses {}, dispersal.budget {}, dispersal.swirl_deg {}, \
-         dispersal.sideways {}, stiff_residual {}, stiff_radius_km {}{} [the world-only history \
-         section; legacy: Legacy, Keep, 0.55, 1, 0, 0, 0; stiff_residual and stiff_radius_km are \
-         read only under overlap = stiff]",
+         dispersal.sideways {}, stiff_residual {}, stiff_radius_km {}, contact_measure {:?}, \
+         contact_scale_km {}, contact_drive_km2 {}{} [the world-only history section; legacy: \
+         Legacy, Keep, 0.55, 1, 0, 0, 0; stiff_residual and stiff_radius_km are read only under \
+         overlap = stiff; contact_measure under contact = proportional; contact_scale_km and \
+         contact_drive_km2 under contact_measure = length]",
         h.contact,
         h.overlap,
         h.landmass,
@@ -598,6 +602,9 @@ fn print_overlap(b: &BreatheReport) {
         h.sideways,
         h.stiff_residual,
         h.stiff_radius_km,
+        h.contact_measure,
+        h.contact_scale_km,
+        h.contact_drive_km2,
         if h.is_legacy() { " (legacy)" } else { "" }
     );
     let o = &b.overlap;
@@ -755,6 +762,250 @@ fn print_after_contact(label: &str, start: &str, a: &AfterContactStats) {
     );
 }
 
+/// Plan 02.6-05's travel after firm contact by share or length, with the
+/// tail and the contact measure in force.
+fn print_tail(b: &BreatheReport, a: &AfterContactStats) {
+    let h = &b.history;
+    let measure = match h.contact_measure {
+        ContactMeasure::Share => {
+            "contact_measure = share: the factor reads the contact share".to_owned()
+        }
+        ContactMeasure::Length => format!(
+            "contact_measure = length: the factor reads min(contact length / {} km, 1) x \
+             min(1, {} km2 / weld-group area)",
+            h.contact_scale_km, h.contact_drive_km2
+        ),
+    };
+    let longest: Vec<String> = a
+        .longest
+        .iter()
+        .map(|&(t, area, cont, len)| {
+            format!(
+                "{t:.0} km (group {:.2} M km2, continent {:.2} M km2, contact {len:.0} km)",
+                area / 1e6,
+                cont / 1e6
+            )
+        })
+        .collect();
+    println!(
+        "travel after firm contact by share or length: {} continental plates; travel to stall \
+         p50 {:.0} km, p90 {:.0} km, max {:.0} km, past {TAIL_KM:.0} km {}; time p50 {:.1} Myr, \
+         stalled {:.0} %; first p50 at {:.0} Myr; weld-group area p50 {:.2} M km2, contact length \
+         p50 {:.0} km; travel p50 small / large plates {:.0} / {:.0} km; longest {TAIL_LIST}: {} \
+         [plates of at least the wall rule's continent size from the first step their weld \
+         group's contact share reached {FIRM_CONTACT_SHARE} or its contact length \
+         {FIRM_CONTACT_KM:.0} km; contact length = the probe's hit cells, each over its step \
+         displacement (at least {LENGTH_MIN_STEP_CELLS} cell), summed over the weld group; \
+         group area = cells its plates own; travel and stall as the lines above; {measure}; \
+         diagnostic only]",
+        a.plates,
+        a.travel_km.0,
+        a.travel_km.1,
+        a.travel_km.2,
+        a.over_tail,
+        a.time_myr,
+        100.0 * a.stalled_share,
+        a.first_t_myr,
+        a.area_km2 / 1e6,
+        a.length_km,
+        a.by_size_km.0,
+        a.by_size_km.1,
+        longest.join(", ")
+    );
+}
+
+/// Plan 02.6-05's stall split at 60 Myr and at the end.
+fn print_stall_split(rows: &[StallSplit]) {
+    let at = |t: f64| {
+        rows.iter()
+            .min_by(|a, b| (a.t_myr - t).abs().total_cmp(&(b.t_myr - t).abs()))
+    };
+    let row = |r: &StallSplit| {
+        format!(
+            "{:.0} Myr: stalled {}/{} ({:.0} %), firm collision {} ({:.0} % of the plates), other \
+             {} ({:.0} %: in contact below firm {}, drawn slow without contact {}, rest {}), \
+             welded {}",
+            r.t_myr,
+            r.stalled,
+            r.plates,
+            100.0 * r.stalled as f64 / r.plates.max(1) as f64,
+            r.firm,
+            100.0 * r.firm as f64 / r.plates.max(1) as f64,
+            r.stalled - r.firm,
+            100.0 * (r.stalled - r.firm) as f64 / r.plates.max(1) as f64,
+            r.contact,
+            r.drawn_slow,
+            r.other,
+            r.welded
+        )
+    };
+    let picks: Vec<String> = [at(60.0), rows.last()]
+        .into_iter()
+        .flatten()
+        .map(row)
+        .collect();
+    println!(
+        "stall split: {} [the speed rule's stalled plates (realised mean speed over the {:.0} Myr \
+         window under {:.0} mm/yr, plates owning cells at its end) split by cause: firm collision = \
+         weld group's contact share at least {FIRM_CONTACT_SHARE} or contact length at least \
+         {FIRM_CONTACT_KM:.0} km in at least half the window's steps; in contact below firm = \
+         share or length above 0 as often; drawn slow = drawn speed under {:.0} mm/yr as often, \
+         without contact; rest = the others; welded = moving with welded rift halves in at least \
+         half the steps, any cause]",
+        picks.join("; "),
+        RECENT_MOTION_MYR,
+        STALLED_MIN_NOMINAL_MM_YR,
+        STALLED_MIN_NOMINAL_MM_YR
+    );
+}
+
+/// Plan 02.6-05's belts on coasts facing open sea, and the stranded-terrane
+/// weld estimate.
+fn print_coast_belts(c: &CoastBelts) {
+    let fully = |p: &tethys_engine::stages::tectonics::history::Partner| {
+        p.end_km2 < FULLY_CONSUMED_LEFT * p.first_km2
+    };
+    let belts: Vec<String> = c
+        .belts
+        .iter()
+        .map(|(cells, km3, p, remnant)| {
+            format!(
+                "plate {} {} cells {:.0} km3: continent {:.0} km2 at first loss ({:.0} Myr), {:.0} \
+                 km2 at the end, lost {:.0} km2 ({:.0} %), remnant {}{}{}{}",
+                p.rank,
+                cells,
+                km3,
+                p.first_km2,
+                p.first_loss_myr,
+                p.end_km2,
+                p.lost_km2,
+                100.0 * p.lost_km2 / p.first_km2.max(1.0),
+                remnant.map_or_else(|| "none".to_owned(), |d| format!("{d:.0} km away")),
+                if fully(p) { ", fully consumed" } else { "" },
+                if p.first_km2 < MICRO_KM2 {
+                    ", microcontinent"
+                } else {
+                    ""
+                },
+                if p.rift_child { ", rift sliver" } else { "" }
+            )
+        })
+        .collect();
+    println!(
+        "coast belts: {} cells, {:.0} km3; within {SUTURE_NEAR_KM:.0} km of a present suture \
+         {:.1} %, on the source's own crust {:.1} %; by dominant source: fully consumed {:.1} %, \
+         mostly consumed {:.1} %, microcontinent {:.1} %, rift sliver {:.1} %, no source {:.1} % \
+         of the volume; belts {}: {} [suture = continental crust of two plates side by side; \
+         present land (coarse structural elevation above 0 m) within \
+         {OPEN_COAST_BAND_KM:.0} km of an open-sea coast with at least {:.0} km of overlap \
+         thickening; dominant source = the plate whose consumed crust placed most of a cell's \
+         thickening (weighted majority vote); a belt = a source dominating at least \
+         {BELT_MIN_CELLS} such cells; lost = its continental crust consumed by overlaps, over its \
+         continental area at its first loss; fully consumed = ends with under {:.0} % of that \
+         area; mostly consumed = lost at least {:.0} % of it; microcontinent = under {:.0} km2 \
+         then; rift sliver = torn off by a microcontinent rift; remnant = distance from the belt \
+         to that plate's nearest present continental crust; diagnostic only]",
+        c.cells,
+        c.km3,
+        100.0 * c.paired_share,
+        100.0 * c.own_share,
+        100.0 * c.fully_consumed_share,
+        100.0 * c.mostly_share,
+        100.0 * c.micro_share,
+        100.0 * c.sliver_share,
+        100.0 * c.unattributed_share,
+        c.belts.len(),
+        if belts.is_empty() {
+            "none".to_owned()
+        } else {
+            belts.join("; ")
+        },
+        BELT_PLACED_M / 1000.0,
+        100.0 * FULLY_CONSUMED_LEFT,
+        100.0 * MOSTLY_CONSUMED,
+        MICRO_KM2
+    );
+    let pts = |km2: f64| 100.0 * km2 / c.domain_km2.max(1.0);
+    let land = |km2: f64| 100.0 * km2 / c.land_km2.max(1.0);
+    println!(
+        "stranded-terrane estimate: {} plates lost crust to overlaps, {} fully consumed; weld \
+         when fully consumed, under {:.0} km2: {} plates, {:.0} km2 kept ({:.2} points of the \
+         domain, {:.1} % of today's land), {:.1} % of the coast-belt volume; under {:.0} km2: {} \
+         plates, {:.0} km2 ({:.2} points, {:.1} %), {:.1} % of the coast-belt volume; weld at \
+         first contact, under {:.0} km2: {} plates, {:.0} km2 kept ({:.2} points, {:.1} %), {:.1} \
+         % of the coast-belt volume; under {:.0} km2: {} plates, {:.0} km2 ({:.2} points, {:.1} \
+         %), {:.1} % of the coast-belt volume [a proposal, not built: a consumed plate under the \
+         size would weld onto the overriding plate as land instead; the crust consumed from it is \
+         the area it would keep (an upper bound on the land: some would stand below sea level); \
+         its share of the coast-belt volume is what would not be built there; domain {:.0} km2, \
+         land now {:.0} km2]",
+        c.partners,
+        c.fully,
+        MICRO_KM2,
+        c.weld_micro.0,
+        c.weld_micro.1,
+        pts(c.weld_micro.1),
+        land(c.weld_micro.1),
+        100.0 * c.weld_micro_belt_share,
+        TERRANE_LARGE_KM2,
+        c.weld_large.0,
+        c.weld_large.1,
+        pts(c.weld_large.1),
+        land(c.weld_large.1),
+        100.0 * c.weld_large_belt_share,
+        MICRO_KM2,
+        c.weld_first_micro.0,
+        c.weld_first_micro.1,
+        pts(c.weld_first_micro.1),
+        land(c.weld_first_micro.1),
+        100.0 * c.weld_first_micro.2,
+        TERRANE_LARGE_KM2,
+        c.weld_first_large.0,
+        c.weld_first_large.1,
+        pts(c.weld_first_large.1),
+        land(c.weld_first_large.1),
+        100.0 * c.weld_first_large.2,
+        c.domain_km2,
+        c.land_km2
+    );
+}
+
+/// Plan 02.6-05's consumers: under whose continents the crust went.
+fn print_consumption(c: &Consumption) {
+    let top: Vec<String> = c
+        .top
+        .iter()
+        .map(|k| {
+            format!(
+                "plate {} {:.2} M km2 (group {:.2} M km2, continent {:.2} M km2 at {:.0} Myr, \
+                 travelled {:.0} km since, contact {:.0} km)",
+                k.rank,
+                k.consumed_km2 / 1e6,
+                k.area_km2 / 1e6,
+                k.continental_km2 / 1e6,
+                k.first_myr,
+                k.travel_km,
+                k.mean_length_km
+            )
+        })
+        .collect();
+    println!(
+        "consumers: {:.2} M km2 under {} plates; the {CONSUMER_LIST} largest take {:.1} %: {}; \
+         under weld groups above {:.0} km2 {:.1} %, under continents below {:.0} km2 {:.1} % \
+         [the plate whose continent each consumed cell went under; group and continental area at \
+         its first consumption; travel = realised displacement from then to the present; \
+         contact = mean contact length over the steps in contact; diagnostic only]",
+        c.total_km2 / 1e6,
+        c.plates,
+        100.0 * c.top_share,
+        top.join(", "),
+        c.drive_km2,
+        100.0 * c.large_group_share,
+        MICRO_KM2,
+        100.0 * c.small_continent_share
+    );
+}
+
 /// Plan 02.6-04's contact diagnoses (proportional rule only).
 fn print_contact(b: &BreatheReport) {
     let Some(c) = &b.contact else {
@@ -766,6 +1017,10 @@ fn print_contact(b: &BreatheReport) {
         &format!("to {FIRM_CONTACT_SHARE} or more"),
         &c.after_firm_contact,
     );
+    print_tail(b, &c.after_firm_length);
+    print_stall_split(&c.stall_split);
+    print_coast_belts(&c.coast_belts);
+    print_consumption(&c.consumption);
     let o = &b.overlap;
     let cell_km2 = b.cell_km * b.cell_km;
     println!(
