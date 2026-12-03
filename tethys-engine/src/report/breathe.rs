@@ -31,6 +31,19 @@ pub const BREAKUP_LARGEST_SHARE: f64 = 0.5;
 pub const OPEN_SEA_KM: f64 = 500.0;
 /// The plate speeds the report compares against, mm/yr (Earth's plates).
 pub const SPEED_BAND_MM_YR: (f64, f64) = (20.0, 100.0);
+/// The motion bar's band, mm/yr (DEC-P25-10): at least `MOTION_BAR_SHARE` of
+/// the plates in it over the last 10 Myr window. `SPEED_BAND_MM_YR` is
+/// reported beside it.
+pub const MOTION_BAND_MM_YR: (f64, f64) = (10.0, 100.0);
+/// The motion bar: this share of the plates in `MOTION_BAND_MM_YR`.
+pub const MOTION_BAR_SHARE: f64 = 0.5;
+/// The stall bars (DEC-P25-06, counted as DEC-P25-10 says): stalls without a
+/// firm collision under this share of the plates at `STALL_BAR_AT_MYR` and
+/// at the end.
+pub const STALL_BAR_EARLY: f64 = 0.25;
+pub const STALL_BAR_END: f64 = 0.40;
+/// History time of the early stall bar, Myr (the window ending nearest it).
+pub const STALL_BAR_AT_MYR: f64 = 60.0;
 /// Upper edges of the onset distance bins, as a share of half the domain side.
 pub const ONSET_DISTANCE_EDGES: [f64; 4] = [0.25, 0.5, 0.75, 1.0];
 /// Width of the onset time bins, Myr.
@@ -431,6 +444,9 @@ pub struct PlateSpeeds {
     pub last_fastest: f64,
     pub last_median: f64,
     pub last_in_band: usize,
+    /// Over the last window, plates inside `MOTION_BAND_MM_YR` (the motion
+    /// bar).
+    pub last_in_motion_band: usize,
     /// Over each plate's best window: the same.
     pub best_fastest: f64,
     pub best_median: f64,
@@ -453,20 +469,101 @@ pub fn plate_speeds(windows: &[MotionWindow]) -> Option<PlateSpeeds> {
                 .fold(0.0, f64::max)
         })
         .collect();
-    let in_band = |v: &[f64]| {
-        v.iter()
-            .filter(|&&s| (SPEED_BAND_MM_YR.0..=SPEED_BAND_MM_YR.1).contains(&s))
-            .count()
-    };
+    let within =
+        |v: &[f64], (lo, hi): (f64, f64)| v.iter().filter(|&&s| (lo..=hi).contains(&s)).count();
+    let in_band = |v: &[f64]| within(v, SPEED_BAND_MM_YR);
     Some(PlateSpeeds {
         plates: owners.len(),
         last_fastest: now.iter().copied().fold(0.0, f64::max),
         last_in_band: in_band(&now),
+        last_in_motion_band: within(&now, MOTION_BAND_MM_YR),
         last_median: median(&mut now),
         best_fastest: best.iter().copied().fold(0.0, f64::max),
         best_in_band: in_band(&best),
         best_median: median(&mut best),
     })
+}
+
+/// One stall bar's window (DEC-P25-10): its plates, the speed-rule stalls,
+/// and of them the firm collisions (`None` under the legacy contact rule,
+/// which logs no contact, so every stall counts against the bar).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StallBar {
+    /// History time at the end of the window, Myr.
+    pub t_myr: f64,
+    pub plates: usize,
+    pub stalled: usize,
+    pub firm: Option<usize>,
+    /// The bar: stalls without a firm collision under this share.
+    pub bar: f64,
+}
+
+impl StallBar {
+    /// Stalls without a firm collision (every stall when firm is unknown).
+    pub fn non_firm(&self) -> usize {
+        self.stalled - self.firm.unwrap_or(0)
+    }
+
+    /// Share of the plates.
+    pub fn share(&self, count: usize) -> f64 {
+        count as f64 / self.plates.max(1) as f64
+    }
+
+    /// Whether the bar holds.
+    pub fn met(&self) -> bool {
+        self.share(self.non_firm()) < self.bar
+    }
+}
+
+/// The two stall bars: the window ending nearest `STALL_BAR_AT_MYR` and the
+/// last, from the stall split when the history logged one (proportional
+/// rule) and from the speed windows otherwise.
+pub fn stall_bars(windows: &[SpeedWindow], split: Option<&[StallSplit]>) -> Vec<StallBar> {
+    let nearest = |times: &[f64]| {
+        (0..times.len()).min_by(|&a, &b| {
+            (times[a] - STALL_BAR_AT_MYR)
+                .abs()
+                .total_cmp(&(times[b] - STALL_BAR_AT_MYR).abs())
+        })
+    };
+    let picks = |len: usize, early: Option<usize>| -> Vec<(usize, f64)> {
+        let mut out = Vec::new();
+        if let Some(k) = early {
+            out.push((k, STALL_BAR_EARLY));
+        }
+        if len > 0 {
+            out.push((len - 1, STALL_BAR_END));
+        }
+        out
+    };
+    match split {
+        Some(rows) => {
+            let times: Vec<f64> = rows.iter().map(|r| r.t_myr).collect();
+            picks(rows.len(), nearest(&times))
+                .into_iter()
+                .map(|(k, bar)| StallBar {
+                    t_myr: rows[k].t_myr,
+                    plates: rows[k].plates,
+                    stalled: rows[k].stalled,
+                    firm: Some(rows[k].firm),
+                    bar,
+                })
+                .collect()
+        }
+        None => {
+            let times: Vec<f64> = windows.iter().map(|w| w.t_myr).collect();
+            picks(windows.len(), nearest(&times))
+                .into_iter()
+                .map(|(k, bar)| StallBar {
+                    t_myr: windows[k].t_myr,
+                    plates: windows[k].plates,
+                    stalled: windows[k].stalled,
+                    firm: None,
+                    bar,
+                })
+                .collect()
+        }
+    }
 }
 
 /// How two plates at a stall onset meet.
@@ -1634,6 +1731,45 @@ mod tests {
         assert_eq!((s.last_fastest, s.last_median), (30.0, 5.0));
         assert_eq!((s.best_fastest, s.best_median), (60.0, 40.0));
         assert_eq!((s.last_in_band, s.best_in_band), (1, 2));
+        // In window 3 only 30 is in either band; had window 2 been last,
+        // 10-100 mm/yr takes its 14 and 20-100 nothing.
+        assert_eq!(s.last_in_motion_band, 1);
+        let wide = plate_speeds(&windows[..2]).expect("speeds");
+        assert_eq!((wide.last_in_band, wide.last_in_motion_band), (0, 1));
+    }
+
+    /// The stall bars count only stalls without a firm collision; without a
+    /// stall split (legacy) every stall counts.
+    #[test]
+    fn stall_bars_leave_out_firm_collisions() {
+        let windows: Vec<SpeedWindow> = [10.0, 50.0, 70.0, 140.0]
+            .iter()
+            .map(|&t| SpeedWindow {
+                t_myr: t,
+                plates: 10,
+                stalled: 6,
+                slowed: 0,
+            })
+            .collect();
+        let legacy = stall_bars(&windows, None);
+        assert_eq!(legacy.len(), 2);
+        // 50 and 70 are both 10 from 60: the first wins.
+        assert_eq!((legacy[0].t_myr, legacy[1].t_myr), (50.0, 140.0));
+        assert_eq!((legacy[0].non_firm(), legacy[0].met()), (6, false));
+        let split: Vec<StallSplit> = windows
+            .iter()
+            .map(|w| StallSplit {
+                t_myr: w.t_myr,
+                plates: 10,
+                stalled: 6,
+                firm: 5,
+                ..StallSplit::default()
+            })
+            .collect();
+        let bars = stall_bars(&windows, Some(&split));
+        assert_eq!((bars[0].non_firm(), bars[0].firm), (1, Some(5)));
+        assert!(bars[0].met() && bars[1].met());
+        assert_eq!((bars[0].bar, bars[1].bar), (STALL_BAR_EARLY, STALL_BAR_END));
     }
 
     fn plate(at: (f64, f64), v: (f64, f64)) -> OnsetPlate {

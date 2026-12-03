@@ -530,8 +530,10 @@ fn vote(src: &mut u16, w: &mut f32, source: u16, add: f64) {
     }
 }
 
-/// Default radius, km, within which `history.overlap = stiff` thickens
-/// (`history.stiff_radius_km`): the first two of keep's radii
+/// Plan 02.6-04's radius, km, within which `history.overlap = stiff`
+/// thickened by default (`history.stiff_radius_km`; the frozen rule's default
+/// is 100 km, `history_params::STIFF_RADIUS_DEFAULT_KM`): the first two of
+/// keep's radii
 /// (`THICKEN_RADIUS_KM` and its first doubling). Plan 02.6-04 Task 1: under
 /// keep with dispersal (c), 62-71 % of the placed volume lands within it
 /// (median distance 146-166 km).
@@ -665,8 +667,9 @@ pub const NEAR_CONTACT_KM: f64 = 200.0;
 pub const FIRM_CONTACT_SHARE: f64 = 0.1;
 /// Contact length, km, from which a contact counts as firm when the share
 /// does not (`ContactDiag::after_firm_length`, the stall split): a tenth of
-/// `history_params::CONTACT_SCALE_KM`, as a share of 0.1 is a tenth of the
-/// front.
+/// plan 02.6-05's first contact scale (300 km), as a share of 0.1 is a tenth
+/// of the front. It stays 30 km under the frozen 100 km scale, so the stall
+/// split and the bars keep one meaning.
 pub const FIRM_CONTACT_KM: f64 = 30.0;
 /// Whether a step's contact is firm: share at least `FIRM_CONTACT_SHARE` or
 /// length at least `FIRM_CONTACT_KM`.

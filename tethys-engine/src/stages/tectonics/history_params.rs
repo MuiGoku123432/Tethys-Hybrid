@@ -152,8 +152,9 @@ pub struct HistoryParams {
     /// The contact residual under `history.overlap = stiff` (plan 02.6-04):
     /// the share of its step a plate keeps in a full head-on collision with
     /// fresh crust, which sets the contact factor's resistance
-    /// (`contact::contact_factor_with`). Default `STIFF_RESIDUAL`, half of
-    /// keep's `contact::CONTACT_RESIDUAL` (0.2): under keep with dispersal
+    /// (`contact::contact_factor_with`). Default `STIFF_RESIDUAL` (0.05, frozen
+    /// by DEC-P25-10; plan 02.6-04 started at 0.1, half of keep's
+    /// `contact::CONTACT_RESIDUAL`, 0.2): under keep with dispersal
     /// (c), 89-94 % of the crust the overlaps consume goes after a plate has
     /// travelled more than 200 km past its first contact, and the median plate
     /// travels 740-1,170 km from its first contact before it stalls. Range
@@ -163,8 +164,9 @@ pub struct HistoryParams {
     /// bytes); legacy worlds leave the section out and keep theirs.
     pub stiff_residual: f64,
     /// The radius, km, within which `history.overlap = stiff` thickens:
-    /// one of keep's radii, 100, 200 (default, `contact::STIFF_RADIUS_KM`)
-    /// or 400. Read only under `stiff`.
+    /// one of keep's radii, 100 (default, `STIFF_RADIUS_DEFAULT_KM`, frozen
+    /// by DEC-P25-10), 200 (plan 02.6-04's, `contact::STIFF_RADIUS_KM`) or
+    /// 400. Read only under `stiff`.
     pub stiff_radius_km: f64,
     /// How the contact rule measures contact (plan 02.6-05): `share`
     /// (default, plan 02.6-02) or `length`. Read only under
@@ -187,15 +189,23 @@ pub struct HistoryParams {
     pub contact_drive_km2: f64,
 }
 
-/// The default of `HistoryParams::stiff_residual`.
-pub const STIFF_RESIDUAL: f64 = 0.1;
+/// The default of `HistoryParams::stiff_residual`: the frozen contact rule's
+/// (DEC-P25-10, plan 02.6-05's round 2). Plan 02.6-04's default was 0.1;
+/// its worlds reproduce with `history.stiff_residual=0.1` set.
+pub const STIFF_RESIDUAL: f64 = 0.05;
 
-/// The default of `HistoryParams::contact_scale_km`: about a third of a
-/// mean plate's width in these worlds (54 M km2 over 60-70 plates, about
-/// 900 km across), the length over which Earth's young collisions lock a
-/// whole margin (the Alpine arc about 300 km at its Western end, Taiwan
-/// about 300 km).
-pub const CONTACT_SCALE_KM: f64 = 300.0;
+/// The default of `HistoryParams::stiff_radius_km`: the frozen contact
+/// rule's (DEC-P25-10). Plan 02.6-04's default was `contact::STIFF_RADIUS_KM`
+/// (200 km); its worlds reproduce with `history.stiff_radius_km=200` set.
+pub const STIFF_RADIUS_DEFAULT_KM: f64 = 100.0;
+
+/// The default of `HistoryParams::contact_scale_km`: the frozen contact
+/// rule's (DEC-P25-10, plan 02.6-05's round 2), a contact of 100 km giving
+/// the full residual so a large plate that runs into a small piece slows
+/// firmly. Plan 02.6-05's first default was 300 km (a third of a mean
+/// plate's width, the Alpine arc's western end); its round-1 worlds
+/// reproduce with `history.contact_scale_km=300` set.
+pub const CONTACT_SCALE_KM: f64 = 100.0;
 
 /// The default of `HistoryParams::contact_drive_km2`: a plate about 1,000
 /// km across, a little above the mean plate of these worlds; only the
@@ -213,7 +223,7 @@ impl Default for HistoryParams {
             swirl_deg: 0.0,
             sideways: 0.0,
             stiff_residual: STIFF_RESIDUAL,
-            stiff_radius_km: super::contact::STIFF_RADIUS_KM,
+            stiff_radius_km: STIFF_RADIUS_DEFAULT_KM,
             contact_measure: ContactMeasure::default(),
             contact_scale_km: CONTACT_SCALE_KM,
             contact_drive_km2: CONTACT_DRIVE_KM2,
@@ -376,7 +386,8 @@ mod tests {
         assert_eq!(p.stiff_residual, 0.2);
         // Spelled out at its default it leaves the section legacy.
         let mut alone = Overrides::default();
-        alone.set("history.stiff_residual", "0.1").expect("valid");
+        alone.set("history.stiff_residual", "0.05").expect("valid");
+        alone.set("history.stiff_radius_km", "100").expect("valid");
         let (p, _) = resolve_section::<HistoryParams>(alone.section("history"), "history")
             .expect("resolves");
         assert!(p.is_legacy());
@@ -411,7 +422,7 @@ mod tests {
         alone
             .set("history.contact_measure", "share")
             .expect("valid");
-        alone.set("history.contact_scale_km", "300").expect("valid");
+        alone.set("history.contact_scale_km", "100").expect("valid");
         alone
             .set("history.contact_drive_km2", "1000000")
             .expect("valid");

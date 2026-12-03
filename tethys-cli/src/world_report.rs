@@ -10,9 +10,10 @@ use tethys_engine::params::{COARSE_CELL_BLOCKS, WORLD_METRES_PER_BLOCK};
 use tethys_engine::report::breathe::{
     AfterContactStats, BELT_MIN_CELLS, BELT_PLACED_M, BREAKUP_LARGEST_SHARE,
     BREAKUP_MIN_CONTINENTS, BreatheReport, CONSUMER_LIST, CoastBelts, Consumption,
-    FULLY_CONSUMED_LEFT, HIGH_M, MICRO_KM2, MOSTLY_CONSUMED, ONSET_BIN_MYR, ONSET_DISTANCE_EDGES,
-    OPEN_COAST_BAND_KM, OPEN_SEA_KM, SEAM_RING_EDGES, SPEED_BAND_MM_YR, SUTURE_NEAR_KM,
-    SpeedWindow, TAIL_KM, TAIL_LIST, TERRANE_LARGE_KM2,
+    FULLY_CONSUMED_LEFT, HIGH_M, MICRO_KM2, MOSTLY_CONSUMED, MOTION_BAND_MM_YR, MOTION_BAR_SHARE,
+    ONSET_BIN_MYR, ONSET_DISTANCE_EDGES, OPEN_COAST_BAND_KM, OPEN_SEA_KM, SEAM_RING_EDGES,
+    SPEED_BAND_MM_YR, STALL_BAR_AT_MYR, SUTURE_NEAR_KM, SpeedWindow, TAIL_KM, TAIL_LIST,
+    TERRANE_LARGE_KM2, stall_bars,
 };
 use tethys_engine::report::world::CONTINENT_KM2;
 use tethys_engine::report::world::{
@@ -1270,6 +1271,7 @@ fn print_breathe(b: &BreatheReport) {
         ),
         None => println!("plate speeds: no full window [realised window mean speeds]"),
     }
+    print_bars(b);
     let bins = |d: &[usize; 5]| {
         let mut parts = Vec::new();
         let mut from = 0.0;
@@ -1347,6 +1349,106 @@ fn print_breathe(b: &BreatheReport) {
             100.0 * c.window_land.1
         ),
         None => println!("convergence move: none [the history never converges]"),
+    }
+}
+
+/// DEC-P25-10's motion bars: the stall bars count only stalls without a
+/// firm collision, firm-collision stalls stand as their own number with no
+/// ceiling, and the motion band is 10-100 mm/yr with 20-100 beside it.
+fn print_bars(b: &BreatheReport) {
+    let split = b.contact.as_ref().map(|c| &c.stall_split[..]);
+    let bars = stall_bars(&b.windows, split);
+    let met = |ok: bool| if ok { "met" } else { "missed" };
+    let firm_filter = format!(
+        "firm collision = weld group's contact share at least {FIRM_CONTACT_SHARE} or contact \
+         length at least {FIRM_CONTACT_KM:.0} km in at least half the window's steps"
+    );
+    let stall_rule = format!(
+        "stalled = realised mean speed over the {RECENT_MOTION_MYR:.0} Myr window under \
+         {STALLED_MIN_NOMINAL_MM_YR:.0} mm/yr, plates owning cells at its end; windows: the one \
+         ending nearest {STALL_BAR_AT_MYR:.0} Myr and the last"
+    );
+    let line: Vec<String> = bars
+        .iter()
+        .map(|r| {
+            format!(
+                "{:.0} Myr {}/{} ({:.0} %) under {:.0} %: {}; all stalls {} ({:.0} %)",
+                r.t_myr,
+                r.non_firm(),
+                r.plates,
+                100.0 * r.share(r.non_firm()),
+                100.0 * r.bar,
+                met(r.met()),
+                r.stalled,
+                100.0 * r.share(r.stalled)
+            )
+        })
+        .collect();
+    let legacy = split.is_none();
+    println!(
+        "stall bars: {} [stalls without a firm collision over the plates (DEC-P25-10); {stall_rule}; \
+         {firm_filter}; {}; all stalls = the old count, firm collisions included, for comparison]",
+        if line.is_empty() {
+            "no full window".to_owned()
+        } else {
+            line.join("; ")
+        },
+        if legacy {
+            "the legacy contact rule logs no contact, so every stall counts"
+        } else {
+            "from the stall split"
+        }
+    );
+    let firm: Vec<String> = bars
+        .iter()
+        .filter_map(|r| {
+            r.firm.map(|f| {
+                format!(
+                    "{:.0} Myr {f}/{} ({:.0} %)",
+                    r.t_myr,
+                    r.plates,
+                    100.0 * r.share(f)
+                )
+            })
+        })
+        .collect();
+    println!(
+        "firm-collision stalls: {} [stalled plates in a firm collision over the plates, no \
+         ceiling (DEC-P25-10); {stall_rule}; {firm_filter}]",
+        if legacy {
+            "not measured (the legacy contact rule logs no contact)".to_owned()
+        } else if firm.is_empty() {
+            "no full window".to_owned()
+        } else {
+            firm.join("; ")
+        }
+    );
+    match &b.speeds {
+        Some(s) => {
+            let share = |k: usize| k as f64 / s.plates.max(1) as f64;
+            println!(
+                "motion bar: {} of {} plates at {:.0}-{:.0} mm/yr ({:.0} %), at least {:.0} %: {}; \
+                 at {:.0}-{:.0} mm/yr {} ({:.0} %) [realised mean speed over the last \
+                 {RECENT_MOTION_MYR:.0} Myr window of the plates owning cells at the end; the bar's \
+                 band is {:.0}-{:.0} mm/yr (DEC-P25-10), the old {:.0}-{:.0} beside it]",
+                s.last_in_motion_band,
+                s.plates,
+                MOTION_BAND_MM_YR.0,
+                MOTION_BAND_MM_YR.1,
+                100.0 * share(s.last_in_motion_band),
+                100.0 * MOTION_BAR_SHARE,
+                met(share(s.last_in_motion_band) >= MOTION_BAR_SHARE),
+                SPEED_BAND_MM_YR.0,
+                SPEED_BAND_MM_YR.1,
+                s.last_in_band,
+                100.0 * share(s.last_in_band),
+                MOTION_BAND_MM_YR.0,
+                MOTION_BAND_MM_YR.1,
+                SPEED_BAND_MM_YR.0,
+                SPEED_BAND_MM_YR.1
+            );
+        }
+        None => println!("motion bar: no full window [realised window mean speeds]"),
     }
 }
 
