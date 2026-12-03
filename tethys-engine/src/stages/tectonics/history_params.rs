@@ -39,12 +39,36 @@ pub enum Contact {
     Proportional,
 }
 
+/// What becomes of continental crust an overlap consumes under the
+/// proportional contact rule (`history.overlap`; the legacy contact rule
+/// deletes it whatever this says).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlapRule {
+    /// Plan 02.6-02's rule: every metre of consumed crust thickens the
+    /// continents within `contact::THICKEN_RADIUS_KM` of the contact up to
+    /// `MAX_THICKNESS_M`, and what finds no room spreads over twice the
+    /// radius, up to `contact::THICKEN_WIDENINGS` times (1,600 km). Long
+    /// collisions so grow plateaus at the cap.
+    #[default]
+    Keep,
+    /// Thicken near the contact only: the consumed crust fills the
+    /// continents within `contact::THICKEN_RADIUS_KM` up to
+    /// `MAX_THICKNESS_M`, and the rest goes back to the mantle (on Earth the
+    /// lower crust and mantle lithosphere of a long collision sink with the
+    /// slab or delaminate). The returned volume is reported, so the budget
+    /// still balances: placed + returned = lost.
+    Cap,
+}
+
 /// The `history` parameter section (world-only).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct HistoryParams {
     /// The contact rule in force.
     pub contact: Contact,
+    /// The fate of consumed crust under the proportional contact rule.
+    pub overlap: OverlapRule,
 }
 
 impl HistoryParams {
@@ -73,7 +97,12 @@ mod tests {
         let (p, _) = resolve_section::<HistoryParams>(overrides.section("history"), "history")
             .expect("resolves");
         assert_eq!(p.contact, Contact::Proportional);
+        assert_eq!(p.overlap, OverlapRule::Keep);
         assert!(!p.is_legacy());
+        overrides.set("history.overlap", "cap").expect("valid");
+        let (p, _) = resolve_section::<HistoryParams>(overrides.section("history"), "history")
+            .expect("resolves");
+        assert_eq!(p.overlap, OverlapRule::Cap);
     }
 
     #[test]

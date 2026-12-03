@@ -9,6 +9,7 @@
 //! legacy setting never calls anything here.
 
 use super::history::CONTINENTAL;
+use super::history_params::OverlapRule;
 use super::plates::{Composite, MAX_THICKNESS_M, NO_CELL, Plate};
 use crate::noise::smoothstep;
 
@@ -203,6 +204,10 @@ pub struct OverlapBudget {
     /// one; under the proportional rule it is 0, as the overlap thickening
     /// replaces it (`CollisionParams::nominal_thickening`). A measurement.
     pub collision_m_cells: f64,
+    /// Volume of consumed crust `history.overlap = cap` returned to the
+    /// mantle (no room within `THICKEN_RADIUS_KM` of the contact), metres x
+    /// cells; 0 under `keep`, whose remainder is `unplaced_m_cells`.
+    pub returned_m_cells: f64,
 }
 
 /// The overlap budget balances when the thickening placed is within this
@@ -220,12 +225,23 @@ impl OverlapBudget {
         self.lost_m_cells += overlaps.iter().map(|o| o.thickness_m).sum::<f64>();
     }
 
-    /// Thickening placed over volume lost (1 when nothing was lost).
+    /// Thickening placed plus volume returned to the mantle, over volume
+    /// lost (1 when nothing was lost).
     pub fn balance(&self) -> f64 {
         if self.lost_m_cells > 0.0 {
-            self.thickened_m_cells / self.lost_m_cells
+            (self.thickened_m_cells + self.returned_m_cells) / self.lost_m_cells
         } else {
             1.0
+        }
+    }
+
+    /// Volume returned to the mantle over volume lost (0 when nothing was
+    /// lost).
+    pub fn returned_share(&self) -> f64 {
+        if self.lost_m_cells > 0.0 {
+            self.returned_m_cells / self.lost_m_cells
+        } else {
+            0.0
         }
     }
 }
@@ -237,8 +253,9 @@ const THICKEN_PASSES: u32 = 3;
 
 /// Spreads the volume of every overlap onto the continental crust of the
 /// composite `comp` around the overlap's cell, on the `n`-cell torus of
-/// `cell_m`-metre cells, and returns (volume placed, volume unplaced) in
-/// metres x cells.
+/// `cell_m`-metre cells, and returns (volume placed, volume left) in metres
+/// x cells: under `OverlapRule::Keep` the volume left is unplaced, under
+/// `OverlapRule::Cap` it goes back to the mantle.
 ///
 /// The overlaps are summed per world cell, then each cell's volume goes to
 /// the continental cells (of any plate: a collision belt straddles its
@@ -246,7 +263,8 @@ const THICKEN_PASSES: u32 = 3;
 /// `THICKEN_RADIUS_KM`, weighted by `smoothstep(1 - d / R)` like a collision
 /// belt and capped at `MAX_THICKNESS_M`, in up to `THICKEN_PASSES` passes over
 /// the cells that still have room; what finds none is spread again over twice
-/// the radius, up to `THICKEN_WIDENINGS` times. The volume is conserved
+/// the radius, up to `THICKEN_WIDENINGS` times (`Keep`; `Cap` never widens,
+/// so it only thickens near the contact). The volume is conserved
 /// exactly up to the unplaced remainder: every metre added to a raster cell
 /// is counted, and a raster cell two world cells map to takes both shares.
 /// Cells are visited in row-major order, so the result is deterministic.
@@ -256,6 +274,7 @@ pub(super) fn thicken(
     overlaps: &[Overlap],
     n: usize,
     cell_m: f64,
+    rule: OverlapRule,
 ) -> (f64, f64) {
     if overlaps.is_empty() {
         return (0.0, 0.0);
@@ -275,9 +294,13 @@ pub(super) fn thicken(
         (0..=THICKEN_WIDENINGS).map(|_| None).collect();
     let (mut placed, mut unplaced) = (0.0, 0.0);
     let mut targets: Vec<(usize, usize, f64)> = Vec::new();
+    let radii = match rule {
+        OverlapRule::Keep => THICKEN_WIDENINGS as usize + 1,
+        OverlapRule::Cap => 1,
+    };
     for (cell, volume) in merged {
         let mut left = volume;
-        'radii: for (k, slot) in kernels.iter_mut().enumerate() {
+        'radii: for (k, slot) in kernels.iter_mut().enumerate().take(radii) {
             if left <= 1e-6 {
                 break;
             }

@@ -11,7 +11,7 @@
 //! onsets the history records; all of it is measurement and moves no world
 //! bit.
 
-use crate::stages::tectonics::Contact;
+use crate::stages::tectonics::HistoryParams;
 use crate::stages::tectonics::history::{
     CONTINENTAL, MotionWindow, OnsetPlate, OverlapBudget, STALLED_MIN_NOMINAL_MM_YR,
     STALLED_WALL_SCALE, StallOnset, WorldHistory,
@@ -834,6 +834,51 @@ pub fn far_seam(h: &WorldHistory, sea_land: &[bool]) -> FarSeam {
     }
 }
 
+/// Heights above which the plateau line counts land, metres.
+pub const PLATEAU_HEIGHTS_M: [f64; 3] = [1000.0, 2000.0, 3000.0];
+
+/// How much of a world's land stands high, and how thick its continental
+/// crust is (plan 02.6-03: overlap thickening turned piled continents into
+/// plateaus). On the whole wrapped domain, from the coarse structural
+/// elevation (`stages::broad::domain_structural_elevation_m`) and the
+/// history's present crust thickness.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Plateau {
+    /// Share of the domain whose structural elevation is above 0 m.
+    pub land_share: f64,
+    /// Share of that land above each of `PLATEAU_HEIGHTS_M`.
+    pub above: [f64; 3],
+    /// Continental crust thickness, km: median, 90th percentile and largest
+    /// (0 without continental crust).
+    pub thickness_km: (f64, f64, f64),
+}
+
+impl Plateau {
+    /// The plateau measure of `elevation_m` (n x n) and the history's crust.
+    pub fn of(h: &WorldHistory, elevation_m: &[f64]) -> Plateau {
+        let land: Vec<f64> = elevation_m.iter().copied().filter(|&e| e > 0.0).collect();
+        let above = PLATEAU_HEIGHTS_M.map(|edge| {
+            ratio(
+                land.iter().filter(|&&e| e > edge).count() as f64,
+                land.len() as f64,
+            )
+        });
+        let mut thick: Vec<f64> = h
+            .crust_type
+            .iter()
+            .zip(&h.thickness)
+            .filter(|&(&t, _)| t == CONTINENTAL)
+            .map(|(_, &m)| m / 1000.0)
+            .collect();
+        let max = thick.iter().copied().fold(0.0, f64::max);
+        Plateau {
+            land_share: ratio(land.len() as f64, elevation_m.len() as f64),
+            above,
+            thickness_km: (quantile(&mut thick, 0.5), quantile(&mut thick, 0.9), max),
+        }
+    }
+}
+
 /// The room-to-breathe numbers of one world.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BreatheReport {
@@ -850,10 +895,12 @@ pub struct BreatheReport {
     pub speeds: Option<PlateSpeeds>,
     pub onsets: OnsetPlaces,
     pub convergence: Option<ConvergenceMove>,
-    /// The contact rule the history ran under, and the continental crust its
-    /// overlaps consumed with the thickening that became of it.
-    pub contact: Contact,
+    /// The `history` rules the history ran under, and the continental crust
+    /// its overlaps consumed with the thickening that became of it.
+    pub history: HistoryParams,
     pub overlap: OverlapBudget,
+    /// High land and crust thickness on the whole domain.
+    pub plateau: Plateau,
     /// Land and crust against the far seam, and the plates that end there.
     pub far_seam: FarSeam,
     /// Land above sea level by the same measures as `domain` and `playable`
@@ -901,11 +948,14 @@ pub fn continental_land(h: &WorldHistory) -> Vec<bool> {
     h.crust_type.iter().map(|&t| t == CONTINENTAL).collect()
 }
 
-/// [`BreatheReport`] of the history in `frame`, with `sea_land` the
-/// history's land above sea level on the coarse domain grid
-/// (`stages::broad::domain_land_above_sea`).
-pub fn breathe_report(h: &WorldHistory, frame: &Frame, sea_land: &[bool]) -> BreatheReport {
+/// [`BreatheReport`] of the history in `frame`, with `elevation_m` the
+/// history's coarse structural elevation on the domain grid
+/// (`stages::broad::domain_structural_elevation_m`; land above sea level is
+/// above 0 m).
+pub fn breathe_report(h: &WorldHistory, frame: &Frame, elevation_m: &[f64]) -> BreatheReport {
     let n = h.n;
+    let sea_land: Vec<bool> = elevation_m.iter().map(|&e| e > 0.0).collect();
+    let sea_land = &sea_land[..];
     let cell_km = h.cell_m / 1000.0;
     let land = continental_land(h);
     let (square, inside, m) = playable_grid(&land, n, frame.offset, frame.side);
@@ -921,8 +971,9 @@ pub fn breathe_report(h: &WorldHistory, frame: &Frame, sea_land: &[bool]) -> Bre
         speeds: plate_speeds(&h.motion_windows),
         onsets: onset_places(h, frame.planned, side),
         convergence: convergence_move(h, frame.planned, side),
-        contact: h.contact,
+        history: h.history.clone(),
         overlap: h.overlap,
+        plateau: Plateau::of(h, elevation_m),
         far_seam: far_seam(h, sea_land),
         sea_domain: Landscape::of(sea_land, n, cell_km, None),
         sea_playable: Landscape::of(&sea_square, m, cell_km, Some(&sea_inside)),

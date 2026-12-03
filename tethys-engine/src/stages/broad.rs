@@ -552,6 +552,13 @@ struct WorldCrust {
 /// proxy of the broad coastline, defined on the whole torus. `None` when the
 /// domain is not 2-3-5 smooth (the flexure solve needs it).
 pub fn domain_land_above_sea(h: &WorldHistory, p: &CrustParams) -> Option<Vec<bool>> {
+    domain_structural_elevation_m(h, p).map(|e| e.iter().map(|&m| m > 0.0).collect())
+}
+
+/// The coarse structural elevation, metres, behind
+/// [`domain_land_above_sea`] (land is above 0 m): analysis only, for the
+/// plateau line. `None` when the domain is not 2-3-5 smooth.
+pub fn domain_structural_elevation_m(h: &WorldHistory, p: &CrustParams) -> Option<Vec<f64>> {
     let present = &h.present;
     let correction = crust::world_flexural_correction(
         &WorldFlexureInputs {
@@ -583,7 +590,7 @@ pub fn domain_land_above_sea(h: &WorldHistory, p: &CrustParams) -> Option<Vec<bo
                     present.hotspot_sink_m.as_ref().map(|s| s[c]),
                     present.trench_depth[c],
                     p,
-                ) > 0.0
+                )
             })
             .collect(),
     )

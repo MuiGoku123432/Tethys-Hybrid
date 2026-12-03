@@ -2111,7 +2111,7 @@ mod tests {
             stall_samples: Vec::new(),
             motion_windows: Vec::new(),
             stall_onsets: Vec::new(),
-            contact: crate::stages::tectonics::Contact::Legacy,
+            history: crate::stages::tectonics::HistoryParams::default(),
             overlap: crate::stages::tectonics::history::OverlapBudget::default(),
             supercontinent_centre: (0.0, 0.0),
             convergence_start: None,

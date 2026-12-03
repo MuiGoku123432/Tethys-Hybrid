@@ -21,7 +21,7 @@ pub use super::contact::{
     THICKEN_WIDENINGS,
 };
 use super::features::{self, Feature, Features, HotspotTrack, Plume};
-use super::history_params::{Contact, HistoryParams};
+use super::history_params::{Contact, HistoryParams, OverlapRule};
 use super::mantle::{self, Mantle, MantleDiag};
 use super::physical::{PhysicalParams, Rules};
 use super::plates::{
@@ -1505,9 +1505,13 @@ fn world_step(
     }
     diag.overlap.lose(&overlaps);
     if contact == Contact::Proportional {
-        let (placed, unplaced) = contact::thicken(plates, &comp, &overlaps, n, ctx.cell_m);
+        let (placed, left) =
+            contact::thicken(plates, &comp, &overlaps, n, ctx.cell_m, history.overlap);
         diag.overlap.thickened_m_cells += placed;
-        diag.overlap.unplaced_m_cells += unplaced;
+        match history.overlap {
+            OverlapRule::Keep => diag.overlap.unplaced_m_cells += left,
+            OverlapRule::Cap => diag.overlap.returned_m_cells += left,
+        }
     }
     rules::transform(plates, &comp, &bounds, ctx, set.transform_zone_m, book);
     // Under the proportional rule the realised convergence overlaps the
@@ -1995,8 +1999,8 @@ pub struct WorldHistory {
     pub motion_windows: Vec<MotionWindow>,
     /// Every moment a plate became stalled.
     pub stall_onsets: Vec<StallOnset>,
-    /// The contact rule the history ran under (`history.contact`).
-    pub contact: Contact,
+    /// The `history` rules the history ran under.
+    pub history: HistoryParams,
     /// Continental crust the gathers consumed under another continent over
     /// the history and the thickening it became (none under the legacy
     /// rule): a measurement under the legacy rule (it changes no bit).
@@ -2832,7 +2836,7 @@ pub fn run_world_reporting(
         stall_samples,
         motion_windows,
         stall_onsets: diag.onsets,
-        contact: history.contact,
+        history: history.clone(),
         overlap: diag.overlap,
         supercontinent_centre: world.centre,
         convergence_start,
@@ -5154,7 +5158,8 @@ mod tests {
         assert_eq!(log.len(), 40, "two columns of 20 rows consumed");
         let lost: f64 = log.iter().map(|o| o.thickness_m).sum();
         assert!((continental_volume(&plates) - (before - lost)).abs() < 1e-6);
-        let (placed, unplaced) = contact::thicken(&mut plates, &comp, &log, n, cell_m);
+        let (placed, unplaced) =
+            contact::thicken(&mut plates, &comp, &log, n, cell_m, OverlapRule::Keep);
         assert_eq!(unplaced, 0.0);
         assert!((placed - lost).abs() < 1e-6 * lost, "{placed} {lost}");
         let after = continental_volume(&plates);
@@ -5175,6 +5180,70 @@ mod tests {
                 .iter()
                 .all(|pl| pl.local.thickness.iter().all(|&t| t <= MAX_THICKNESS_M))
         );
+    }
+
+    /// Two continents near the thickness cap overlapping by two columns:
+    /// `cap` thickens only within the radius, up to the cap, and returns the
+    /// rest to the mantle, so placed + returned = lost; `keep` widens and
+    /// places more.
+    #[test]
+    fn the_overlap_cap_returns_what_finds_no_room_near_the_contact() {
+        let n = 96;
+        let cell_m = 4800.0;
+        let rule = GapRule {
+            edge_band: 0.0,
+            thickness: 7000.0,
+            birth_new: 0.0,
+            birth_edge: 0.0,
+            suture_thickness: 35_000.0,
+            suture_birth: -CONTINENTAL_AGE_MYR,
+        };
+        let run = |overlap: OverlapRule| {
+            let mut plates = blocks(n, &[(4..30, 20..40), (28..60, 20..40)]);
+            for pl in &mut plates {
+                for l in 0..pl.local.owned.len() {
+                    if pl.local.crust_type[l] == CONTINENTAL {
+                        pl.local.thickness[l] = MAX_THICKNESS_M - 500.0;
+                    }
+                }
+            }
+            let mut log = Vec::new();
+            let comp = composite_wrapped_logged(
+                &mut plates,
+                n,
+                &rule,
+                suture_hole_cap_cells(cell_m),
+                None,
+                Some(&mut log),
+            );
+            let lost: f64 = log.iter().map(|o| o.thickness_m).sum();
+            let (placed, left) = contact::thicken(&mut plates, &comp, &log, n, cell_m, overlap);
+            assert!(
+                plates
+                    .iter()
+                    .all(|pl| pl.local.thickness.iter().all(|&t| t <= MAX_THICKNESS_M))
+            );
+            (lost, placed, left)
+        };
+        let (lost, placed, returned) = run(OverlapRule::Cap);
+        assert!(returned > 0.0, "nothing went back to the mantle");
+        assert!(
+            (placed + returned - lost).abs() <= OVERLAP_BALANCE_TOLERANCE * lost,
+            "{placed} + {returned} against {lost}"
+        );
+        let mut budget = OverlapBudget {
+            lost_m_cells: lost,
+            thickened_m_cells: placed,
+            returned_m_cells: returned,
+            ..OverlapBudget::default()
+        };
+        assert!((budget.balance() - 1.0).abs() <= OVERLAP_BALANCE_TOLERANCE);
+        assert!(budget.returned_share() > 0.0 && budget.returned_share() < 1.0);
+        let (_, kept, unplaced) = run(OverlapRule::Keep);
+        assert!(kept > placed, "keep widens: {kept} against {placed}");
+        assert!((kept + unplaced - lost).abs() <= 1e-6 * lost);
+        budget.returned_m_cells = 0.0;
+        assert!(budget.balance() < 1.0);
     }
 
     /// Plate 0 heads east into plate 1 at rest over `steps` steps at one cell a
@@ -5250,7 +5319,13 @@ mod tests {
                     None,
                     &mut diag,
                 ),
-                (1.0, &HistoryParams { contact }),
+                (
+                    1.0,
+                    &HistoryParams {
+                        contact,
+                        ..HistoryParams::default()
+                    },
+                ),
             );
             out.push((scale, travel[0], diag.overlap));
             last = Some(comp);

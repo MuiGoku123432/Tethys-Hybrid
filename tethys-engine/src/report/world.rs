@@ -17,7 +17,7 @@ use crate::params::{
     COARSE_CELL_BLOCKS, DETAIL_CELL_BLOCKS, REGION_CORE_CELLS, WORLD_METRES_PER_BLOCK,
 };
 use crate::pipeline::EngineError;
-use crate::stages::broad::domain_land_above_sea;
+use crate::stages::broad::domain_structural_elevation_m;
 use crate::stages::tectonics::MantleDiag;
 use crate::stages::tectonics::features::{Feature, FeatureKind};
 use crate::stages::tectonics::history::{
@@ -1526,15 +1526,15 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
                 ),
                 geometry.coarse_cells() as usize,
             ),
-            &domain_land_above_sea(&world.history, &world.config.broad.crust).ok_or_else(|| {
-                EngineError::Stage {
+            &domain_structural_elevation_m(&world.history, &world.config.broad.crust).ok_or_else(
+                || EngineError::Stage {
                     stage: "report",
                     message: format!(
                         "world domain of {} coarse cells is not 2-3-5 smooth",
                         world.history.n
                     ),
-                }
-            })?,
+                },
+            )?,
         ),
         chains: plume_chains(
             &world.history.features,

@@ -20,12 +20,12 @@ use tethys_engine::report::world::{
     SEAM_SLACK_M, SLOW_PLATE_MM_YR, SWAP_MAX_M, SWAP_MEAN_M, SWAP_WINDOW_M, SWELL_MIN_M, Upland,
     WorldReport, world_report,
 };
-use tethys_engine::stages::tectonics::Contact;
 use tethys_engine::stages::tectonics::history::{
     EventKind, OVERLAP_BALANCE_TOLERANCE, RECENT_MOTION_MYR, RETRO_ARC_CODE, ROOM_RADIUS_KM,
     STALLED_MIN_NOMINAL_MM_YR, STALLED_WALL_SCALE, THICKEN_CAP_M, THICKEN_RADIUS_KM,
     THICKEN_WIDENINGS,
 };
+use tethys_engine::stages::tectonics::{Contact, OverlapRule};
 use tethys_engine::world;
 use tethys_render as render;
 
@@ -332,7 +332,7 @@ fn print_report(r: &WorldReport) {
         plumes.slow_plate
     );
     let (stalled, plates) = r.stalled_plates;
-    let rule = contact_rule(r.breathe.contact);
+    let rule = contact_rule(r.breathe.history.contact);
     println!(
         "stalled plates: {stalled} of {plates} [plates owning cells at the end of the history \
          whose nominal speed is at least {STALLED_MIN_NOMINAL_MM_YR:.0} mm/yr and that {rule} \
@@ -582,7 +582,7 @@ fn print_overlap(b: &BreatheReport) {
     let o = &b.overlap;
     let cell_km2 = b.cell_km * b.cell_km;
     let km3 = |m_cells: f64| m_cells / 1000.0 * cell_km2;
-    let fate = match b.contact {
+    let fate = match b.history.contact {
         Contact::Legacy => "history.contact = legacy: deleted",
         Contact::Proportional => "history.contact = proportional: thickened, next line",
     };
@@ -594,18 +594,19 @@ fn print_overlap(b: &BreatheReport) {
         km3(o.lost_m_cells),
         b.cell_km
     );
-    match b.contact {
+    match b.history.contact {
         Contact::Legacy => println!(
             "overlap thickening: off [history.contact = legacy deletes the overlapped crust]"
         ),
         Contact::Proportional => println!(
-            "overlap thickening: {:.0} km3 moved into thicker crust, {:.0} km3 unplaced, balance \
-             {:.3} % of the volume lost, {} [continental crust of any plate within {:.0} km of \
-             each consumed cell, weighted by smoothstep(1 - d / R), capped at {:.0} km thick, \
-             the radius doubled up to {} times for what finds no room; balance = thickened / \
-             lost, tolerance {:.1} %; the contact factor stiffens as the crust within {:.0} km \
-             of a contact fills toward the cap]",
+            "overlap thickening: {:.0} km3 moved into thicker crust, {:.0} km3 returned to the \
+             mantle, {:.0} km3 unplaced, balance {:.3} % of the volume lost, {} [continental \
+             crust of any plate within {:.0} km of each consumed cell, weighted by smoothstep(1 \
+             - d / R), capped at {:.0} km thick; {}; balance = (thickened + returned) / lost, \
+             tolerance {:.1} %; the contact factor stiffens as the crust within {:.0} km of a \
+             contact fills toward the cap]",
             km3(o.thickened_m_cells),
+            km3(o.returned_m_cells),
             km3(o.unplaced_m_cells),
             100.0 * o.balance(),
             if (1.0 - o.balance()).abs() <= OVERLAP_BALANCE_TOLERANCE {
@@ -615,12 +616,51 @@ fn print_overlap(b: &BreatheReport) {
             },
             THICKEN_RADIUS_KM,
             THICKEN_CAP_M / 1000.0,
-            THICKEN_WIDENINGS,
+            match b.history.overlap {
+                OverlapRule::Keep => format!(
+                    "history.overlap = keep: the radius doubled up to {THICKEN_WIDENINGS} times \
+                     for what finds no room"
+                ),
+                OverlapRule::Cap => "history.overlap = cap: what finds no room within the \
+                                     radius goes back to the mantle"
+                    .to_owned(),
+            },
             100.0 * OVERLAP_BALANCE_TOLERANCE,
             ROOM_RADIUS_KM
         ),
     }
-    let collision_rule = match b.contact {
+    if b.history.contact == Contact::Proportional {
+        println!(
+            "overlap returned to the mantle: {:.0} km3, {:.1} % of the overlap [history.overlap = \
+             {}; consumed crust with no room under the {:.0} km cap within {:.0} km of the \
+             contact; always 0 under keep]",
+            km3(o.returned_m_cells),
+            100.0 * o.returned_share(),
+            match b.history.overlap {
+                OverlapRule::Keep => "keep",
+                OverlapRule::Cap => "cap",
+            },
+            THICKEN_CAP_M / 1000.0,
+            THICKEN_RADIUS_KM
+        );
+    }
+    let p = &b.plateau;
+    println!(
+        "plateau: land {:.1} % of the domain, of it above 1000 m {:.1} %, above 2000 m {:.1} %, \
+         above 3000 m {:.1} %; continental crust thickness p50 {:.1} km, p90 {:.1} km, max {:.1} \
+         km [land = coarse structural elevation above 0 m on the whole wrapped domain at the \
+         {:.1} km history cell (no relief, swell or shelf); thickness of the present \
+         continental cells]",
+        100.0 * p.land_share,
+        100.0 * p.above[0],
+        100.0 * p.above[1],
+        100.0 * p.above[2],
+        p.thickness_km.0,
+        p.thickness_km.1,
+        p.thickness_km.2,
+        b.cell_km
+    );
+    let collision_rule = match b.history.contact {
         Contact::Legacy => "the collision rule thickens each belt at the nominal closing rate",
         Contact::Proportional => {
             "the overlap thickening replaces the collision rule's nominal-rate thickening, which \
