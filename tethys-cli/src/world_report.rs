@@ -9,7 +9,7 @@ use tethys_engine::determinism::check_world_determinism;
 use tethys_engine::params::{COARSE_CELL_BLOCKS, WORLD_METRES_PER_BLOCK};
 use tethys_engine::report::breathe::{
     BREAKUP_LARGEST_SHARE, BREAKUP_MIN_CONTINENTS, BreatheReport, ONSET_BIN_MYR,
-    ONSET_DISTANCE_EDGES, OPEN_SEA_KM, SPEED_BAND_MM_YR, SpeedWindow,
+    ONSET_DISTANCE_EDGES, OPEN_SEA_KM, SEAM_RING_EDGES, SPEED_BAND_MM_YR, SpeedWindow,
 };
 use tethys_engine::report::world::CONTINENT_KM2;
 use tethys_engine::report::world::{
@@ -20,8 +20,11 @@ use tethys_engine::report::world::{
     SEAM_SLACK_M, SLOW_PLATE_MM_YR, SWAP_MAX_M, SWAP_MEAN_M, SWAP_WINDOW_M, SWELL_MIN_M, Upland,
     WorldReport, world_report,
 };
+use tethys_engine::stages::tectonics::Contact;
 use tethys_engine::stages::tectonics::history::{
-    EventKind, RECENT_MOTION_MYR, RETRO_ARC_CODE, STALLED_MIN_NOMINAL_MM_YR, STALLED_WALL_SCALE,
+    EventKind, OVERLAP_BALANCE_TOLERANCE, RECENT_MOTION_MYR, RETRO_ARC_CODE, ROOM_RADIUS_KM,
+    STALLED_MIN_NOMINAL_MM_YR, STALLED_WALL_SCALE, THICKEN_CAP_M, THICKEN_RADIUS_KM,
+    THICKEN_WIDENINGS,
 };
 use tethys_engine::world;
 use tethys_render as render;
@@ -132,7 +135,12 @@ fn report(args: &ReportArgs) -> Result<bool, String> {
     );
     print_report(&r);
     if let Some(dir) = &args.breathe_out {
-        crate::breathe_out::write(&world, dir)?;
+        let sea_land = tethys_engine::stages::broad::domain_land_above_sea(
+            &world.history,
+            &world.config.broad.crust,
+        )
+        .ok_or("the world domain is not 2-3-5 smooth")?;
+        crate::breathe_out::write(&world, &sea_land, dir)?;
     }
     Ok(summary.failed.is_empty())
 }
@@ -324,10 +332,11 @@ fn print_report(r: &WorldReport) {
         plumes.slow_plate
     );
     let (stalled, plates) = r.stalled_plates;
+    let rule = contact_rule(r.breathe.contact);
     println!(
         "stalled plates: {stalled} of {plates} [plates owning cells at the end of the history \
-         whose nominal speed is at least {STALLED_MIN_NOMINAL_MM_YR:.0} mm/yr and that the wall \
-         rule let move under {:.0} % of their step on average over the last \
+         whose nominal speed is at least {STALLED_MIN_NOMINAL_MM_YR:.0} mm/yr and that {rule} \
+         let move under {:.0} % of their step on average over the last \
          {RECENT_MOTION_MYR:.0} Myr; plume heads read the realised motion]",
         100.0 * STALLED_WALL_SCALE
     );
@@ -339,12 +348,13 @@ fn print_report(r: &WorldReport) {
     println!(
         "stalled plates over time: {} [share of the plates owning cells that were stalled in \
          each full {RECENT_MOTION_MYR:.0} Myr window of the history, the last window ending at \
-         the present]",
+         the present; stalled: {rule} let it move under {:.0} % of its step on average]",
         if timeline.is_empty() {
             "none".to_owned()
         } else {
             timeline.join(", ")
-        }
+        },
+        100.0 * STALLED_WALL_SCALE
     );
     match r.stalled_trench {
         Some([upper, lower, both, neither]) => println!(
@@ -383,6 +393,8 @@ fn print_report(r: &WorldReport) {
         100.0 * o.small_share
     );
     print_breathe(&r.breathe);
+    print_overlap(&r.breathe);
+    print_far_seam(&r.breathe);
     let chains = r.chains.iter().filter(|c| c.is_chain()).count();
     println!(
         "chains: {chains} of {} plumes have a surviving hotspot chain ({CHAIN_MIN_VOLCANOES} or \
@@ -553,6 +565,132 @@ fn km(x: Option<f64>) -> String {
 }
 
 /// The room-to-breathe lines (phase 02.6).
+/// How the stall lines name the rule that holds plates back.
+fn contact_rule(contact: Contact) -> &'static str {
+    match contact {
+        Contact::Legacy => "the wall rule (history.contact = legacy)",
+        Contact::Proportional => {
+            "the contact rule (history.contact = proportional: the contact factor in place of \
+             the wall scale, same threshold)"
+        }
+    }
+}
+
+/// The overlap budget: continental crust consumed under another continent
+/// and the thickening it became.
+fn print_overlap(b: &BreatheReport) {
+    let o = &b.overlap;
+    let cell_km2 = b.cell_km * b.cell_km;
+    let km3 = |m_cells: f64| m_cells / 1000.0 * cell_km2;
+    let fate = match b.contact {
+        Contact::Legacy => "history.contact = legacy: deleted",
+        Contact::Proportional => "history.contact = proportional: thickened, next line",
+    };
+    println!(
+        "crust lost to overlap: {:.0} km2 of continental crust, {:.0} km3 [continental cells of \
+         the plates the gathers consumed under another plate's continental crust over the \
+         history, on the {:.1} km coarse cells; volume = thickness x cell area; {fate}]",
+        o.lost_cells as f64 * cell_km2,
+        km3(o.lost_m_cells),
+        b.cell_km
+    );
+    match b.contact {
+        Contact::Legacy => println!(
+            "overlap thickening: off [history.contact = legacy deletes the overlapped crust]"
+        ),
+        Contact::Proportional => println!(
+            "overlap thickening: {:.0} km3 moved into thicker crust, {:.0} km3 unplaced, balance \
+             {:.3} % of the volume lost, {} [continental crust of any plate within {:.0} km of \
+             each consumed cell, weighted by smoothstep(1 - d / R), capped at {:.0} km thick, \
+             the radius doubled up to {} times for what finds no room; balance = thickened / \
+             lost, tolerance {:.1} %; the contact factor stiffens as the crust within {:.0} km \
+             of a contact fills toward the cap]",
+            km3(o.thickened_m_cells),
+            km3(o.unplaced_m_cells),
+            100.0 * o.balance(),
+            if (1.0 - o.balance()).abs() <= OVERLAP_BALANCE_TOLERANCE {
+                "holds"
+            } else {
+                "does not hold"
+            },
+            THICKEN_RADIUS_KM,
+            THICKEN_CAP_M / 1000.0,
+            THICKEN_WIDENINGS,
+            100.0 * OVERLAP_BALANCE_TOLERANCE,
+            ROOM_RADIUS_KM
+        ),
+    }
+}
+
+/// Where the land ends up against the far seam, and the land-above-sea
+/// continents the cut counts (DEC-P25-07).
+fn print_far_seam(b: &BreatheReport) {
+    let f = &b.far_seam;
+    let rings = |shares: &[f64; 4]| {
+        let mut from = 0.0;
+        let mut parts = Vec::new();
+        for (k, &share) in shares.iter().enumerate() {
+            let to = SEAM_RING_EDGES[k];
+            parts.push(format!("{from:.2}-{to:.2} {:.1} %", 100.0 * share));
+            from = to;
+        }
+        parts.join(", ")
+    };
+    println!(
+        "far seam: land {} (domain {:.1} %, far-seam ring over domain {:.2}); continental crust \
+         {} (domain {:.1} %, far-seam ring over domain {:.2}); continental plates ending in the \
+         far-seam ring {} of {} ({} moving, {} stalled; {} stalled anywhere) [share of each \
+         ring's cells; rings by the larger wrapped axis offset from the supercontinent's centre \
+         (the dispersal centre the history recorded) over half the domain side, the last ring \
+         (0.75-1.00) along the seam lines opposite it; land = coarse structural elevation above \
+         0 m on the {:.1} km cells (isostasy, flexure, dynamic topography; no swell, no border \
+         taper); plates: those owning continental crust at the end, placed at the wrapped \
+         centroid of that crust; stalled: realised mean speed under {:.0} mm/yr over the last \
+         {:.0} Myr window]",
+        rings(&f.land),
+        100.0 * f.land_mean,
+        f.land_pileup(),
+        rings(&f.crust),
+        100.0 * f.crust_mean,
+        f.crust_pileup(),
+        f.far_moving + f.far_stalled,
+        f.plates,
+        f.far_moving,
+        f.far_stalled,
+        f.stalled,
+        b.cell_km,
+        STALLED_MIN_NOMINAL_MM_YR,
+        RECENT_MOTION_MYR
+    );
+    let filter = format!(
+        "land above sea level (coarse structural elevation above 0 m, as on the far-seam line) \
+         on the {:.1} km cells; continent at least {CONTINENT_KM2:.0} km2, 4-connected",
+        b.cell_km
+    );
+    for (name, l, scope) in [
+        ("whole domain", &b.sea_domain, "the whole wrapped domain"),
+        (
+            "playable square",
+            &b.sea_playable,
+            "the playable square, nothing measured across the wrap",
+        ),
+    ] {
+        println!(
+            "land above sea ({name}): {} continents, largest {:.0} % of the land, {}; sea gap \
+             median {} km, worst {} km [{filter}, {scope}; sea gap as on the sea-gap lines]",
+            l.continents,
+            100.0 * l.largest_share,
+            if l.is_breakup() {
+                "broken up"
+            } else {
+                "not broken up"
+            },
+            km(l.gap.median_km),
+            km(l.gap.worst_km)
+        );
+    }
+}
+
 fn print_breathe(b: &BreatheReport) {
     let cell = format!("on the {:.1} km coarse cells", b.cell_km);
     let scopes = [

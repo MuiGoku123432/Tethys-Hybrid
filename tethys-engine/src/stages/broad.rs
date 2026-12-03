@@ -542,6 +542,53 @@ struct WorldCrust {
     age_ocean: Vec<f64>,
 }
 
+/// The history's land above sea level on its coarse wrapped domain (phase
+/// 02.6, analysis only; DEC-P25-07 counts a continent as land above sea
+/// level for the cut): the structural elevation of every coarse cell
+/// (`crust::structural_elevation_m`, the first step of the broad pass, on the
+/// same smoothed crust fields and the same world flexure, read at the cell
+/// centres instead of sampled at the broad cell) above 0 m. No swell, coast
+/// roughness, border band, enclosed-water fill or shelf, so it is a coarse
+/// proxy of the broad coastline, defined on the whole torus. `None` when the
+/// domain is not 2-3-5 smooth (the flexure solve needs it).
+pub fn domain_land_above_sea(h: &WorldHistory, p: &CrustParams) -> Option<Vec<bool>> {
+    let present = &h.present;
+    let correction = crust::world_flexural_correction(
+        &WorldFlexureInputs {
+            continental: &h.continental_fraction,
+            thickness: &present.thickness,
+            crust_age: &h.age,
+            orogeny_type: &present.orogeny_type,
+            orogeny_age: &present.orogeny_age,
+            deform_age: &present.deform_age,
+            upper_plate_regime: &present.upper_plate_regime,
+        },
+        h.n,
+        h.cell_m,
+        p,
+    )?;
+    let crust = world_crust(&h.crust_type, &present.thickness, &h.age, h.n);
+    Some(
+        (0..h.n * h.n)
+            .map(|c| {
+                let share = (0.5 - crust.sdf[c] * h.cell_m / WORLD_TYPE_RAMP_M).clamp(0.0, 1.0);
+                let thickness =
+                    share * crust.thickness_cont[c] + (1.0 - share) * crust.thickness_ocean[c];
+                crust::structural_elevation_m(
+                    share,
+                    thickness,
+                    crust.age_ocean[c],
+                    correction[c],
+                    present.dynamic_topography_m.as_ref().map(|d| d[c]),
+                    present.hotspot_sink_m.as_ref().map(|s| s[c]),
+                    present.trench_depth[c],
+                    p,
+                ) > 0.0
+            })
+            .collect(),
+    )
+}
+
 /// The `WorldCrust` of a history's crust type, thickness and seafloor age,
 /// each field smoothed `WORLD_CRUST_SMOOTH_PASSES` times. Where the history has
 /// no continent or no ocean the fields keep their own values and the distance

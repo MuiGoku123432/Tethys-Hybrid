@@ -1,14 +1,16 @@
 //! `tethys report --world --breathe-out DIR` (phase 02.6, diagnostic only):
 //! renders of the world's continental crust on the wrapped domain with the
 //! playable square and the planned and supercontinent centres marked, the
-//! stall onsets as dots, and the four alternative cuts of
-//! `report::cut_options` with their numbers. Nothing here changes a world.
+//! stall onsets as dots, the land against the far seam (opposite the
+//! supercontinent's centre) with the plates that end stalled, and the four
+//! alternative cuts of `report::cut_options` with their numbers, a continent
+//! counted as land above sea level. Nothing here changes a world.
 
 use std::path::Path;
 
 use tethys_engine::params::{COARSE_CELL_BLOCKS, WORLD_METRES_PER_BLOCK};
 use tethys_engine::report::breathe::{
-    Frame, Meeting, continental_land, converging, meeting, onset_point,
+    Frame, Meeting, continental_land, converging, end_plates, meeting, onset_point, seam_ring,
 };
 use tethys_engine::report::cut_options::{CutOption, cut_options, in_window};
 use tethys_engine::world::World;
@@ -26,6 +28,19 @@ const SUPER: [u8; 3] = [240, 60, 220];
 const DISPERSAL: [u8; 3] = [255, 150, 30];
 const CONVERGENCE: [u8; 3] = [40, 220, 230];
 const WRAPPED: [u8; 3] = [255, 30, 30];
+/// Land above sea level by far-seam ring, from the supercontinent's centre
+/// out to the far seam.
+const RINGS: [[u8; 3]; 4] = [
+    [120, 200, 120],
+    [200, 210, 110],
+    [235, 160, 70],
+    [230, 70, 70],
+];
+/// Continental crust below sea level (shelves), any ring.
+const SHELF: [u8; 3] = [60, 80, 110];
+const SEAM: [u8; 3] = [255, 255, 0];
+const STALLED_END: [u8; 3] = [20, 20, 20];
+const MOVING_END: [u8; 3] = [250, 250, 250];
 
 /// An `n` x `n` image, north up (row z = domain z).
 struct Canvas {
@@ -83,6 +98,20 @@ impl Canvas {
         }
     }
 
+    /// The far seam of `centre`: the two wrapped lines half the side away on
+    /// each axis, 3 px wide.
+    fn seam(&mut self, centre: (f64, f64), rgb: [u8; 3]) {
+        let n = self.n as i64;
+        let half = 0.5 * self.n as f64;
+        let (sx, sz) = ((centre.0 + half) as i64, (centre.1 + half) as i64);
+        for k in 0..n {
+            for w in -1..=1 {
+                self.set(sx + w, k, rgb);
+                self.set(k, sz + w, rgb);
+            }
+        }
+    }
+
     fn write(&self, path: &Path) -> Result<(), String> {
         let img = render::Rgba {
             width: self.n as u32,
@@ -98,8 +127,10 @@ impl Canvas {
     }
 }
 
-/// Writes the renders and prints the cut options of `world` into `dir`.
-pub fn write(world: &World, dir: &Path) -> Result<(), String> {
+/// Writes the renders and prints the cut options of `world` into `dir`;
+/// `sea_land` is the history's land above sea level on the coarse domain
+/// (`stages::broad::domain_land_above_sea`).
+pub fn write(world: &World, sea_land: &[bool], dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let h = &world.history;
     let n = h.n;
@@ -159,12 +190,45 @@ pub fn write(world: &World, dir: &Path) -> Result<(), String> {
     marks(&mut onsets);
     onsets.write(&dir.join(format!("s{seed}_onsets.png")))?;
 
-    let options = cut_options(&land, n, cell_km, (offset, side, band));
+    // Where the land ends up against the far seam: land above sea level by
+    // ring, shelves dim, the far seam yellow, the plates stalled at the end
+    // black dots and the moving ones white, at their continental centroids.
+    let centre = h.supercontinent_centre;
+    let mut seam = Canvas::new(n);
+    for (c, (&above, &crust)) in sea_land.iter().zip(&land).enumerate() {
+        let at = ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5);
+        if above {
+            seam.px[c] = RINGS[seam_ring(centre, at, n)];
+        } else if crust {
+            seam.px[c] = SHELF;
+        }
+    }
+    seam.seam(centre, SEAM);
+    seam.square(offset, side, SQUARE);
+    for p in end_plates(h) {
+        let Some(at) = p.centroid else {
+            continue;
+        };
+        seam.dot(at, 9, if p.stalled { MOVING_END } else { STALLED_END });
+        seam.dot(at, 6, if p.stalled { STALLED_END } else { MOVING_END });
+    }
+    marks(&mut seam);
+    seam.write(&dir.join(format!("s{seed}_far_seam.png")))?;
+
+    // The cut options count a continent as land above sea level (DEC-P25-07).
+    let options = cut_options(sea_land, n, cell_km, (offset, side, band));
+    let found = tethys_engine::report::breathe::continents(sea_land, n, cell_km);
     for (o, name) in options.iter().zip(["a", "b", "c", "d"]) {
         print_option(name, o, cell_km);
         let mut canvas = Canvas::new(n);
-        base(&mut canvas, o.offset, o.side);
-        let found = tethys_engine::report::breathe::continents(&land, n, cell_km);
+        for (c, &l) in sea_land.iter().enumerate() {
+            if l {
+                let (_, in_band) = in_window(c, n, o.offset, o.side, band);
+                canvas.px[c] = if in_band { BAND_LAND } else { LAND };
+            } else if land[c] {
+                canvas.px[c] = SHELF;
+            }
+        }
         let sliced = sliced_continents(&found.id, n, o, band);
         for (c, &id) in found.id.iter().enumerate() {
             if id != u32::MAX && sliced[id as usize] {
@@ -207,12 +271,14 @@ fn print_option(name: &str, o: &CutOption, cell_km: f64) {
     println!(
         "cut option ({name}): {}; window {} cells ({:.0} km) a side at domain cell ({}, {}); {} \
          continents sliced ({:.0} km2), {} drowned; land {:.1} % of the window, submerged {:.1} % of its \
-         continental crust; land spread middle {:.1} %, rim {:.1} %, ratio {:.2} [continental \
-         crust of the history on the coarse cells; sliced: a continent of at least 40000 km2 \
-         with a cell in the window, not wholly inside its inner square (inside the border band); \
-         land = continental crust in the inner square, not drowned; submerged = in the band or \
-         drowned, over the window's continental crust; middle = central square of half the \
-         window's area; diagnostic only, today's cut unchanged]",
+         land; land spread middle {:.1} %, rim {:.1} %, ratio {:.2} [land above sea level of the \
+         history on the coarse cells (DEC-P25-07; coarse structural elevation above 0 m: \
+         isostasy, flexure and dynamic topography, no swell, no border taper); continent: a \
+         4-connected piece of that land of at least 40000 km2; sliced: a continent with a cell \
+         in the window, not wholly inside its inner square (inside the border band); land = in \
+         the inner square, not drowned; submerged = in the band or drowned, over the window's \
+         land; middle = central square of half the window's area; diagnostic only, today's cut \
+         unchanged]",
         o.note,
         o.side,
         o.side as f64 * cell_km,

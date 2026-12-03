@@ -11,9 +11,10 @@
 //! onsets the history records; all of it is measurement and moves no world
 //! bit.
 
+use crate::stages::tectonics::Contact;
 use crate::stages::tectonics::history::{
-    CONTINENTAL, MotionWindow, OnsetPlate, STALLED_MIN_NOMINAL_MM_YR, STALLED_WALL_SCALE,
-    StallOnset, WorldHistory,
+    CONTINENTAL, MotionWindow, OnsetPlate, OverlapBudget, STALLED_MIN_NOMINAL_MM_YR,
+    STALLED_WALL_SCALE, StallOnset, WorldHistory,
 };
 use crate::torus::{components, distance_transform, feature_transform, wrap_offset, wrap_period};
 use crate::world::cut::planned_centre;
@@ -680,6 +681,159 @@ pub fn convergence_move(
     })
 }
 
+/// Upper edges of the far-seam rings, as a share of half the domain side: the
+/// last ring (0.75-1) is the far seam, opposite the supercontinent's centre.
+pub const SEAM_RING_EDGES: [f64; 4] = [0.25, 0.5, 0.75, 1.0];
+
+/// The far-seam ring (0..=3) of domain point `at` around `centre` on the
+/// `n`-cell torus: its larger wrapped axis offset from the centre over half
+/// the side (square rings, so the four rings tile the torus and the last one
+/// is the band along both seam lines opposite the centre).
+pub fn seam_ring(centre: (f64, f64), at: (f64, f64), n: usize) -> usize {
+    let side = n as f64;
+    let d = wrap_offset(centre.0, at.0, side)
+        .abs()
+        .max(wrap_offset(centre.1, at.1, side).abs())
+        / (0.5 * side);
+    SEAM_RING_EDGES
+        .iter()
+        .position(|&edge| d < edge)
+        .unwrap_or(SEAM_RING_EDGES.len() - 1)
+}
+
+/// A plate as the history ends: rank, the wrapped centroid of its present
+/// continental crust (`None` without any) and whether the speed rule calls it
+/// stalled over the last window (`is_stalled`; false without a window).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EndPlate {
+    pub rank: u8,
+    pub centroid: Option<(f64, f64)>,
+    pub stalled: bool,
+}
+
+/// Every plate that owns continental crust at the end of the history, by
+/// rank. The centroid is the circular mean of its continental cells on each
+/// axis, so a plate across the wrap is placed where its crust is.
+pub fn end_plates(h: &WorldHistory) -> Vec<EndPlate> {
+    let n = h.n;
+    let side = n as f64;
+    let tau = std::f64::consts::TAU;
+    let plates = h
+        .plate_id
+        .iter()
+        .map(|&p| usize::from(p) + 1)
+        .max()
+        .unwrap_or(0);
+    // Per plate: cells and the sums of cos and sin of each axis angle.
+    let mut sums = vec![(0usize, 0.0, 0.0, 0.0, 0.0); plates];
+    for c in (0..n * n).filter(|&c| h.crust_type[c] == CONTINENTAL) {
+        let (x, z) = ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5);
+        let s = &mut sums[usize::from(h.plate_id[c])];
+        s.0 += 1;
+        s.1 += libm::cos(tau * x / side);
+        s.2 += libm::sin(tau * x / side);
+        s.3 += libm::cos(tau * z / side);
+        s.4 += libm::sin(tau * z / side);
+    }
+    let last = h.motion_windows.last();
+    sums.iter()
+        .enumerate()
+        .filter(|(_, s)| s.0 > 0)
+        .map(|(rank, s)| {
+            let angle = |c: f64, si: f64| circular_mean(c, si, side);
+            let stalled = last
+                .and_then(|w| w.realised_mm_yr.get(rank))
+                .is_some_and(|&v| is_stalled(v));
+            EndPlate {
+                rank: rank as u8,
+                centroid: Some((angle(s.1, s.2), angle(s.3, s.4))),
+                stalled,
+            }
+        })
+        .collect()
+}
+
+/// The position on a circle of `side` whose angle is that of the summed unit
+/// vectors (`cos_sum`, `sin_sum`) of a set of positions: their circular mean,
+/// in [0, side).
+pub fn circular_mean(cos_sum: f64, sin_sum: f64, side: f64) -> f64 {
+    let tau = std::f64::consts::TAU;
+    wrap_period(libm::atan2(sin_sum, cos_sum) / tau * side, side)
+}
+
+/// Where the land ends up against the far seam (DEC-P25-07): pile-up there
+/// told apart from freezing there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FarSeam {
+    /// Share of each ring's cells that is land above sea level, and of the
+    /// whole domain.
+    pub land: [f64; 4],
+    pub land_mean: f64,
+    /// The same for continental crust.
+    pub crust: [f64; 4],
+    pub crust_mean: f64,
+    /// Plates owning continental crust at the end, and of them the ones whose
+    /// continental centroid lies in the far-seam ring, moving and stalled by
+    /// the speed rule over the last window.
+    pub plates: usize,
+    pub far_moving: usize,
+    pub far_stalled: usize,
+    /// All the plates stalled at the end, wherever they are.
+    pub stalled: usize,
+}
+
+impl FarSeam {
+    /// The far-seam ring's land share over the domain's (0 without land).
+    pub fn land_pileup(&self) -> f64 {
+        ratio(self.land[3], self.land_mean)
+    }
+
+    /// The far-seam ring's continental-crust share over the domain's.
+    pub fn crust_pileup(&self) -> f64 {
+        ratio(self.crust[3], self.crust_mean)
+    }
+}
+
+fn ratio(a: f64, b: f64) -> f64 {
+    if b > 0.0 { a / b } else { 0.0 }
+}
+
+/// The share of each far-seam ring's cells that `mask` holds, around
+/// `centre` on the `n`-cell torus, and its share of the whole domain.
+pub fn ring_shares(mask: &[bool], n: usize, centre: (f64, f64)) -> ([f64; 4], f64) {
+    let (mut cells, mut set) = ([0usize; 4], [0usize; 4]);
+    for (c, &on) in mask.iter().enumerate().take(n * n) {
+        let k = seam_ring(centre, ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5), n);
+        cells[k] += 1;
+        set[k] += usize::from(on);
+    }
+    (
+        std::array::from_fn(|k| ratio(set[k] as f64, cells[k] as f64)),
+        ratio(set.iter().sum::<usize>() as f64, (n * n) as f64),
+    )
+}
+
+/// [`FarSeam`] of the history, with `sea_land` its land above sea level on
+/// the coarse domain grid.
+pub fn far_seam(h: &WorldHistory, sea_land: &[bool]) -> FarSeam {
+    let n = h.n;
+    let centre = h.supercontinent_centre;
+    let (land, land_mean) = ring_shares(sea_land, n, centre);
+    let (crust, crust_mean) = ring_shares(&continental_land(h), n, centre);
+    let ends = end_plates(h);
+    let far = |p: &&EndPlate| p.centroid.is_some_and(|at| seam_ring(centre, at, n) == 3);
+    FarSeam {
+        land,
+        land_mean,
+        crust,
+        crust_mean,
+        plates: ends.len(),
+        far_moving: ends.iter().filter(far).filter(|p| !p.stalled).count(),
+        far_stalled: ends.iter().filter(far).filter(|p| p.stalled).count(),
+        stalled: ends.iter().filter(|p| p.stalled).count(),
+    }
+}
+
 /// The room-to-breathe numbers of one world.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BreatheReport {
@@ -696,6 +850,16 @@ pub struct BreatheReport {
     pub speeds: Option<PlateSpeeds>,
     pub onsets: OnsetPlaces,
     pub convergence: Option<ConvergenceMove>,
+    /// The contact rule the history ran under, and the continental crust its
+    /// overlaps consumed with the thickening that became of it.
+    pub contact: Contact,
+    pub overlap: OverlapBudget,
+    /// Land and crust against the far seam, and the plates that end there.
+    pub far_seam: FarSeam,
+    /// Land above sea level by the same measures as `domain` and `playable`
+    /// (DEC-P25-07: for the cut a continent is land above sea level).
+    pub sea_domain: Landscape,
+    pub sea_playable: Landscape,
 }
 
 /// Where the playable square and the planned window sit, in domain coarse
@@ -737,12 +901,15 @@ pub fn continental_land(h: &WorldHistory) -> Vec<bool> {
     h.crust_type.iter().map(|&t| t == CONTINENTAL).collect()
 }
 
-/// [`BreatheReport`] of the history in `frame`.
-pub fn breathe_report(h: &WorldHistory, frame: &Frame) -> BreatheReport {
+/// [`BreatheReport`] of the history in `frame`, with `sea_land` the
+/// history's land above sea level on the coarse domain grid
+/// (`stages::broad::domain_land_above_sea`).
+pub fn breathe_report(h: &WorldHistory, frame: &Frame, sea_land: &[bool]) -> BreatheReport {
     let n = h.n;
     let cell_km = h.cell_m / 1000.0;
     let land = continental_land(h);
     let (square, inside, m) = playable_grid(&land, n, frame.offset, frame.side);
+    let (sea_square, sea_inside, _) = playable_grid(sea_land, n, frame.offset, frame.side);
     let side = frame.side as f64;
     BreatheReport {
         cell_km,
@@ -754,6 +921,11 @@ pub fn breathe_report(h: &WorldHistory, frame: &Frame) -> BreatheReport {
         speeds: plate_speeds(&h.motion_windows),
         onsets: onset_places(h, frame.planned, side),
         convergence: convergence_move(h, frame.planned, side),
+        contact: h.contact,
+        overlap: h.overlap,
+        far_seam: far_seam(h, sea_land),
+        sea_domain: Landscape::of(sea_land, n, cell_km, None),
+        sea_playable: Landscape::of(&sea_square, m, cell_km, Some(&sea_inside)),
     }
 }
 
@@ -909,6 +1081,50 @@ mod tests {
             centroid: Some(at),
             velocity: v,
         }
+    }
+
+    #[test]
+    fn land_only_along_the_far_seam_fills_only_the_last_ring() {
+        let n = 40;
+        let centre = (10.0, 10.0);
+        // The far seam is the column and the row half the side (20 cells)
+        // from the centre: x = 30 and z = 30. Land on the two columns either
+        // side of x = 30, every row.
+        let land: Vec<bool> = (0..n * n).map(|c| (29..31).contains(&(c % n))).collect();
+        let (shares, mean) = ring_shares(&land, n, centre);
+        assert_eq!(&shares[..3], &[0.0, 0.0, 0.0]);
+        assert!(shares[3] > 0.0);
+        assert!((mean - 2.0 / 40.0).abs() < 1e-12);
+        // The last ring holds 7/16 of the torus, so land only there piles up
+        // by 16/7 over the domain mean.
+        let pileup = shares[3] / mean;
+        assert!((pileup - 16.0 / 7.0).abs() < 1e-9, "{pileup}");
+        // Land ringing the centre instead is all in the first ring.
+        let near: Vec<bool> = (0..n * n)
+            .map(|c| (8..12).contains(&(c % n)) && (8..12).contains(&(c / n)))
+            .collect();
+        let (shares, _) = ring_shares(&near, n, centre);
+        assert!(shares[0] > 0.0 && shares[1..].iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn far_seam_rings_wrap_across_the_edge() {
+        let n = 40;
+        // 1.5 cells west of the centre across the edge: the first ring.
+        assert_eq!(seam_ring((1.0, 1.0), (39.5, 1.0), n), 0);
+        // 20.5 cells east is 19.5 west across the wrap: 0.975 of half the
+        // side, the far seam.
+        assert_eq!(seam_ring((1.0, 1.0), (21.5, 1.0), n), 3);
+        // The larger axis offset decides: 6 east and 12 south is 0.6.
+        assert_eq!(seam_ring((1.0, 1.0), (7.0, 13.0), n), 2);
+        // A plate's cells either side of the edge average to the edge.
+        let tau = std::f64::consts::TAU;
+        let xs = [0.5, 1.5, 38.5, 39.5];
+        let (c, s) = xs.iter().fold((0.0, 0.0), |(c, s), &x| {
+            (c + libm::cos(tau * x / 40.0), s + libm::sin(tau * x / 40.0))
+        });
+        let mean = circular_mean(c, s, 40.0);
+        assert!(mean < 1e-9 || (40.0 - mean) < 1e-9, "{mean}");
     }
 
     #[test]

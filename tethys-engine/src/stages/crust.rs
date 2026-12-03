@@ -1726,6 +1726,53 @@ fn world_shelf_width_at(seed: u64, p: &CrustParams, active_m: f64, x_m: f64, z_m
         * libm::exp(WORLD_SHELF_LOG_RANGE * n)
 }
 
+/// The structural elevation of one cell of the world, metres (sea level at
+/// 0): the first step of `broad_crust` (isostasy on `thickness` and the
+/// seafloor age, blended by the continental `share`, the flexural
+/// `correction` with continental moats filled to the foreland plain, dynamic
+/// topography and the hotspot-track sink when present, and the trench),
+/// with none of the later steps (swell, coast roughness, the border band,
+/// enclosed water, shelves). For analysis on the coarse domain only
+/// (`broad::domain_land_above_sea`).
+// note: the same arithmetic as the `structural` closure of `broad_crust`,
+// copied rather than shared so the broad pass's bytes cannot move; keep the
+// two in step.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn structural_elevation_m(
+    share: f64,
+    thickness: f64,
+    crust_age: f64,
+    correction: f64,
+    dynamic: Option<f64>,
+    sink: Option<f64>,
+    trench_depth: f64,
+    p: &CrustParams,
+) -> f64 {
+    let reference = f64::from(p.reference_thickness_m);
+    let oceanic_offset =
+        reference - world_seafloor_depth_m(crust_age) / (AIRY * WATER) - OCEANIC_REF_M;
+    let dh = thickness + (1.0 - share) * oceanic_offset - reference;
+    let (air, air_flexed) = match dynamic {
+        Some(d) => (AIRY * dh + d, AIRY * dh + correction + d),
+        None => (AIRY * dh, AIRY * dh + correction),
+    };
+    let (air, air_flexed) = match sink {
+        Some(sink) => (
+            air + track_sink_term(air, share, sink),
+            air_flexed + track_sink_term(air_flexed, share, sink),
+        ),
+        None => (air, air_flexed),
+    };
+    let flexed = water_loaded(air_flexed);
+    let e = if correction < 0.0 {
+        let filled = flexed.max(water_loaded(air).min(FORELAND_PLAIN_M));
+        flexed + share * (filled - flexed)
+    } else {
+        flexed
+    };
+    e - trench_depth * (1.0 - share)
+}
+
 /// The crust stage's rules over the whole broad grid `g` (sea level at the
 /// datum, 0 m): isostasy on the smoothed thickness and seafloor age (on the
 /// world's cooling curve, `world_seafloor_depth_m`), blended between the

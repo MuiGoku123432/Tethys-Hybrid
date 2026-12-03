@@ -3,11 +3,13 @@
 //! border. Nothing here is used by world creation; `world::cut` stays the
 //! cut.
 //!
-//! A continent (a 4-connected piece of continental crust of at least
-//! `CONTINENT_KM2` on the wrapped coarse grid) is sliced by a window when it
-//! has a cell in the window but is not wholly inside the window's inner
-//! square (inside the border band): the band's taper drowns what it meets,
-//! so a continent that reaches the band loses a coast to the cut.
+//! A continent (a 4-connected piece of the caller's land mask of at least
+//! `CONTINENT_KM2` on the wrapped coarse grid; since DEC-P25-07 the report
+//! passes land above sea level, so a shelf or a crust link under water does
+//! not join two landmasses) is sliced by a window when it has a cell in the
+//! window but is not wholly inside the window's inner square (inside the
+//! border band): the band's taper drowns what it meets, so a continent that
+//! reaches the band loses a coast to the cut.
 
 use crate::torus::wrap_offset;
 
@@ -33,10 +35,10 @@ pub struct CutOption {
     pub drowned: usize,
     /// Whole area of the sliced continents, km2.
     pub sliced_km2: f64,
-    /// Continental share of the window that stays land: inside the inner
-    /// square and not drowned.
+    /// Share of the window that is land (of the mask) and stays land: inside
+    /// the inner square and not drowned.
     pub land_share: f64,
-    /// Share of the window's continental crust that is lost: in the band, or
+    /// Share of the window's land (of the mask) that is lost: in the band, or
     /// on a drowned continent.
     pub submerged_share: f64,
     /// Middle and rim land shares of the window (middle = central square of
@@ -289,12 +291,12 @@ enum Place {
 ///
 /// - (a) today's window;
 /// - (b) straddling continents kept wholly in: the candidate that slices the
-///   least continental crust (none when any candidate slices nothing), the
+///   least land (none when any candidate slices nothing), the
 ///   smallest such, nearest today's centre;
 /// - (c) straddling continents kept wholly out: today's window with every
 ///   sliced continent drowned;
-/// - (d) a spread term: among the candidates that slice no more continental
-///   crust than (b), the one with the least middle/rim ratio and a land share
+/// - (d) a spread term: among the candidates that slice no more land
+///   than (b), the one with the least middle/rim ratio and a land share
 ///   in `LAND_BAND`, else with at least today's land share, else any.
 pub fn cut_options(
     land: &[bool],
@@ -355,7 +357,7 @@ pub fn cut_options(
         bs,
         &none,
         format!(
-            "smallest window slicing the least continental crust ({:.0} km2{}), {} of {} cells \
+            "smallest window slicing the least land ({:.0} km2{}), {} of {} cells \
              a side, centre {:.0} km from today's",
             least as f64 * cell_km * cell_km,
             if least == 0 { ", none sliced" } else { "" },
