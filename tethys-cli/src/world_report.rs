@@ -620,6 +620,22 @@ fn print_overlap(b: &BreatheReport) {
             ROOM_RADIUS_KM
         ),
     }
+    let collision_rule = match b.contact {
+        Contact::Legacy => "the collision rule thickens each belt at the nominal closing rate",
+        Contact::Proportional => {
+            "the overlap thickening replaces the collision rule's nominal-rate thickening, which \
+             only stamps the belt"
+        }
+    };
+    println!(
+        "thickening by source: overlap {:.0} km3, collision rule {:.0} km3 [continental crust \
+         thickness added over the history, after the {:.0} km cap; overlap = consumed crust put \
+         back near the contact; collision rule = nominal closing rate x step and the restore of \
+         rifted crust in the belt; {collision_rule}]",
+        km3(o.thickened_m_cells),
+        km3(o.collision_m_cells),
+        THICKEN_CAP_M / 1000.0
+    );
 }
 
 /// Where the land ends up against the far seam, and the land-above-sea

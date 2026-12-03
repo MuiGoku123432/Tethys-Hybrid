@@ -13,7 +13,10 @@ use serde::{Deserialize, Serialize};
 /// Bumped whenever the code behind a non-legacy `history` setting changes a
 /// world's bytes with the same parameters; part of the world key
 /// (`world_history` stage) when the section is not the default.
-pub const HISTORY_CODE_VERSION: u32 = 1;
+///
+/// 2: the collision rule no longer thickens at the nominal closing rate under
+/// the proportional contact rule (plan 02.6-03).
+pub const HISTORY_CODE_VERSION: u32 = 2;
 
 /// How continents in contact hold each other back on the world path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

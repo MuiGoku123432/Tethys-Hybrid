@@ -509,17 +509,21 @@ struct Touch {
 /// change (clamped to the layer range), and stamps the event id, orogeny code,
 /// step end time and the strike as the fold angle in the plate's frame. A held
 /// touch with a positive thickness change records the step end time as the
-/// cell's deformation time.
-fn stamp(plates: &mut [Plate], mut touches: Vec<Touch>, code: u8, t: f64) {
+/// cell's deformation time. Returns the thickness added, metres x raster
+/// cells, after the cap (a measurement).
+fn stamp(plates: &mut [Plate], mut touches: Vec<Touch>, code: u8, t: f64) -> f64 {
     // Stable sort: equal keys keep row-major order, so dedup keeps the first.
     touches.sort_by_key(|tc| (tc.plate, tc.l));
     touches.dedup_by_key(|tc| (tc.plate, tc.l));
+    let mut added = 0.0;
     for tc in touches {
         let fold = tc
             .stamp
             .map(|(_, strike)| plates[tc.plate].axial_to_body(strike));
         let (l, local) = (tc.l, &mut plates[tc.plate].local);
-        local.thickness[l] = (local.thickness[l] + tc.add).min(MAX_THICKNESS_M);
+        let was = local.thickness[l];
+        local.thickness[l] = (was + tc.add).min(MAX_THICKNESS_M);
+        added += local.thickness[l] - was;
         local.strain[l] = accumulate(local.strain[l], tc.strain);
         if tc.hold && tc.add > 0.0 {
             local.deform_t[l] = t;
@@ -535,6 +539,7 @@ fn stamp(plates: &mut [Plate], mut touches: Vec<Touch>, code: u8, t: f64) {
             }
         }
     }
+    added
 }
 
 /// Adds a strain increment to a cell's record, clamped to the layer range. An
@@ -747,6 +752,17 @@ pub(super) struct CollisionParams {
     /// continent cell) its draw uses.
     pub(super) plateau_chance: f64,
     pub(super) key: (u64, (i32, i32)),
+    /// Whether the rule thickens the belt itself: the nominal closing rate
+    /// times the step (and the restore of rifted crust toward `base_m`), the
+    /// stand-in for the convergence of plates the wall rule stopped. True on
+    /// the per-tile path and under `history.contact = legacy`; false under
+    /// the proportional contact rule, where the plates' realised convergence
+    /// already overlaps their continents and `contact::thicken` puts the
+    /// consumed volume back near the contact, so the belt is thickened once.
+    /// When false the rule still finds the fronts, logs the episodes and
+    /// stamps the collision memory and strain on the crust the overlap
+    /// thickened above `base_m`; it adds no thickness and never widens.
+    pub(super) nominal_thickening: bool,
 }
 
 /// Continent-continent collision (findings section 2). The suture front is every
@@ -798,6 +814,20 @@ pub(super) fn collision(
     p: &CollisionParams,
     book: &mut Episodes,
 ) -> Vec<bool> {
+    collision_measured(plates, comp, bounds, ctx, p, book).0
+}
+
+/// [`collision`] that also returns the thickness it added, metres x raster
+/// cells (after the `MAX_THICKNESS_M` cap): a measurement only, the same
+/// arithmetic in the same order.
+pub(super) fn collision_measured(
+    plates: &mut [Plate],
+    comp: &Composite,
+    bounds: &Boundaries,
+    ctx: &StepCtx,
+    p: &CollisionParams,
+    book: &mut Episodes,
+) -> (Vec<bool>, f64) {
     let n = ctx.n;
     let mut touched = vec![false; n * n];
     let mut fr = Fronts::new(n, comp.wrapped);
@@ -824,7 +854,7 @@ pub(super) fn collision(
     }
     let fr = fr.prune();
     if fr.list.is_empty() {
-        return touched;
+        return (touched, 0.0);
     }
     let ids = fr.contacts(EventKind::Collision, ctx, book);
     let fronts = &fr.list;
@@ -923,6 +953,13 @@ pub(super) fn collision(
         // with width. A plateau thickens level at its share of the crest rate.
         let short =
             shortening_km * COLLISION_M_PER_KM * p.thickening * w.max(top) * (p.zone_m / zone_m[f]);
+        // Under the proportional contact rule the overlap thickening is the
+        // belt's only volume (`CollisionParams::nominal_thickening`).
+        let (restore, short) = if p.nominal_thickening {
+            (restore, short)
+        } else {
+            (0.0, 0.0)
+        };
         let room = (ceiling - now).max(0.0);
         let add = (restore + short).min(room);
         raw[f] += short;
@@ -990,8 +1027,8 @@ pub(super) fn collision(
     }
     let strikes = suture_strikes(&fr, comp, n, &wanted_sites(&touch_site, n));
     fill_strikes(&mut touches, &touch_site, &strikes);
-    stamp(plates, touches, EventKind::Collision.code(), ctx.t_end());
-    touched
+    let added = stamp(plates, touches, EventKind::Collision.code(), ctx.t_end());
+    (touched, added)
 }
 
 /// Accretion parameters (`TectonicsParams` fields in f64, metres).

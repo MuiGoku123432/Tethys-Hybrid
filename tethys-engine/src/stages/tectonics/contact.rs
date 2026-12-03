@@ -197,6 +197,12 @@ pub struct OverlapBudget {
     /// Volume of consumed crust that found no room under `MAX_THICKNESS_M`
     /// within the widest radius, metres x cells.
     pub unplaced_m_cells: f64,
+    /// Thickness the collision rule itself added (its nominal closing rate
+    /// and the restore of rifted crust), metres x cells, after the cap: the
+    /// belt's other source of volume. Under the legacy rule it is the only
+    /// one; under the proportional rule it is 0, as the overlap thickening
+    /// replaces it (`CollisionParams::nominal_thickening`). A measurement.
+    pub collision_m_cells: f64,
 }
 
 /// The overlap budget balances when the thickening placed is within this

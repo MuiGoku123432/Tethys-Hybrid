@@ -896,6 +896,7 @@ fn step_rules(
         },
         plateau_chance: f64::from(p.plateau_chance),
         key,
+        nominal_thickening: true,
     };
     let (arc_distance_m, arc_width_m) = arc_band_m_for(side_m, p);
     let (retro_inner_m, wedge_cap_m) = wedge_band_m_for(side_m, p);
@@ -1284,8 +1285,9 @@ fn world_step(
         Slabs<'_>,
         &mut WallDiag,
     ),
-    (step_cells, contact): (f64, Contact),
+    (step_cells, history): (f64, &HistoryParams),
 ) -> (Composite, f64, Vec<f64>) {
+    let contact = history.contact;
     let (n, t, dt) = (ctx.n, ctx.t, ctx.dt);
     let side = n as f64;
     let km_per_cell = ctx.cell_m / 1000.0;
@@ -1508,7 +1510,22 @@ fn world_step(
         diag.overlap.unplaced_m_cells += unplaced;
     }
     rules::transform(plates, &comp, &bounds, ctx, set.transform_zone_m, book);
-    let collided = rules::collision(plates, &comp, &bounds, ctx, &set.collision, book);
+    // Under the proportional rule the realised convergence overlaps the
+    // continents and the overlap thickening above puts the consumed volume
+    // back near the contact, so the collision rule adds no thickness of its
+    // own: the belt is thickened once, by the volume really consumed. (The
+    // other fix, scaling the rule's nominal closing rate by the realised
+    // factor, would still add that realised convergence a second time on top
+    // of the overlap volume, and its `COLLISION_M_PER_KM` flux is a stand-in
+    // calibrated for stopped plates, not a volume anything lost; replacing
+    // it keeps the budget exact: thickening placed = crust consumed.)
+    let collision = CollisionParams {
+        nominal_thickening: contact == Contact::Legacy,
+        ..set.collision
+    };
+    let (collided, collision_added) =
+        rules::collision_measured(plates, &comp, &bounds, ctx, &collision, book);
+    diag.overlap.collision_m_cells += collision_added;
     let frame = wrapped_frame(plates, km_per_cell);
     let (foreland, volcanic, front) = rules::subduction_with_front(
         plates, &comp, &bounds, ctx, &set.arc, &frame, &collided, book,
@@ -2664,7 +2681,7 @@ pub fn run_world_reporting(
                 ledger.as_mut().map(|ledger| (ledger, physical)),
                 &mut diag,
             ),
-            (WORLD_STEP_CELLS, history.contact),
+            (WORLD_STEP_CELLS, history),
         );
         compression += f;
         motion.resize(plates.len(), RecentMotion::default());
@@ -4638,7 +4655,7 @@ mod tests {
                     None,
                     &mut WallDiag::default(),
                 ),
-                (step_cells, Contact::Legacy),
+                (step_cells, &HistoryParams::default()),
             );
             let mut pairs = std::collections::BTreeSet::new();
             continental_contacts(&comp, n, &mut pairs);
@@ -4823,7 +4840,7 @@ mod tests {
                     None,
                     &mut WallDiag::default(),
                 ),
-                (WORLD_STEP_CELLS, Contact::Legacy),
+                (WORLD_STEP_CELLS, &HistoryParams::default()),
             );
             let elapsed = started.elapsed();
             eprintln!(
@@ -4922,7 +4939,7 @@ mod tests {
                     None,
                     &mut WallDiag::default(),
                 ),
-                (WORLD_STEP_CELLS, Contact::Legacy),
+                (WORLD_STEP_CELLS, &HistoryParams::default()),
             );
             last = Some(comp);
         }
@@ -5233,7 +5250,7 @@ mod tests {
                     None,
                     &mut diag,
                 ),
-                (1.0, contact),
+                (1.0, &HistoryParams { contact }),
             );
             out.push((scale, travel[0], diag.overlap));
             last = Some(comp);
@@ -5274,6 +5291,29 @@ mod tests {
         // Over 24 steps at no more than half speed the mover cannot cross
         // the 24-cell continent ahead.
         assert!(steps[39].1 - steps[16].1 < 24.0);
+    }
+
+    /// Head on, a collision is thickened once: under the proportional rule
+    /// the belt gains the volume the overlap consumed and nothing from the
+    /// collision rule's nominal closing rate on top of it; under the legacy
+    /// rule, which deletes the overlap, the nominal rate is the belt's only
+    /// source.
+    #[test]
+    fn a_head_on_pair_gains_the_overlap_volume_once() {
+        let shapes = [(10..34, 20..44), (50..74, 20..44)];
+        let proportional = collide(&shapes, false, Contact::Proportional, 40);
+        let (_, _, budget) = proportional.last().expect("steps ran");
+        assert!(budget.lost_m_cells > 0.0, "the continents never overlapped");
+        assert_eq!(budget.collision_m_cells, 0.0, "{budget:?}");
+        let gained = budget.thickened_m_cells + budget.collision_m_cells;
+        assert!(
+            (gained - budget.lost_m_cells).abs() < 1e-6 * budget.lost_m_cells,
+            "{budget:?}"
+        );
+        let legacy = collide(&shapes, false, Contact::Legacy, 40);
+        let (_, _, budget) = legacy.last().expect("steps ran");
+        assert_eq!(budget.thickened_m_cells, 0.0);
+        assert!(budget.collision_m_cells > 0.0, "{budget:?}");
     }
 
     /// Welded halves side by side, heading east; only the southern one meets
