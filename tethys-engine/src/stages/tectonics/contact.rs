@@ -29,7 +29,7 @@ pub(super) const CONTACT_RESIDUAL: f64 = 0.2;
 /// The contact resistance of the force balance below, from the residual: a
 /// plate in full contact keeps `1 / (1 + CONTACT_RESISTANCE)` of its step,
 /// which is `CONTACT_RESIDUAL`.
-const CONTACT_RESISTANCE: f64 = 1.0 / CONTACT_RESIDUAL - 1.0;
+pub(super) const CONTACT_RESISTANCE: f64 = 1.0 / CONTACT_RESIDUAL - 1.0;
 
 /// Least room the contact resistance divides by (`contact_factor`): a belt
 /// at its thickness limit resists at most this many times more than fresh
@@ -57,8 +57,22 @@ const ROOM_MIN: f64 = 0.05;
 /// stops a plate; a full head-on collision leaves `CONTACT_RESIDUAL` while
 /// the belt has room and slows toward a stop (1/81 of the step) as the belt
 /// fills, so the thickening can absorb what the residual pushes in.
+#[cfg(test)]
 pub(super) fn contact_factor(contact: f64, room: f64) -> f64 {
-    1.0 / (1.0 + CONTACT_RESISTANCE * contact.clamp(0.0, 1.0) / room.clamp(ROOM_MIN, 1.0))
+    contact_factor_with(contact, room, CONTACT_RESISTANCE)
+}
+
+/// `contact_factor` with the resistance `resistance` in place of
+/// `CONTACT_RESISTANCE`: `history.overlap = stiff` sets it from its own
+/// residual (`resistance_of`).
+pub(super) fn contact_factor_with(contact: f64, room: f64, resistance: f64) -> f64 {
+    1.0 / (1.0 + resistance * contact.clamp(0.0, 1.0) / room.clamp(ROOM_MIN, 1.0))
+}
+
+/// The resistance that leaves `residual` of a plate's step in a full
+/// head-on collision with fresh crust.
+pub(super) fn resistance_of(residual: f64) -> f64 {
+    1.0 / residual - 1.0
 }
 
 /// The room a body's contact has left: the mean room over its `hit` cells
@@ -90,7 +104,13 @@ pub(super) struct RoomField {
 }
 
 impl RoomField {
-    pub(super) fn new(comp: &Composite, n: usize, cell_m: f64, base_m: f64) -> RoomField {
+    pub(super) fn new(
+        comp: &Composite,
+        n: usize,
+        cell_m: f64,
+        base_m: f64,
+        fill: Option<&[f64]>,
+    ) -> RoomField {
         let r = ((ROOM_RADIUS_KM * 1000.0 / cell_m).round() as usize).min((n - 1) / 2);
         let w = n + 1;
         let (mut room, mut count) = (vec![0.0; w * w], vec![0u32; w * w]);
@@ -100,7 +120,8 @@ impl RoomField {
             for i in 0..n {
                 let c = j * n + i;
                 if comp.crust_type[c] == CONTINENTAL {
-                    row_room += ((MAX_THICKNESS_M - comp.thickness[c]) / span).clamp(0.0, 1.0);
+                    let filled = comp.thickness[c] + fill.map_or(0.0, |f| f[c]);
+                    row_room += ((MAX_THICKNESS_M - filled) / span).clamp(0.0, 1.0);
                     row_count += 1;
                 }
                 room[(j + 1) * w + i + 1] = room[j * w + i + 1] + row_room;
@@ -212,6 +233,10 @@ pub struct OverlapBudget {
     /// mantle (no room within `THICKEN_RADIUS_KM` of the contact), metres x
     /// cells; 0 under `keep`, whose remainder is `unplaced_m_cells`.
     pub returned_m_cells: f64,
+    /// Of `returned_m_cells`, under `history.overlap = stiff`, the volume
+    /// spread as the belt's virtual fill (it counts in the room term and adds
+    /// no thickness); 0 otherwise.
+    pub fill_m_cells: f64,
     /// Of `lost_cells` and `lost_m_cells`, the crust consumed while either
     /// plate of the pair had already travelled more than `LATE_TRAVEL_KM`
     /// since its first continental contact (plan 02.6-04, a measurement).
@@ -283,11 +308,11 @@ pub(super) fn thicken(
     overlaps: &[Overlap],
     n: usize,
     cell_m: f64,
-    rule: OverlapRule,
+    (rule, stiff_radii): (OverlapRule, usize),
     placement: &mut Vec<f64>,
-) -> (f64, f64) {
+) -> Thickened {
     if overlaps.is_empty() {
-        return (0.0, 0.0);
+        return Thickened::default();
     }
     let mut sources: Vec<(usize, f64)> = overlaps.iter().map(|o| (o.cell, o.thickness_m)).collect();
     sources.sort_by_key(|s| s.0);
@@ -302,11 +327,13 @@ pub(super) fn thicken(
     let near_cells = NEAR_CONTACT_KM * 1000.0 / cell_m;
     // Each radius's kernel, built the first time a contact needs it.
     let mut kernels: Vec<Option<Vec<Offset>>> = (0..=THICKEN_WIDENINGS).map(|_| None).collect();
-    let (mut placed, mut unplaced) = (0.0, 0.0);
+    let (mut placed, mut unplaced, mut filled) = (0.0, 0.0, 0.0);
     let mut targets: Vec<Target> = Vec::new();
-    let radii = match rule {
-        OverlapRule::Keep => THICKEN_WIDENINGS as usize + 1,
-        OverlapRule::Cap => 1,
+    // Radii that thicken, then (stiff) the radii the rest fills virtually.
+    let (radii, fill_radii) = match rule {
+        OverlapRule::Keep => (THICKEN_WIDENINGS as usize + 1, 0),
+        OverlapRule::Cap => (1, 0),
+        OverlapRule::Stiff => (stiff_radii, THICKEN_WIDENINGS as usize + 1),
     };
     for (cell, volume) in merged {
         let mut left = volume;
@@ -321,7 +348,13 @@ pub(super) fn thicken(
                 if left <= 1e-6 {
                     break 'radii;
                 }
-                let room = |p: usize, l: usize| MAX_THICKNESS_M - plates[p].local.thickness[l];
+                // The room thickness and the stiff fill leave (the fill is 0
+                // under keep and cap): stiff's thickness plus fill is keep's
+                // thickness.
+                let room = |p: usize, l: usize| {
+                    let local = &plates[p].local;
+                    MAX_THICKNESS_M - local.thickness[l] - local.fill[l]
+                };
                 let total: f64 = targets
                     .iter()
                     .filter(|t| room(t.plate, t.cell) > 0.0)
@@ -333,8 +366,9 @@ pub(super) fn thicken(
                 let share = left;
                 for t in &targets {
                     let local = &mut plates[t.plate].local;
+                    let fill = local.fill[t.cell];
                     let thickness = &mut local.thickness[t.cell];
-                    let space = MAX_THICKNESS_M - *thickness;
+                    let space = MAX_THICKNESS_M - *thickness - fill;
                     if space <= 0.0 {
                         continue;
                     }
@@ -356,12 +390,128 @@ pub(super) fn thicken(
                 }
             }
         }
+        // Stiff: what goes back to the mantle still fills the belt in the
+        // room term, spread over the rest of keep's radii exactly as keep
+        // would spread it, against the room thickness and fill leave.
+        let mut virtual_left = left;
+        'fill: for (k, slot) in kernels.iter_mut().enumerate().take(fill_radii).skip(radii) {
+            if virtual_left <= 1e-6 {
+                break;
+            }
+            let k = slot.get_or_insert_with(|| kernel(radius * f64::from(1u32 << k), n));
+            targets_of(comp, n, cell, k, &mut targets);
+            for _ in 0..THICKEN_PASSES {
+                if virtual_left <= 1e-6 {
+                    break 'fill;
+                }
+                let room = |p: usize, l: usize| {
+                    let local = &plates[p].local;
+                    MAX_THICKNESS_M - local.thickness[l] - local.fill[l]
+                };
+                let total: f64 = targets
+                    .iter()
+                    .filter(|t| room(t.plate, t.cell) > 0.0)
+                    .map(|t| t.weight)
+                    .sum();
+                if total <= 0.0 {
+                    break;
+                }
+                let share = virtual_left;
+                for t in &targets {
+                    let local = &mut plates[t.plate].local;
+                    let space = MAX_THICKNESS_M - local.thickness[t.cell] - local.fill[t.cell];
+                    if space <= 0.0 {
+                        continue;
+                    }
+                    let add = (share * t.weight / total).min(space);
+                    local.fill[t.cell] += add;
+                    virtual_left -= add;
+                    filled += add;
+                }
+            }
+        }
         // Below a micrometre of crust the remainder is rounding.
         if left > 1e-6 {
             unplaced += left;
         }
     }
-    (placed, unplaced)
+    Thickened {
+        placed,
+        left: unplaced,
+        filled,
+    }
+}
+
+/// What `thicken` did with the consumed volume, metres x cells.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(super) struct Thickened {
+    /// Thickness added near the contacts.
+    pub(super) placed: f64,
+    /// Volume that found no room: unplaced under `Keep`, returned to the
+    /// mantle under `Cap` and `Stiff`.
+    pub(super) left: f64,
+    /// Of `left`, under `Stiff`, the volume that still fills the belt in the
+    /// room term (`Local::fill`); 0 otherwise.
+    pub(super) filled: f64,
+}
+
+/// Default radius, km, within which `history.overlap = stiff` thickens
+/// (`history.stiff_radius_km`): the first two of keep's radii
+/// (`THICKEN_RADIUS_KM` and its first doubling). Plan 02.6-04 Task 1: under
+/// keep with dispersal (c), 62-71 % of the placed volume lands within it
+/// (median distance 146-166 km).
+pub const STIFF_RADIUS_KM: f64 = 200.0;
+
+/// How many of keep's radii (`THICKEN_RADIUS_KM`, doubled) `stiff` thickens
+/// over for a radius of `radius_km`, which must be one of them (100, 200 or
+/// 400 km): `None` otherwise.
+pub fn stiff_radii(radius_km: f64) -> Option<usize> {
+    (0..=2)
+        .find(|&k| THICKEN_RADIUS_KM * f64::from(1u32 << k) == radius_km)
+        .map(|k| k + 1)
+}
+
+/// The virtual fill of `history.overlap = stiff` (`Local::fill`) relaxes
+/// as the thickness it stands for would: on every owned continental cell
+/// the step's rules neither stamped nor deformed, by `rules::relax`'s factor
+/// and slowing, on the excess of thickness plus fill over `base_m`. Only the
+/// fill changes.
+pub(super) fn relax_fill(plates: &mut [Plate], factor: f64, base_m: f64, t: f64) {
+    for plate in plates.iter_mut() {
+        let local = &mut plate.local;
+        for l in 0..local.owned.len() {
+            let worn = local.fill[l] > 0.0
+                && local.owned[l]
+                && local.crust_type[l] == CONTINENTAL
+                && local.orogeny_t[l] < t
+                && local.deform_t[l] < t;
+            if worn {
+                let excess = (local.thickness[l] + local.fill[l] - base_m).max(0.0);
+                let share = excess / (excess + super::rules::RESIDUAL_EXCESS_M);
+                local.fill[l] *= 1.0 - (1.0 - factor) * share;
+            }
+        }
+    }
+}
+
+/// The virtual fill of `history.overlap = stiff` on the world cells of
+/// `comp` (0 off continental crust), read from the plates through the
+/// composite's raster indices.
+pub(super) fn fill_field(plates: &[Plate], comp: &Composite) -> Vec<f64> {
+    comp.local
+        .iter()
+        .zip(&comp.plate_id)
+        .map(|(&l, &id)| {
+            if l == NO_CELL {
+                return 0.0;
+            }
+            plates
+                .get(usize::from(id))
+                .and_then(|p| p.local.fill.get(l))
+                .copied()
+                .unwrap_or(0.0)
+        })
+        .collect()
 }
 
 /// An offset (di, dj) of a kernel, its weight and its distance in cells.

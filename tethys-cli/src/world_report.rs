@@ -586,8 +586,9 @@ fn print_overlap(b: &BreatheReport) {
     println!(
         "history settings: contact {:?}, overlap {:?}, dispersal.landmass {}, \
          dispersal.landmasses {}, dispersal.budget {}, dispersal.swirl_deg {}, \
-         dispersal.sideways {}{} [the world-only history section; legacy: Legacy, Keep, 0.55, \
-         1, 0, 0, 0]",
+         dispersal.sideways {}, stiff_residual {}, stiff_radius_km {}{} [the world-only history \
+         section; legacy: Legacy, Keep, 0.55, 1, 0, 0, 0; stiff_residual and stiff_radius_km are \
+         read only under overlap = stiff]",
         h.contact,
         h.overlap,
         h.landmass,
@@ -595,6 +596,8 @@ fn print_overlap(b: &BreatheReport) {
         h.budget,
         h.swirl_deg,
         h.sideways,
+        h.stiff_residual,
+        h.stiff_radius_km,
         if h.is_legacy() { " (legacy)" } else { "" }
     );
     let o = &b.overlap;
@@ -642,6 +645,12 @@ fn print_overlap(b: &BreatheReport) {
                 OverlapRule::Cap => "history.overlap = cap: what finds no room within the \
                                      radius goes back to the mantle"
                     .to_owned(),
+                OverlapRule::Stiff => format!(
+                    "history.overlap = stiff: thickened within {:.0} km, what finds no room \
+                     goes back to the mantle and still fills the belt in the room term as keep \
+                     would spread it, contact residual {}",
+                    b.history.stiff_radius_km, b.history.stiff_residual
+                ),
             },
             100.0 * OVERLAP_BALANCE_TOLERANCE,
             ROOM_RADIUS_KM
@@ -657,9 +666,21 @@ fn print_overlap(b: &BreatheReport) {
             match b.history.overlap {
                 OverlapRule::Keep => "keep",
                 OverlapRule::Cap => "cap",
+                OverlapRule::Stiff => "stiff",
             },
             THICKEN_CAP_M / 1000.0,
             THICKEN_RADIUS_KM
+        );
+    }
+    if b.history.overlap == OverlapRule::Stiff && b.history.contact == Contact::Proportional {
+        println!(
+            "stiff fill: {:.0} km3 of the returned volume, {:.1} % of it [history.overlap = \
+             stiff: the returned volume spread as keep would spread it beyond the stiff radius, up to the {:.0} km cap with the thickness; it counts in the contact factor's room \
+             term within {:.0} km and relaxes like thickness; it adds no thickness or height]",
+            km3(o.fill_m_cells),
+            100.0 * o.fill_m_cells / o.returned_m_cells.max(f64::MIN_POSITIVE),
+            THICKEN_CAP_M / 1000.0,
+            ROOM_RADIUS_KM
         );
     }
     let p = &b.plateau;

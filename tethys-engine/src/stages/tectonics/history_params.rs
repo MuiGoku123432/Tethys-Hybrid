@@ -16,6 +16,9 @@ use crate::params::ParamError;
 /// world's bytes with the same parameters; part of the world key
 /// (`world_history` stage) when the section is not the default.
 ///
+/// (Plan 02.6-04's `history.overlap = stiff` is a new setting; it changes no
+/// keep or cap world, so the version stays.)
+///
 /// 2: the collision rule no longer thickens at the nominal closing rate under
 /// the proportional contact rule (plan 02.6-03).
 pub const HISTORY_CODE_VERSION: u32 = 2;
@@ -61,6 +64,16 @@ pub enum OverlapRule {
     /// slab or delaminate). The returned volume is reported, so the budget
     /// still balances: placed + returned = lost.
     Cap,
+    /// Cap that still stiffens (plan 02.6-04): the consumed crust thickens
+    /// the continents within `contact::STIFF_RADIUS_KM` of the contact up to
+    /// `MAX_THICKNESS_M` (the first two of `Keep`'s radii), and the rest goes
+    /// back to the mantle and is reported, as under `Cap`. The returned
+    /// volume still fills the belt in the contact factor's room term: it is
+    /// spread exactly as `Keep` would spread it (out to 1,600 km), as a
+    /// virtual fill (`Local::fill`) the room term counts with the thickness
+    /// and that relaxes like it, so the contact stiffens as the belt fills,
+    /// as under `Keep`, without the plateau.
+    Stiff,
 }
 
 /// The `history` parameter section (world-only).
@@ -117,7 +130,27 @@ pub struct HistoryParams {
     /// Range 0-1 (1 turns a heading by up to 45 degrees).
     #[serde(rename = "dispersal.sideways")]
     pub sideways: f64,
+    /// The contact residual under `history.overlap = stiff` (plan 02.6-04):
+    /// the share of its step a plate keeps in a full head-on collision with
+    /// fresh crust, which sets the contact factor's resistance
+    /// (`contact::contact_factor_with`). Default `STIFF_RESIDUAL`, half of
+    /// keep's `contact::CONTACT_RESIDUAL` (0.2): under keep with dispersal
+    /// (c), 89-94 % of the crust the overlaps consume goes after a plate has
+    /// travelled more than 200 km past its first contact, and the median plate
+    /// travels 740-1,170 km from its first contact before it stalls. Range
+    /// 0.01-0.2 (never 0: one cell of contact never stops a plate). Read only
+    /// under `stiff`. It is part of every non-legacy section's canonical
+    /// bytes, so plan 02.6-03's cached proportional worlds get new keys (same
+    /// bytes); legacy worlds leave the section out and keep theirs.
+    pub stiff_residual: f64,
+    /// The radius, km, within which `history.overlap = stiff` thickens:
+    /// one of keep's radii, 100, 200 (default, `contact::STIFF_RADIUS_KM`)
+    /// or 400. Read only under `stiff`.
+    pub stiff_radius_km: f64,
 }
+
+/// The default of `HistoryParams::stiff_residual`.
+pub const STIFF_RESIDUAL: f64 = 0.1;
 
 impl Default for HistoryParams {
     fn default() -> HistoryParams {
@@ -129,6 +162,8 @@ impl Default for HistoryParams {
             budget: 0.0,
             swirl_deg: 0.0,
             sideways: 0.0,
+            stiff_residual: STIFF_RESIDUAL,
+            stiff_radius_km: super::contact::STIFF_RADIUS_KM,
         }
     }
 }
@@ -155,7 +190,14 @@ impl HistoryParams {
             ("dispersal.budget", self.budget, 0.0, 1.0),
             ("dispersal.swirl_deg", self.swirl_deg, -80.0, 80.0),
             ("dispersal.sideways", self.sideways, 0.0, 1.0),
+            ("stiff_residual", self.stiff_residual, 0.01, 0.2),
         ];
+        if self.stiff_radii_checked().is_none() {
+            return Err(ParamError {
+                field: "history.stiff_radius_km".to_owned(),
+                message: format!("must be 100, 200 or 400, got {}", self.stiff_radius_km),
+            });
+        }
         for (name, v, lo, hi) in ranges {
             if !(lo..=hi).contains(&v) {
                 return Err(ParamError {
@@ -165,6 +207,16 @@ impl HistoryParams {
             }
         }
         Ok(())
+    }
+
+    fn stiff_radii_checked(&self) -> Option<usize> {
+        super::contact::stiff_radii(self.stiff_radius_km)
+    }
+
+    /// How many of keep's radii `stiff` thickens over
+    /// (`contact::stiff_radii`; 2 for a radius `validate` would refuse).
+    pub fn stiff_radii(&self) -> usize {
+        self.stiff_radii_checked().unwrap_or(2)
     }
 
     /// The swirl in radians.
@@ -238,6 +290,40 @@ mod tests {
         HistoryParams::default()
             .validate()
             .expect("legacy is valid");
+    }
+
+    #[test]
+    fn stiff_and_its_residual_parse_and_validate() {
+        let mut overrides = Overrides::default();
+        overrides
+            .set("history.contact", "proportional")
+            .expect("valid");
+        overrides.set("history.overlap", "stiff").expect("valid");
+        let (p, _) = resolve_section::<HistoryParams>(overrides.section("history"), "history")
+            .expect("resolves");
+        assert_eq!(p.overlap, OverlapRule::Stiff);
+        assert_eq!(p.stiff_residual, STIFF_RESIDUAL);
+        p.validate().expect("in range");
+        overrides
+            .set("history.stiff_residual", "0.2")
+            .expect("valid");
+        let (p, _) = resolve_section::<HistoryParams>(overrides.section("history"), "history")
+            .expect("resolves");
+        assert_eq!(p.stiff_residual, 0.2);
+        // Spelled out at its default it leaves the section legacy.
+        let mut alone = Overrides::default();
+        alone.set("history.stiff_residual", "0.1").expect("valid");
+        let (p, _) = resolve_section::<HistoryParams>(alone.section("history"), "history")
+            .expect("resolves");
+        assert!(p.is_legacy());
+        let zero = HistoryParams {
+            stiff_residual: 0.0,
+            ..HistoryParams::default()
+        };
+        assert_eq!(
+            zero.validate().expect_err("0 stops plates").field,
+            "history.stiff_residual"
+        );
     }
 
     #[test]

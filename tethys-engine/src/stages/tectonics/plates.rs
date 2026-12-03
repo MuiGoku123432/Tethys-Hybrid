@@ -106,6 +106,10 @@ pub(super) struct Local {
     /// the per-tile path.
     pub(super) placed_near: Vec<f64>,
     pub(super) placed_far: Vec<f64>,
+    /// Crust returned to the mantle under `history.overlap = stiff` that
+    /// still fills the belt in the contact factor's room term (metres; it
+    /// adds no thickness and no height): 0 under every other setting.
+    pub(super) fill: Vec<f64>,
 }
 
 impl Local {
@@ -133,6 +137,7 @@ impl Local {
             belt_fill: vec![0.0; len],
             placed_near: vec![0.0; len],
             placed_far: vec![0.0; len],
+            fill: vec![0.0; len],
         }
     }
 
@@ -154,6 +159,7 @@ impl Local {
         self.belt_fill[l] = src.belt_fill[s];
         self.placed_near[l] = src.placed_near[s];
         self.placed_far[l] = src.placed_far[s];
+        self.fill[l] = src.fill[s];
     }
 
     /// For an unowned cell `l` lying between two owned cells across it (W and
@@ -208,6 +214,7 @@ impl Local {
         self.belt_fill[l] = 0.0;
         self.placed_near[l] = 0.0;
         self.placed_far[l] = 0.0;
+        self.fill[l] = 0.0;
     }
 }
 

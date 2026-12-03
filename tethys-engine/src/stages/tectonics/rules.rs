@@ -41,7 +41,7 @@ pub(super) const ZONE_WIDEN_MAX: f64 = 1.5;
 /// `relax_myr`; below it the decay stalls, so a belt 250-400 Myr old still stands
 /// several hundred metres to a kilometre high (the Appalachians and Urals are old
 /// worn ranges, not plains; findings section 5).
-const RESIDUAL_EXCESS_M: f64 = 6000.0;
+pub(super) const RESIDUAL_EXCESS_M: f64 = 6000.0;
 const SALT_PLATEAU: u64 = 0x504c_4154; // "PLAT"
 /// Plate slots per front for the stamped extent of a collision (plate ids are
 /// u8).

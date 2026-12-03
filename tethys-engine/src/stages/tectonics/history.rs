@@ -18,8 +18,8 @@
 use super::contact::{self, Overlap};
 pub use super::contact::{
     AFTER_CONTACT_WINDOW_MYR, AfterContact, ContactDiag, FIRM_CONTACT_SHARE, LATE_TRAVEL_KM,
-    NEAR_CONTACT_KM, OVERLAP_BALANCE_TOLERANCE, OverlapBudget, ROOM_RADIUS_KM, THICKEN_CAP_M,
-    THICKEN_RADIUS_KM, THICKEN_WIDENINGS,
+    NEAR_CONTACT_KM, OVERLAP_BALANCE_TOLERANCE, OverlapBudget, ROOM_RADIUS_KM, STIFF_RADIUS_KM,
+    THICKEN_CAP_M, THICKEN_RADIUS_KM, THICKEN_WIDENINGS,
 };
 use super::features::{self, Feature, Features, HotspotTrack, Plume};
 use super::history_params::{Contact, HistoryParams, OverlapRule};
@@ -1378,8 +1378,18 @@ fn world_step(
             let groups = weld_groups(plates.len(), rifts);
             // The room the crust around each contact has left, from the last
             // composite (the plates as they stand now).
-            let room =
-                last.map(|comp| contact::RoomField::new(comp, n, ctx.cell_m, set.collision.base_m));
+            // Under `history.overlap = stiff` the room counts the belt's virtual
+            // fill too: the returned volume still fills the belt.
+            let stiff = history.overlap == OverlapRule::Stiff;
+            let room = last.map(|comp| {
+                let fill = stiff.then(|| contact::fill_field(plates, comp));
+                contact::RoomField::new(comp, n, ctx.cell_m, set.collision.base_m, fill.as_deref())
+            });
+            let resistance = if stiff {
+                contact::resistance_of(history.stiff_residual)
+            } else {
+                contact::CONTACT_RESISTANCE
+            };
             let factors = |assumed: &[f64]| -> (Vec<f64>, (Vec<f64>, Vec<f64>)) {
                 let probes: Vec<(usize, usize, f64)> =
                     crate::par::map_ranges(plates.len(), |range| {
@@ -1416,7 +1426,7 @@ fn world_step(
                 let factors = share
                     .iter()
                     .zip(&room)
-                    .map(|(&c, &a)| contact::contact_factor(c, a))
+                    .map(|(&c, &a)| contact::contact_factor_with(c, a, resistance))
                     .collect();
                 (factors, (share, room))
             };
@@ -1539,20 +1549,21 @@ fn world_step(
                 diag.overlap.late_lost_m_cells += o.thickness_m;
             }
         }
-        let (placed, left) = contact::thicken(
+        let done = contact::thicken(
             plates,
             &comp,
             &overlaps,
             n,
             ctx.cell_m,
-            history.overlap,
+            (history.overlap, history.stiff_radii()),
             &mut diag.contact.placement,
         );
-        diag.overlap.thickened_m_cells += placed;
+        diag.overlap.thickened_m_cells += done.placed;
         match history.overlap {
-            OverlapRule::Keep => diag.overlap.unplaced_m_cells += left,
-            OverlapRule::Cap => diag.overlap.returned_m_cells += left,
+            OverlapRule::Keep => diag.overlap.unplaced_m_cells += done.left,
+            OverlapRule::Cap | OverlapRule::Stiff => diag.overlap.returned_m_cells += done.left,
         }
+        diag.overlap.fill_m_cells += done.filled;
     }
     rules::transform(plates, &comp, &bounds, ctx, set.transform_zone_m, book);
     // Under the proportional rule the realised convergence overlaps the
@@ -1624,6 +1635,9 @@ fn world_step(
     }
     rules::cover(plates, &comp, &foreland, ctx, &set.cover);
     rules::relax(plates, set.relax_factor, set.collision.base_m, t + dt);
+    if contact == Contact::Proportional && history.overlap == OverlapRule::Stiff {
+        contact::relax_fill(plates, set.relax_factor, set.collision.base_m, t + dt);
+    }
     book.end_step(t + dt);
     comp.refresh(plates);
     (comp, f, second)
@@ -5353,15 +5367,16 @@ mod tests {
         let lost: f64 = log.iter().map(|o| o.thickness_m).sum();
         assert!((continental_volume(&plates) - (before - lost)).abs() < 1e-6);
         let mut placement = Vec::new();
-        let (placed, unplaced) = contact::thicken(
+        let done = contact::thicken(
             &mut plates,
             &comp,
             &log,
             n,
             cell_m,
-            OverlapRule::Keep,
+            (OverlapRule::Keep, 2),
             &mut placement,
         );
+        let (placed, unplaced) = (done.placed, done.left);
         assert_eq!(unplaced, 0.0);
         assert!((placed - lost).abs() < 1e-6 * lost, "{placed} {lost}");
         // The placement measure accounts for every metre, all of it within
@@ -5435,15 +5450,16 @@ mod tests {
                 Some(&mut log),
             );
             let lost: f64 = log.iter().map(|o| o.thickness_m).sum();
-            let (placed, left) = contact::thicken(
+            let done = contact::thicken(
                 &mut plates,
                 &comp,
                 &log,
                 n,
                 cell_m,
-                overlap,
+                (overlap, 2),
                 &mut Vec::new(),
             );
+            let (placed, left) = (done.placed, done.left);
             assert!(
                 plates
                     .iter()
@@ -5470,6 +5486,131 @@ mod tests {
         assert!((kept + unplaced - lost).abs() <= 1e-6 * lost);
         budget.returned_m_cells = 0.0;
         assert!(budget.balance() < 1.0);
+    }
+
+    /// Two continents near the thickness cap overlapping by two columns on a
+    /// 192-cell torus, thickened under `overlap`: the plates after it, the
+    /// composite refreshed from them, and the volume lost and what `thicken`
+    /// did with it.
+    fn near_cap_collision(
+        overlap: OverlapRule,
+        radii: usize,
+    ) -> (Vec<Plate>, Composite, f64, contact::Thickened) {
+        let n = 192;
+        let cell_m = 4800.0;
+        let rule = GapRule {
+            edge_band: 0.0,
+            thickness: 7000.0,
+            birth_new: 0.0,
+            birth_edge: 0.0,
+            suture_thickness: 35_000.0,
+            suture_birth: -CONTINENTAL_AGE_MYR,
+        };
+        let mut plates = blocks(n, &[(10..96, 80..110), (94..182, 80..110)]);
+        for pl in &mut plates {
+            for l in 0..pl.local.owned.len() {
+                if pl.local.crust_type[l] == CONTINENTAL {
+                    pl.local.thickness[l] = MAX_THICKNESS_M - 500.0;
+                }
+            }
+        }
+        let mut log = Vec::new();
+        let mut comp = composite_wrapped_logged(
+            &mut plates,
+            n,
+            &rule,
+            suture_hole_cap_cells(cell_m),
+            None,
+            Some(&mut log),
+        );
+        let lost: f64 = log.iter().map(|o| o.thickness_m).sum();
+        let done = contact::thicken(
+            &mut plates,
+            &comp,
+            &log,
+            n,
+            cell_m,
+            (overlap, radii),
+            &mut Vec::new(),
+        );
+        comp.refresh(&plates);
+        (plates, comp, lost, done)
+    }
+
+    /// `stiff` thickens only within 200 km of the contact, up to the cap,
+    /// returns the rest (placed + returned = lost), and spreads the returned
+    /// volume as a fill that leaves the room around the contact exactly as
+    /// `keep`'s thickening does: a filled belt stiffens the contact the same.
+    #[test]
+    fn stiff_caps_near_the_contact_and_still_fills_the_belt() {
+        let (n, cell_m) = (192, 4800.0);
+        let (stiff, stiff_comp, lost, done) = near_cap_collision(OverlapRule::Stiff, 2);
+        assert!(done.left > 0.0, "nothing went back to the mantle");
+        assert!(
+            (done.placed + done.left - lost).abs() <= OVERLAP_BALANCE_TOLERANCE * lost,
+            "{} + {} against {lost}",
+            done.placed,
+            done.left
+        );
+        assert!(done.filled > 0.0 && done.filled <= done.left + 1e-6);
+        let (keep, keep_comp, keep_lost, kept) = near_cap_collision(OverlapRule::Keep, 2);
+        assert_eq!(lost, keep_lost);
+        assert!(kept.placed > done.placed);
+        // The thickness keep placed beyond 200 km is stiff's fill, cell for cell.
+        let (stiff_total, keep_total): (f64, f64) = (
+            stiff
+                .iter()
+                .flat_map(|pl| pl.local.fill.iter())
+                .sum::<f64>()
+                + done.placed,
+            kept.placed,
+        );
+        assert!(
+            (stiff_total - keep_total).abs() <= 1e-6 * keep_total,
+            "{stiff_total} {keep_total}"
+        );
+        for (s, k) in stiff.iter().zip(&keep) {
+            for l in 0..s.local.owned.len() {
+                let (a, b) = (s.local.thickness[l] + s.local.fill[l], k.local.thickness[l]);
+                assert!((a - b).abs() < 1e-6, "cell {l}: stiff {a}, keep {b}");
+            }
+        }
+        // The room term around the contact: keep's thickness against stiff's
+        // thickness plus fill.
+        let base = 35_000.0;
+        let keep_room = contact::RoomField::new(&keep_comp, n, cell_m, base, None);
+        let fill = contact::fill_field(&stiff, &stiff_comp);
+        let stiff_room = contact::RoomField::new(&stiff_comp, n, cell_m, base, Some(&fill));
+        let bare_room = contact::RoomField::new(&stiff_comp, n, cell_m, base, None);
+        for x in [60.0, 90.0, 95.0, 100.0, 130.0, 170.0] {
+            let (k, s, b) = (
+                keep_room.room(x, 95.0),
+                stiff_room.room(x, 95.0),
+                bare_room.room(x, 95.0),
+            );
+            assert!((k - s).abs() < 1e-9, "at {x}: keep {k}, stiff {s}");
+            assert!(b >= s, "the fill fills: {b} {s}");
+        }
+        assert!(bare_room.room(95.0, 95.0) > stiff_room.room(95.0, 95.0));
+        // Nothing thickens beyond 200 km (41.7 cells) of the consumed columns
+        // 94 and 95 under stiff; keep reaches farther.
+        let reach = contact::STIFF_RADIUS_KM * 1000.0 / cell_m;
+        let beyond = |plates: &[Plate], comp: &Composite| {
+            (0..n * n)
+                .filter(|&c| {
+                    let x = (c % n) as f64 + 0.5;
+                    comp.crust_type[c] == CONTINENTAL && (x < 94.0 - reach || x > 96.0 + reach)
+                })
+                .map(|c| plates[usize::from(comp.plate_id[c])].local.thickness[comp.local[c]])
+                .fold(0.0, f64::max)
+        };
+        assert_eq!(beyond(&stiff, &stiff_comp), MAX_THICKNESS_M - 500.0);
+        // At 100 km (`history.stiff_radius_km`) it returns more.
+        assert_eq!(contact::stiff_radii(100.0), Some(1));
+        assert_eq!(contact::stiff_radii(150.0), None);
+        let (_, _, _, narrow) = near_cap_collision(OverlapRule::Stiff, 1);
+        assert!(narrow.left > done.left && narrow.placed < done.placed);
+        assert!(beyond(&keep, &keep_comp) > MAX_THICKNESS_M - 500.0);
     }
 
     /// Plate 0 heads east into plate 1 at rest over `steps` steps at one cell a
