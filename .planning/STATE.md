@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "02.6"
 current_phase_name: "Room to breathe (the freeze and crowding)"
 status: waiting_for_user
-stopped_at: "02.6 plan 02 (contact rule and flyover 1) complete; waiting for the user on 02.6-FLYOVER-1.md"
-last_updated: "2026-12-03T06:26:51.632Z"
+stopped_at: "02.6 plan 03 (one thickening, overlap cap, dispersal options) complete; waiting for the user to pick a dispersal option and confirm the overlap rule (02.6-DISPERSAL-OPTIONS.md)"
+last_updated: "2026-12-03T17:54:11.000Z"
 last_activity: 2026-12-03
-last_activity_desc: "02.6-02: history.contact (legacy | proportional), contact rule, far-seam line, land-above-sea cut, flyover 1"
-state_head: f2c53cb4a040716543c9fe41f595d9410266c8ea
+last_activity_desc: "02.6-03: collision thickened once, history.overlap (keep | cap), history.dispersal.* options, 35-world comparison"
+state_head: 15feaef
 progress:
   total_phases: 17
   completed_phases: 5
-  total_plans: 69
-  completed_plans: 66
+  total_plans: 70
+  completed_plans: 67
 milestone_name: POC
 ---
 
@@ -24,12 +24,13 @@ milestone_name: POC
 See: .planning/PROJECT.md (updated 2026-11-21)
 
 **Core value:** Geography first, terrain second: a seed becomes a whole continent whose landforms are consequences of simulated processes, and what the viewer inspects is exactly what Minecraft builds.
-**Current focus:** Phase 02.6 room to breathe on the kinematic engine (DEC-P25-06): plan 02 built the contact rule behind `history.contact = proportional` (legacy stays the default) and flew it on three seeds; the user reviews the flyover and the re-ranking.
+**Current focus:** Phase 02.6 room to breathe on the kinematic engine (DEC-P25-06): plan 03 fixed the double thickening, measured the overlap cap beside keep-all and compared dispersal options on three seeds; the user picks a dispersal option and confirms the overlap rule (nothing made default).
 
 ## Current Position
 
-Phase: 02.6 (Room to breathe) — plan 02 (contact rule and flyover 1) COMPLETE 2026-12-03; waiting for the user's flyover
-Read-out: `.planning/phases/02.6-room-to-breathe/02.6-FLYOVER-1.md` (bars before and after, far seam, stalls over time, thickening budget, creation time, renders, cut options on land above sea, proposed re-ranking: dispersal geometry next, then the cut with the attractors, then the overlap budget and land fraction). Plan 01 read-out: `02.6-BEFORE.md`.
+Phase: 02.6 (Room to breathe) — plan 03 (one thickening, overlap cap, dispersal options) COMPLETE 2026-12-03; waiting for the user to pick a dispersal option and confirm the overlap rule
+Read-out: `.planning/phases/02.6-room-to-breathe/02.6-DISPERSAL-OPTIONS.md` (recommended: `history.dispersal.budget = 0.5`, pile-up gone and both stall bars met at the median; runner-up landmass 0.50 + budget; overlap: keep recommended, cap halves the plateau but also the land; the double-thickening fix was 0.4 % of the volume).
+Plan 02 read-out: `.planning/phases/02.6-room-to-breathe/02.6-FLYOVER-1.md` (bars before and after, far seam, stalls over time, thickening budget, creation time, renders, cut options on land above sea, proposed re-ranking: dispersal geometry next, then the cut with the attractors, then the overlap budget and land fraction). Plan 01 read-out: `02.6-BEFORE.md`.
 
 Phase: 02.5 (Physical engine: lithosphere spike) — CLOSED, NO-GO 2026-12-02 (DEC-P25-04)
 Plan: 1-7 complete; 08 partly run; 09 only the go/no-go
@@ -298,6 +299,7 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 02.5]: DEC-P25-03 (user 2026-12-01): creation bar at most 60 min at the default width, ideally 12-20 min (worlds are pregenerated); Gate B kill line T_seed < 3,507.8 s (creation = 92.2 s + T_seed), ideal 627.8-1,107.8 s; per solve over 150 solves under 23.4 s, ideally 4.2-7.4 s; replaces the 508 s line for Gate B
 - [Phase 02.5]: Gate B PASS (2026-12-02): multigrid + Anderson sheet solver (`lithosphere.solver = multigrid`, default stays fft, byte-identical) matches the default solver at 384 / cap 100 / 1 Myr (plate speeds within 6e-4, bars and belt lines identical, 1 vs 4 threads bit-identical); plated solve 150 s -> 8.8 s; measured creation 23.5 min at 1 Myr (T_seed 1,316 s), 12.6 min at 2 Myr (T_seed 663 s, bars and shapes hold at 2 Myr); Newton assessed, not built; 512 timing blocked by the session's permission check; Gate C not started
 - [Phase 02.6]: 02.6-02: history.contact = legacy | proportional (world-only, keyed only when not legacy); proportional factor 1/(1 + 4c/A), room term A within 400 km added so the thickening can absorb the residual; overlap thickening within 100 km, balance tolerance 1 %; proportional is not the default
+- [Phase 02.6]: 02.6-03: under proportional the overlap thickening replaces the collision rule's nominal-rate thickening (it was 0.4 % of the volume); history.overlap = keep | cap and history.dispersal.{landmass, landmasses, budget, swirl_deg, sideways} are world-only options, legacy values bit for bit; none made default; recommended budget 0.5 with keep, user to decide
 
 ### Pending Todos
 
@@ -343,6 +345,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-03T06:26:51.309Z
-Stopped at: Completed 02.6-02-PLAN.md (waiting for the user's flyover)
+Last session: 2026-12-03T17:54:11.000Z
+Stopped at: Completed 02.6-03-PLAN.md (waiting for the user to pick a dispersal option and confirm the overlap rule)
 Resume file: None
