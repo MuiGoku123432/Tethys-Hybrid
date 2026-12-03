@@ -1,13 +1,13 @@
 ---
 gsd_state_version: "1.0"
 milestone: v1.0
-current_phase: "02.5"
-current_phase_name: "Physical engine: lithosphere spike"
-status: phase_complete
-stopped_at: "02.5 no-go recorded (DEC-P25-04); kinematic replan awaiting user review"
+current_phase: "02.6"
+current_phase_name: "Room to breathe (the freeze and crowding)"
+status: waiting_for_user
+stopped_at: "02.6 plan 01 (measure only) complete; waiting for the user on 02.6-BEFORE.md"
 last_updated: "2026-12-01T03:29:09.850Z"
 last_activity: 2026-12-02
-last_activity_desc: "02.5 spike closed with a no-go; plate physics parked on spike/02.5-plate-physics"
+last_activity_desc: "02.6-01: room-to-breathe measures, physical legacy pins, the before on three seeds"
 state_head: 3b13f47b8a6bad6cc472a7a5a5b9e4a365281975
 progress:
   total_phases: 17
@@ -24,9 +24,12 @@ milestone_name: POC
 See: .planning/PROJECT.md (updated 2026-11-21)
 
 **Core value:** Geography first, terrain second: a seed becomes a whole continent whose landforms are consequences of simulated processes, and what the viewer inspects is exactly what Minecraft builds.
-**Current focus:** Replan for the kinematic engine (crowding first), after the 02.5 no-go on 2026-12-02 (DEC-P25-04). The proposal waits for the user's review before anything is built.
+**Current focus:** Phase 02.6 room to breathe on the kinematic engine (DEC-P25-06): plan 01 measured the before; the contact rule (plan 02) waits for the user.
 
 ## Current Position
+
+Phase: 02.6 (Room to breathe) — plan 01 (measure only) COMPLETE 2026-12-02; waiting for the user
+Read-out: `.planning/phases/02.6-room-to-breathe/02.6-BEFORE.md` (before numbers and renders, guesses 1 and 2 answered, worst-gap floor 50 km proposed, bars revisited, cut options). Next after the user: plan 02, the contact rule, then a three-seed flyover.
 
 Phase: 02.5 (Physical engine: lithosphere spike) — CLOSED, NO-GO 2026-12-02 (DEC-P25-04)
 Plan: 1-7 complete; 08 partly run; 09 only the go/no-go
