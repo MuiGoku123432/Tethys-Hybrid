@@ -16,6 +16,7 @@
 //! no-net-rotation frame (`nnr_frame`), recomputed every step.
 
 use super::features::{self, Feature, Features, HotspotTrack, Plume};
+use super::history_params::HistoryParams;
 use super::mantle::{self, Mantle, MantleDiag};
 use super::physical::{PhysicalParams, Rules};
 use super::plates::{
@@ -2351,7 +2352,7 @@ pub fn run_world(
     p: &TectonicsParams,
     physical: &PhysicalParams,
 ) -> WorldHistory {
-    run_world_reporting(salt, n, p, physical, &|_, _| {})
+    run_world_reporting(salt, n, p, physical, &HistoryParams::default(), &|_, _| {})
 }
 
 /// [`run_world`] that calls `on_step(done, steps)` at the end of every step.
@@ -2372,6 +2373,7 @@ pub fn run_world_reporting(
     n: usize,
     p: &TectonicsParams,
     physical: &PhysicalParams,
+    _history: &HistoryParams,
     on_step: &dyn Fn(usize, usize),
 ) -> WorldHistory {
     let cell_m = COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK;

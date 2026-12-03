@@ -19,7 +19,7 @@ use tethys_engine::column::ColumnSettings;
 use tethys_engine::params::{DETAIL_CELL_BLOCKS, REGION_CORE_CELLS};
 use tethys_engine::pipeline::{EngineError, WorldDirs, sweep_tmp};
 use tethys_engine::stages::broad::{broad_pass, write_broad};
-use tethys_engine::stages::tectonics::world_history;
+use tethys_engine::stages::tectonics::world_history_with;
 use tethys_engine::world::cut::Crop;
 use tethys_engine::world::{
     BuildControl, BuildEvent, BuildOptions, BuildSummary, RegionJobs, RegionState, World,
@@ -219,7 +219,12 @@ pub fn create(
         return Ok(None);
     }
     let Some(history) = step(1, cancel, send, || {
-        world_history(&config.spec, &config.tectonics, &config.physical)
+        world_history_with(
+            &config.spec,
+            &config.tectonics,
+            &config.physical,
+            &config.history,
+        )
     })?
     else {
         return Ok(None);

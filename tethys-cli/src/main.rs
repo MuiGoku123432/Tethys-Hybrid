@@ -26,7 +26,7 @@ use tethys_engine::stages::tectonics::features::FeatureKind;
 use tethys_engine::stages::tectonics::history::{
     CONTINENTAL, CONVERGENT, DIVERGENT, EventKind, RETRO_ARC_CODE, TRANSFORM, WorldHistory,
 };
-use tethys_engine::stages::tectonics::world_history;
+use tethys_engine::stages::tectonics::world_history_with;
 use tethys_engine::world;
 use tethys_engine::world::cut::{BORDER_BAND_BLOCKS, Crop, band_cells, planned_offset_blocks};
 use tethys_render as render;
@@ -675,7 +675,8 @@ fn run_world_tectonics(args: &WorldTectonicsArgs) -> Result<bool, String> {
     );
     set_threads(args.threads, 1);
     let started = std::time::Instant::now();
-    let h = world_history(&spec, &tectonics, &physical).map_err(|e| e.to_string())?;
+    let h = world_history_with(&spec, &tectonics, &physical, &config.history)
+        .map_err(|e| e.to_string())?;
     let elapsed = started.elapsed();
     let gate = report::world_gate(&h);
     write_png(&args.out, &world_image(&h))?;

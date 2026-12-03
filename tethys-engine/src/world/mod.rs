@@ -30,11 +30,13 @@ use std::time::Duration;
 use crate::params::{Overrides, ParamError, REGION_CORE_BLOCKS, WorldMapParams, resolve_section};
 use crate::pipeline::{EngineError, WorldDirs, WorldSpec, sweep_tmp};
 use crate::stages::broad::{
-    Broad, BroadFiles, BroadParams, broad_pass, broad_world_key, write_broad,
+    Broad, BroadFiles, BroadParams, broad_pass, broad_world_key_with_history, write_broad,
 };
 use crate::stages::region::{RegionWorld, region_key_of, write_region};
 use crate::stages::tectonics::history::{WorldHistory, world_params};
-use crate::stages::tectonics::{PhysicalParams, TectonicsParams, world_history_reporting};
+use crate::stages::tectonics::{
+    HistoryParams, PhysicalParams, TectonicsParams, world_history_reporting,
+};
 use cut::Crop;
 
 /// Everything that decides a world's bytes, resolved from the overrides.
@@ -53,6 +55,12 @@ pub struct WorldConfig {
     pub physical: PhysicalParams,
     /// Canonical bytes of the `physical` section; the world key hashes them.
     pub physical_bytes: Vec<u8>,
+    /// The world-only `history` section: the rules that move the plates
+    /// (DEC-P25-05); its legacy values are today's history.
+    pub history: HistoryParams,
+    /// Canonical bytes of the `history` section; the world key hashes them
+    /// only when the section is not the default, so legacy keys don't move.
+    pub history_bytes: Vec<u8>,
     pub broad: BroadParams,
 }
 
@@ -72,6 +80,8 @@ impl WorldConfig {
         let (physical, physical_bytes): (PhysicalParams, _) =
             resolve_section(overrides.section("physical"), "physical")?;
         physical.validate()?;
+        let (history, history_bytes): (HistoryParams, _) =
+            resolve_section(overrides.section("history"), "history")?;
         let broad = BroadParams::resolve(overrides)?;
         Ok(WorldConfig {
             spec: WorldSpec::new(seed, map.geometry()?),
@@ -80,17 +90,20 @@ impl WorldConfig {
             tectonics_bytes,
             physical,
             physical_bytes,
+            history,
+            history_bytes,
             broad,
         })
     }
 
     /// The world key: names the world's cache directory.
     pub fn key(&self) -> [u8; 32] {
-        broad_world_key(
+        broad_world_key_with_history(
             &self.spec,
             &self.map_bytes,
             &self.tectonics_bytes,
             &self.physical_bytes,
+            (!self.history.is_legacy()).then_some(&self.history_bytes[..]),
             &self.broad,
         )
     }
@@ -198,6 +211,7 @@ pub fn create_world_reporting(
         &config.spec,
         &config.tectonics,
         &config.physical,
+        &config.history,
         &|done, total| {
             report(Stage::Tectonics, done as u64, total as u64);
         },

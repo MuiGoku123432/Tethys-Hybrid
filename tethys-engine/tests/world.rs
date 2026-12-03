@@ -425,6 +425,39 @@ fn physical_rules_resolve_from_set_text() {
 }
 
 #[test]
+fn the_history_section_is_keyed_only_when_it_is_not_legacy() {
+    use tethys_engine::stages::tectonics::Contact;
+    let default = WorldConfig::resolve(1, &Overrides::default()).unwrap();
+    assert_eq!(default.history.contact, Contact::Legacy);
+    // The legacy key is the one the world had before the section existed.
+    assert_eq!(
+        default.key(),
+        broad_world_key(
+            &default.spec,
+            &default.map_bytes,
+            &default.tectonics_bytes,
+            &default.physical_bytes,
+            &default.broad
+        )
+    );
+    let mut legacy = Overrides::default();
+    legacy.set("history.contact", "legacy").unwrap();
+    assert_eq!(
+        WorldConfig::resolve(1, &legacy).unwrap().key(),
+        default.key()
+    );
+    let mut proportional = Overrides::default();
+    proportional.set("history.contact", "proportional").unwrap();
+    let config = WorldConfig::resolve(1, &proportional).unwrap();
+    assert_eq!(config.history.contact, Contact::Proportional);
+    assert_ne!(config.key(), default.key());
+    let mut bad = Overrides::default();
+    bad.set("history.contact", "sticky").unwrap();
+    let err = WorldConfig::resolve(1, &bad).unwrap_err().to_string();
+    assert!(err.contains("history.contact"), "{err}");
+}
+
+#[test]
 fn the_world_key_hashes_the_tectonics_parameters_the_world_runs_with() {
     let config = WorldConfig::resolve(1, &Overrides::default()).unwrap();
     let running = world_params(&config.tectonics);

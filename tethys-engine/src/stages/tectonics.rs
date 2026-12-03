@@ -17,6 +17,7 @@ use crate::pipeline::{EngineError, Inputs, LayerSpec, Stage, StageCtx, WorldSpec
 
 pub mod features;
 pub mod history;
+mod history_params;
 pub(crate) mod mantle;
 mod physical;
 mod plates;
@@ -25,6 +26,7 @@ mod slabs;
 mod subduction;
 pub mod world_layout;
 
+pub use history_params::{Contact, HISTORY_CODE_VERSION, HistoryParams};
 pub use mantle::MantleDiag;
 pub use physical::{PHYSICAL_CODE_VERSION, PhysicalParams, Rules};
 
@@ -905,22 +907,34 @@ pub fn history_for(spec: &ContinentSpec, params_json: &[u8]) -> Result<History, 
 }
 
 /// Runs the whole-world plate history of `spec` on its wrapped domain at the
-/// world's 4.8 km coarse cell (`history::run_world`). Coarse fields only: the
-/// broad and regional passes sample them later.
+/// world's 4.8 km coarse cell (`history::run_world`) under the legacy
+/// `history` rules (`HistoryParams::default`). Coarse fields only: the broad
+/// and regional passes sample them later.
 pub fn world_history(
     spec: &WorldSpec,
     p: &TectonicsParams,
     physical: &PhysicalParams,
 ) -> Result<WorldHistory, EngineError> {
-    world_history_reporting(spec, p, physical, &|_, _| {})
+    world_history_with(spec, p, physical, &HistoryParams::default())
 }
 
-/// [`world_history`] that calls `on_step(done, total)` after every history
-/// step. It only reports: the history is the same bytes.
+/// [`world_history`] under the `history` rules `history`.
+pub fn world_history_with(
+    spec: &WorldSpec,
+    p: &TectonicsParams,
+    physical: &PhysicalParams,
+    history: &HistoryParams,
+) -> Result<WorldHistory, EngineError> {
+    world_history_reporting(spec, p, physical, history, &|_, _| {})
+}
+
+/// [`world_history_with`] that calls `on_step(done, total)` after every
+/// history step. It only reports: the history is the same bytes.
 pub fn world_history_reporting(
     spec: &WorldSpec,
     p: &TectonicsParams,
     physical: &PhysicalParams,
+    history: &HistoryParams,
     on_step: &dyn Fn(usize, usize),
 ) -> Result<WorldHistory, EngineError> {
     p.validate().map_err(EngineError::Param)?;
@@ -940,7 +954,7 @@ pub fn world_history_reporting(
         mantle::solve_cells(n as usize)?;
     }
     Ok(history::run_world_reporting(
-        spec.salt, n as usize, p, physical, on_step,
+        spec.salt, n as usize, p, physical, history, on_step,
     ))
 }
 

@@ -39,7 +39,8 @@ use crate::stages::relief::{self, ReliefInputs, ReliefParams};
 use crate::stages::tectonics::features::FeatureKind;
 use crate::stages::tectonics::history::{CONTINENTAL, PresentFields, RETRO_ARC_CODE, WorldHistory};
 use crate::stages::tectonics::{
-    PHYSICAL_CODE_VERSION, WORLD_CODE_VERSION, WorldSampler, axial_components, code_keys,
+    HISTORY_CODE_VERSION, PHYSICAL_CODE_VERSION, WORLD_CODE_VERSION, WorldSampler,
+    axial_components, code_keys,
 };
 use crate::stages::uplift::{self, CellFrame, UpliftInputs, UpliftParams, Zones};
 use crate::torus;
@@ -967,38 +968,58 @@ pub fn broad_world_key(
     physical: &[u8],
     p: &BroadParams,
 ) -> [u8; 32] {
-    world_key(
-        world.seed,
-        &world.geometry,
-        world_map_bytes,
-        &[
-            WorldStageKey {
-                name: "world_tectonics",
-                code_version: WORLD_CODE_VERSION,
-                params: tectonics,
-            },
-            WorldStageKey {
-                name: "world_physical",
-                code_version: PHYSICAL_CODE_VERSION,
-                params: physical,
-            },
-            WorldStageKey {
-                name: "cut",
-                code_version: CUT_CODE_VERSION,
-                params: &[],
-            },
-            WorldStageKey {
-                name: BROAD_STAGE,
-                code_version: BROAD_CODE_VERSION,
-                params: &p.bytes,
-            },
-            WorldStageKey {
-                name: REGION_STAGE,
-                code_version: REGION_CODE_VERSION,
-                params: &[],
-            },
-        ],
-    )
+    broad_world_key_with_history(world, world_map_bytes, tectonics, physical, None, p)
+}
+
+/// [`broad_world_key`] with the canonical bytes of a non-legacy `history`
+/// section, hashed as the `world_history` stage after `world_physical`;
+/// `None` (the legacy section) leaves the stage out, so the key is the one
+/// `broad_world_key` gives.
+pub fn broad_world_key_with_history(
+    world: &WorldSpec,
+    world_map_bytes: &[u8],
+    tectonics: &[u8],
+    physical: &[u8],
+    history: Option<&[u8]>,
+    p: &BroadParams,
+) -> [u8; 32] {
+    let mut stages = vec![
+        WorldStageKey {
+            name: "world_tectonics",
+            code_version: WORLD_CODE_VERSION,
+            params: tectonics,
+        },
+        WorldStageKey {
+            name: "world_physical",
+            code_version: PHYSICAL_CODE_VERSION,
+            params: physical,
+        },
+    ];
+    if let Some(history) = history {
+        stages.push(WorldStageKey {
+            name: "world_history",
+            code_version: HISTORY_CODE_VERSION,
+            params: history,
+        });
+    }
+    stages.extend([
+        WorldStageKey {
+            name: "cut",
+            code_version: CUT_CODE_VERSION,
+            params: &[],
+        },
+        WorldStageKey {
+            name: BROAD_STAGE,
+            code_version: BROAD_CODE_VERSION,
+            params: &p.bytes,
+        },
+        WorldStageKey {
+            name: REGION_STAGE,
+            code_version: REGION_CODE_VERSION,
+            params: &[],
+        },
+    ]);
+    world_key(world.seed, &world.geometry, world_map_bytes, &stages)
 }
 
 /// A per-event table as a world sidecar: little-endian f64 metres.

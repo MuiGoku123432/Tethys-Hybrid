@@ -32,10 +32,11 @@ const WORLD_PIN_HEADER: &str = "tethys world pin v2";
 const OLD_WORLD_PIN_HEADER: &str = "tethys world pin v1";
 
 /// Override sections the finite world reads; anything else is a typo.
-const OVERRIDE_SECTIONS: [&str; 6] = [
+const OVERRIDE_SECTIONS: [&str; 7] = [
     "world_map",
     "tectonics",
     "physical",
+    "history",
     "crust",
     "uplift",
     "relief",
