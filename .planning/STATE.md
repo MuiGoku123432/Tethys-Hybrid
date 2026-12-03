@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "02.6"
 current_phase_name: "Room to breathe (the freeze and crowding)"
 status: waiting_for_user
-stopped_at: "02.6 plan 01 (measure only) complete; waiting for the user on 02.6-BEFORE.md"
-last_updated: "2026-12-01T03:29:09.850Z"
-last_activity: 2026-12-02
-last_activity_desc: "02.6-01: room-to-breathe measures, physical legacy pins, the before on three seeds"
-state_head: 3b13f47b8a6bad6cc472a7a5a5b9e4a365281975
+stopped_at: "02.6 plan 02 (contact rule and flyover 1) complete; waiting for the user on 02.6-FLYOVER-1.md"
+last_updated: "2026-12-03T06:26:51.632Z"
+last_activity: 2026-12-03
+last_activity_desc: "02.6-02: history.contact (legacy | proportional), contact rule, far-seam line, land-above-sea cut, flyover 1"
+state_head: f2c53cb4a040716543c9fe41f595d9410266c8ea
 progress:
   total_phases: 17
   completed_phases: 5
   total_plans: 69
-  completed_plans: 65
+  completed_plans: 66
 milestone_name: POC
 ---
 
@@ -24,12 +24,12 @@ milestone_name: POC
 See: .planning/PROJECT.md (updated 2026-11-21)
 
 **Core value:** Geography first, terrain second: a seed becomes a whole continent whose landforms are consequences of simulated processes, and what the viewer inspects is exactly what Minecraft builds.
-**Current focus:** Phase 02.6 room to breathe on the kinematic engine (DEC-P25-06): plan 01 measured the before; the contact rule (plan 02) waits for the user.
+**Current focus:** Phase 02.6 room to breathe on the kinematic engine (DEC-P25-06): plan 02 built the contact rule behind `history.contact = proportional` (legacy stays the default) and flew it on three seeds; the user reviews the flyover and the re-ranking.
 
 ## Current Position
 
-Phase: 02.6 (Room to breathe) — plan 01 (measure only) COMPLETE 2026-12-02; waiting for the user
-Read-out: `.planning/phases/02.6-room-to-breathe/02.6-BEFORE.md` (before numbers and renders, guesses 1 and 2 answered, worst-gap floor 50 km proposed, bars revisited, cut options). Next after the user: plan 02, the contact rule, then a three-seed flyover.
+Phase: 02.6 (Room to breathe) — plan 02 (contact rule and flyover 1) COMPLETE 2026-12-03; waiting for the user's flyover
+Read-out: `.planning/phases/02.6-room-to-breathe/02.6-FLYOVER-1.md` (bars before and after, far seam, stalls over time, thickening budget, creation time, renders, cut options on land above sea, proposed re-ranking: dispersal geometry next, then the cut with the attractors, then the overlap budget and land fraction). Plan 01 read-out: `02.6-BEFORE.md`.
 
 Phase: 02.5 (Physical engine: lithosphere spike) — CLOSED, NO-GO 2026-12-02 (DEC-P25-04)
 Plan: 1-7 complete; 08 partly run; 09 only the go/no-go
@@ -297,6 +297,7 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 02.5]: Gate A PASS (2026-12-01): the 512/256 contact-bar flip is the calibrated drive's size, set by the 2-cell band width in km (controls: 1-cell bands at 256 behave like 512; the 512 drive at 256 removes the response); at 384 / cap 100 / 1 Myr with the ridge split the contact test meets all three bars (small 91/84 % raw, 91/91 % per drive), shapes hold, 1 Myr matches 0.5 Myr at 256; plan 07 at 384 / cap 100 / 1 Myr: belt, range and rift pass; 384 / cap 100 costs ~150 s per plated solve on today's solver (seed run ~6.3 h); Gate B not started
 - [Phase 02.5]: DEC-P25-03 (user 2026-12-01): creation bar at most 60 min at the default width, ideally 12-20 min (worlds are pregenerated); Gate B kill line T_seed < 3,507.8 s (creation = 92.2 s + T_seed), ideal 627.8-1,107.8 s; per solve over 150 solves under 23.4 s, ideally 4.2-7.4 s; replaces the 508 s line for Gate B
 - [Phase 02.5]: Gate B PASS (2026-12-02): multigrid + Anderson sheet solver (`lithosphere.solver = multigrid`, default stays fft, byte-identical) matches the default solver at 384 / cap 100 / 1 Myr (plate speeds within 6e-4, bars and belt lines identical, 1 vs 4 threads bit-identical); plated solve 150 s -> 8.8 s; measured creation 23.5 min at 1 Myr (T_seed 1,316 s), 12.6 min at 2 Myr (T_seed 663 s, bars and shapes hold at 2 Myr); Newton assessed, not built; 512 timing blocked by the session's permission check; Gate C not started
+- [Phase 02.6]: 02.6-02: history.contact = legacy | proportional (world-only, keyed only when not legacy); proportional factor 1/(1 + 4c/A), room term A within 400 km added so the thickening can absorb the residual; overlap thickening within 100 km, balance tolerance 1 %; proportional is not the default
 
 ### Pending Todos
 
@@ -342,6 +343,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-01T03:29:09.563Z
-Stopped at: Extension Gate B done (PASS, 2026-12-02); stop before Gate C
+Last session: 2026-12-03T06:26:51.309Z
+Stopped at: Completed 02.6-02-PLAN.md (waiting for the user's flyover)
 Resume file: None

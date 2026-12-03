@@ -475,7 +475,8 @@ Plans (waves run one after another: they share one working tree with no worktree
   5. The user flies before and after on the three seeds and judges room to breathe better and the other four rules no worse (human gate). Numbers support the flyover and do not replace it.
 
 Plans:
-- [ ] 02.6-01-PLAN.md - Measure only: room-to-breathe report lines, legacy pin, the "before" on three seeds with renders, guesses, bars and cut options
+- [x] 02.6-01-PLAN.md - Measure only: room-to-breathe report lines, legacy pin, the "before" on three seeds with renders, guesses, bars and cut options
+- [x] 02.6-02-PLAN.md - Contact rule behind `history.contact = proportional` (legacy default), far-seam line, land-above-sea cut options, three-seed flyover (02.6-FLYOVER-1.md) and re-ranking proposal; waiting for the user
 
 ### Phase 02.7: Thin-sheet belts, plateaus and rifts (INSERTED, replanned 2026-12-02)
 
