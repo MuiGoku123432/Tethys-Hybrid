@@ -15,6 +15,7 @@ use crate::noise;
 use crate::params::{COARSE_CELL_BLOCKS, ParamError, resolve_section};
 use crate::pipeline::{EngineError, Inputs, LayerSpec, Stage, StageCtx, WorldSpec};
 
+mod contact;
 pub mod features;
 pub mod history;
 mod history_params;

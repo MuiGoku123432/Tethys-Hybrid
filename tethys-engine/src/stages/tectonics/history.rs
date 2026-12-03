@@ -15,13 +15,18 @@
 //! at subduction margins (KTD11) reads plate velocities in a separate
 //! no-net-rotation frame (`nnr_frame`), recomputed every step.
 
+use super::contact::{self, Overlap};
+pub use super::contact::{
+    OVERLAP_BALANCE_TOLERANCE, OverlapBudget, ROOM_RADIUS_KM, THICKEN_CAP_M, THICKEN_RADIUS_KM,
+    THICKEN_WIDENINGS,
+};
 use super::features::{self, Feature, Features, HotspotTrack, Plume};
-use super::history_params::HistoryParams;
+use super::history_params::{Contact, HistoryParams};
 use super::mantle::{self, Mantle, MantleDiag};
 use super::physical::{PhysicalParams, Rules};
 use super::plates::{
     Cell, Composite, GapRule, MAX_THICKNESS_M, NO_CELL, Plate, composite, composite_wrapped,
-    continental_fraction, suture_hole_cap_cells,
+    composite_wrapped_logged, continental_fraction, suture_hole_cap_cells,
 };
 use super::rules::{
     self, AccretionParams, ArcParams, Boundaries, CollisionParams, CouplingParams, CoverParams,
@@ -1257,9 +1262,14 @@ type Slabs<'a> = Option<(&'a mut SlabLedger, &'a PhysicalParams)>;
 /// gathers with wrapped indexing, boundaries are classified on wrapped
 /// neighbours, and the rules run in `run`'s order, with the thinning of every
 /// microcontinent rift in `rifts` after subduction; welded rift halves move
-/// by the smaller of their two scales. Returns the refreshed composite, the
-/// step's kinematic compression factor and, per plate, the share of its
-/// nominal step it was allowed (1 unless the wall rule held it back).
+/// by the smaller of their two scales. Under `Contact::Proportional` the
+/// contact factor of each weld group (`contact::contact_factor`) takes the
+/// place of the wall scales, and the continental crust the gathers consume
+/// under another continent thickens the crust around the contact
+/// (`contact::thicken`); either way that crust is counted in `diag`.
+/// Returns the refreshed composite, the step's kinematic compression factor
+/// and, per plate, the share of its nominal step it was allowed (1 unless
+/// the wall rule or the contact factor held it back).
 fn world_step(
     plates: &mut [Plate],
     set: &StepRules,
@@ -1274,7 +1284,7 @@ fn world_step(
         Slabs<'_>,
         &mut WallDiag,
     ),
-    step_cells: f64,
+    (step_cells, contact): (f64, Contact),
 ) -> (Composite, f64, Vec<f64>) {
     let (n, t, dt) = (ctx.n, ctx.t, ctx.dt);
     let side = n as f64;
@@ -1336,19 +1346,76 @@ fn world_step(
                 .collect()
         })
     };
-    let first = scales(&vec![1.0; plates.len()]);
-    // If no plate was stopped, the second pass has the same input as the first.
-    let mut second = if first.iter().all(|&scale| scale == 1.0) {
-        first
-    } else {
-        scales(&first)
+    let second = match contact {
+        Contact::Legacy => {
+            let first = scales(&vec![1.0; plates.len()]);
+            // If no plate was stopped, the second pass has the same input as the first.
+            let mut second = if first.iter().all(|&scale| scale == 1.0) {
+                first
+            } else {
+                scales(&first)
+            };
+            // Welded rift halves share one transform, so they share the smaller scale.
+            for w in rifts.iter().filter(|w| w.rift.welded()) {
+                let (a, b) = (w.rift.parent, w.rift.child);
+                let s = second[a].min(second[b]);
+                (second[a], second[b]) = (s, s);
+            }
+            second
+        }
+        Contact::Proportional => {
+            // The same two passes, with the contact factor in place of the
+            // wall scales: each weld group (a plate alone, or welded rift
+            // halves, which share one transform) takes the factor of its
+            // combined advancing front, so welded halves slow together and
+            // never stop because one of them touched.
+            let groups = weld_groups(plates.len(), rifts);
+            // The room the crust around each contact has left, from the last
+            // composite (the plates as they stand now).
+            let room =
+                last.map(|comp| contact::RoomField::new(comp, n, ctx.cell_m, set.collision.base_m));
+            let factors = |assumed: &[f64]| -> Vec<f64> {
+                let probes: Vec<(usize, usize, f64)> =
+                    crate::par::map_ranges(plates.len(), |range| {
+                        range
+                            .map(|i| {
+                                let (Some(a), Some(room)) =
+                                    (ahead.as_ref().filter(|_| walled[i]), room.as_ref())
+                                else {
+                                    return (0, 0, 0.0);
+                                };
+                                let own = |x, z| a.roots[a.cell(x, z)] == i;
+                                let free = |x, z| a.open(i, assumed, x, z);
+                                let room = |x, z| room.room(x, z);
+                                plates[i].contact_probe(nominal[i], own, free, room)
+                            })
+                            .collect()
+                    });
+                let mut sums = vec![(0usize, 0usize, 0.0); plates.len()];
+                for (i, &(front, hit, room_sum)) in probes.iter().enumerate() {
+                    let g = &mut sums[groups[i]];
+                    g.0 += front;
+                    g.1 += hit;
+                    g.2 += room_sum;
+                }
+                (0..plates.len())
+                    .map(|i| {
+                        let (front, hit, room_sum) = sums[groups[i]];
+                        contact::contact_factor(
+                            contact::contact_share(front, hit),
+                            contact::contact_room(hit, room_sum),
+                        )
+                    })
+                    .collect()
+            };
+            let first = factors(&vec![1.0; plates.len()]);
+            if first.iter().all(|&f| f == 1.0) {
+                first
+            } else {
+                factors(&first)
+            }
+        }
     };
-    // Welded rift halves share one transform, so they share the smaller scale.
-    for w in rifts.iter().filter(|w| w.rift.welded()) {
-        let (a, b) = (w.rift.parent, w.rift.child);
-        let s = second[a].min(second[b]);
-        (second[a], second[b]) = (s, s);
-    }
     // Diagnostic only: what the wall rule saw for each plate that has just
     // stalled, before anything moves.
     diag.stalled.resize(plates.len(), false);
@@ -1406,16 +1473,39 @@ fn world_step(
             plates[usize::from(id)].velocity_at(x, z, km_per_cell)
         })
     };
-    let mut comp = composite_wrapped(plates, n, &rule, cap, last.map(|c| &c.plate_id[..]));
+    // Continental crust the gathers consume under another continent: deleted
+    // under the legacy rule (only counted), thickening under the proportional.
+    let mut overlaps: Vec<Overlap> = Vec::new();
+    let mut comp = composite_wrapped_logged(
+        plates,
+        n,
+        &rule,
+        cap,
+        last.map(|c| &c.plate_id[..]),
+        Some(&mut overlaps),
+    );
     // The gather consumed overlapped crust: volcanoes on it went down.
     features.prune(plates);
     let mut bounds = bounds_of(plates, &comp);
     if rules::accretion(plates, &comp, &bounds, ctx, &set.accrete, book) {
         // Docked terranes carry their volcanoes to the receiving plate.
         features.rehome(plates);
-        comp = composite_wrapped(plates, n, &rule, cap, Some(&comp.plate_id));
+        comp = composite_wrapped_logged(
+            plates,
+            n,
+            &rule,
+            cap,
+            Some(&comp.plate_id),
+            Some(&mut overlaps),
+        );
         features.prune(plates);
         bounds = bounds_of(plates, &comp);
+    }
+    diag.overlap.lose(&overlaps);
+    if contact == Contact::Proportional {
+        let (placed, unplaced) = contact::thicken(plates, &comp, &overlaps, n, ctx.cell_m);
+        diag.overlap.thickened_m_cells += placed;
+        diag.overlap.unplaced_m_cells += unplaced;
     }
     rules::transform(plates, &comp, &bounds, ctx, set.transform_zone_m, book);
     let collided = rules::collision(plates, &comp, &bounds, ctx, &set.collision, book);
@@ -1888,6 +1978,12 @@ pub struct WorldHistory {
     pub motion_windows: Vec<MotionWindow>,
     /// Every moment a plate became stalled.
     pub stall_onsets: Vec<StallOnset>,
+    /// The contact rule the history ran under (`history.contact`).
+    pub contact: Contact,
+    /// Continental crust the gathers consumed under another continent over
+    /// the history and the thickening it became (none under the legacy
+    /// rule): a measurement under the legacy rule (it changes no bit).
+    pub overlap: OverlapBudget,
     /// The supercontinent's centre (coarse cells) that dispersal pushes away
     /// from: a measurement for where stalls happen (it changes no history bit).
     pub supercontinent_centre: (f64, f64),
@@ -2036,6 +2132,30 @@ struct WallDiag {
     /// Whether each plate was stalled in the previous step.
     stalled: Vec<bool>,
     onsets: Vec<StallOnset>,
+    /// Continental crust consumed by overlaps and the thickening it became.
+    overlap: OverlapBudget,
+}
+
+/// The weld group of every one of `plates` plates: the lowest plate welded to
+/// it through a chain of welded rifts (itself when none).
+fn weld_groups(plates: usize, rifts: &[WorldRift]) -> Vec<usize> {
+    let mut group: Vec<usize> = (0..plates).collect();
+    fn find(group: &mut [usize], mut i: usize) -> usize {
+        while group[i] != i {
+            group[i] = group[group[i]];
+            i = group[i];
+        }
+        i
+    }
+    for w in rifts.iter().filter(|w| w.rift.welded()) {
+        let (a, b) = (
+            find(&mut group, w.rift.parent),
+            find(&mut group, w.rift.child),
+        );
+        let (lo, hi) = (a.min(b), a.max(b));
+        group[hi] = lo;
+    }
+    (0..plates).map(|i| find(&mut group, i)).collect()
 }
 
 /// The window, Myr, over which a plate's realised motion is averaged.
@@ -2373,7 +2493,7 @@ pub fn run_world_reporting(
     n: usize,
     p: &TectonicsParams,
     physical: &PhysicalParams,
-    _history: &HistoryParams,
+    history: &HistoryParams,
     on_step: &dyn Fn(usize, usize),
 ) -> WorldHistory {
     let cell_m = COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK;
@@ -2544,7 +2664,7 @@ pub fn run_world_reporting(
                 ledger.as_mut().map(|ledger| (ledger, physical)),
                 &mut diag,
             ),
-            WORLD_STEP_CELLS,
+            (WORLD_STEP_CELLS, history.contact),
         );
         compression += f;
         motion.resize(plates.len(), RecentMotion::default());
@@ -2695,6 +2815,8 @@ pub fn run_world_reporting(
         stall_samples,
         motion_windows,
         stall_onsets: diag.onsets,
+        contact: history.contact,
+        overlap: diag.overlap,
         supercontinent_centre: world.centre,
         convergence_start,
         slab_stall,
@@ -4516,7 +4638,7 @@ mod tests {
                     None,
                     &mut WallDiag::default(),
                 ),
-                step_cells,
+                (step_cells, Contact::Legacy),
             );
             let mut pairs = std::collections::BTreeSet::new();
             continental_contacts(&comp, n, &mut pairs);
@@ -4701,7 +4823,7 @@ mod tests {
                     None,
                     &mut WallDiag::default(),
                 ),
-                WORLD_STEP_CELLS,
+                (WORLD_STEP_CELLS, Contact::Legacy),
             );
             let elapsed = started.elapsed();
             eprintln!(
@@ -4800,7 +4922,7 @@ mod tests {
                     None,
                     &mut WallDiag::default(),
                 ),
-                WORLD_STEP_CELLS,
+                (WORLD_STEP_CELLS, Contact::Legacy),
             );
             last = Some(comp);
         }
@@ -4934,5 +5056,254 @@ mod tests {
         let world = world_params(&high);
         assert_eq!(world.regime_offset_mm_yr, -100.0);
         assert_eq!(world.wedge_max_width_m, 600_000.0);
+    }
+
+    /// Continental blocks on an ocean plate on the `n`-cell torus: block k
+    /// (half-open columns and rows) is plate k, 35 km thick; a cell two blocks
+    /// cover belongs to both (an overlap); the ocean plate comes last.
+    fn blocks(n: usize, shapes: &[(std::ops::Range<usize>, std::ops::Range<usize>)]) -> Vec<Plate> {
+        let mut cells: Vec<Vec<Cell>> = (0..=shapes.len()).map(|_| Vec::new()).collect();
+        for c in 0..n * n {
+            let (i, j) = (c % n, c / n);
+            let mut land = false;
+            for (k, (cols, rows)) in shapes.iter().enumerate() {
+                if cols.contains(&i) && rows.contains(&j) {
+                    cells[k].push(Cell {
+                        i,
+                        j,
+                        crust_type: CONTINENTAL,
+                        thickness: 35_000.0,
+                        birth: -100.0,
+                    });
+                    land = true;
+                }
+            }
+            if !land {
+                cells[shapes.len()].push(Cell {
+                    i,
+                    j,
+                    crust_type: OCEANIC,
+                    thickness: 7000.0,
+                    birth: -100.0,
+                });
+            }
+        }
+        cells
+            .iter()
+            .enumerate()
+            .map(|(k, cells)| Plate::new_wrapped(k as u8, n, cells))
+            .collect()
+    }
+
+    /// Thickness summed over every owned continental raster cell, metres x
+    /// cells.
+    fn continental_volume(plates: &[Plate]) -> f64 {
+        plates
+            .iter()
+            .flat_map(|pl| {
+                (0..pl.local.owned.len())
+                    .filter(|&l| pl.local.owned[l] && pl.local.crust_type[l] == CONTINENTAL)
+                    .map(|l| pl.local.thickness[l])
+            })
+            .sum()
+    }
+
+    /// Two continents overlapping by two columns: the gather consumes the
+    /// loser's 40 cells, and the proportional rule puts their volume back as
+    /// thicker crust near the contact, not beyond the thickening radius.
+    #[test]
+    fn overlapping_continents_thicken_volume_for_volume() {
+        let n = 96;
+        let mut plates = blocks(n, &[(4..30, 20..40), (28..60, 20..40)]);
+        let before = continental_volume(&plates);
+        let rule = GapRule {
+            edge_band: 0.0,
+            thickness: 7000.0,
+            birth_new: 0.0,
+            birth_edge: 0.0,
+            suture_thickness: 35_000.0,
+            suture_birth: -CONTINENTAL_AGE_MYR,
+        };
+        let cell_m = 4800.0;
+        let mut log = Vec::new();
+        let comp = composite_wrapped_logged(
+            &mut plates,
+            n,
+            &rule,
+            suture_hole_cap_cells(cell_m),
+            None,
+            Some(&mut log),
+        );
+        assert_eq!(log.len(), 40, "two columns of 20 rows consumed");
+        let lost: f64 = log.iter().map(|o| o.thickness_m).sum();
+        assert!((continental_volume(&plates) - (before - lost)).abs() < 1e-6);
+        let (placed, unplaced) = contact::thicken(&mut plates, &comp, &log, n, cell_m);
+        assert_eq!(unplaced, 0.0);
+        assert!((placed - lost).abs() < 1e-6 * lost, "{placed} {lost}");
+        let after = continental_volume(&plates);
+        assert!((after - before).abs() < 1e-9 * before, "{after} {before}");
+        let thickness_at = |i: usize, j: usize| {
+            let c = j * n + i;
+            plates[usize::from(comp.plate_id[c])].local.thickness[comp.local[c]]
+        };
+        // Beside the suture the crust is thicker on both sides; 24 cells (115
+        // km) away, past the 100 km radius, it is untouched.
+        for i in [27, 30] {
+            assert!(thickness_at(i, 30) > 36_000.0, "{}", thickness_at(i, 30));
+        }
+        assert_eq!(thickness_at(4, 30), 35_000.0);
+        assert_eq!(thickness_at(53, 30), 35_000.0);
+        assert!(
+            plates
+                .iter()
+                .all(|pl| pl.local.thickness.iter().all(|&t| t <= MAX_THICKNESS_M))
+        );
+    }
+
+    /// Plate 0 heads east into plate 1 at rest over `steps` steps at one cell a
+    /// step under `contact`; returns, per step, the scales of plates 0 and 1,
+    /// plate 0's travel and the overlap budget.
+    fn collide(
+        shapes: &[(std::ops::Range<usize>, std::ops::Range<usize>)],
+        welded: bool,
+        contact: Contact,
+        steps: usize,
+    ) -> Vec<(Vec<f64>, f64, OverlapBudget)> {
+        let n = 128;
+        let mut plates = blocks(n, shapes);
+        let movers = if welded { 2 } else { 1 };
+        for plate in plates.iter_mut().take(movers) {
+            plate.vx = 60.0;
+        }
+        let p = TectonicsParams {
+            step_myr: 1.0,
+            ..TectonicsParams::default()
+        };
+        let cell_m = 4800.0;
+        let set = step_rules(&p, (f64::INFINITY, cell_m), (3, (0, 0)), 0.0);
+        let mut book = Episodes::with_cap(MAX_WORLD_EVENTS);
+        let mut travel = vec![0.0; plates.len()];
+        let mut rifts: Vec<WorldRift> = if welded {
+            vec![WorldRift {
+                rift: Rift {
+                    parent: 0,
+                    child: 1,
+                    zone: RiftZone {
+                        plates: (0, 1),
+                        point: (0.0, 0.0),
+                        normal: (1.0, 0.0),
+                        warp: 0.0,
+                        warp_wavelength: 1.0,
+                        warp_key: (0, (0, 0), 0),
+                        zone: 1.0,
+                        strain: 0.0,
+                        floor_m: 0.0,
+                    },
+                    drift_speed: 0.0,
+                    drift_dir: (1.0, 0.0),
+                    rate: 0.0,
+                    state: RiftState::Failed,
+                },
+                until_myr: f64::INFINITY,
+            }]
+        } else {
+            Vec::new()
+        };
+        let mut diag = WallDiag::default();
+        let mut last = None;
+        let mut out = Vec::new();
+        for step in 0..steps {
+            let ctx = StepCtx {
+                n,
+                cell_m,
+                t: step as f64,
+                dt: 1.0,
+            };
+            let (comp, _, scale) = world_step(
+                &mut plates,
+                &set,
+                &ctx,
+                &p,
+                last.as_ref(),
+                (
+                    &mut book,
+                    &mut travel,
+                    &mut rifts,
+                    &mut Features::new(0, n, cell_m, Vec::new()),
+                    None,
+                    &mut diag,
+                ),
+                (1.0, contact),
+            );
+            out.push((scale, travel[0], diag.overlap));
+            last = Some(comp);
+        }
+        out
+    }
+
+    /// Head on, the proportional rule slows the moving continent but never
+    /// stops it, every metre of crust the overlap consumes comes back as
+    /// thickening, and the continent it runs into is not passed through.
+    #[test]
+    fn two_continents_meeting_conserve_crust_volume() {
+        let shapes = [(10..34, 20..44), (50..74, 20..44)];
+        let steps = collide(&shapes, false, Contact::Proportional, 40);
+        let (_, _, budget) = steps.last().expect("steps ran");
+        assert!(budget.lost_cells > 0, "the continents never overlapped");
+        assert_eq!(budget.unplaced_m_cells, 0.0);
+        assert!(
+            (budget.thickened_m_cells - budget.lost_m_cells).abs() < 1e-6 * budget.lost_m_cells,
+            "{budget:?}"
+        );
+        // 16 cells of ocean close in 16 steps; after that the mover keeps
+        // moving, slowed to the residual while the belt has room and below
+        // it as the belt fills, never to a stop.
+        let slowed = steps[20..].iter().any(|(s, _, _)| s[0] < 1.0);
+        assert!(slowed, "the contact never slowed the mover");
+        for w in steps[16..].windows(2) {
+            let (moved, scale) = (w[1].1 - w[0].1, w[1].0[0]);
+            assert!(moved > 0.0, "the mover stopped");
+            assert!(scale >= 1.0 / 81.0 - 1e-12, "{scale}");
+        }
+        assert!(
+            steps[16..24]
+                .iter()
+                .any(|(s, _, _)| s[0] <= contact::CONTACT_RESIDUAL + 1e-12),
+            "a full head-on contact on fresh crust leaves the residual"
+        );
+        // Over 24 steps at no more than half speed the mover cannot cross
+        // the 24-cell continent ahead.
+        assert!(steps[39].1 - steps[16].1 < 24.0);
+    }
+
+    /// Welded halves side by side, heading east; only the southern one meets
+    /// the continent ahead. On the proportional rule the halves share one
+    /// factor and keep moving; on the legacy rule the pair stops, with
+    /// today's scales (1, 1/2, 1/4 or 0) and no thickening. (Halves one
+    /// behind the other pass through on the legacy rule: the trailing half
+    /// moving into the leading one's cells counts as contact the leading one
+    /// already has, which hides the new one. Kept as it is: legacy is pinned.)
+    #[test]
+    fn a_welded_pair_slows_together_and_does_not_stop() {
+        let shapes = [(20..40, 20..44), (20..40, 44..68), (56..80, 44..68)];
+        let proportional = collide(&shapes, true, Contact::Proportional, 36);
+        for (s, _, _) in &proportional {
+            assert_eq!(s[0], s[1], "welded halves share one factor");
+        }
+        assert!(proportional[16..].iter().any(|(s, _, _)| s[0] < 1.0));
+        for w in proportional[16..].windows(2) {
+            assert!(w[1].1 > w[0].1, "the welded pair stopped");
+            assert!(w[1].0[0] >= 1.0 / 81.0 - 1e-12);
+        }
+        let legacy = collide(&shapes, true, Contact::Legacy, 36);
+        for (s, _, budget) in &legacy {
+            assert_eq!(s[0], s[1]);
+            assert!([1.0, 0.5, 0.25, 0.0].contains(&s[0]), "{}", s[0]);
+            assert_eq!(budget.thickened_m_cells, 0.0);
+        }
+        assert!(
+            legacy.iter().any(|(s, _, _)| s[0] == 0.0),
+            "the legacy pair never stopped"
+        );
     }
 }

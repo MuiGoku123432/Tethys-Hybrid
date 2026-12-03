@@ -5,6 +5,7 @@
 //! oceanic crust and overlaps consume crust by rule. Coordinates are coarse cells;
 //! velocities are nominal mm/yr (km/Myr) and rotation rates rad/Myr.
 
+use super::contact::Overlap;
 use super::history::{CONTINENTAL, OCEANIC};
 use super::rules;
 use crate::torus;
@@ -894,6 +895,39 @@ impl Plate {
             .collect()
     }
 
+    /// What the proportional contact rule sees for this world plate's `step`
+    /// (`history::contact`): of its continental cells after the full step,
+    /// how many advance (their centre leaves the plate's own present
+    /// continent, `own(x, z)` false, or lands on another continent,
+    /// `free(x, z)` false), how many of those newly stand on another
+    /// continent (not free after the step, free now), and the `room(x, z)`
+    /// left to thicken summed over those. Returns (front, hit, room sum);
+    /// the closures are given unwrapped points. A probe: it changes nothing,
+    /// and `wall_scale` stays the rule of the legacy setting and of the
+    /// per-tile path.
+    pub(super) fn contact_probe(
+        &self,
+        step: (f64, f64, f64),
+        own: impl Fn(f64, f64) -> bool,
+        free: impl Fn(f64, f64) -> bool,
+        room: impl Fn(f64, f64) -> f64,
+    ) -> (usize, usize, f64) {
+        let now = self.continental_points(step, 0.0);
+        let next = self.continental_points(step, 1.0);
+        let (mut front, mut hit, mut room_sum) = (0, 0, 0.0);
+        for (&(x0, z0), &(x1, z1)) in now.iter().zip(&next) {
+            let blocked = !free(x1, z1);
+            if blocked || !own(x1, z1) {
+                front += 1;
+                if blocked && free(x0, z0) {
+                    hit += 1;
+                    room_sum += room(x1, z1);
+                }
+            }
+        }
+        (front, hit, room_sum)
+    }
+
     /// The smallest non-zero scale the wall rule tries: the pose `wall_probe`
     /// compares with the present one.
     pub(super) const PROBE_SCALE: f64 = WALL_SCALES[WALL_SCALES.len() - 2];
@@ -1305,7 +1339,7 @@ pub(super) struct GapRule {
 /// the cell; every loser's local cell is consumed. Collision thickening is not
 /// applied here: `rules::collision` spreads it over the collision zone.
 pub(super) fn composite(plates: &mut [Plate], n: usize, rule: &GapRule) -> Composite {
-    let mut out = gather(plates, n, rule, None, None);
+    let mut out = gather(plates, n, rule, None, None, None);
     heal_sutures(plates, &mut out, n, rule);
     out
 }
@@ -1327,6 +1361,21 @@ pub(super) fn composite_wrapped(
     hole_cap_cells: usize,
     last: Option<&[u8]>,
 ) -> Composite {
+    composite_wrapped_logged(plates, n, rule, hole_cap_cells, last, None)
+}
+
+/// [`composite_wrapped`] that appends to `log` every continental raster cell
+/// the gather consumes under another plate's continental crust (an
+/// `Overlap`, in row-major order of the world cell). Logging reads only: the
+/// composite is the same.
+pub(super) fn composite_wrapped_logged(
+    plates: &mut [Plate],
+    n: usize,
+    rule: &GapRule,
+    hole_cap_cells: usize,
+    last: Option<&[u8]>,
+    log: Option<&mut Vec<Overlap>>,
+) -> Composite {
     for plate in plates.iter_mut() {
         plate.fit_raster(n);
     }
@@ -1335,7 +1384,7 @@ pub(super) fn composite_wrapped(
         .iter()
         .map(|plate| Footprint::of(plate, pad, n as f64))
         .collect();
-    let mut out = gather(plates, n, rule, Some(&feet), last);
+    let mut out = gather(plates, n, rule, Some(&feet), last, log);
     heal_wrapped(plates, &mut out, n, rule, hole_cap_cells);
     out
 }
@@ -1348,13 +1397,16 @@ pub(super) fn suture_hole_cap_cells(cell_m: f64) -> usize {
 }
 
 /// The gather of `composite`, before healing: per-tile with `feet` `None`,
-/// on the torus with each plate's footprint otherwise.
+/// on the torus with each plate's footprint otherwise. With `log`, every
+/// continental loser of an overlap whose winner is continental too is
+/// appended to it.
 fn gather(
     plates: &mut [Plate],
     n: usize,
     rule: &GapRule,
     feet: Option<&[Footprint]>,
     last: Option<&[u8]>,
+    mut log: Option<&mut Vec<Overlap>>,
 ) -> Composite {
     let mut out = Composite {
         wrapped: feet.is_some(),
@@ -1431,7 +1483,22 @@ fn gather(
                     continue;
                 }
                 1 => candidates[0],
-                _ => resolve(plates, &candidates, last.map(|ids| ids[c])),
+                _ => {
+                    let won = resolve(plates, &candidates, last.map(|ids| ids[c]));
+                    if let Some(log) = log.as_deref_mut()
+                        && plates[won.0].local.crust_type[won.1] == CONTINENTAL
+                    {
+                        for &(p, l) in candidates.iter().filter(|&&pl| pl != won) {
+                            if plates[p].local.crust_type[l] == CONTINENTAL {
+                                log.push(Overlap {
+                                    cell: c,
+                                    thickness_m: plates[p].local.thickness[l],
+                                });
+                            }
+                        }
+                    }
+                    won
+                }
             };
             out.plate_id[c] = plates[p].rank;
             out.local[c] = l;
