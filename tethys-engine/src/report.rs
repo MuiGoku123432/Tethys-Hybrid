@@ -3,6 +3,7 @@
 //! images and river checks. Nothing is written into a continent directory beyond
 //! what `generate` itself writes.
 
+pub mod breathe;
 pub mod world;
 
 use std::cmp::Reverse;
@@ -2109,6 +2110,8 @@ mod tests {
             stall_samples: Vec::new(),
             motion_windows: Vec::new(),
             stall_onsets: Vec::new(),
+            supercontinent_centre: (0.0, 0.0),
+            convergence_start: None,
             slab_stall: None,
         }
     }

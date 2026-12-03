@@ -850,15 +850,9 @@ impl Plate {
         free: impl Fn(f64, f64) -> bool,
     ) -> WallProbe {
         let on_other = |s: f64| {
-            let theta = self.theta + step.0 * s;
-            let rot = (libm::cos(theta), libm::sin(theta));
-            let t = (self.tx + step.1 * s, self.tz + step.2 * s);
-            self.continental_cells()
-                .iter()
-                .filter(|&&(bx, bz)| {
-                    let (x, z) = self.to_global_with(bx, bz, rot, t);
-                    !free(x, z)
-                })
+            self.continental_points(step, s)
+                .into_iter()
+                .filter(|&(x, z)| !free(x, z))
                 .count()
         };
         let w = self.local.w;
@@ -883,9 +877,26 @@ impl Plate {
             edge_cells: edge,
             owned: self.local.owned.iter().filter(|&&o| o).count(),
             on_other_now: on_other(0.0),
-            on_other_next: on_other(WALL_SCALES[WALL_SCALES.len() - 2]),
+            on_other_next: on_other(Self::PROBE_SCALE),
         }
     }
+
+    /// Global (unwrapped) centres of the plate's continental cells after
+    /// `scale` of `step` (dtheta, dx, dz), in the order of
+    /// `continental_cells`. A diagnostic: it changes nothing.
+    pub(super) fn continental_points(&self, step: (f64, f64, f64), scale: f64) -> Vec<(f64, f64)> {
+        let theta = self.theta + step.0 * scale;
+        let rot = (libm::cos(theta), libm::sin(theta));
+        let t = (self.tx + step.1 * scale, self.tz + step.2 * scale);
+        self.continental_cells()
+            .iter()
+            .map(|&(bx, bz)| self.to_global_with(bx, bz, rot, t))
+            .collect()
+    }
+
+    /// The smallest non-zero scale the wall rule tries: the pose `wall_probe`
+    /// compares with the present one.
+    pub(super) const PROBE_SCALE: f64 = WALL_SCALES[WALL_SCALES.len() - 2];
 
     /// Moves the plate rigidly: rotation about the moving pivot plus translation.
     /// A world plate's translation wraps into one period, so a plate that has

@@ -7,6 +7,10 @@ use std::time::Instant;
 
 use tethys_engine::determinism::check_world_determinism;
 use tethys_engine::params::{COARSE_CELL_BLOCKS, WORLD_METRES_PER_BLOCK};
+use tethys_engine::report::breathe::{
+    BREAKUP_LARGEST_SHARE, BREAKUP_MIN_CONTINENTS, BreatheReport, ONSET_BIN_MYR,
+    ONSET_DISTANCE_EDGES, OPEN_SEA_KM, SPEED_BAND_MM_YR, SpeedWindow,
+};
 use tethys_engine::report::world::CONTINENT_KM2;
 use tethys_engine::report::world::{
     BeltHeights, CHAIN_MIN_KM, CHAIN_MIN_VOLCANOES, GRID_COAST_BAND_M, HEADROOM_BELT_MIN_M,
@@ -375,6 +379,7 @@ fn print_report(r: &WorldReport) {
         100.0 * o.median_of_edge,
         100.0 * o.small_share
     );
+    print_breathe(&r.breathe);
     let chains = r.chains.iter().filter(|c| c.is_chain()).count();
     println!(
         "chains: {chains} of {} plumes have a surviving hotspot chain ({CHAIN_MIN_VOLCANOES} or \
@@ -537,6 +542,223 @@ fn print_report(r: &WorldReport) {
         r.regions_built,
         r.region_bytes as f64 / MIB
     );
+}
+
+/// `x` as a whole number of km, or `-` when absent.
+fn km(x: Option<f64>) -> String {
+    x.map_or_else(|| "-".to_owned(), |v| format!("{v:.0}"))
+}
+
+/// The room-to-breathe lines (phase 02.6).
+fn print_breathe(b: &BreatheReport) {
+    let cell = format!("on the {:.1} km coarse cells", b.cell_km);
+    let scopes = [
+        (
+            "whole domain",
+            &b.domain,
+            format!(
+                "continental crust of the history {cell} of the whole wrapped domain, 4-connected across the wrap"
+            ),
+        ),
+        (
+            "playable square",
+            &b.playable,
+            format!(
+                "continental crust of the history {cell} inside the playable square, cut at its edge, nothing measured across the wrap"
+            ),
+        ),
+    ];
+    for (name, l, filter) in &scopes {
+        println!(
+            "breakup ({name}): {} continents, largest {:.0} % of the land, {} [{filter}; continent at \
+             least {CONTINENT_KM2:.0} km2; broken up: at least {BREAKUP_MIN_CONTINENTS} continents \
+             with the largest under {:.0} % of the land]",
+            l.continents,
+            100.0 * l.largest_share,
+            if l.is_breakup() {
+                "broken up"
+            } else {
+                "not broken up"
+            },
+            100.0 * BREAKUP_LARGEST_SHARE
+        );
+    }
+    for (name, l, filter) in &scopes {
+        println!(
+            "sea gap ({name}): median {} km, worst {} km over {} continents [{filter}; every cell \
+             takes its nearest continent (wrapped feature transform); neighbours where those \
+             regions touch; gap = least dist_to_A + dist_to_B over touching cells; median over \
+             continents of each one's smallest gap, worst = the smallest]",
+            km(l.gap.median_km),
+            km(l.gap.worst_km),
+            l.gap.continents
+        );
+    }
+    for (name, s, filter) in [
+        (
+            "playable square",
+            &b.spread_playable,
+            "the playable square chosen by the cut",
+        ),
+        (
+            "planned window",
+            &b.spread_planned,
+            "a square of the playable side around the planned centre (planned_centre)",
+        ),
+    ] {
+        println!(
+            "land spread ({name}): middle {:.1} %, rim {:.1} %, ratio {:.2} [continental crust \
+             {cell} in {filter}; middle = central square of half its area, rim = the rest]",
+            100.0 * s.middle,
+            100.0 * s.rim,
+            s.ratio()
+        );
+    }
+    for (name, l, filter) in &scopes {
+        match &l.coast {
+            Some(c) => println!(
+                "coast facing open sea ({name}): {:.0} % of {} coast cells; distance to the \
+                 nearest other continent p10 {} km, median {} km [{filter}; coast = continent \
+                 cells with a 4-neighbour that is not continental crust; open = nearest cell of \
+                 another continent at least {OPEN_SEA_KM:.0} km away across water (straight \
+                 line, centre to centre less one cell)]",
+                100.0 * c.open_share,
+                c.coast_cells,
+                km(c.p10_km),
+                km(c.median_km)
+            ),
+            None => println!("coast facing open sea ({name}): no continental coast [{filter}]"),
+        }
+    }
+    let over_time = |pick: fn(&SpeedWindow) -> usize| {
+        let list: Vec<String> = b
+            .windows
+            .iter()
+            .map(|w| {
+                format!(
+                    "{:.0} Myr {}/{} ({:.0} %)",
+                    w.t_myr,
+                    pick(w),
+                    w.plates,
+                    100.0 * pick(w) as f64 / w.plates.max(1) as f64
+                )
+            })
+            .collect();
+        if list.is_empty() {
+            "none".to_owned()
+        } else {
+            list.join(", ")
+        }
+    };
+    println!(
+        "stalled by speed over time: {} [per {RECENT_MOTION_MYR:.0} Myr window, the last ending at \
+         the present: plates owning cells at its end whose realised mean speed over it is under \
+         {STALLED_MIN_NOMINAL_MM_YR:.0} mm/yr]",
+        over_time(|w| w.stalled)
+    );
+    println!(
+        "slowed over time: {} [per {RECENT_MOTION_MYR:.0} Myr window: realised mean speed under \
+         {:.0} % of the plate's best window mean up to then; plates owning cells at its end]",
+        over_time(|w| w.slowed),
+        100.0 * STALLED_WALL_SCALE
+    );
+    match &b.speeds {
+        Some(s) => println!(
+            "plate speeds: last {RECENT_MOTION_MYR:.0} Myr fastest {:.1}, median {:.1} mm/yr, {} of \
+             {} in band; best {RECENT_MOTION_MYR:.0} Myr fastest {:.1}, median {:.1} mm/yr, {} of \
+             {} in band [realised window mean speeds of the plates owning cells at the end; band \
+             {:.0}-{:.0} mm/yr]",
+            s.last_fastest,
+            s.last_median,
+            s.last_in_band,
+            s.plates,
+            s.best_fastest,
+            s.best_median,
+            s.best_in_band,
+            s.plates,
+            SPEED_BAND_MM_YR.0,
+            SPEED_BAND_MM_YR.1
+        ),
+        None => println!("plate speeds: no full window [realised window mean speeds]"),
+    }
+    let bins = |d: &[usize; 5]| {
+        let mut parts = Vec::new();
+        let mut from = 0.0;
+        for (k, &count) in d.iter().enumerate() {
+            match ONSET_DISTANCE_EDGES.get(k) {
+                Some(&to) => parts.push(format!("{from:.2}-{to:.2} {count}")),
+                None => parts.push(format!("over {from:.2} {count}")),
+            }
+            from = ONSET_DISTANCE_EDGES.get(k).copied().unwrap_or(from);
+        }
+        parts.join(", ")
+    };
+    let phases: Vec<String> = ["dispersal", "convergence"]
+        .iter()
+        .zip(&b.onsets.phases)
+        .map(|(name, p)| {
+            format!(
+                "{name} {}: welded {}, wrapped meeting {}, direct {}, not closing {}, unclassified \
+                 {}; distance {}; inside the planned window {}",
+                p.count,
+                p.welded,
+                p.wrapped,
+                p.direct,
+                p.not_closing,
+                p.unclassified,
+                bins(&p.distance),
+                p.in_window
+            )
+        })
+        .collect();
+    println!(
+        "stall onsets by phase and position: {} [onsets by the history's phase at the step; \
+         welded: stalled with its welded partner, no blocking cell of its own; else classed by the \
+         plate whose continent covers most blocking cells: wrapped meeting = their relative \
+         velocity closes along the shortest wrapped line between their continental centroids \
+         and that line crosses the seam opposite the supercontinent's centre; direct = closing \
+         the short way, not across it; not closing = otherwise; distance of the contact (the \
+         plate's centroid when welded) from the supercontinent's centre as a share of half the \
+         domain side; inside: the contact inside a square of the playable side around the \
+         planned centre]",
+        phases.join("; ")
+    );
+    let times: Vec<String> = b
+        .onsets
+        .by_time
+        .iter()
+        .filter(|(_, n, _)| *n > 0)
+        .map(|(t, n, w)| format!("{:.0}-{t:.0} Myr {n} ({w} wrapped)", t - ONSET_BIN_MYR))
+        .collect();
+    println!(
+        "stall onsets over time: {} [onsets per {ONSET_BIN_MYR:.0} Myr from the start of the \
+         history, with the wrapped meetings among them; empty bins left out]",
+        if times.is_empty() {
+            "none".to_owned()
+        } else {
+            times.join(", ")
+        }
+    );
+    match &b.convergence {
+        Some(c) => println!(
+            "convergence move: from {:.0} to {:.0} Myr; continental plates moving as it began {} \
+             of {}; present continental crust travelled {:.0} km on average during it; the planned \
+             window's continental crust shifted its centroid {} km, continental share {:.1} % then, \
+             {:.1} % now [moving: realised mean speed at least {STALLED_MIN_NOMINAL_MM_YR:.0} \
+             mm/yr in the last full window before convergence; travel: each plate's path during \
+             convergence weighted by its present continental cells; planned window: a square of \
+             the playable side around the planned centre]",
+            c.start_myr,
+            c.end_myr,
+            c.moving,
+            c.plates,
+            c.mean_travel_km,
+            km(c.window_shift_km),
+            100.0 * c.window_land.0,
+            100.0 * c.window_land.1
+        ),
+        None => println!("convergence move: none [the history never converges]"),
+    }
 }
 
 /// `tethys check-determinism --world`: builds the world's regions in two

@@ -44,7 +44,7 @@ use crate::hash::{hash, unit_f32};
 use crate::noise;
 use crate::params::{COARSE_CELL_BLOCKS, WORLD_METRES_PER_BLOCK};
 use crate::stages::uplift::FULL_STRAIN;
-use crate::torus::{self, wrap_offset};
+use crate::torus::{self, wrap_offset, wrap_period};
 
 const SALT_LAYOUT: u64 = 0x544c_4159; // "TLAY"
 const SALT_FRAGMENT: u64 = 0x5446_5247; // "TFRG"
@@ -1200,12 +1200,19 @@ impl<'a> Ahead<'a> {
     /// continent that stands within `reach` cells of the point now covers it
     /// then.
     fn open(&self, plate: usize, scale: &[f64], x: f64, z: f64) -> bool {
+        self.blocker(plate, scale, x, z).is_none()
+    }
+
+    /// The plate whose continent covers unwrapped point (x, z) after every
+    /// other plate q has moved by `scale[q]` of its move (the first found),
+    /// `None` when the point is open to plate `plate`'s continent (`open`).
+    fn blocker(&self, plate: usize, scale: &[f64], x: f64, z: f64) -> Option<usize> {
         let n = self.n;
         let side = n as f64;
         let c = self.cell(x, z);
         let (lo, hi) = self.near[c];
         if lo == usize::MAX || (lo == plate && hi == plate) {
-            return true;
+            return None;
         }
         let (i, j) = (c % n, c / n);
         // Plates already tested, as a bitset over plate ranks (at most 256).
@@ -1227,11 +1234,11 @@ impl<'a> Ahead<'a> {
                 let (rx, rz) = (wrap_offset(px, x, side), wrap_offset(pz, z, side));
                 let (mx, mz) = (s * (dx - dtheta * rz), s * (dz + dtheta * rx));
                 if self.roots[self.cell(x - mx, z - mz)] == q {
-                    return false;
+                    return Some(q);
                 }
             }
         }
-        true
+        None
     }
 }
 
@@ -1350,12 +1357,27 @@ fn world_step(
         if stalled && !diag.stalled[i] && plates[i].continental_cell_count() > 0 {
             let free = |x, z| ahead.as_ref().is_none_or(|a| a.open(i, &second, x, z));
             let probe = plates[i].wall_probe(nominal[i], free);
+            let blocking_cells = probe.on_other_next.saturating_sub(probe.on_other_now);
+            let (blocker, contact) = if blocking_cells > 0 {
+                onset_contact(&plates[i], i, nominal[i], ahead.as_ref(), &second)
+            } else {
+                (None, None)
+            };
+            let motion = |q: usize| OnsetPlate {
+                rank: q as u8,
+                centroid: continental_centroid(&plates[q])
+                    .map(|(x, z)| (wrap_period(x, side), wrap_period(z, side))),
+                velocity: (plates[q].vx, plates[q].vz),
+            };
             diag.onsets.push(StallOnset {
                 t_myr: t,
-                blocking_cells: probe.on_other_next.saturating_sub(probe.on_other_now),
+                blocking_cells,
                 continental_cells: probe.continental,
                 edge_cells: probe.edge_cells,
                 owned_cells: probe.owned,
+                plate: motion(i),
+                blocker: blocker.map(motion),
+                contact,
             });
         }
         diag.stalled[i] = stalled;
@@ -1865,6 +1887,12 @@ pub struct WorldHistory {
     pub motion_windows: Vec<MotionWindow>,
     /// Every moment a plate became stalled.
     pub stall_onsets: Vec<StallOnset>,
+    /// The supercontinent's centre (coarse cells) that dispersal pushes away
+    /// from: a measurement for where stalls happen (it changes no history bit).
+    pub supercontinent_centre: (f64, f64),
+    /// The world as convergence began; `None` when the history never
+    /// converges. A measurement only.
+    pub convergence_start: Option<ConvergenceStart>,
     /// How much of the slab mass was laid down by stalled downgoing plates;
     /// `None` under `Rules::Kinematic`.
     pub slab_stall: Option<SlabStall>,
@@ -1928,6 +1956,77 @@ pub struct StallOnset {
     pub continental_cells: usize,
     pub edge_cells: usize,
     pub owned_cells: usize,
+    /// The stalled plate as it stood at the onset (a measurement only).
+    pub plate: OnsetPlate,
+    /// The plate whose continent covers most of the blocking cells; `None`
+    /// when the plate stalled with its welded partner.
+    pub blocker: Option<OnsetPlate>,
+    /// Mean wrapped position of the blocking cells at the probe pose (coarse
+    /// cells); `None` when none block.
+    pub contact: Option<(f64, f64)>,
+}
+
+/// The world at the first convergence step, before it moved: a measurement
+/// for how much crust the attractor phase moves.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConvergenceStart {
+    /// History time, Myr.
+    pub t_myr: f64,
+    /// Distance each plate had travelled by then, in domain widths, by rank
+    /// (`WorldHistory::plate_travel`'s units).
+    pub plate_travel: Vec<f64>,
+    /// Whether each cell of the composite was continental crust, n x n.
+    pub continental: Vec<bool>,
+}
+
+/// A plate at a stall onset: rank, continental centroid (wrapped, coarse
+/// cells; `None` without continent) and its drawn velocity (vx, vz), mm/yr.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OnsetPlate {
+    pub rank: u8,
+    pub centroid: Option<(f64, f64)>,
+    pub velocity: (f64, f64),
+}
+
+/// The plate whose continent covers most of plate `i`'s blocking cells (the
+/// continental cells that stand on another continent at the probe pose and
+/// do not now) and the wrapped mean position of those cells; ties go to the
+/// lower rank. A diagnostic: it changes nothing.
+fn onset_contact(
+    plate: &Plate,
+    i: usize,
+    step: (f64, f64, f64),
+    ahead: Option<&Ahead<'_>>,
+    scale: &[f64],
+) -> (Option<usize>, Option<(f64, f64)>) {
+    let Some(ahead) = ahead else {
+        return (None, None);
+    };
+    let side = ahead.n as f64;
+    let now = plate.continental_points(step, 0.0);
+    let next = plate.continental_points(step, Plate::PROBE_SCALE);
+    let mut by_plate: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
+    let (mut sx, mut sz, mut count) = (0.0, 0.0, 0usize);
+    for (&(x0, z0), &(x1, z1)) in now.iter().zip(&next) {
+        if ahead.blocker(i, scale, x0, z0).is_some() {
+            continue;
+        }
+        if let Some(q) = ahead.blocker(i, scale, x1, z1) {
+            *by_plate.entry(q).or_default() += 1;
+            sx += x1;
+            sz += z1;
+            count += 1;
+        }
+    }
+    let blocker = by_plate
+        .iter()
+        .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
+        .map(|(&q, _)| q);
+    let contact = (count > 0).then(|| {
+        let k = count as f64;
+        (wrap_period(sx / k, side), wrap_period(sz / k, side))
+    });
+    (blocker, contact)
 }
 
 /// What `world_step` records about plates as the wall rule holds them.
@@ -2367,6 +2466,7 @@ pub fn run_world_reporting(
     let mut motion_windows: Vec<MotionWindow> = Vec::new();
     let mut diag = WallDiag::default();
     let mut phase = Phase::Dispersal(world.centre);
+    let mut convergence_start: Option<ConvergenceStart> = None;
     let mut together: Vec<(u8, u8)> = Vec::new();
     let mut carried: Vec<bool> = plate_continental.clone();
     let mut contacts: std::collections::BTreeSet<(u8, u8)> = std::collections::BTreeSet::new();
@@ -2376,6 +2476,11 @@ pub fn run_world_reporting(
         if step == dispersal_steps {
             if let Some(comp) = &last {
                 (together, carried) = continents_together(comp, n);
+                convergence_start = Some(ConvergenceStart {
+                    t_myr: t,
+                    plate_travel: travel.iter().map(|&d| d / n as f64).collect(),
+                    continental: comp.crust_type.iter().map(|&c| c == CONTINENTAL).collect(),
+                });
             }
             phase = Phase::Convergence(assign_attractors(
                 &plates,
@@ -2588,6 +2693,8 @@ pub fn run_world_reporting(
         stall_samples,
         motion_windows,
         stall_onsets: diag.onsets,
+        supercontinent_centre: world.centre,
+        convergence_start,
         slab_stall,
     }
 }

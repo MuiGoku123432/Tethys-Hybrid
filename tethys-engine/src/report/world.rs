@@ -26,6 +26,7 @@ use crate::stages::tectonics::history::{
 use crate::torus::{self, wrap_period};
 use crate::world::{RegionJobs, World, WorldRegions};
 
+use super::breathe::{BreatheReport, Frame, breathe_report};
 use super::components;
 
 /// A landmass at least this large (km²) is a continent in the world report:
@@ -1206,6 +1207,9 @@ pub struct WorldReport {
     pub onsets: OnsetSummary,
     /// Each plume's surviving hotspot chain.
     pub chains: Vec<ChainLine>,
+    /// Room to breathe: continents, sea gaps, land spread, open coast, speed
+    /// rules and where plates stalled (phase 02.6).
+    pub breathe: BreatheReport,
     /// Area in km2 of land broad cells of the playable square that are level
     /// (`level_cells`: height range in the window of about 10 km at most
     /// `LEVEL_UPLAND_RELIEF_M`) and at or above each `LEVEL_UPLAND_HEIGHTS_M`
@@ -1510,6 +1514,18 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
             (share(st.above_660_kg), share(st.all_kg))
         }),
         onsets: onset_summary(&world.history.stall_onsets),
+        breathe: breathe_report(
+            &world.history,
+            &Frame::new(
+                spec.salt,
+                world.history.n,
+                (
+                    (ox / COARSE_CELL_BLOCKS) as usize,
+                    (oz / COARSE_CELL_BLOCKS) as usize,
+                ),
+                geometry.coarse_cells() as usize,
+            ),
+        ),
         chains: plume_chains(
             &world.history.features,
             &world.history.plumes,
@@ -1590,6 +1606,7 @@ fn dir_bytes(dir: &std::path::Path) -> std::io::Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stages::tectonics::history::OnsetPlate;
 
     /// Lambert hillshade from a north-west sun at 45 degrees, central
     /// differences with clamped edges.
@@ -1804,6 +1821,13 @@ mod tests {
             continental_cells: continental,
             edge_cells: continental / 10,
             owned_cells: continental * 2,
+            plate: OnsetPlate {
+                rank: 0,
+                centroid: None,
+                velocity: (0.0, 0.0),
+            },
+            blocker: None,
+            contact: None,
         };
         let summary = onset_summary(&[onset(0, 100), onset(2, 100), onset(30, 100), onset(4, 200)]);
         assert_eq!((summary.count, summary.welded), (4, 1));
