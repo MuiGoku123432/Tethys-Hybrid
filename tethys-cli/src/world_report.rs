@@ -131,6 +131,9 @@ fn report(args: &ReportArgs) -> Result<bool, String> {
         memory()
     );
     print_report(&r);
+    if let Some(dir) = &args.breathe_out {
+        crate::breathe_out::write(&world, dir)?;
+    }
     Ok(summary.failed.is_empty())
 }
 

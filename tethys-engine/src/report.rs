@@ -4,6 +4,7 @@
 //! what `generate` itself writes.
 
 pub mod breathe;
+pub mod cut_options;
 pub mod world;
 
 use std::cmp::Reverse;

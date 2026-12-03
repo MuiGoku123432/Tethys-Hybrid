@@ -1,5 +1,6 @@
 //! `tethys`: command-line front door to the Tethys engine.
 
+mod breathe_out;
 mod serve;
 mod sheet;
 mod world_report;
@@ -327,6 +328,12 @@ struct ReportArgs {
     /// space than this (GiB).
     #[arg(long, default_value_t = 10, requires = "world")]
     min_free_gb: u64,
+    /// With --world (diagnostic, phase 02.6): write renders of the continental
+    /// crust on the wrapped domain (playable square, planned and
+    /// supercontinent centres), the stall onsets and four alternative cuts
+    /// into this directory, and print the cuts' numbers. Changes no world.
+    #[arg(long, requires = "world")]
+    breathe_out: Option<PathBuf>,
     #[command(flatten)]
     overrides: OverrideArgs,
 }
