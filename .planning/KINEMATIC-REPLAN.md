@@ -1,6 +1,6 @@
 # Replan: improving the kinematic engine (proposal, 2026-12-02)
 
-**Status: reviewed by the user 2026-12-02 (answers in section 6; recorded as DEC-P25-05 and DEC-P25-06).** Section 6 overrides sections 1-5 where they differ. It follows the 02.5 no-go (DEC-P25-04). Source: the read-only audit of 2026-12-02 (02.4-SURVEY.md, the 02.1-02.4 flyover notes, 02.5-SPIKE.md and the code). Code line numbers are from that audit.
+**Status: reviewed by the user 2026-12-02 (answers in section 6; recorded as DEC-P25-05 and DEC-P25-06).** Section 6 overrides sections 1-5 where they differ. **Section 7 (the uplift budget, 2026-12-02) is a proposal not yet reviewed;** it revises the 02.7 and 02.8 outlines in section 3. It follows the 02.5 no-go (DEC-P25-04). Source: the read-only audit of 2026-12-02 (02.4-SURVEY.md, the 02.1-02.4 flyover notes, 02.5-SPIKE.md and the code). Code line numbers are from that audit.
 
 ## 1. The decision to reopen: "the kinematic rule is not re-tuned"
 
@@ -68,6 +68,7 @@ Each phase replaces the dropped 02.6-02.8. Numbers are placeholders until the us
 6. **End:** a flyover on the three seeds, before (legacy pinned) and after, judged on the five rules, with the numbers beside it.
 
 ### Phase 02.7: Thin-sheet belts, plateaus and rifts on kinematic plate motion
+*Proposed revision: section 7.2 (three opening plans before the belt work).*
 - The plate-free sheet (the `sheet` module carried from the spike) runs over continental crust, with kinematic plate velocities as boundary conditions where plates converge or pull apart.
 - Belts, plateaus and rifts come from the sheet's strain and thickening, replacing the fixed collision, massif and wedge widths where the sheet runs.
 - **First plan:** cost and coupling at the default width, against the creation ceiling (60 min, target 12-20 min, DEC-P25-03). It reports a progress readout if creation runs long.
@@ -75,6 +76,7 @@ Each phase replaces the dropped 02.6-02.8. Numbers are placeholders until the us
 - **Carries:** the 02.4 open rows (uplift rate, slab basins, slow-plate swell width) re-measured on moving plates; the WR-02 remainder; where weak zones come from (old sutures and rifts).
 
 ### Phase 02.8: Interiors, foothills, belt edges, islands
+*Proposed additions: section 7.3.*
 - Relief below the 16-block cell, and the interior swell decision (`swell_at`).
 - Foothills and the foreland fold-thrust step, and belt edges rising as walls from flat ground.
 - Mid-size continental islands (micro-rifts, terrane transfer) beside the arc and hotspot cones.
@@ -113,3 +115,64 @@ The old 02.8 (strength that weakens with strain and heals), now applied to the s
 6. Reuse 02.6-02.9; mark the old 02.6-02.8 scopes superseded and fix references to them (spacing checks, islands now in 02.8).
 7. **Change to 02.6:** a three-seed flyover right after the contact rule (step 2), before the dispersal and attractor work; the remaining steps are re-ranked from what it shows.
 8. Go ahead with the measure-only plan once the thin-sheet carry-over reports byte-identical; stop after the "before" numbers and renders.
+
+## 7. Proposal: the uplift budget (2026-12-02, not reviewed, nothing built)
+
+Source: `.planning/research/2026-12-02-uplift-budget-findings.md` (tags M measured, S read, D abstract only, E judgement). It doesn't change 02.6.
+
+### 7.1 What it changes and why
+- **Uplift rate and rock strength act as one ratio.** River relief goes as (U/K)^(1/n), so uplift and erodibility are tuned together, never one alone.
+- **Today's uplift is far too low (M).** It is 10-16 m/Myr where present and 0 on 34-53 % of land. Real active belts run at 1,000-5,000 m/Myr, and quiet land at 5-30 m/Myr. On the world path the rate is computed and then discarded.
+- **Local relief saturates near 1,000-1,500 m over 10 km.** Summit height is body height (thick crust) plus capped local relief. Today's belts are the reverse: low bodies (median y 130-800) under tall tops (y 1,160-1,625).
+- **Old belts need a residual uplift to survive 50-100 Myr.** Plain stream power flattens them in 1-10 Myr.
+- **Rift shoulders are an unused source of walls.** Rift land is 18-26 % of land and flat today (M).
+- **The belt work should be judged on eroded terrain.** So a coarse erosion preview comes before it.
+
+### 7.2 Phase 02.7, revised: three opening plans, then the belts
+Needs 02.6 (moving plates), because convergence is the source of belt uplift.
+1. **Uplift rate kept on the world path and reported.**
+   - The `uplift_rate`, `erodibility` and `fabric` fields (`tethys-engine/src/stages/uplift.rs`) are kept on the world path, not discarded.
+   - New report lines: the share of land at rate 0; the rate distribution by setting (collision, arc, rift, strike-slip, craton or platform, relict belt); the erodibility distribution by setting.
+   - No height change. Pins unchanged.
+2. **Coarse erosion preview.**
+   - Implicit O(n) stream power (Braun and Willett 2013, the solver the Phase 3 sources already recommend), on about a 3.2 km grid (about 2.4 M cells at the default width).
+   - Deterministic: fixed receiver tie-breaks, `libm`, output independent of thread count (`par.rs`).
+   - Reads U and K, plus epochs if 7.4 Q6 is accepted. It only has to rank uplift maps correctly; lakes, sediment and channel width stay in Phase 3.
+   - A diagnostic, not part of creation. It writes a preview height field and a render that every later flyover shows beside the uneroded world.
+   - It is the first piece of Phase 3's solver, not throwaway code.
+3. **Erodibility audit and classes by setting.**
+   - Audit how the existing layer is assigned (today's range is 0.1-10).
+   - Set classes:
+     - hard: cratons and collision cores;
+     - mixed: arcs;
+     - alternating hard and soft along the grain: folded sedimentary belts;
+     - soft: basin fill, rift fill and young sediment;
+     - weakened: sutures and fault zones.
+   - Report the class shares, and check that the preview's relief contrast follows U/K.
+4. **Then the belt work** (the thin-sheet scope in section 3):
+   - belt body height from thickening (isostasy), so summits stand on a high, wide body;
+   - a cap on local relief above the body;
+   - plateaus and rifts from the sheet's strain;
+   - **rift shoulders** (an asymmetric flank profile, strong while the rift is young), since rifts are already in this phase's scope; they move to 02.8 only if they don't fit.
+   - The 02.4 open rows (uplift rate, slab basins, slow-plate swell width) are re-measured here on moving plates, now with the rate kept (plan 1).
+
+### 7.3 Phase 02.8 additions
+- **A background uplift rate on all land.** Never zero above sea level: 5-30 m/Myr on cratons, platforms and old rifted margins.
+- **Relict-belt residual uplift with age.**
+  - Every belt records when convergence stopped and carries a decaying residual rate (the root's rebound) and resistant rock bands, so Appalachian-type ranges survive.
+  - `uplift.rs` already decays the rate with orogeny age to an old-orogen floor. This item audits that floor against the moderate class and gives each belt its age.
+- **Rift shoulders**, if they don't fit 02.7: a few hundred metres persisting on old margins.
+- Alongside the items already planned there: rift inversion, reactivated belts, domes with life cycles (intraplate findings), along-belt variation, fold grain, foothills and passes.
+
+### 7.4 The eight open questions: recommendations
+
+| # | Question | Recommendation | Why |
+|---|---|---|---|
+| 1 | Preview as the opening of 02.7, or its own phase? | **Opening of 02.7** (plan 2) | It exists to judge the belt work, and it needs moving plates (02.6) and the kept rate (plan 1). A separate phase adds a gate and a flyover and gains nothing. |
+| 2 | n = 1 or nonlinear? | **n = 1 for the preview. n stays a parameter of the solver, and Phase 3 picks it by flyover.** | Relief is then linear in U/K, so a setting's contrast shows directly and the ranking is easy to read. The implicit solver can take n ≠ 1 later (Newton per node). The global n ≈ 2.4 is a field fit, not a look target. If Phase 3 goes nonlinear, class contrasts need widening, and the preview would show it. |
+| 3 | Rate classes and units | **Adopt the three decades as starting values:** background 5-30, moderate 50-300, active 1,000-5,000 m/Myr. **Store m/Myr as f32**, the unit `uplift.rs` already uses. | It keeps the existing field and its consumers. Only the ratio U/K and the timing matter, so Earth-like absolute values cost nothing and keep the sources comparable. The classes are reviewed after the first preview flyover. |
+| 4 | Erodibility range; fault-zone weakening now? | **Keep the existing 0.1-10 range** (already 100-fold, wider than the 1-30 the findings call enough). Spend the work on class assignment. **Yes to fault and suture weakening now**, as a bounded multiplier (about 2-3 times softer) in plan 3. | The history already knows sutures and fault zones, so it's cheap. It is what puts valleys along sutures, and it matters most while the preview judges the belts. |
+| 5 | Where does the relief cap live? | **Both, on purpose, in two stages.** Until Phase 3 the game shows tectonic heights directly, so 02.7 caps local relief above the belt body in the tectonic height rule. The preview and Phase 3 use threshold slopes. When Phase 3 erosion runs, the tectonic cap retires and threshold slopes take over. | Without a tectonic cap, 02.7 belts still show spikes in the game. Without threshold slopes, erosion can't reproduce saturation. The preview flyover checks that both give similar relief. The cap's game-scale value is a vertical-mapping decision (findings section 2). |
+| 6 | One uplift map or epochs? | **Epochs: 3-5 per world, from the tectonic history's deformation age.** Put them in the data format in plan 1 even if 02.7 fills only the active epoch. | Timing is one of the main look levers: rising fronts against rounded old ridges, canyons cut back into late plateaus. Epochs rule out the analytical solver, which the implicit choice already does. Fixing the format first avoids a world-key and format change later. |
+| 7 | Preview grid and time budget | **3.2 km grid (about 2.4 M cells). At most 2 minutes per world on 4 workers, about 10 % of the 12-20 min creation target (DEC-P25-03).** Diagnostic only, never in creation. | The published fast-solver timings are 8-34 s for 1-4 M cells (Python with numba). A Rust implicit solver with routing should fit in 2 minutes for a few epochs and a few hundred steps. If it doesn't, the first plan reports it and drops to a 6.4 km grid rather than growing the budget. |
+| 8 | Still unread | **A short reading task inside 02.7 plan 2, not a blocker:** Braun and Willett's own timings (needed to confirm the budget); Schott 2023's body and its MIT code, for the fast drainage-area approximation that could speed routing; a source for arc and plateau-interior rates before plan 3 fixes those classes. | None of them changes the order or the solver choice. The arc and plateau rates only refine class values. |
