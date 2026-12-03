@@ -110,7 +110,7 @@ pub fn is_breakup(continents: usize, largest_share: f64) -> bool {
 }
 
 /// The sea gaps between neighbouring continents.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SeaGap {
     /// Median over continents of each one's smallest gap to a neighbour (km);
     /// `None` with fewer than two continents.
@@ -119,6 +119,8 @@ pub struct SeaGap {
     pub worst_km: Option<f64>,
     /// Continents measured.
     pub continents: usize,
+    /// Each continent's smallest gap to a neighbour (km), ascending.
+    pub smallest_km: Vec<f64>,
 }
 
 /// The sea gaps of `land` on the `m` x `m` torus: every cell takes the
@@ -136,6 +138,7 @@ pub fn sea_gap(land: &[bool], m: usize, cell_km: f64, inside: Option<&[bool]>) -
             median_km: None,
             worst_km: None,
             continents: count,
+            smallest_km: Vec::new(),
         };
     }
     let mask: Vec<bool> = found.id.iter().map(|&id| id != u32::MAX).collect();
@@ -160,6 +163,7 @@ pub fn sea_gap(land: &[bool], m: usize, cell_km: f64, inside: Option<&[bool]>) -
         median_km: (!gaps.is_empty()).then(|| median(&mut gaps)),
         worst_km: worst.is_finite().then_some(worst),
         continents: count,
+        smallest_km: gaps,
     }
 }
 
@@ -783,6 +787,7 @@ mod tests {
         assert_eq!(gap.continents, 2);
         assert_eq!(gap.worst_km, Some(500.0));
         assert_eq!(gap.median_km, Some(500.0));
+        assert_eq!(gap.smallest_km, vec![500.0, 500.0]);
         // A small island in between does not split the gap.
         let mut island = land.clone();
         island[20 * m + 55] = true;

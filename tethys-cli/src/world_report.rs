@@ -588,13 +588,20 @@ fn print_breathe(b: &BreatheReport) {
     }
     for (name, l, filter) in &scopes {
         println!(
-            "sea gap ({name}): median {} km, worst {} km over {} continents [{filter}; every cell \
-             takes its nearest continent (wrapped feature transform); neighbours where those \
-             regions touch; gap = least dist_to_A + dist_to_B over touching cells; median over \
-             continents of each one's smallest gap, worst = the smallest]",
+            "sea gap ({name}): median {} km, worst {} km over {} continents; each continent's \
+             smallest gap {} km [{filter}; every cell takes its nearest continent (wrapped \
+             feature transform); neighbours where those regions touch; gap = least dist_to_A + \
+             dist_to_B over touching cells; median over continents of each one's smallest gap, \
+             worst = the smallest]",
             km(l.gap.median_km),
             km(l.gap.worst_km),
-            l.gap.continents
+            l.gap.continents,
+            l.gap
+                .smallest_km
+                .iter()
+                .map(|g| format!("{g:.0}"))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
     }
     for (name, s, filter) in [
