@@ -17,12 +17,13 @@
 
 use super::contact::{self, Overlap};
 pub use super::contact::{
-    AFTER_CONTACT_WINDOW_MYR, AfterContact, ContactDiag, FIRM_CONTACT_SHARE, LATE_TRAVEL_KM,
-    NEAR_CONTACT_KM, OVERLAP_BALANCE_TOLERANCE, OverlapBudget, ROOM_RADIUS_KM, STIFF_RADIUS_KM,
-    THICKEN_CAP_M, THICKEN_RADIUS_KM, THICKEN_WIDENINGS,
+    AFTER_CONTACT_WINDOW_MYR, AfterContact, Consumer, ContactDiag, FIRM_CONTACT_KM,
+    FIRM_CONTACT_SHARE, LATE_TRAVEL_KM, LENGTH_MIN_STEP_CELLS, NEAR_CONTACT_KM, NO_SOURCE,
+    OVERLAP_BALANCE_TOLERANCE, OverlapBudget, Partner, ROOM_RADIUS_KM, STIFF_RADIUS_KM, StallSplit,
+    THICKEN_CAP_M, THICKEN_RADIUS_KM, THICKEN_WIDENINGS, is_firm,
 };
 use super::features::{self, Feature, Features, HotspotTrack, Plume};
-use super::history_params::{Contact, HistoryParams, OverlapRule};
+use super::history_params::{Contact, ContactMeasure, HistoryParams, OverlapRule};
 use super::mantle::{self, Mantle, MantleDiag};
 use super::physical::{PhysicalParams, Rules};
 use super::plates::{
@@ -1253,6 +1254,17 @@ impl<'a> Ahead<'a> {
 /// The slab ledger a physical-rules step deposits into, with its knobs.
 type Slabs<'a> = Option<(&'a mut SlabLedger, &'a PhysicalParams)>;
 
+/// What the proportional contact rule saw for every plate in the pass that
+/// set its factor: its weld group's contact share, room, contact length (km)
+/// and area (km2), in plate order.
+#[derive(Debug, Default)]
+struct Probed {
+    share: Vec<f64>,
+    room: Vec<f64>,
+    length_km: Vec<f64>,
+    area_km2: Vec<f64>,
+}
+
 /// One step of the world history on the `ctx.n`-cell torus, from `ctx.t` Myr,
 /// with plates in rank order (a plate id indexes `plates`) and `last` the
 /// previous step's composite. Plates move by wrapped translation and spin
@@ -1349,9 +1361,10 @@ fn world_step(
                 .collect()
         })
     };
-    // Under the proportional rule, each plate's weld-group contact share and
-    // room in the pass that set its factor (a measurement).
-    let mut probed: Option<(Vec<f64>, Vec<f64>)> = None;
+    // Under the proportional rule, each plate's weld-group contact share,
+    // room, contact length (km) and area (km2) in the pass that set its
+    // factor (a measurement).
+    let mut probed: Option<Probed> = None;
     let second = match contact {
         Contact::Legacy => {
             let first = scales(&vec![1.0; plates.len()]);
@@ -1390,15 +1403,31 @@ fn world_step(
             } else {
                 contact::CONTACT_RESISTANCE
             };
-            let factors = |assumed: &[f64]| -> (Vec<f64>, (Vec<f64>, Vec<f64>)) {
-                let probes: Vec<(usize, usize, f64)> =
+            // Each weld group's area, km2, from the cells its plates own in
+            // the last composite (plan 02.6-05: the drive of the length
+            // measure, and a measurement under the share).
+            let mut owned_km2 = vec![0.0; plates.len()];
+            if let Some(comp) = last {
+                let mut cells = vec![0usize; plates.len()];
+                for &id in &comp.plate_id {
+                    if let Some(c) = cells.get_mut(usize::from(id)) {
+                        *c += 1;
+                    }
+                }
+                for (i, &c) in cells.iter().enumerate() {
+                    owned_km2[groups[i]] += c as f64 * cell_km2;
+                }
+            }
+            let measure = history.contact_measure;
+            let factors = |assumed: &[f64]| -> (Vec<f64>, Probed) {
+                let probes: Vec<(usize, usize, f64, f64)> =
                     crate::par::map_ranges(plates.len(), |range| {
                         range
                             .map(|i| {
                                 let (Some(a), Some(room)) =
                                     (ahead.as_ref().filter(|_| walled[i]), room.as_ref())
                                 else {
-                                    return (0, 0, 0.0);
+                                    return (0, 0, 0.0, 0.0);
                                 };
                                 let own = |x, z| a.roots[a.cell(x, z)] == i;
                                 let free = |x, z| a.open(i, assumed, x, z);
@@ -1407,28 +1436,37 @@ fn world_step(
                             })
                             .collect()
                     });
-                let mut sums = vec![(0usize, 0usize, 0.0); plates.len()];
-                for (i, &(front, hit, room_sum)) in probes.iter().enumerate() {
+                let mut sums = vec![(0usize, 0usize, 0.0, 0.0); plates.len()];
+                for (i, &(front, hit, room_sum, length)) in probes.iter().enumerate() {
                     let g = &mut sums[groups[i]];
                     g.0 += front;
                     g.1 += hit;
                     g.2 += room_sum;
+                    g.3 += length;
                 }
-                let (share, room): (Vec<f64>, Vec<f64>) = (0..plates.len())
+                let mut seen = Probed::default();
+                for i in 0..plates.len() {
+                    let (front, hit, room_sum, length) = sums[groups[i]];
+                    seen.share.push(contact::contact_share(front, hit));
+                    seen.room.push(contact::contact_room(hit, room_sum));
+                    seen.length_km.push(length * km_per_cell);
+                    seen.area_km2.push(owned_km2[groups[i]]);
+                }
+                let factors = (0..plates.len())
                     .map(|i| {
-                        let (front, hit, room_sum) = sums[groups[i]];
-                        (
-                            contact::contact_share(front, hit),
-                            contact::contact_room(hit, room_sum),
-                        )
+                        let c = match measure {
+                            ContactMeasure::Share => seen.share[i],
+                            ContactMeasure::Length => contact::length_contact(
+                                seen.length_km[i],
+                                history.contact_scale_km,
+                                seen.area_km2[i],
+                                history.contact_drive_km2,
+                            ),
+                        };
+                        contact::contact_factor_with(c, seen.room[i], resistance)
                     })
-                    .unzip();
-                let factors = share
-                    .iter()
-                    .zip(&room)
-                    .map(|(&c, &a)| contact::contact_factor_with(c, a, resistance))
                     .collect();
-                (factors, (share, room))
+                (factors, seen)
             };
             let (first, seen) = factors(&vec![1.0; plates.len()]);
             if first.iter().all(|&f| f == 1.0) {
@@ -1441,8 +1479,8 @@ fn world_step(
             }
         }
     };
-    if let Some((share, _)) = &probed {
-        diag.contact.touch(share, travel);
+    if let Some(seen) = &probed {
+        diag.contact.touch(&seen.share, travel);
     }
     // Diagnostic only: what the wall rule saw for each plate that has just
     // stalled, before anything moves.
@@ -1487,14 +1525,36 @@ fn world_step(
         plate.advance(m.0, m.1, m.2);
         *moved += (m.1 * m.1 + m.2 * m.2).sqrt();
     }
-    if let Some((share, room)) = &probed {
+    if let Some(seen) = &probed {
         let km2: Vec<f64> = plates
             .iter()
             .map(|pl| pl.continental_cell_count() as f64 * cell_km2)
             .collect();
+        let nominal_mm_yr: Vec<f64> = plates
+            .iter()
+            .map(|pl| (pl.vx * pl.vx + pl.vz * pl.vz).sqrt())
+            .collect();
+        let groups = weld_groups(plates.len(), rifts);
+        let mut members = vec![0usize; plates.len()];
+        for &g in &groups {
+            members[g] += 1;
+        }
+        let welded: Vec<bool> = groups.iter().map(|&g| members[g] > 1).collect();
         let step = (t / dt).round() as usize;
-        diag.contact
-            .push(step, travel, &second, (share, room, &km2));
+        diag.contact.push(
+            step,
+            travel,
+            &second,
+            &contact::StepLog {
+                share: &seen.share,
+                room: &seen.room,
+                length_km: &seen.length_km,
+                area_km2: &seen.area_km2,
+                km2: &km2,
+                nominal_mm_yr: &nominal_mm_yr,
+                welded: &welded,
+            },
+        );
     }
     let rule = GapRule {
         edge_band: 0.0,
@@ -1549,6 +1609,7 @@ fn world_step(
                 diag.overlap.late_lost_m_cells += o.thickness_m;
             }
         }
+        diag.contact.lose((t / dt).round() as usize, &overlaps);
         let done = contact::thicken(
             plates,
             &comp,
@@ -2890,13 +2951,41 @@ pub fn run_world_reporting(
                 .collect()
         };
         let at = (dt, km_per_cell, recent_steps);
+        let mut end_cells = vec![0usize; plates.len()];
+        for (&id, &t) in comp.plate_id.iter().zip(&comp.crust_type) {
+            if t == CONTINENTAL
+                && let Some(c) = end_cells.get_mut(usize::from(id))
+            {
+                *c += 1;
+            }
+        }
+        let cell_km2 = km_per_cell * km_per_cell;
+        let end_km2 = |p: usize| end_cells.get(p).map_or(0.0, |&c| c as f64 * cell_km2);
+        let rift_child = |p: usize| rifts.iter().any(|w| w.rift.child == p);
         contact::ContactDiag {
-            after_contact: diag.contact.after_contact(0.0, at, WALL_MIN_KM2),
+            after_contact: diag
+                .contact
+                .after_contact(&|c, _| c > 0.0, at, WALL_MIN_KM2),
             after_firm_contact: diag.contact.after_contact(
-                contact::FIRM_CONTACT_SHARE,
+                &|c, _| c > contact::FIRM_CONTACT_SHARE,
                 at,
                 WALL_MIN_KM2,
             ),
+            after_firm_length: diag
+                .contact
+                .after_contact(&contact::is_firm, at, WALL_MIN_KM2),
+            stall_split: diag.contact.stall_split(&motion_windows, dt, recent_steps),
+            partners: diag.contact.partners((dt, cell_km2), &end_km2, &rift_child),
+            consumers: diag.contact.consumers((dt, cell_km2, km_per_cell)),
+            placed_src: (0..n * n)
+                .map(|c| {
+                    let l = comp.local[c];
+                    if l == NO_CELL {
+                        return contact::NO_SOURCE;
+                    }
+                    plates[usize::from(comp.plate_id[c])].local.placed_src[l]
+                })
+                .collect(),
             placement: std::mem::take(&mut diag.contact.placement),
             placed_near_m: placed(true),
             placed_far_m: placed(false),
@@ -5698,6 +5787,146 @@ mod tests {
             last = Some(comp);
         }
         out
+    }
+
+    /// `collide` without welded halves under the `history` rules `history`:
+    /// plate 0 moves east at 60 mm/yr, the rest stand. Per step: the scales,
+    /// plate 0's travel (cells) and the overlap budget.
+    fn collide_under(
+        shapes: &[(std::ops::Range<usize>, std::ops::Range<usize>)],
+        history: &HistoryParams,
+        steps: usize,
+    ) -> Vec<(Vec<f64>, f64, OverlapBudget)> {
+        let n = 128;
+        let mut plates = blocks(n, shapes);
+        plates[0].vx = 60.0;
+        let p = TectonicsParams {
+            step_myr: 1.0,
+            ..TectonicsParams::default()
+        };
+        let cell_m = 4800.0;
+        let set = step_rules(&p, (f64::INFINITY, cell_m), (3, (0, 0)), 0.0);
+        let mut book = Episodes::with_cap(MAX_WORLD_EVENTS);
+        let mut travel = vec![0.0; plates.len()];
+        let mut diag = WallDiag::default();
+        let mut last = None;
+        let mut out = Vec::new();
+        for step in 0..steps {
+            let ctx = StepCtx {
+                n,
+                cell_m,
+                t: step as f64,
+                dt: 1.0,
+            };
+            let (comp, _, scale) = world_step(
+                &mut plates,
+                &set,
+                &ctx,
+                &p,
+                last.as_ref(),
+                (
+                    &mut book,
+                    &mut travel,
+                    &mut [],
+                    &mut Features::new(0, n, cell_m, Vec::new()),
+                    None,
+                    &mut diag,
+                ),
+                (1.0, history),
+            );
+            out.push((scale, travel[0], diag.overlap));
+            last = Some(comp);
+        }
+        out
+    }
+
+    /// A long front (115 cells, 552 km) meeting a short block (8 cells, 38
+    /// km) head on: by share the contact is 7 % of the front and the plate
+    /// keeps most of its step; by length it is 38 % of a 100 km scale (the
+    /// scale shrunk with the 614 km test domain) and the plate slows firmly.
+    #[test]
+    fn a_short_contact_on_a_long_front_slows_firmly_by_length() {
+        let shapes = [(10..30, 6..121), (46..54, 60..68)];
+        let share = HistoryParams {
+            contact: Contact::Proportional,
+            ..HistoryParams::default()
+        };
+        let length = HistoryParams {
+            contact_measure: ContactMeasure::Length,
+            contact_scale_km: 100.0,
+            contact_drive_km2: 0.0,
+            ..share.clone()
+        };
+        let first = |runs: &[(Vec<f64>, f64, OverlapBudget)]| {
+            runs.iter()
+                .map(|(s, _, _)| s[0])
+                .find(|&s| s < 1.0)
+                .expect("the plate met the block")
+        };
+        let (by_share, by_length) = (
+            first(&collide_under(&shapes, &share, 30)),
+            first(&collide_under(&shapes, &length, 30)),
+        );
+        // Share: 8 / 115 against keep's resistance 4: about 0.78.
+        assert!(by_share > 0.72, "share {by_share}");
+        // Length: 38 km over 100 km: about 0.40 on fresh crust.
+        assert!(by_length < 0.5 && by_length > 0.2, "length {by_length}");
+    }
+
+    /// Two plates run head on, with the same 24-cell (115 km) front, into a
+    /// wide continent under the length measure with a drive of 12,000 km2:
+    /// the small one (20 x 24 cells, 11,059 km2) takes the full contact, the
+    /// large one (60 x 24 cells, 33,178 km2) a third of it, so the large one
+    /// travels further after its first contact.
+    #[test]
+    fn a_large_plate_in_a_long_head_on_collision_travels_further() {
+        let history = HistoryParams {
+            contact: Contact::Proportional,
+            contact_measure: ContactMeasure::Length,
+            contact_scale_km: 100.0,
+            contact_drive_km2: 12_000.0,
+            ..HistoryParams::default()
+        };
+        let after_contact = |mover: std::ops::Range<usize>| {
+            let shapes = [(mover, 20..44), (76..100, 4..60)];
+            let runs = collide_under(&shapes, &history, 60);
+            let k = runs
+                .iter()
+                .position(|(s, _, _)| s[0] < 1.0)
+                .expect("the plate met the continent");
+            let start = if k == 0 { 0.0 } else { runs[k - 1].1 };
+            (runs.last().expect("steps ran").1 - start, runs[k].0[0])
+        };
+        let (small, small_factor) = after_contact(40..60);
+        let (large, large_factor) = after_contact(0..60);
+        assert!(large_factor > small_factor, "{large_factor} {small_factor}");
+        assert!(
+            large > 1.5 * small,
+            "large {large} cells, small {small} cells"
+        );
+    }
+
+    /// Under the share measure the length settings are never read: a world
+    /// with other ones is the same step for step.
+    #[test]
+    fn the_share_measure_ignores_the_length_settings() {
+        let shapes = [(10..34, 20..44), (50..74, 20..44)];
+        let share = HistoryParams {
+            contact: Contact::Proportional,
+            ..HistoryParams::default()
+        };
+        let other = HistoryParams {
+            contact_scale_km: 77.0,
+            contact_drive_km2: 0.0,
+            ..share.clone()
+        };
+        assert_eq!(
+            collide_under(&shapes, &share, 40),
+            collide_under(&shapes, &other, 40)
+        );
+        // And it is plan 02.6-02's rule: the same as `collide`.
+        let plain = collide(&shapes, false, Contact::Proportional, 40);
+        assert_eq!(collide_under(&shapes, &share, 40), plain);
     }
 
     /// Head on, the proportional rule slows the moving continent but never

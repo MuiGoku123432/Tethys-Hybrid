@@ -27,7 +27,10 @@ mod slabs;
 mod subduction;
 pub mod world_layout;
 
-pub use history_params::{Contact, HISTORY_CODE_VERSION, HistoryParams, OverlapRule};
+pub use history_params::{
+    CONTACT_DRIVE_KM2, CONTACT_SCALE_KM, Contact, ContactMeasure, HISTORY_CODE_VERSION,
+    HistoryParams, OverlapRule,
+};
 pub use mantle::MantleDiag;
 pub use physical::{PHYSICAL_CODE_VERSION, PhysicalParams, Rules};
 

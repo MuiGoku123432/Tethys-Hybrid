@@ -184,6 +184,45 @@ pub(super) fn contact_share(front: usize, hit: usize) -> f64 {
     }
 }
 
+/// Least displacement over a step, cells, a probed cell counts with when its
+/// hit is turned into contact length (`Plate::contact_probe`): a cell of a
+/// plate moving `d` cells a step crosses a contact `1 / d` cells long, and
+/// below a quarter cell (about an eighth of the top speed) the estimate is
+/// held, so a slow plate's single hit never reads as a long contact.
+pub const LENGTH_MIN_STEP_CELLS: f64 = 0.25;
+
+/// The share of its drive a weld group of `area_km2` puts against a given
+/// contact under `history.contact_measure = length`: 1 up to `drive_km2`
+/// (and with the drive off, `drive_km2` 0), then `drive_km2 / area_km2`.
+///
+/// The force balance of `contact_factor` with the plate's size written out:
+/// the drive (mantle traction on the base, the pull of its subducting
+/// margins, ridge push) and the basal drag that sets the nominal speed both
+/// grow with the plate's area, while the collision's resistance grows with
+/// the contact's length. So `v = v0 / (1 + k (L / L0) (A0 / A))`: a plate
+/// twice the reference area needs twice the contact to slow as much. India
+/// kept converging at 40-50 mm/yr for 50 Myr after its collision, about
+/// 2,000-2,500 km, because the Indo-Australian plate is one of the largest and
+/// its long Sunda trench kept pulling. Plates at or below the reference keep
+/// the fixed scale, so most collisions stop soon and only the largest plates
+/// of a world can push on.
+pub(super) fn drive_share(area_km2: f64, drive_km2: f64) -> f64 {
+    if drive_km2 <= 0.0 || area_km2 <= drive_km2 {
+        1.0
+    } else {
+        drive_km2 / area_km2
+    }
+}
+
+/// The contact of a weld group under `history.contact_measure = length`, in
+/// the place of `contact_share`: its contact length `length_km` over the
+/// fixed scale `scale_km`, at most 1 (a contact of the scale or longer is a
+/// full head-on collision, as a share of 1 was), times its `drive_share`.
+/// A short contact counts the same on a long front as on a short one.
+pub(super) fn length_contact(length_km: f64, scale_km: f64, area_km2: f64, drive_km2: f64) -> f64 {
+    (length_km / scale_km).clamp(0.0, 1.0) * drive_share(area_km2, drive_km2)
+}
+
 /// Radius, km, over which consumed continental crust thickens the continent
 /// it ran into: the half-width of a young collisional orogen (the Alps are
 /// 150-250 km wide, the Himalaya and southern Tibet about 300 km).
@@ -314,13 +353,23 @@ pub(super) fn thicken(
     if overlaps.is_empty() {
         return Thickened::default();
     }
-    let mut sources: Vec<(usize, f64)> = overlaps.iter().map(|o| (o.cell, o.thickness_m)).collect();
+    let mut sources: Vec<(usize, f64, usize)> = overlaps
+        .iter()
+        .map(|o| (o.cell, o.thickness_m, o.loser))
+        .collect();
     sources.sort_by_key(|s| s.0);
-    let mut merged: Vec<(usize, f64)> = Vec::with_capacity(sources.len());
-    for (cell, v) in sources {
+    // Per world cell: the volume, and (a measurement) the plate whose crust
+    // gave the thickest single share of it.
+    let mut merged: Vec<(usize, f64, usize, f64)> = Vec::with_capacity(sources.len());
+    for (cell, v, loser) in sources {
         match merged.last_mut() {
-            Some(last) if last.0 == cell => last.1 += v,
-            _ => merged.push((cell, v)),
+            Some(last) if last.0 == cell => {
+                last.1 += v;
+                if v > last.3 {
+                    (last.2, last.3) = (loser, v);
+                }
+            }
+            _ => merged.push((cell, v, loser, v)),
         }
     }
     let radius = THICKEN_RADIUS_KM * 1000.0 / cell_m;
@@ -335,8 +384,9 @@ pub(super) fn thicken(
         OverlapRule::Cap => (1, 0),
         OverlapRule::Stiff => (stiff_radii, THICKEN_WIDENINGS as usize + 1),
     };
-    for (cell, volume) in merged {
+    for (cell, volume, loser, _) in merged {
         let mut left = volume;
+        let source = u16::try_from(loser).unwrap_or(NO_SOURCE);
         'radii: for (k, slot) in kernels.iter_mut().enumerate().take(radii) {
             if left <= 1e-6 {
                 break;
@@ -387,6 +437,12 @@ pub(super) fn thicken(
                     } else {
                         local.placed_far[t.cell] += add;
                     }
+                    vote(
+                        &mut local.placed_src[t.cell],
+                        &mut local.placed_src_w[t.cell],
+                        source,
+                        add,
+                    );
                 }
             }
         }
@@ -453,6 +509,25 @@ pub(super) struct Thickened {
     /// Of `left`, under `Stiff`, the volume that still fills the belt in the
     /// room term (`Local::fill`); 0 otherwise.
     pub(super) filled: f64,
+}
+
+/// No consumed plate recorded (`Local::placed_src`).
+pub const NO_SOURCE: u16 = u16::MAX;
+
+/// One step of a weighted majority vote (Boyer-Moore): the cell's
+/// candidate source `src` with weight `w` meets `add` metres from `source`.
+/// Whatever source placed more than half of a cell's thickening ends as its
+/// candidate. A measurement only (plan 02.6-05's coast belts).
+fn vote(src: &mut u16, w: &mut f32, source: u16, add: f64) {
+    let add = add as f32;
+    if *src == source {
+        *w += add;
+    } else if *w >= add {
+        *w -= add;
+    } else {
+        *src = source;
+        *w = add - *w;
+    }
 }
 
 /// Default radius, km, within which `history.overlap = stiff` thickens
@@ -588,6 +663,16 @@ pub const NEAR_CONTACT_KM: f64 = 200.0;
 /// plate's contact as begun: a tenth of its advancing front, a factor of 0.71
 /// on fresh crust.
 pub const FIRM_CONTACT_SHARE: f64 = 0.1;
+/// Contact length, km, from which a contact counts as firm when the share
+/// does not (`ContactDiag::after_firm_length`, the stall split): a tenth of
+/// `history_params::CONTACT_SCALE_KM`, as a share of 0.1 is a tenth of the
+/// front.
+pub const FIRM_CONTACT_KM: f64 = 30.0;
+/// Whether a step's contact is firm: share at least `FIRM_CONTACT_SHARE` or
+/// length at least `FIRM_CONTACT_KM`.
+pub fn is_firm(share: f64, length_km: f64) -> bool {
+    share >= FIRM_CONTACT_SHARE || length_km >= FIRM_CONTACT_KM
+}
 /// Width of the windows over which `AfterContact::factor_windows` averages
 /// the contact factor, Myr.
 pub const AFTER_CONTACT_WINDOW_MYR: f64 = 10.0;
@@ -603,6 +688,36 @@ struct PlateLog {
     share: Vec<f32>,
     room: Vec<f32>,
     km2: Vec<f32>,
+    /// The weld group's contact length, km, and area, km2 (plan 02.6-05).
+    length: Vec<f32>,
+    area: Vec<f32>,
+    /// The plate's drawn speed, mm/yr, and whether it moved with welded
+    /// halves.
+    nominal: Vec<f32>,
+    welded: Vec<bool>,
+}
+
+/// One step of every plate for `ContactLog::push`, in plate order: the weld
+/// group's contact share, room, contact length (km) and area (km2), the
+/// plate's continental area (km2), drawn speed (mm/yr) and whether it is
+/// welded to another plate.
+pub(super) struct StepLog<'a> {
+    pub(super) share: &'a [f64],
+    pub(super) room: &'a [f64],
+    pub(super) length_km: &'a [f64],
+    pub(super) area_km2: &'a [f64],
+    pub(super) km2: &'a [f64],
+    pub(super) nominal_mm_yr: &'a [f64],
+    pub(super) welded: &'a [bool],
+}
+
+/// The crust one plate lost to overlaps (plan 02.6-05): cells and metres x
+/// cells, and the step of its first loss.
+#[derive(Debug, Default, Clone, Copy)]
+struct Loss {
+    cells: u64,
+    m_cells: f64,
+    first_step: Option<usize>,
 }
 
 /// What the proportional contact rule did to every plate, step by step, and
@@ -617,6 +732,10 @@ pub(super) struct ContactLog {
     /// Overlap thickening placed at each whole-cell distance from the
     /// consumed cell that produced it, metres x cells.
     pub(super) placement: Vec<f64>,
+    /// Per plate, the continental crust the gathers consumed from it, and
+    /// the crust consumed under its continent (as the winner).
+    losses: Vec<Loss>,
+    gains: Vec<Loss>,
 }
 
 impl ContactLog {
@@ -641,15 +760,9 @@ impl ContactLog {
             .is_some_and(|t0| (travel - t0) * km_per_cell > LATE_TRAVEL_KM)
     }
 
-    /// After the moves of step `step`: every plate's travel, factor, contact
-    /// share, room and continental area.
-    pub(super) fn push(
-        &mut self,
-        step: usize,
-        travel: &[f64],
-        factor: &[f64],
-        (share, room, km2): (&[f64], &[f64], &[f64]),
-    ) {
+    /// After the moves of step `step`: every plate's travel, factor and the
+    /// rest of `s`.
+    pub(super) fn push(&mut self, step: usize, travel: &[f64], factor: &[f64], s: &StepLog<'_>) {
         while self.plates.len() < travel.len() {
             self.plates.push(PlateLog {
                 from_step: step,
@@ -659,10 +772,73 @@ impl ContactLog {
         for (i, log) in self.plates.iter_mut().enumerate() {
             log.travel.push(travel[i]);
             log.factor.push(factor[i] as f32);
-            log.share.push(share[i] as f32);
-            log.room.push(room[i] as f32);
-            log.km2.push(km2[i] as f32);
+            log.share.push(s.share[i] as f32);
+            log.room.push(s.room[i] as f32);
+            log.km2.push(s.km2[i] as f32);
+            log.length.push(s.length_km[i] as f32);
+            log.area.push(s.area_km2[i] as f32);
+            log.nominal.push(s.nominal_mm_yr[i] as f32);
+            log.welded.push(s.welded[i]);
         }
+    }
+
+    /// The gathers of step `step` consumed `overlaps`: each loser's loss.
+    pub(super) fn lose(&mut self, step: usize, overlaps: &[Overlap]) {
+        for o in overlaps {
+            if self.losses.len() <= o.loser {
+                self.losses.resize(o.loser + 1, Loss::default());
+            }
+            let loss = &mut self.losses[o.loser];
+            loss.cells += 1;
+            loss.m_cells += o.thickness_m;
+            loss.first_step.get_or_insert(step);
+            if self.gains.len() <= o.winner {
+                self.gains.resize(o.winner + 1, Loss::default());
+            }
+            let gain = &mut self.gains[o.winner];
+            gain.cells += 1;
+            gain.m_cells += o.thickness_m;
+            gain.first_step.get_or_insert(step);
+        }
+    }
+
+    /// Every plate under whose continent the gathers consumed crust, with
+    /// steps of `dt` Myr and cells of `cell_km2`: its weld group's area and
+    /// its continental area at its first such step, km2, the crust consumed
+    /// under it, km2, its travel from then to the present, km (on cells of
+    /// `km_per_cell`), and its mean contact length while in contact, km.
+    pub(super) fn consumers(&self, (dt, cell_km2, km_per_cell): (f64, f64, f64)) -> Vec<Consumer> {
+        self.gains
+            .iter()
+            .enumerate()
+            .filter_map(|(p, gain)| {
+                let first = gain.first_step?;
+                let log = self.plates.get(p)?;
+                let k = first.checked_sub(log.from_step)?;
+                let at = |v: &[f32]| v.get(k).copied().map_or(0.0, f64::from);
+                let before = if k == 0 { 0.0 } else { log.travel[k - 1] };
+                let contact: Vec<f64> = log
+                    .length
+                    .iter()
+                    .filter(|&&l| l > 0.0)
+                    .map(|&l| f64::from(l))
+                    .collect();
+                Some(Consumer {
+                    rank: p as u8,
+                    first_myr: first as f64 * dt,
+                    area_km2: at(&log.area),
+                    continental_km2: at(&log.km2),
+                    consumed_km2: gain.cells as f64 * cell_km2,
+                    travel_km: (log.travel.last().copied().unwrap_or(before) - before)
+                        * km_per_cell,
+                    mean_length_km: if contact.is_empty() {
+                        0.0
+                    } else {
+                        contact.iter().sum::<f64>() / contact.len() as f64
+                    },
+                })
+            })
+            .collect()
     }
 }
 
@@ -684,6 +860,10 @@ pub struct AfterContact {
     /// Mean contact share and room over the steps it was in contact.
     pub mean_share: f64,
     pub mean_room: f64,
+    /// Its weld group's area at the first contact, km2, and mean contact
+    /// length while in contact, km (plan 02.6-05).
+    pub area_km2: f64,
+    pub mean_length_km: f64,
     /// Mean contact factor in each `AFTER_CONTACT_WINDOW_MYR` window from
     /// the first contact to the present (full windows only).
     pub factor_windows: Vec<f64>,
@@ -698,6 +878,18 @@ pub struct ContactDiag {
     /// The same from the first step its contact share reached
     /// `FIRM_CONTACT_SHARE`.
     pub after_firm_contact: Vec<AfterContact>,
+    /// The same from the first step its contact was firm by share or length
+    /// (`is_firm`; plan 02.6-05).
+    pub after_firm_length: Vec<AfterContact>,
+    /// The speed-rule stalls of every motion window split by cause.
+    pub stall_split: Vec<StallSplit>,
+    /// Every plate that lost continental crust to an overlap.
+    pub partners: Vec<Partner>,
+    /// Every plate under whose continent an overlap consumed crust.
+    pub consumers: Vec<Consumer>,
+    /// Per present cell, the plate whose consumed crust placed most of its
+    /// overlap thickening (`NO_SOURCE` for none), n x n.
+    pub placed_src: Vec<u16>,
     /// Overlap thickening placed at each whole-cell distance from the
     /// consumed cell that produced it, metres x cells.
     pub placement: Vec<f64>,
@@ -708,20 +900,22 @@ pub struct ContactDiag {
 }
 
 impl ContactLog {
-    /// Each plate's motion after its first contact at share above
-    /// `first_share` (0: any contact), with steps of `dt` Myr on cells of
+    /// Each plate's motion after the first step whose contact share and
+    /// length (km) pass `start`, with steps of `dt` Myr on cells of
     /// `km_per_cell`, stalls judged over `window` steps; plates with less than
     /// `min_km2` of continent then left out.
     pub(super) fn after_contact(
         &self,
-        first_share: f64,
+        start: &dyn Fn(f64, f64) -> bool,
         (dt, km_per_cell, window): (f64, f64, usize),
         min_km2: f64,
     ) -> Vec<AfterContact> {
         let per_window = ((AFTER_CONTACT_WINDOW_MYR / dt).round() as usize).max(1);
         let mut out = Vec::new();
         for (rank, log) in self.plates.iter().enumerate() {
-            let Some(k0) = log.share.iter().position(|&c| f64::from(c) > first_share) else {
+            let Some(k0) = (0..log.share.len())
+                .find(|&k| start(f64::from(log.share[k]), f64::from(log.length[k])))
+            else {
                 continue;
             };
             if f64::from(log.km2[k0]) < min_km2 {
@@ -760,6 +954,8 @@ impl ContactLog {
                 stalled: stall.is_some(),
                 mean_share: mean(&log.share),
                 mean_room: mean(&log.room),
+                area_km2: f64::from(log.area[k0]),
+                mean_length_km: mean(&log.length),
                 factor_windows: log.factor[k0..]
                     .chunks_exact(per_window)
                     .map(|w| w.iter().map(|&f| f64::from(f)).sum::<f64>() / w.len() as f64)
@@ -768,6 +964,159 @@ impl ContactLog {
         }
         out
     }
+
+    /// The speed-rule stalls of each of `windows` (each `steps` steps long,
+    /// of `dt` Myr) split by cause: plates owning cells at the window's end
+    /// whose realised speed is under `STALLED_MIN_NOMINAL_MM_YR`, and of them
+    /// those whose weld group's contact was firm (`is_firm`) in at least half
+    /// of the window's steps, those in contact (share above 0) as often but
+    /// never as firmly, those drawn slower than that speed without contact,
+    /// and the rest; and the welded ones among the stalled.
+    pub(super) fn stall_split(
+        &self,
+        windows: &[super::history::MotionWindow],
+        dt: f64,
+        steps: usize,
+    ) -> Vec<StallSplit> {
+        let slow = super::history::STALLED_MIN_NOMINAL_MM_YR;
+        windows
+            .iter()
+            .map(|w| {
+                let end = (w.t_myr / dt).round() as usize;
+                let begin = end.saturating_sub(steps);
+                let mut row = StallSplit {
+                    t_myr: w.t_myr,
+                    ..StallSplit::default()
+                };
+                for (p, &v) in w.realised_mm_yr.iter().enumerate() {
+                    if !w.owns_cells[p] {
+                        continue;
+                    }
+                    row.plates += 1;
+                    if v >= slow {
+                        continue;
+                    }
+                    row.stalled += 1;
+                    let Some(log) = self.plates.get(p) else {
+                        row.other += 1;
+                        continue;
+                    };
+                    let ks: Vec<usize> = (begin.max(log.from_step)..end)
+                        .map(|s| s - log.from_step)
+                        .filter(|&k| k < log.share.len())
+                        .collect();
+                    let count = |f: &dyn Fn(usize) -> bool| ks.iter().filter(|&&k| f(k)).count();
+                    let half = ks.len().div_ceil(2).max(1);
+                    let firm =
+                        count(&|k| is_firm(f64::from(log.share[k]), f64::from(log.length[k])));
+                    let touching = count(&|k| log.share[k] > 0.0 || log.length[k] > 0.0);
+                    let drawn_slow = count(&|k| f64::from(log.nominal[k]) < slow);
+                    if firm >= half {
+                        row.firm += 1;
+                    } else if touching >= half {
+                        row.contact += 1;
+                    } else if drawn_slow >= half {
+                        row.drawn_slow += 1;
+                    } else {
+                        row.other += 1;
+                    }
+                    if count(&|k| log.welded[k]) >= half {
+                        row.welded += 1;
+                    }
+                }
+                row
+            })
+            .collect()
+    }
+
+    /// Every plate that lost continental crust to an overlap, with steps of
+    /// `dt` Myr and cells of `cell_km2`; `end_km2` gives a plate's present
+    /// continental area and `rift_child` whether a microcontinent rift tore
+    /// it off.
+    pub(super) fn partners(
+        &self,
+        (dt, cell_km2): (f64, f64),
+        end_km2: &dyn Fn(usize) -> f64,
+        rift_child: &dyn Fn(usize) -> bool,
+    ) -> Vec<Partner> {
+        self.losses
+            .iter()
+            .enumerate()
+            .filter_map(|(p, loss)| {
+                let first = loss.first_step?;
+                let before = self
+                    .plates
+                    .get(p)
+                    .and_then(|log| {
+                        let k = first.checked_sub(log.from_step)?;
+                        log.km2.get(k).copied()
+                    })
+                    .map_or(0.0, f64::from);
+                Some(Partner {
+                    rank: p as u8,
+                    first_loss_myr: first as f64 * dt,
+                    first_km2: before,
+                    end_km2: end_km2(p),
+                    lost_km2: loss.cells as f64 * cell_km2,
+                    lost_km3: loss.m_cells / 1000.0 * cell_km2,
+                    rift_child: rift_child(p),
+                })
+            })
+            .collect()
+    }
+}
+
+/// The speed-rule stalls of one motion window by cause (plan 02.6-05).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct StallSplit {
+    /// History time at the end of the window, Myr.
+    pub t_myr: f64,
+    /// Plates owning cells at its end, and of them stalled by the speed rule.
+    pub plates: usize,
+    pub stalled: usize,
+    /// Of the stalled: firm contact in at least half the window's steps; in
+    /// contact as often but not firm; drawn slower than the speed rule's
+    /// threshold without contact; the rest.
+    pub firm: usize,
+    pub contact: usize,
+    pub drawn_slow: usize,
+    pub other: usize,
+    /// Of the stalled, welded to another plate in at least half the steps.
+    pub welded: usize,
+}
+
+/// A plate under whose continent overlaps consumed crust (plan 02.6-05).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Consumer {
+    pub rank: u8,
+    /// History time of the first consumption under it, Myr; its weld
+    /// group's area and its continental area then, km2.
+    pub first_myr: f64,
+    pub area_km2: f64,
+    pub continental_km2: f64,
+    /// Crust consumed under it over the history, km2.
+    pub consumed_km2: f64,
+    /// Its travel from that first consumption to the present, km, and its
+    /// mean contact length while in contact, km.
+    pub travel_km: f64,
+    pub mean_length_km: f64,
+}
+
+/// A plate that lost continental crust to overlaps (plan 02.6-05).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Partner {
+    pub rank: u8,
+    /// History time of its first loss, Myr, and its continental area then
+    /// (before that step's loss) and at the present, km2.
+    pub first_loss_myr: f64,
+    pub first_km2: f64,
+    pub end_km2: f64,
+    /// Continental crust consumed from it over the history, km2 and km3.
+    pub lost_km2: f64,
+    pub lost_km3: f64,
+    /// Whether a microcontinent rift tore it off another plate (a rift
+    /// sliver).
+    pub rift_child: bool,
 }
 
 #[cfg(test)]
@@ -818,9 +1167,22 @@ mod tests {
             };
             log.touch(&[share], &[travel]);
             travel += factor;
-            log.push(step, &[travel], &[factor], (&[share], &[0.5], &[50_000.0]));
+            log.push(
+                step,
+                &[travel],
+                &[factor],
+                &StepLog {
+                    share: &[share],
+                    room: &[0.5],
+                    length_km: &[0.0],
+                    area_km2: &[1e6],
+                    km2: &[50_000.0],
+                    nominal_mm_yr: &[10.0],
+                    welded: &[false],
+                },
+            );
         }
-        let at = log.after_contact(0.0, (1.0, 10.0, 10), 10_000.0);
+        let at = log.after_contact(&|c, _| c > 0.0, (1.0, 10.0, 10), 10_000.0);
         assert_eq!(at.len(), 1);
         let a = &at[0];
         assert_eq!(a.first_t_myr, 5.0);
@@ -832,7 +1194,7 @@ mod tests {
         assert!((a.factor_windows[0] - 0.8).abs() < 1e-6);
         assert_eq!(a.factor_windows[2], 0.0);
         // The firm start (share 0.1) is the stop at step 25.
-        let firm = log.after_contact(FIRM_CONTACT_SHARE, (1.0, 10.0, 10), 10_000.0);
+        let firm = log.after_contact(&|c, _| c > FIRM_CONTACT_SHARE, (1.0, 10.0, 10), 10_000.0);
         assert_eq!(firm[0].first_t_myr, 25.0);
         assert_eq!(firm[0].travel_km, 0.0);
         // Late: past 200 km of travel since the first contact.
@@ -840,9 +1202,33 @@ mod tests {
         assert!(log.late(0, 5.0 + 21.0, 10.0));
         // A plate too small is left out.
         assert!(
-            log.after_contact(0.0, (1.0, 10.0, 10), 100_000.0)
+            log.after_contact(&|c, _| c > 0.0, (1.0, 10.0, 10), 100_000.0)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn length_counts_a_short_contact_the_same_on_any_front() {
+        // 10 cells of 4.8 km (48 km) on a 1,000-cell front: by share 1 %,
+        // by length 16 % of the 300 km scale.
+        let k = resistance_of(0.05);
+        let by_share = contact_factor_with(contact_share(1000, 10), 1.0, k);
+        let by_length = contact_factor_with(length_contact(48.0, 300.0, 5e5, 1e6), 1.0, k);
+        assert!(by_share > 0.8, "{by_share}");
+        assert!(by_length < 0.3, "{by_length}");
+        // The same contact on a short front reads the same length.
+        assert_eq!(
+            length_contact(48.0, 300.0, 5e5, 1e6),
+            length_contact(48.0, 300.0, 1e5, 1e6)
+        );
+        // A contact of the scale or longer is a full head-on collision.
+        assert_eq!(length_contact(900.0, 300.0, 5e5, 1e6), 1.0);
+        let full = contact_factor_with(1.0, 1.0, k);
+        assert!((full - 0.05).abs() < 1e-12);
+        // A group of four times the drive area takes a quarter of it.
+        assert!((length_contact(900.0, 300.0, 4e6, 1e6) - 0.25).abs() < 1e-12);
+        assert_eq!(drive_share(4e6, 0.0), 1.0, "drive off");
+        assert_eq!(drive_share(1e6, 1e6), 1.0);
     }
 
     #[test]

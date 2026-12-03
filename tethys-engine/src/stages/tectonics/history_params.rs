@@ -76,6 +76,25 @@ pub enum OverlapRule {
     Stiff,
 }
 
+/// How the proportional contact rule measures a weld group's contact
+/// (`history.contact_measure`, plan 02.6-05).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContactMeasure {
+    /// Plan 02.6-02's measure: the share of the group's advancing
+    /// continental front that runs into another continent
+    /// (`contact::contact_share`). A short contact on a long front stays
+    /// near 0, so a large plate ploughs through a small piece.
+    #[default]
+    Share,
+    /// The length of the contact, km, against the fixed scale
+    /// `contact_scale_km` (a contact of that length or more counts as a full
+    /// head-on collision), divided by the group's drive: a group larger than
+    /// `contact_drive_km2` brings proportionally more drive, so the same
+    /// contact takes a smaller share of it (`contact::length_contact`).
+    Length,
+}
+
 /// The `history` parameter section (world-only).
 ///
 /// The dispersal settings (plan 02.6-03, options for the user to compare;
@@ -147,10 +166,41 @@ pub struct HistoryParams {
     /// one of keep's radii, 100, 200 (default, `contact::STIFF_RADIUS_KM`)
     /// or 400. Read only under `stiff`.
     pub stiff_radius_km: f64,
+    /// How the contact rule measures contact (plan 02.6-05): `share`
+    /// (default, plan 02.6-02) or `length`. Read only under
+    /// `history.contact = proportional`. Like the stiff settings, it is part
+    /// of every non-legacy section's canonical bytes, so earlier proportional
+    /// worlds get new keys (same bytes); legacy worlds keep theirs.
+    pub contact_measure: ContactMeasure,
+    /// Under `contact_measure = length`: the contact length, km, that counts
+    /// as a full head-on collision for a group of up to `contact_drive_km2`
+    /// (default `CONTACT_SCALE_KM`). Range 50-2,000.
+    pub contact_scale_km: f64,
+    /// Under `contact_measure = length`: the plate area, km2, whose drive the
+    /// contact scale and the residual are set for (default
+    /// `CONTACT_DRIVE_KM2`). A weld group of area A above it divides its
+    /// contact by A / this (its drive, basal traction and the pull of its
+    /// margins, grows with its area; the collision's resistance with the
+    /// contact's length); groups at or below it take the contact as it is. 0
+    /// turns the drive off (every group against the fixed scale). Range 0 or
+    /// 10,000-100,000,000.
+    pub contact_drive_km2: f64,
 }
 
 /// The default of `HistoryParams::stiff_residual`.
 pub const STIFF_RESIDUAL: f64 = 0.1;
+
+/// The default of `HistoryParams::contact_scale_km`: about a third of a
+/// mean plate's width in these worlds (54 M km2 over 60-70 plates, about
+/// 900 km across), the length over which Earth's young collisions lock a
+/// whole margin (the Alpine arc about 300 km at its Western end, Taiwan
+/// about 300 km).
+pub const CONTACT_SCALE_KM: f64 = 300.0;
+
+/// The default of `HistoryParams::contact_drive_km2`: a plate about 1,000
+/// km across, a little above the mean plate of these worlds; only the
+/// largest plates of a world reach several times it.
+pub const CONTACT_DRIVE_KM2: f64 = 1_000_000.0;
 
 impl Default for HistoryParams {
     fn default() -> HistoryParams {
@@ -164,6 +214,9 @@ impl Default for HistoryParams {
             sideways: 0.0,
             stiff_residual: STIFF_RESIDUAL,
             stiff_radius_km: super::contact::STIFF_RADIUS_KM,
+            contact_measure: ContactMeasure::default(),
+            contact_scale_km: CONTACT_SCALE_KM,
+            contact_drive_km2: CONTACT_DRIVE_KM2,
         }
     }
 }
@@ -191,7 +244,18 @@ impl HistoryParams {
             ("dispersal.swirl_deg", self.swirl_deg, -80.0, 80.0),
             ("dispersal.sideways", self.sideways, 0.0, 1.0),
             ("stiff_residual", self.stiff_residual, 0.01, 0.2),
+            ("contact_scale_km", self.contact_scale_km, 50.0, 2000.0),
+            ("contact_drive_km2", self.contact_drive_km2, 0.0, 1e8),
         ];
+        if self.contact_drive_km2 > 0.0 && self.contact_drive_km2 < 10_000.0 {
+            return Err(ParamError {
+                field: "history.contact_drive_km2".to_owned(),
+                message: format!(
+                    "must be 0 (off) or within 10000..=100000000, got {}",
+                    self.contact_drive_km2
+                ),
+            });
+        }
         if self.stiff_radii_checked().is_none() {
             return Err(ParamError {
                 field: "history.stiff_radius_km".to_owned(),
@@ -324,6 +388,60 @@ mod tests {
             zero.validate().expect_err("0 stops plates").field,
             "history.stiff_residual"
         );
+    }
+
+    #[test]
+    fn the_contact_length_settings_parse_and_validate() {
+        let mut overrides = Overrides::default();
+        for (k, v) in [
+            ("history.contact", "proportional"),
+            ("history.contact_measure", "length"),
+            ("history.contact_scale_km", "200"),
+            ("history.contact_drive_km2", "2000000"),
+        ] {
+            overrides.set(k, v).expect("valid");
+        }
+        let (p, _) = resolve_section::<HistoryParams>(overrides.section("history"), "history")
+            .expect("resolves");
+        assert_eq!(p.contact_measure, ContactMeasure::Length);
+        assert_eq!((p.contact_scale_km, p.contact_drive_km2), (200.0, 2e6));
+        p.validate().expect("in range");
+        // At their defaults they leave the section legacy.
+        let mut alone = Overrides::default();
+        alone
+            .set("history.contact_measure", "share")
+            .expect("valid");
+        alone.set("history.contact_scale_km", "300").expect("valid");
+        alone
+            .set("history.contact_drive_km2", "1000000")
+            .expect("valid");
+        let (p, _) = resolve_section::<HistoryParams>(alone.section("history"), "history")
+            .expect("resolves");
+        assert!(p.is_legacy());
+        for (bad, field) in [
+            (
+                HistoryParams {
+                    contact_scale_km: 10.0,
+                    ..HistoryParams::default()
+                },
+                "history.contact_scale_km",
+            ),
+            (
+                HistoryParams {
+                    contact_drive_km2: 5000.0,
+                    ..HistoryParams::default()
+                },
+                "history.contact_drive_km2",
+            ),
+        ] {
+            assert_eq!(bad.validate().expect_err("out of range").field, field);
+        }
+        HistoryParams {
+            contact_drive_km2: 0.0,
+            ..HistoryParams::default()
+        }
+        .validate()
+        .expect("0 turns the drive off");
     }
 
     #[test]

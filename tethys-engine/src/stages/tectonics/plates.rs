@@ -110,6 +110,11 @@ pub(super) struct Local {
     /// still fills the belt in the contact factor's room term (metres; it
     /// adds no thickness and no height): 0 under every other setting.
     pub(super) fill: Vec<f64>,
+    /// The plate whose consumed crust placed most of this cell's overlap
+    /// thickening (`contact::NO_SOURCE` for none) and the weight of that
+    /// majority vote (metres): a measurement for plan 02.6-05's coast belts.
+    pub(super) placed_src: Vec<u16>,
+    pub(super) placed_src_w: Vec<f32>,
 }
 
 impl Local {
@@ -138,6 +143,8 @@ impl Local {
             placed_near: vec![0.0; len],
             placed_far: vec![0.0; len],
             fill: vec![0.0; len],
+            placed_src: vec![super::contact::NO_SOURCE; len],
+            placed_src_w: vec![0.0; len],
         }
     }
 
@@ -160,6 +167,8 @@ impl Local {
         self.placed_near[l] = src.placed_near[s];
         self.placed_far[l] = src.placed_far[s];
         self.fill[l] = src.fill[s];
+        self.placed_src[l] = src.placed_src[s];
+        self.placed_src_w[l] = src.placed_src_w[s];
     }
 
     /// For an unowned cell `l` lying between two owned cells across it (W and
@@ -215,6 +224,8 @@ impl Local {
         self.placed_near[l] = 0.0;
         self.placed_far[l] = 0.0;
         self.fill[l] = 0.0;
+        self.placed_src[l] = super::contact::NO_SOURCE;
+        self.placed_src_w[l] = 0.0;
     }
 }
 
@@ -920,9 +931,12 @@ impl Plate {
     /// how many advance (their centre leaves the plate's own present
     /// continent, `own(x, z)` false, or lands on another continent,
     /// `free(x, z)` false), how many of those newly stand on another
-    /// continent (not free after the step, free now), and the `room(x, z)`
-    /// left to thicken summed over those. Returns (front, hit, room sum);
-    /// the closures are given unwrapped points. A probe: it changes nothing,
+    /// continent (not free after the step, free now), the `room(x, z)`
+    /// left to thicken summed over those, and the contact length those hits
+    /// cross, in cells: a hit cell that moves `d` cells over the step crosses
+    /// `1 / d` cells of contact (`d` at least
+    /// `contact::LENGTH_MIN_STEP_CELLS`; plan 02.6-05). Returns (front, hit,
+    /// room sum, length); the closures are given unwrapped points. A probe: it changes nothing,
     /// and `wall_scale` stays the rule of the legacy setting and of the
     /// per-tile path.
     pub(super) fn contact_probe(
@@ -931,10 +945,10 @@ impl Plate {
         own: impl Fn(f64, f64) -> bool,
         free: impl Fn(f64, f64) -> bool,
         room: impl Fn(f64, f64) -> f64,
-    ) -> (usize, usize, f64) {
+    ) -> (usize, usize, f64, f64) {
         let now = self.continental_points(step, 0.0);
         let next = self.continental_points(step, 1.0);
-        let (mut front, mut hit, mut room_sum) = (0, 0, 0.0);
+        let (mut front, mut hit, mut room_sum, mut length) = (0, 0, 0.0, 0.0);
         for (&(x0, z0), &(x1, z1)) in now.iter().zip(&next) {
             let blocked = !free(x1, z1);
             if blocked || !own(x1, z1) {
@@ -942,10 +956,12 @@ impl Plate {
                 if blocked && free(x0, z0) {
                     hit += 1;
                     room_sum += room(x1, z1);
+                    let d = ((x1 - x0) * (x1 - x0) + (z1 - z0) * (z1 - z0)).sqrt();
+                    length += 1.0 / d.max(super::contact::LENGTH_MIN_STEP_CELLS);
                 }
             }
         }
-        (front, hit, room_sum)
+        (front, hit, room_sum, length)
     }
 
     /// The smallest non-zero scale the wall rule tries: the pose `wall_probe`
