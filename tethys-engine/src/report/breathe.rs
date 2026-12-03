@@ -13,8 +13,8 @@
 
 use crate::stages::tectonics::HistoryParams;
 use crate::stages::tectonics::history::{
-    CONTINENTAL, MotionWindow, OnsetPlate, OverlapBudget, STALLED_MIN_NOMINAL_MM_YR,
-    STALLED_WALL_SCALE, StallOnset, WorldHistory,
+    AfterContact, CONTINENTAL, ContactDiag, MotionWindow, NEAR_CONTACT_KM, OnsetPlate,
+    OverlapBudget, STALLED_MIN_NOMINAL_MM_YR, STALLED_WALL_SCALE, StallOnset, WorldHistory,
 };
 use crate::torus::{components, distance_transform, feature_transform, wrap_offset, wrap_period};
 use crate::world::cut::planned_centre;
@@ -886,6 +886,217 @@ impl Plateau {
     }
 }
 
+/// How far continental plates travel after their first contact (plan
+/// 02.6-04).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AfterContactStats {
+    pub plates: usize,
+    /// Travel from first contact to stall (or the present), km: median, 90th
+    /// percentile and largest; the median time, Myr; the share that stalled.
+    pub travel_km: (f64, f64, f64),
+    pub time_myr: f64,
+    pub stalled_share: f64,
+    /// Median time of the first contact, Myr.
+    pub first_t_myr: f64,
+    /// Median over plates of the mean contact share and room while in
+    /// contact.
+    pub share: f64,
+    pub room: f64,
+    /// Median travel, km, of the plates below and above the median
+    /// continental area at first contact, and below and above the median
+    /// contact share.
+    pub by_size_km: (f64, f64),
+    pub by_share_km: (f64, f64),
+    /// Median contact factor in each 10 Myr window after first contact
+    /// (`AFTER_CONTACT_WINDOW_MYR`), with the plates that reach it.
+    pub factor_windows: Vec<(f64, usize)>,
+}
+
+impl AfterContactStats {
+    pub fn of(plates: &[AfterContact]) -> AfterContactStats {
+        if plates.is_empty() {
+            return AfterContactStats::default();
+        }
+        let col = |f: &dyn Fn(&AfterContact) -> f64| -> Vec<f64> { plates.iter().map(f).collect() };
+        let mut travel = col(&|p| p.travel_km);
+        let max = travel.iter().copied().fold(0.0, f64::max);
+        let split = |key: &dyn Fn(&AfterContact) -> f64| {
+            let mid = median(&mut col(key));
+            let mut low: Vec<f64> = plates
+                .iter()
+                .filter(|p| key(p) <= mid)
+                .map(|p| p.travel_km)
+                .collect();
+            let mut high: Vec<f64> = plates
+                .iter()
+                .filter(|p| key(p) > mid)
+                .map(|p| p.travel_km)
+                .collect();
+            (median(&mut low), median(&mut high))
+        };
+        let longest = plates
+            .iter()
+            .map(|p| p.factor_windows.len())
+            .max()
+            .unwrap_or(0);
+        AfterContactStats {
+            plates: plates.len(),
+            travel_km: (median(&mut travel.clone()), quantile(&mut travel, 0.9), max),
+            time_myr: median(&mut col(&|p| p.time_myr)),
+            stalled_share: ratio(
+                plates.iter().filter(|p| p.stalled).count() as f64,
+                plates.len() as f64,
+            ),
+            first_t_myr: median(&mut col(&|p| p.first_t_myr)),
+            share: median(&mut col(&|p| p.mean_share)),
+            room: median(&mut col(&|p| p.mean_room)),
+            by_size_km: split(&|p| p.continental_km2),
+            by_share_km: split(&|p| p.mean_share),
+            factor_windows: (0..longest)
+                .map(|k| {
+                    let mut f: Vec<f64> = plates
+                        .iter()
+                        .filter_map(|p| p.factor_windows.get(k).copied())
+                        .collect();
+                    let count = f.len();
+                    (median(&mut f), count)
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Where the overlap thickening landed (plan 02.6-04).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Placement {
+    /// Share of the placed volume within `NEAR_CONTACT_KM` of the consumed
+    /// cell, and the distance's volume-weighted median, 90th percentile and
+    /// largest, km.
+    pub near_share: f64,
+    pub distance_km: (f64, f64, f64),
+    /// Share of the placed volume the present cells still hold.
+    pub present_share: f64,
+    /// Of the placed volume: the share on present coast cells facing open
+    /// sea (land above sea, nearest other continent at least `OPEN_SEA_KM`
+    /// away), and on land within `OPEN_COAST_BAND_KM` of such a coast.
+    pub open_coast_share: f64,
+    pub open_band_share: f64,
+    /// Open-sea coast cells: how many, the share above 3,000 m, and of the
+    /// placed volume on those high ones the share that came from beyond
+    /// `NEAR_CONTACT_KM`; the same for the land within `OPEN_COAST_BAND_KM`.
+    pub open_coast_cells: usize,
+    pub open_coast_high: f64,
+    pub open_coast_high_far: f64,
+    pub open_band_high: f64,
+    pub open_band_high_far: f64,
+    /// Share of all present land above 3,000 m whose placed volume came from
+    /// beyond `NEAR_CONTACT_KM` (volume-weighted).
+    pub high_far: f64,
+}
+
+/// Width of the band inland of an open-sea coast the placement line also
+/// measures, km.
+pub const OPEN_COAST_BAND_KM: f64 = 100.0;
+/// The height the placement line calls high, m (the plateau line's top).
+pub const HIGH_M: f64 = 3000.0;
+
+/// The coast cells of `land`'s continents (on the `m` x `m` torus of
+/// `cell_km` cells) whose nearest other continent is at least `OPEN_SEA_KM`
+/// away across the water (as `open_coast`; every coast with one continent).
+pub fn open_coast_cells(land: &[bool], m: usize, cell_km: f64) -> Vec<bool> {
+    let found = continents(land, m, cell_km);
+    let count = found.area_km2.len() as u32;
+    let mut open = vec![false; m * m];
+    for c in 0..m * m {
+        open[c] =
+            found.id[c] != u32::MAX && crate::torus::neighbours4(c, m).iter().any(|&o| !land[o]);
+    }
+    if count < 2 {
+        return open;
+    }
+    for k in 0..count {
+        let others: Vec<bool> = found
+            .id
+            .iter()
+            .map(|&id| id != u32::MAX && id != k)
+            .collect();
+        let dist = distance_transform(&others, m);
+        for c in 0..m * m {
+            if open[c] && found.id[c] == k {
+                open[c] = (dist[c] - 1.0).max(0.0) * cell_km >= OPEN_SEA_KM;
+            }
+        }
+    }
+    open
+}
+
+impl Placement {
+    /// The placement measure of `d` on the `n`-cell domain of `cell_km`
+    /// cells, with `elevation_m` the coarse structural elevation.
+    pub fn of(d: &ContactDiag, n: usize, cell_km: f64, elevation_m: &[f64]) -> Placement {
+        let total: f64 = d.placement.iter().sum();
+        if total <= 0.0 {
+            return Placement::default();
+        }
+        let near_bins = NEAR_CONTACT_KM / cell_km;
+        let near: f64 = d
+            .placement
+            .iter()
+            .enumerate()
+            .filter(|&(k, _)| (k as f64) <= near_bins)
+            .map(|(_, v)| v)
+            .sum();
+        let at = |q: f64| {
+            let mut run = 0.0;
+            for (k, v) in d.placement.iter().enumerate() {
+                run += v;
+                if run >= q * total {
+                    return (k as f64 + 0.5) * cell_km;
+                }
+            }
+            d.placement.len() as f64 * cell_km
+        };
+        let last = d.placement.iter().rposition(|&v| v > 0.0).unwrap_or(0);
+        let land: Vec<bool> = elevation_m.iter().map(|&e| e > 0.0).collect();
+        let coast = open_coast_cells(&land, n, cell_km);
+        let to_coast = distance_transform(&coast, n);
+        let band: Vec<bool> = (0..n * n)
+            .map(|c| land[c] && to_coast[c] * cell_km <= OPEN_COAST_BAND_KM)
+            .collect();
+        let placed = |c: usize| d.placed_near_m[c] + d.placed_far_m[c];
+        let sum = |inside: &dyn Fn(usize) -> bool, f: &dyn Fn(usize) -> f64| -> f64 {
+            (0..n * n).filter(|&c| inside(c)).map(f).sum()
+        };
+        let high = |c: usize| elevation_m[c] > HIGH_M;
+        let far_share = |inside: &dyn Fn(usize) -> bool| {
+            ratio(sum(inside, &|c| d.placed_far_m[c]), sum(inside, &placed))
+        };
+        let count =
+            |inside: &dyn Fn(usize) -> bool| (0..n * n).filter(|&c| inside(c)).count() as f64;
+        Placement {
+            near_share: near / total,
+            distance_km: (at(0.5), at(0.9), (last as f64 + 0.5) * cell_km),
+            present_share: sum(&|_| true, &placed) / total,
+            open_coast_share: sum(&|c| coast[c], &placed) / total,
+            open_band_share: sum(&|c| band[c], &placed) / total,
+            open_coast_cells: count(&|c| coast[c]) as usize,
+            open_coast_high: ratio(count(&|c| coast[c] && high(c)), count(&|c| coast[c])),
+            open_coast_high_far: far_share(&|c| coast[c] && high(c)),
+            open_band_high: ratio(count(&|c| band[c] && high(c)), count(&|c| band[c])),
+            open_band_high_far: far_share(&|c| band[c] && high(c)),
+            high_far: far_share(&|c| land[c] && high(c)),
+        }
+    }
+}
+
+/// Plan 02.6-04's contact diagnoses of a proportional world.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContactReport {
+    pub after_contact: AfterContactStats,
+    pub after_firm_contact: AfterContactStats,
+    pub placement: Placement,
+}
+
 /// The room-to-breathe numbers of one world.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BreatheReport {
@@ -914,6 +1125,8 @@ pub struct BreatheReport {
     /// (DEC-P25-07: for the cut a continent is land above sea level).
     pub sea_domain: Landscape,
     pub sea_playable: Landscape,
+    /// Plan 02.6-04's contact diagnoses; `None` under the legacy rule.
+    pub contact: Option<ContactReport>,
 }
 
 /// Where the playable square and the planned window sit, in domain coarse
@@ -984,6 +1197,11 @@ pub fn breathe_report(h: &WorldHistory, frame: &Frame, elevation_m: &[f64]) -> B
         far_seam: far_seam(h, sea_land),
         sea_domain: Landscape::of(sea_land, n, cell_km, None),
         sea_playable: Landscape::of(&sea_square, m, cell_km, Some(&sea_inside)),
+        contact: h.contact_diag.as_ref().map(|d| ContactReport {
+            after_contact: AfterContactStats::of(&d.after_contact),
+            after_firm_contact: AfterContactStats::of(&d.after_firm_contact),
+            placement: Placement::of(d, n, cell_km, elevation_m),
+        }),
     }
 }
 

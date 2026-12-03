@@ -8,8 +8,9 @@ use std::time::Instant;
 use tethys_engine::determinism::check_world_determinism;
 use tethys_engine::params::{COARSE_CELL_BLOCKS, WORLD_METRES_PER_BLOCK};
 use tethys_engine::report::breathe::{
-    BREAKUP_LARGEST_SHARE, BREAKUP_MIN_CONTINENTS, BreatheReport, ONSET_BIN_MYR,
-    ONSET_DISTANCE_EDGES, OPEN_SEA_KM, SEAM_RING_EDGES, SPEED_BAND_MM_YR, SpeedWindow,
+    AfterContactStats, BREAKUP_LARGEST_SHARE, BREAKUP_MIN_CONTINENTS, BreatheReport, HIGH_M,
+    ONSET_BIN_MYR, ONSET_DISTANCE_EDGES, OPEN_COAST_BAND_KM, OPEN_SEA_KM, SEAM_RING_EDGES,
+    SPEED_BAND_MM_YR, SpeedWindow,
 };
 use tethys_engine::report::world::CONTINENT_KM2;
 use tethys_engine::report::world::{
@@ -21,7 +22,8 @@ use tethys_engine::report::world::{
     WorldReport, world_report,
 };
 use tethys_engine::stages::tectonics::history::{
-    EventKind, OVERLAP_BALANCE_TOLERANCE, RECENT_MOTION_MYR, RETRO_ARC_CODE, ROOM_RADIUS_KM,
+    AFTER_CONTACT_WINDOW_MYR, EventKind, FIRM_CONTACT_SHARE, LATE_TRAVEL_KM, NEAR_CONTACT_KM,
+    OVERLAP_BALANCE_TOLERANCE, RECENT_MOTION_MYR, RETRO_ARC_CODE, ROOM_RADIUS_KM,
     STALLED_MIN_NOMINAL_MM_YR, STALLED_WALL_SCALE, THICKEN_CAP_M, THICKEN_RADIUS_KM,
     THICKEN_WIDENINGS,
 };
@@ -394,6 +396,7 @@ fn print_report(r: &WorldReport) {
     );
     print_breathe(&r.breathe);
     print_overlap(&r.breathe);
+    print_contact(&r.breathe);
     print_far_seam(&r.breathe);
     let chains = r.chains.iter().filter(|c| c.is_chain()).count();
     println!(
@@ -690,6 +693,96 @@ fn print_overlap(b: &BreatheReport) {
         km3(o.thickened_m_cells),
         km3(o.collision_m_cells),
         THICKEN_CAP_M / 1000.0
+    );
+}
+
+/// One travel-after-contact line.
+fn print_after_contact(label: &str, start: &str, a: &AfterContactStats) {
+    let windows: Vec<String> = a
+        .factor_windows
+        .iter()
+        .map(|(f, k)| format!("{f:.2} ({k})"))
+        .collect();
+    println!(
+        "travel after {label}: {} continental plates; travel to stall p50 {:.0} km, p90 {:.0} km, \
+         max {:.0} km, time p50 {:.1} Myr, stalled {:.0} %; first contact p50 at {:.0} Myr; \
+         contact share p50 {:.3}, room p50 {:.2}; travel p50 small / large plates {:.0} / {:.0} \
+         km, low / high contact share {:.0} / {:.0} km; contact factor by {:.0} Myr window after \
+         first contact (median, plates): {} [plates of at least the wall rule's continent size \
+         whose weld group's contact share first rose {start}; travel = realised displacement from \
+         the start of that step until the plate's realised speed over {:.0} Myr first falls under \
+         {:.0} mm/yr (stalled) or the present; small / large = below / above the median \
+         continental area at first contact; low / high = below / above the median mean contact \
+         share while in contact; factor = the step's share of its nominal move; diagnostic only]",
+        a.plates,
+        a.travel_km.0,
+        a.travel_km.1,
+        a.travel_km.2,
+        a.time_myr,
+        100.0 * a.stalled_share,
+        a.first_t_myr,
+        a.share,
+        a.room,
+        a.by_size_km.0,
+        a.by_size_km.1,
+        a.by_share_km.0,
+        a.by_share_km.1,
+        AFTER_CONTACT_WINDOW_MYR,
+        windows.join(" "),
+        RECENT_MOTION_MYR,
+        STALLED_MIN_NOMINAL_MM_YR
+    );
+}
+
+/// Plan 02.6-04's contact diagnoses (proportional rule only).
+fn print_contact(b: &BreatheReport) {
+    let Some(c) = &b.contact else {
+        return;
+    };
+    print_after_contact("first contact", "above 0", &c.after_contact);
+    print_after_contact(
+        "firm contact",
+        &format!("to {FIRM_CONTACT_SHARE} or more"),
+        &c.after_firm_contact,
+    );
+    let o = &b.overlap;
+    let cell_km2 = b.cell_km * b.cell_km;
+    println!(
+        "late consumption: {:.0} km2 ({:.1} % of the crust lost to overlap), {:.1} % of its \
+         volume [continental crust consumed while either plate of the pair had travelled more \
+         than {LATE_TRAVEL_KM:.0} km since its first contact (contact share above 0); \
+         diagnostic only]",
+        o.late_lost_cells as f64 * cell_km2,
+        100.0 * o.late_lost_cells as f64 / (o.lost_cells.max(1)) as f64,
+        100.0 * o.late_lost_m_cells / o.lost_m_cells.max(f64::MIN_POSITIVE)
+    );
+    let p = &c.placement;
+    println!(
+        "thickening placement: {:.1} % of the volume within {NEAR_CONTACT_KM:.0} km of its \
+         contact, distance p50 {:.0} km, p90 {:.0} km, max {:.0} km; present cells hold {:.1} % \
+         of it; on open-sea coast cells {:.2} %, on land within {OPEN_COAST_BAND_KM:.0} km of an \
+         open-sea coast {:.1} %; open-sea coast cells {}, {:.1} % above {HIGH_M:.0} m, their \
+         placed volume {:.1} % from beyond {NEAR_CONTACT_KM:.0} km; land within \
+         {OPEN_COAST_BAND_KM:.0} km of open-sea coast {:.1} % above {HIGH_M:.0} m, {:.1} % from \
+         beyond; all land above {HIGH_M:.0} m: {:.1} % of its placed volume from beyond [overlap \
+         thickening placed over the history by distance from the consumed cell that produced it, \
+         volume-weighted; open-sea coast = land above sea (coarse structural elevation above 0 \
+         m) with a non-land 4-neighbour whose nearest other continent is at least \
+         {OPEN_SEA_KM:.0} km away across the water; placed volume carried by the present cells, \
+         before relaxation; diagnostic only]",
+        100.0 * p.near_share,
+        p.distance_km.0,
+        p.distance_km.1,
+        p.distance_km.2,
+        100.0 * p.present_share,
+        100.0 * p.open_coast_share,
+        100.0 * p.open_band_share,
+        p.open_coast_cells,
+        100.0 * p.open_coast_high,
+        100.0 * p.open_coast_high_far,
+        100.0 * p.open_band_high,
+        100.0 * p.open_band_high_far,
+        100.0 * p.high_far
     );
 }
 

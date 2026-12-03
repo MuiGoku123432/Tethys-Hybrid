@@ -222,6 +222,7 @@ pub fn write(world: &World, sea_land: &[bool], dir: &Path) -> Result<(), String>
     }
     marks(&mut seam);
     seam.write(&dir.join(format!("s{seed}_far_seam.png")))?;
+    write_fields(world, &dir.join(format!("s{seed}_fields.bin")))?;
 
     // The cut options count a continent as land above sea level (DEC-P25-07).
     let options = cut_options(sea_land, n, cell_km, (offset, side, band));
@@ -248,6 +249,50 @@ pub fn write(world: &World, sea_land: &[bool], dir: &Path) -> Result<(), String>
         canvas.write(&dir.join(format!("s{seed}_cut_{name}.png")))?;
     }
     Ok(())
+}
+
+/// Dumps the coarse domain fields behind the straight-step diagnosis (plan
+/// 02.6-04) to `path`: `TFLD`, n (u32), then n x n arrays, row-major,
+/// little-endian: f32 history thickness, present thickness, coarse
+/// structural elevation, overlap thickening placed near and far (0 under the
+/// legacy rule), orogeny age, belt fill; u8 plate id, crust type, boundary
+/// type, orogeny type. Diagnostic only.
+fn write_fields(world: &World, path: &Path) -> Result<(), String> {
+    let h = &world.history;
+    let n = h.n;
+    let elevation =
+        tethys_engine::stages::broad::domain_structural_elevation_m(h, &world.config.broad.crust)
+            .ok_or("the world domain is not 2-3-5 smooth")?;
+    let zero = vec![0.0; n * n];
+    let (near, far) = h
+        .contact_diag
+        .as_ref()
+        .map_or((&zero, &zero), |d| (&d.placed_near_m, &d.placed_far_m));
+    let mut out = Vec::with_capacity(8 + n * n * 32);
+    out.extend_from_slice(b"TFLD");
+    out.extend_from_slice(&(n as u32).to_le_bytes());
+    for field in [
+        &h.thickness,
+        &h.present.thickness,
+        &elevation,
+        near,
+        far,
+        &h.present.orogeny_age,
+        &h.present.belt_fill,
+    ] {
+        for &v in field.iter() {
+            out.extend_from_slice(&(v as f32).to_le_bytes());
+        }
+    }
+    for field in [
+        &h.plate_id,
+        &h.crust_type,
+        &h.boundary_type,
+        &h.present.orogeny_type,
+    ] {
+        out.extend_from_slice(field);
+    }
+    std::fs::write(path, out).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 /// Which continents `o` slices: a cell in its window, not wholly inside its

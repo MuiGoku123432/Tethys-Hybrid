@@ -99,6 +99,13 @@ pub(super) struct Local {
     /// (KTD16): excess thickness over the local collision ceiling's excess,
     /// in 0..=1.
     pub(super) belt_fill: Vec<f64>,
+    /// Overlap thickening this cell received from consumed crust within
+    /// `contact::NEAR_CONTACT_KM` of it, and from farther (metres, before any
+    /// relaxation): a measurement of where the proportional contact rule's
+    /// thickening lands (plan 02.6-04); always 0 under the legacy rule and on
+    /// the per-tile path.
+    pub(super) placed_near: Vec<f64>,
+    pub(super) placed_far: Vec<f64>,
 }
 
 impl Local {
@@ -124,6 +131,8 @@ impl Local {
             cover: vec![0.0; len],
             belt_pos: vec![0.0; len],
             belt_fill: vec![0.0; len],
+            placed_near: vec![0.0; len],
+            placed_far: vec![0.0; len],
         }
     }
 
@@ -143,6 +152,8 @@ impl Local {
         self.cover[l] = src.cover[s];
         self.belt_pos[l] = src.belt_pos[s];
         self.belt_fill[l] = src.belt_fill[s];
+        self.placed_near[l] = src.placed_near[s];
+        self.placed_far[l] = src.placed_far[s];
     }
 
     /// For an unowned cell `l` lying between two owned cells across it (W and
@@ -195,6 +206,8 @@ impl Local {
         self.cover[l] = 0.0;
         self.belt_pos[l] = 0.0;
         self.belt_fill[l] = 0.0;
+        self.placed_near[l] = 0.0;
+        self.placed_far[l] = 0.0;
     }
 }
 
@@ -1493,6 +1506,8 @@ fn gather(
                                 log.push(Overlap {
                                     cell: c,
                                     thickness_m: plates[p].local.thickness[l],
+                                    loser: p,
+                                    winner: won.0,
                                 });
                             }
                         }

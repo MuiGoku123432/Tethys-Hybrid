@@ -17,8 +17,9 @@
 
 use super::contact::{self, Overlap};
 pub use super::contact::{
-    OVERLAP_BALANCE_TOLERANCE, OverlapBudget, ROOM_RADIUS_KM, THICKEN_CAP_M, THICKEN_RADIUS_KM,
-    THICKEN_WIDENINGS,
+    AFTER_CONTACT_WINDOW_MYR, AfterContact, ContactDiag, FIRM_CONTACT_SHARE, LATE_TRAVEL_KM,
+    NEAR_CONTACT_KM, OVERLAP_BALANCE_TOLERANCE, OverlapBudget, ROOM_RADIUS_KM, THICKEN_CAP_M,
+    THICKEN_RADIUS_KM, THICKEN_WIDENINGS,
 };
 use super::features::{self, Feature, Features, HotspotTrack, Plume};
 use super::history_params::{Contact, HistoryParams, OverlapRule};
@@ -1348,6 +1349,9 @@ fn world_step(
                 .collect()
         })
     };
+    // Under the proportional rule, each plate's weld-group contact share and
+    // room in the pass that set its factor (a measurement).
+    let mut probed: Option<(Vec<f64>, Vec<f64>)> = None;
     let second = match contact {
         Contact::Legacy => {
             let first = scales(&vec![1.0; plates.len()]);
@@ -1376,7 +1380,7 @@ fn world_step(
             // composite (the plates as they stand now).
             let room =
                 last.map(|comp| contact::RoomField::new(comp, n, ctx.cell_m, set.collision.base_m));
-            let factors = |assumed: &[f64]| -> Vec<f64> {
+            let factors = |assumed: &[f64]| -> (Vec<f64>, (Vec<f64>, Vec<f64>)) {
                 let probes: Vec<(usize, usize, f64)> =
                     crate::par::map_ranges(plates.len(), |range| {
                         range
@@ -1400,24 +1404,36 @@ fn world_step(
                     g.1 += hit;
                     g.2 += room_sum;
                 }
-                (0..plates.len())
+                let (share, room): (Vec<f64>, Vec<f64>) = (0..plates.len())
                     .map(|i| {
                         let (front, hit, room_sum) = sums[groups[i]];
-                        contact::contact_factor(
+                        (
                             contact::contact_share(front, hit),
                             contact::contact_room(hit, room_sum),
                         )
                     })
-                    .collect()
+                    .unzip();
+                let factors = share
+                    .iter()
+                    .zip(&room)
+                    .map(|(&c, &a)| contact::contact_factor(c, a))
+                    .collect();
+                (factors, (share, room))
             };
-            let first = factors(&vec![1.0; plates.len()]);
+            let (first, seen) = factors(&vec![1.0; plates.len()]);
             if first.iter().all(|&f| f == 1.0) {
+                probed = Some(seen);
                 first
             } else {
-                factors(&first)
+                let (second, seen) = factors(&first);
+                probed = Some(seen);
+                second
             }
         }
     };
+    if let Some((share, _)) = &probed {
+        diag.contact.touch(share, travel);
+    }
     // Diagnostic only: what the wall rule saw for each plate that has just
     // stalled, before anything moves.
     diag.stalled.resize(plates.len(), false);
@@ -1460,6 +1476,15 @@ fn world_step(
     for ((plate, m), moved) in plates.iter_mut().zip(moves).zip(travel.iter_mut()) {
         plate.advance(m.0, m.1, m.2);
         *moved += (m.1 * m.1 + m.2 * m.2).sqrt();
+    }
+    if let Some((share, room)) = &probed {
+        let km2: Vec<f64> = plates
+            .iter()
+            .map(|pl| pl.continental_cell_count() as f64 * cell_km2)
+            .collect();
+        let step = (t / dt).round() as usize;
+        diag.contact
+            .push(step, travel, &second, (share, room, &km2));
     }
     let rule = GapRule {
         edge_band: 0.0,
@@ -1505,8 +1530,24 @@ fn world_step(
     }
     diag.overlap.lose(&overlaps);
     if contact == Contact::Proportional {
-        let (placed, left) =
-            contact::thicken(plates, &comp, &overlaps, n, ctx.cell_m, history.overlap);
+        // Consumption after a plate of the pair travelled far past its first
+        // contact (a measurement).
+        for o in &overlaps {
+            let late = |i: usize| diag.contact.late(i, travel[i], km_per_cell);
+            if late(o.loser) || late(o.winner) {
+                diag.overlap.late_lost_cells += 1;
+                diag.overlap.late_lost_m_cells += o.thickness_m;
+            }
+        }
+        let (placed, left) = contact::thicken(
+            plates,
+            &comp,
+            &overlaps,
+            n,
+            ctx.cell_m,
+            history.overlap,
+            &mut diag.contact.placement,
+        );
         diag.overlap.thickened_m_cells += placed;
         match history.overlap {
             OverlapRule::Keep => diag.overlap.unplaced_m_cells += left,
@@ -2010,6 +2051,10 @@ pub struct WorldHistory {
     /// the history and the thickening it became (none under the legacy
     /// rule): a measurement under the legacy rule (it changes no bit).
     pub overlap: OverlapBudget,
+    /// Plan 02.6-04's diagnoses of the proportional contact rule (travel
+    /// after first contact, where the thickening landed); `None` under the
+    /// legacy rule. A measurement only.
+    pub contact_diag: Option<contact::ContactDiag>,
     /// The supercontinent's centre (coarse cells) that dispersal pushes away
     /// from: a measurement for where stalls happen (it changes no history bit).
     pub supercontinent_centre: (f64, f64),
@@ -2164,6 +2209,9 @@ struct WallDiag {
     onsets: Vec<StallOnset>,
     /// Continental crust consumed by overlaps and the thickening it became.
     overlap: OverlapBudget,
+    /// What the proportional contact rule did, step by step (empty under the
+    /// legacy rule).
+    contact: contact::ContactLog,
 }
 
 /// The weld group of every one of `plates` plates: the lowest plate welded to
@@ -2810,6 +2858,36 @@ pub fn run_world_reporting(
         })
         .collect();
     let rifted = rifts.iter().map(|w| plates[w.rift.child].rank).collect();
+    let contact_diag = (history.contact == Contact::Proportional).then(|| {
+        let placed = |near: bool| -> Vec<f64> {
+            (0..n * n)
+                .map(|c| {
+                    let l = comp.local[c];
+                    if l == NO_CELL {
+                        return 0.0;
+                    }
+                    let local = &plates[usize::from(comp.plate_id[c])].local;
+                    if near {
+                        local.placed_near[l]
+                    } else {
+                        local.placed_far[l]
+                    }
+                })
+                .collect()
+        };
+        let at = (dt, km_per_cell, recent_steps);
+        contact::ContactDiag {
+            after_contact: diag.contact.after_contact(0.0, at, WALL_MIN_KM2),
+            after_firm_contact: diag.contact.after_contact(
+                contact::FIRM_CONTACT_SHARE,
+                at,
+                WALL_MIN_KM2,
+            ),
+            placement: std::mem::take(&mut diag.contact.placement),
+            placed_near_m: placed(true),
+            placed_far_m: placed(false),
+        }
+    });
     let features = features.present(&plates);
     let mut hotspot_tracks = Vec::new();
     if physical.rules == Rules::Physical {
@@ -2864,6 +2942,7 @@ pub fn run_world_reporting(
         stall_onsets: diag.onsets,
         history: history.clone(),
         overlap: diag.overlap,
+        contact_diag,
         supercontinent_centre: world.centre,
         dispersal_centres: world.centres.clone(),
         convergence_start,
@@ -5273,10 +5352,34 @@ mod tests {
         assert_eq!(log.len(), 40, "two columns of 20 rows consumed");
         let lost: f64 = log.iter().map(|o| o.thickness_m).sum();
         assert!((continental_volume(&plates) - (before - lost)).abs() < 1e-6);
-        let (placed, unplaced) =
-            contact::thicken(&mut plates, &comp, &log, n, cell_m, OverlapRule::Keep);
+        let mut placement = Vec::new();
+        let (placed, unplaced) = contact::thicken(
+            &mut plates,
+            &comp,
+            &log,
+            n,
+            cell_m,
+            OverlapRule::Keep,
+            &mut placement,
+        );
         assert_eq!(unplaced, 0.0);
         assert!((placed - lost).abs() < 1e-6 * lost, "{placed} {lost}");
+        // The placement measure accounts for every metre, all of it within
+        // the 100 km radius, near the contact.
+        assert!((placement.iter().sum::<f64>() - placed).abs() < 1e-6 * placed);
+        assert!(placement.len() as f64 <= THICKEN_RADIUS_KM * 1000.0 / cell_m + 1.0);
+        let near: f64 = plates
+            .iter()
+            .flat_map(|pl| pl.local.placed_near.iter())
+            .sum();
+        let far: f64 = plates
+            .iter()
+            .flat_map(|pl| pl.local.placed_far.iter())
+            .sum();
+        assert!(
+            (near - placed).abs() < 1e-6 * placed && far == 0.0,
+            "{near} {far}"
+        );
         let after = continental_volume(&plates);
         assert!((after - before).abs() < 1e-9 * before, "{after} {before}");
         let thickness_at = |i: usize, j: usize| {
@@ -5332,7 +5435,15 @@ mod tests {
                 Some(&mut log),
             );
             let lost: f64 = log.iter().map(|o| o.thickness_m).sum();
-            let (placed, left) = contact::thicken(&mut plates, &comp, &log, n, cell_m, overlap);
+            let (placed, left) = contact::thicken(
+                &mut plates,
+                &comp,
+                &log,
+                n,
+                cell_m,
+                overlap,
+                &mut Vec::new(),
+            );
             assert!(
                 plates
                     .iter()

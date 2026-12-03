@@ -2113,6 +2113,7 @@ mod tests {
             stall_onsets: Vec::new(),
             history: crate::stages::tectonics::HistoryParams::default(),
             overlap: crate::stages::tectonics::history::OverlapBudget::default(),
+            contact_diag: None,
             supercontinent_centre: (0.0, 0.0),
             dispersal_centres: vec![(0.0, 0.0)],
             convergence_start: None,

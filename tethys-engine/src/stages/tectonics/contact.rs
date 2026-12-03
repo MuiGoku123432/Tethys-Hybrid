@@ -181,6 +181,10 @@ pub const THICKEN_CAP_M: f64 = MAX_THICKNESS_M;
 pub(super) struct Overlap {
     pub(super) cell: usize,
     pub(super) thickness_m: f64,
+    /// The plate whose crust was consumed and the plate whose continent it
+    /// went under (indices into the plates): a measurement only.
+    pub(super) loser: usize,
+    pub(super) winner: usize,
 }
 
 /// The overlap budget of a world history: continental crust consumed by
@@ -208,6 +212,11 @@ pub struct OverlapBudget {
     /// mantle (no room within `THICKEN_RADIUS_KM` of the contact), metres x
     /// cells; 0 under `keep`, whose remainder is `unplaced_m_cells`.
     pub returned_m_cells: f64,
+    /// Of `lost_cells` and `lost_m_cells`, the crust consumed while either
+    /// plate of the pair had already travelled more than `LATE_TRAVEL_KM`
+    /// since its first continental contact (plan 02.6-04, a measurement).
+    pub late_lost_cells: u64,
+    pub late_lost_m_cells: f64,
 }
 
 /// The overlap budget balances when the thickening placed is within this
@@ -275,6 +284,7 @@ pub(super) fn thicken(
     n: usize,
     cell_m: f64,
     rule: OverlapRule,
+    placement: &mut Vec<f64>,
 ) -> (f64, f64) {
     if overlaps.is_empty() {
         return (0.0, 0.0);
@@ -289,11 +299,11 @@ pub(super) fn thicken(
         }
     }
     let radius = THICKEN_RADIUS_KM * 1000.0 / cell_m;
+    let near_cells = NEAR_CONTACT_KM * 1000.0 / cell_m;
     // Each radius's kernel, built the first time a contact needs it.
-    let mut kernels: Vec<Option<Vec<(i64, i64, f64)>>> =
-        (0..=THICKEN_WIDENINGS).map(|_| None).collect();
+    let mut kernels: Vec<Option<Vec<Offset>>> = (0..=THICKEN_WIDENINGS).map(|_| None).collect();
     let (mut placed, mut unplaced) = (0.0, 0.0);
-    let mut targets: Vec<(usize, usize, f64)> = Vec::new();
+    let mut targets: Vec<Target> = Vec::new();
     let radii = match rule {
         OverlapRule::Keep => THICKEN_WIDENINGS as usize + 1,
         OverlapRule::Cap => 1,
@@ -314,23 +324,35 @@ pub(super) fn thicken(
                 let room = |p: usize, l: usize| MAX_THICKNESS_M - plates[p].local.thickness[l];
                 let total: f64 = targets
                     .iter()
-                    .filter(|t| room(t.0, t.1) > 0.0)
-                    .map(|t| t.2)
+                    .filter(|t| room(t.plate, t.cell) > 0.0)
+                    .map(|t| t.weight)
                     .sum();
                 if total <= 0.0 {
                     break;
                 }
                 let share = left;
-                for &(p, l, w) in &targets {
-                    let thickness = &mut plates[p].local.thickness[l];
+                for t in &targets {
+                    let local = &mut plates[t.plate].local;
+                    let thickness = &mut local.thickness[t.cell];
                     let space = MAX_THICKNESS_M - *thickness;
                     if space <= 0.0 {
                         continue;
                     }
-                    let add = (share * w / total).min(space);
+                    let add = (share * t.weight / total).min(space);
                     *thickness += add;
                     left -= add;
                     placed += add;
+                    // Where it landed: a measurement only.
+                    let bin = t.distance as usize;
+                    if placement.len() <= bin {
+                        placement.resize(bin + 1, 0.0);
+                    }
+                    placement[bin] += add;
+                    if t.distance <= near_cells {
+                        local.placed_near[t.cell] += add;
+                    } else {
+                        local.placed_far[t.cell] += add;
+                    }
                 }
             }
         }
@@ -342,10 +364,29 @@ pub(super) fn thicken(
     (placed, unplaced)
 }
 
+/// An offset (di, dj) of a kernel, its weight and its distance in cells.
+#[derive(Debug, Clone, Copy)]
+struct Offset {
+    di: i64,
+    dj: i64,
+    weight: f64,
+    distance: f64,
+}
+
+/// A continental cell a contact thickens: plate, raster cell, weight and
+/// distance from the consumed cell in cells.
+#[derive(Debug, Clone, Copy)]
+struct Target {
+    plate: usize,
+    cell: usize,
+    weight: f64,
+    distance: f64,
+}
+
 /// The offsets within `r` cells of a cell on the `n`-cell torus (at most half
 /// the side each way), row-major, each with its weight `smoothstep(1 - d /
 /// r)`; zero weights left out.
-fn kernel(r: f64, n: usize) -> Vec<(i64, i64, f64)> {
+fn kernel(r: f64, n: usize) -> Vec<Offset> {
     let reach = (r.ceil() as i64).min((n / 2) as i64);
     let mut out = Vec::new();
     for dj in -reach..=reach {
@@ -354,7 +395,12 @@ fn kernel(r: f64, n: usize) -> Vec<(i64, i64, f64)> {
             if d < r {
                 let w = smoothstep(1.0 - d / r);
                 if w > 0.0 {
-                    out.push((di, dj, w));
+                    out.push(Offset {
+                        di,
+                        dj,
+                        weight: w,
+                        distance: d,
+                    });
                 }
             }
         }
@@ -363,22 +409,214 @@ fn kernel(r: f64, n: usize) -> Vec<(i64, i64, f64)> {
 }
 
 /// The continental cells of `comp` at the offsets of `kernel` from world cell
-/// `cell` on the `n`-cell torus, as (plate, raster cell, weight).
-fn targets_of(
-    comp: &Composite,
-    n: usize,
-    cell: usize,
-    kernel: &[(i64, i64, f64)],
-    out: &mut Vec<(usize, usize, f64)>,
-) {
+/// `cell` on the `n`-cell torus.
+fn targets_of(comp: &Composite, n: usize, cell: usize, kernel: &[Offset], out: &mut Vec<Target>) {
     out.clear();
     let (ci, cj) = ((cell % n) as i64, (cell / n) as i64);
     let wrap = |k: i64| k.rem_euclid(n as i64) as usize;
-    for &(di, dj, w) in kernel {
-        let c = wrap(cj + dj) * n + wrap(ci + di);
+    for o in kernel {
+        let c = wrap(cj + o.dj) * n + wrap(ci + o.di);
         if comp.crust_type[c] == CONTINENTAL && comp.local[c] != NO_CELL {
-            out.push((usize::from(comp.plate_id[c]), comp.local[c], w));
+            out.push(Target {
+                plate: usize::from(comp.plate_id[c]),
+                cell: comp.local[c],
+                weight: o.weight,
+                distance: o.distance,
+            });
         }
+    }
+}
+
+/// Travel past its first continental contact beyond which a plate's
+/// consumption counts as late (`OverlapBudget::late_lost_m_cells`), km: the
+/// user's reading (2026-12-03) that the slowing is too weak.
+pub const LATE_TRAVEL_KM: f64 = 200.0;
+/// Distance from the consumed cell within which the overlap thickening counts
+/// as near the contact (`Local::placed_near`), km.
+pub const NEAR_CONTACT_KM: f64 = 200.0;
+/// Contact share from which `ContactDiag::after_firm_contact` counts a
+/// plate's contact as begun: a tenth of its advancing front, a factor of 0.71
+/// on fresh crust.
+pub const FIRM_CONTACT_SHARE: f64 = 0.1;
+/// Width of the windows over which `AfterContact::factor_windows` averages
+/// the contact factor, Myr.
+pub const AFTER_CONTACT_WINDOW_MYR: f64 = 10.0;
+
+/// One plate's steps under the proportional contact rule, from the step it
+/// first exists: its travel after each step (cells), and the step's contact
+/// factor, contact share and room (its weld group's) and continental area.
+#[derive(Debug, Default, Clone)]
+struct PlateLog {
+    from_step: usize,
+    travel: Vec<f64>,
+    factor: Vec<f32>,
+    share: Vec<f32>,
+    room: Vec<f32>,
+    km2: Vec<f32>,
+}
+
+/// What the proportional contact rule did to every plate, step by step, and
+/// where its thickening landed: a measurement for plan 02.6-04's diagnoses
+/// (it changes no history bit, and the legacy rule never fills it).
+#[derive(Debug, Default)]
+pub(super) struct ContactLog {
+    plates: Vec<PlateLog>,
+    /// Per plate, its travel (cells) at the start of the step of its first
+    /// continental contact; `None` before it.
+    first_travel: Vec<Option<f64>>,
+    /// Overlap thickening placed at each whole-cell distance from the
+    /// consumed cell that produced it, metres x cells.
+    pub(super) placement: Vec<f64>,
+}
+
+impl ContactLog {
+    /// Before the moves of step `step`: plates with a contact share above 0
+    /// that never touched before start their contact now, at `travel`.
+    pub(super) fn touch(&mut self, share: &[f64], travel: &[f64]) {
+        self.first_travel.resize(share.len(), None);
+        for (i, &c) in share.iter().enumerate() {
+            if c > 0.0 && self.first_travel[i].is_none() {
+                self.first_travel[i] = Some(travel[i]);
+            }
+        }
+    }
+
+    /// Whether plate `i` has travelled more than `LATE_TRAVEL_KM` since its
+    /// first contact, with `travel` its travel now (cells).
+    pub(super) fn late(&self, i: usize, travel: f64, km_per_cell: f64) -> bool {
+        self.first_travel
+            .get(i)
+            .copied()
+            .flatten()
+            .is_some_and(|t0| (travel - t0) * km_per_cell > LATE_TRAVEL_KM)
+    }
+
+    /// After the moves of step `step`: every plate's travel, factor, contact
+    /// share, room and continental area.
+    pub(super) fn push(
+        &mut self,
+        step: usize,
+        travel: &[f64],
+        factor: &[f64],
+        (share, room, km2): (&[f64], &[f64], &[f64]),
+    ) {
+        while self.plates.len() < travel.len() {
+            self.plates.push(PlateLog {
+                from_step: step,
+                ..PlateLog::default()
+            });
+        }
+        for (i, log) in self.plates.iter_mut().enumerate() {
+            log.travel.push(travel[i]);
+            log.factor.push(factor[i] as f32);
+            log.share.push(share[i] as f32);
+            log.room.push(room[i] as f32);
+            log.km2.push(km2[i] as f32);
+        }
+    }
+}
+
+/// A continental plate after its first contact (plan 02.6-04).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AfterContact {
+    pub rank: u8,
+    /// History time of the first contact, Myr.
+    pub first_t_myr: f64,
+    /// Continental area then, km2.
+    pub continental_km2: f64,
+    /// Distance travelled from the first contact until it stalled (its
+    /// realised speed over `RECENT_MOTION_MYR` under
+    /// `STALLED_MIN_NOMINAL_MM_YR`), or until the present, km, and the time
+    /// that took, Myr.
+    pub travel_km: f64,
+    pub time_myr: f64,
+    pub stalled: bool,
+    /// Mean contact share and room over the steps it was in contact.
+    pub mean_share: f64,
+    pub mean_room: f64,
+    /// Mean contact factor in each `AFTER_CONTACT_WINDOW_MYR` window from
+    /// the first contact to the present (full windows only).
+    pub factor_windows: Vec<f64>,
+}
+
+/// Plan 02.6-04's diagnoses of a proportional history.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ContactDiag {
+    /// Every continental plate that touched (contact share above 0), from
+    /// its first contact.
+    pub after_contact: Vec<AfterContact>,
+    /// The same from the first step its contact share reached
+    /// `FIRM_CONTACT_SHARE`.
+    pub after_firm_contact: Vec<AfterContact>,
+    /// Overlap thickening placed at each whole-cell distance from the
+    /// consumed cell that produced it, metres x cells.
+    pub placement: Vec<f64>,
+    /// The present cells' overlap thickening from within
+    /// `NEAR_CONTACT_KM` and from farther, metres (n x n; before relaxation).
+    pub placed_near_m: Vec<f64>,
+    pub placed_far_m: Vec<f64>,
+}
+
+impl ContactLog {
+    /// Each plate's motion after its first contact at share above
+    /// `first_share` (0: any contact), with steps of `dt` Myr on cells of
+    /// `km_per_cell`, stalls judged over `window` steps; plates with less than
+    /// `min_km2` of continent then left out.
+    pub(super) fn after_contact(
+        &self,
+        first_share: f64,
+        (dt, km_per_cell, window): (f64, f64, usize),
+        min_km2: f64,
+    ) -> Vec<AfterContact> {
+        let per_window = ((AFTER_CONTACT_WINDOW_MYR / dt).round() as usize).max(1);
+        let mut out = Vec::new();
+        for (rank, log) in self.plates.iter().enumerate() {
+            let Some(k0) = log.share.iter().position(|&c| f64::from(c) > first_share) else {
+                continue;
+            };
+            if f64::from(log.km2[k0]) < min_km2 {
+                continue;
+            }
+            // Travel before the first contact step's move, then after each step.
+            let before = if k0 == 0 { 0.0 } else { log.travel[k0 - 1] };
+            let at = |j: usize| {
+                if j == 0 {
+                    before
+                } else {
+                    log.travel[k0 + j - 1]
+                }
+            };
+            let len = log.travel.len() - k0;
+            let speed = |j: usize| (at(j) - at(j - window)) * km_per_cell / (window as f64 * dt);
+            let stall =
+                (window..=len).find(|&j| speed(j) < super::history::STALLED_MIN_NOMINAL_MM_YR);
+            let end = stall.unwrap_or(len);
+            let contact: Vec<usize> = (k0..log.share.len())
+                .filter(|&k| log.share[k] > 0.0)
+                .collect();
+            let mean = |v: &[f32]| {
+                if contact.is_empty() {
+                    0.0
+                } else {
+                    contact.iter().map(|&k| f64::from(v[k])).sum::<f64>() / contact.len() as f64
+                }
+            };
+            out.push(AfterContact {
+                rank: rank as u8,
+                first_t_myr: (log.from_step + k0) as f64 * dt,
+                continental_km2: f64::from(log.km2[k0]),
+                travel_km: (at(end) - before) * km_per_cell,
+                time_myr: end as f64 * dt,
+                stalled: stall.is_some(),
+                mean_share: mean(&log.share),
+                mean_room: mean(&log.room),
+                factor_windows: log.factor[k0..]
+                    .chunks_exact(per_window)
+                    .map(|w| w.iter().map(|&f| f64::from(f)).sum::<f64>() / w.len() as f64)
+                    .collect(),
+            });
+        }
+        out
     }
 }
 
@@ -413,6 +651,48 @@ mod tests {
             "{filling} {full}"
         );
         assert!((full - 1.0 / 81.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn travel_after_contact_runs_from_the_first_contact_to_the_stall() {
+        // One plate, 1 Myr steps on 10 km cells, 10-step stall windows: it
+        // moves a cell a step, touches at step 5, keeps 0.8 of its step (8
+        // mm/yr) for 20 steps, then stops.
+        let mut log = ContactLog::default();
+        let mut travel = 0.0;
+        for step in 0..60 {
+            let (share, factor) = match step {
+                0..5 => (0.0, 1.0),
+                5..25 => (0.05, 0.8),
+                _ => (1.0, 0.0),
+            };
+            log.touch(&[share], &[travel]);
+            travel += factor;
+            log.push(step, &[travel], &[factor], (&[share], &[0.5], &[50_000.0]));
+        }
+        let at = log.after_contact(0.0, (1.0, 10.0, 10), 10_000.0);
+        assert_eq!(at.len(), 1);
+        let a = &at[0];
+        assert_eq!(a.first_t_myr, 5.0);
+        // 20 steps of 8 km; the window ending 24 steps after the contact holds
+        // 6 moving steps, 4.8 mm/yr, the first under 5 mm/yr.
+        assert!(a.stalled);
+        assert!((a.travel_km - 160.0).abs() < 1e-9, "{}", a.travel_km);
+        assert_eq!(a.time_myr, 24.0);
+        assert!((a.factor_windows[0] - 0.8).abs() < 1e-6);
+        assert_eq!(a.factor_windows[2], 0.0);
+        // The firm start (share 0.1) is the stop at step 25.
+        let firm = log.after_contact(FIRM_CONTACT_SHARE, (1.0, 10.0, 10), 10_000.0);
+        assert_eq!(firm[0].first_t_myr, 25.0);
+        assert_eq!(firm[0].travel_km, 0.0);
+        // Late: past 200 km of travel since the first contact.
+        assert!(!log.late(0, 5.0 + 20.0, 10.0));
+        assert!(log.late(0, 5.0 + 21.0, 10.0));
+        // A plate too small is left out.
+        assert!(
+            log.after_contact(0.0, (1.0, 10.0, 10), 100_000.0)
+                .is_empty()
+        );
     }
 
     #[test]
