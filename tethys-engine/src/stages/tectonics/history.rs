@@ -1911,6 +1911,11 @@ const SPIN_SHARE: f64 = 0.1;
 /// Slowest dispersing continent, as a fraction of `speed_max_mm_yr`: the
 /// pieces at the supercontinent's centre still drift.
 const DISPERSE_MIN_SPEED: f64 = 0.2;
+/// Speed of a piece whose dispersal ended on its drift budget
+/// (`history.dispersal.budget`), as a fraction of `speed_max_mm_yr`: a slow,
+/// free drift on its hashed heading (24 mm/yr at the default 60), inside
+/// the 20-100 mm/yr band of Earth's plates, until convergence.
+pub const FREE_DRIFT_SPEED: f64 = 0.4;
 /// Largest heading wobble of a converging continent, in radians either side.
 const CONVERGE_WOBBLE: f64 = std::f64::consts::FRAC_PI_6 * 0.5;
 /// Plate motion is redrawn every time the fastest plate could have moved this
@@ -2008,6 +2013,10 @@ pub struct WorldHistory {
     /// The supercontinent's centre (coarse cells) that dispersal pushes away
     /// from: a measurement for where stalls happen (it changes no history bit).
     pub supercontinent_centre: (f64, f64),
+    /// Every starting landmass's centre, the supercontinent's first
+    /// (`history.dispersal.landmasses`): each piece dispersed from the
+    /// nearest. A measurement for the far-seam rings.
+    pub dispersal_centres: Vec<(f64, f64)>,
     /// The world as convergence began; `None` when the history never
     /// converges. A measurement only.
     pub convergence_start: Option<ConvergenceStart>,
@@ -2519,7 +2528,7 @@ pub fn run_world_reporting(
 ) -> WorldHistory {
     let cell_m = COARSE_CELL_BLOCKS as f64 * WORLD_METRES_PER_BLOCK;
     let km_per_cell = cell_m / 1000.0;
-    let world = world_layout::layout(salt, n, p);
+    let world = world_layout::layout(salt, n, p, history);
     let mut plates = world.plates;
     let steps = world_steps(n);
     let total_myr = WORLD_HISTORY_SHARE * f64::from(p.wilson_cycles) * f64::from(p.cycle_myr);
@@ -2608,7 +2617,10 @@ pub fn run_world_reporting(
     let mut stall_samples: Vec<StallSample> = Vec::new();
     let mut motion_windows: Vec<MotionWindow> = Vec::new();
     let mut diag = WallDiag::default();
-    let mut phase = Phase::Dispersal(world.centre);
+    let mut phase = Phase::Dispersal(world.centres.clone());
+    // Pieces whose dispersal ended on the drift budget (`history.dispersal.
+    // budget`); all false without one.
+    let mut freed = vec![false; plates.len()];
     let mut convergence_start: Option<ConvergenceStart> = None;
     let mut together: Vec<(u8, u8)> = Vec::new();
     let mut carried: Vec<bool> = plate_continental.clone();
@@ -2642,6 +2654,7 @@ pub fn run_world_reporting(
                 let parent = w.rift.parent;
                 speed.push(speed[parent]);
                 travel.push(0.0);
+                freed.push(freed[parent]);
                 plate_continental.push(true);
                 if let Phase::Convergence(targets) = &mut phase {
                     targets.push(targets[parent]);
@@ -2661,11 +2674,24 @@ pub fn run_world_reporting(
             }
         }
         if step % steer == 0 || step == dispersal_steps {
+            if let Phase::Dispersal(centres) = &phase
+                && history.budget > 0.0
+            {
+                for (i, plate) in plates.iter().enumerate() {
+                    let Some(at) = continental_centroid(plate) else {
+                        continue;
+                    };
+                    let share = centre_share(centres, at, n as f64);
+                    freed[i] |= dispersal_spent(travel[i], share, history.budget, n);
+                }
+            }
             let motion = WorldMotion {
                 salt,
                 phase: &phase,
                 speed: &speed,
                 speed_max: f64::from(p.speed_max_mm_yr),
+                history,
+                freed: &freed,
             };
             draw_world_motions(&mut plates, &motion, n, km_per_cell);
         }
@@ -2839,6 +2865,7 @@ pub fn run_world_reporting(
         history: history.clone(),
         overlap: diag.overlap,
         supercontinent_centre: world.centre,
+        dispersal_centres: world.centres.clone(),
         convergence_start,
         slab_stall,
     }
@@ -3236,8 +3263,9 @@ fn micro_rift(
 /// The part of the cycle the world is in.
 enum Phase {
     /// The continents spread out from the supercontinent's centre (coarse
-    /// cells).
-    Dispersal((f64, f64)),
+    /// cells), or with several starting landmasses each from the nearest of
+    /// their centres.
+    Dispersal(Vec<(f64, f64)>),
     /// The point each continental plate converges on (coarse cells).
     Convergence(Vec<Option<(f64, f64)>>),
 }
@@ -3283,6 +3311,72 @@ struct WorldMotion<'a> {
     phase: &'a Phase,
     speed: &'a [f64],
     speed_max: f64,
+    /// The dispersal settings (swirl, sideways drift).
+    history: &'a HistoryParams,
+    /// Pieces whose dispersal ended on the drift budget.
+    freed: &'a [bool],
+}
+
+/// The dispersal centre nearest `at` on the `side`-cell torus (ties to the
+/// lower index); the only one under the legacy setting.
+fn nearest_centre(centres: &[(f64, f64)], at: (f64, f64), side: f64) -> (f64, f64) {
+    if centres.len() == 1 {
+        return centres[0];
+    }
+    let mut best = (f64::INFINITY, centres[0]);
+    for &c in centres {
+        let (dx, dz) = (wrap_offset(c.0, at.0, side), wrap_offset(c.1, at.1, side));
+        let d = dx * dx + dz * dz;
+        if d < best.0 {
+            best = (d, c);
+        }
+    }
+    best.1
+}
+
+/// How far `at` lies from its nearest dispersal centre, as a share of half
+/// the side: the larger wrapped axis offset, as the far-seam rings measure
+/// it (`report::breathe::seam_ring`).
+fn centre_share(centres: &[(f64, f64)], at: (f64, f64), side: f64) -> f64 {
+    centres
+        .iter()
+        .map(|&c| {
+            wrap_offset(c.0, at.0, side)
+                .abs()
+                .max(wrap_offset(c.1, at.1, side).abs())
+        })
+        .fold(f64::INFINITY, f64::min)
+        / (0.5 * side)
+}
+
+/// Whether a piece's dispersal has ended on the drift `budget` (a share of
+/// half the side; 0 is none) on an `n`-cell domain: it has travelled
+/// `travel_cells` at least the budget, or its continental centroid stands
+/// `share` of half the side from its centre, at least
+/// `DISPERSAL_SEAM_NEAR`, near the far seam.
+fn dispersal_spent(travel_cells: f64, share: f64, budget: f64, n: usize) -> bool {
+    budget > 0.0
+        && (travel_cells >= budget * 0.5 * n as f64
+            || share >= super::history_params::DISPERSAL_SEAM_NEAR)
+}
+
+/// A dispersing piece's heading: `out`, the unit vector away from its
+/// centre, turned by `swirl` radians (anticlockwise in x, z) and given a
+/// sideways component `sideways` (-1..=1) of the outward one, then made unit
+/// again. Unchanged when both are 0 (the legacy setting).
+fn dispersal_heading(out: (f64, f64), swirl: f64, sideways: f64) -> (f64, f64) {
+    let (mut hx, mut hz) = out;
+    if swirl != 0.0 {
+        let (c, s) = (libm::cos(swirl), libm::sin(swirl));
+        (hx, hz) = (c * hx - s * hz, s * hx + c * hz);
+    }
+    if sideways != 0.0 {
+        let (px, pz) = (-hz, hx);
+        (hx, hz) = (hx + sideways * px, hz + sideways * pz);
+        let len = (hx * hx + hz * hz).sqrt();
+        (hx, hz) = (hx / len, hz / len);
+    }
+    (hx, hz)
 }
 
 /// Draws every plate's motion. A plate keeps its seeded speed (a fraction of
@@ -3292,6 +3386,11 @@ struct WorldMotion<'a> {
 /// `DISPERSE_MIN_SPEED`), so the supercontinent spreads like a rising dome
 /// and every piece parts from its neighbours (the repulsion only breaks a tie
 /// at the centre).
+/// The dispersal settings change this only when they are not legacy: with
+/// several landmasses a piece heads away from the nearest centre; its
+/// heading turns by the swirl and gains its hashed sideways share
+/// (`dispersal_heading`); a piece whose drift budget is spent drifts on its
+/// hashed heading at `FREE_DRIFT_SPEED`.
 /// While converging, it heads for its attractor, turned by a hashed wobble and
 /// slowing within `ARRIVE_FRAC` of the side. An oceanic plate keeps one hashed
 /// heading for the whole history. Continental plates spin, within
@@ -3303,10 +3402,11 @@ fn draw_world_motions(plates: &mut [Plate], m: &WorldMotion, n: usize, km_per_ce
     let pieces = continents(plates);
     // The farthest piece from the centre while dispersing, at least a cell.
     let spread = match m.phase {
-        Phase::Dispersal(centre) => pieces
+        Phase::Dispersal(centres) => pieces
             .iter()
             .flatten()
             .map(|&((cx, cz), _)| {
+                let centre = nearest_centre(centres, (cx, cz), side);
                 let (dx, dz) = (
                     wrap_offset(centre.0, cx, side),
                     wrap_offset(centre.1, cz, side),
@@ -3331,11 +3431,17 @@ fn draw_world_motions(plates: &mut [Plate], m: &WorldMotion, n: usize, km_per_ce
         let mut heading = (libm::cos(angle), libm::sin(angle));
         let mut spins = false;
         match (m.phase, pieces[i]) {
-            (Phase::Dispersal(centre), Some(((cx, cz), _))) => {
+            (Phase::Dispersal(_), Some(_)) if m.freed[i] => {
+                // The drift budget is spent: a slow free drift on the
+                // plate's hashed heading.
+                speed = FREE_DRIFT_SPEED * m.speed_max;
+            }
+            (Phase::Dispersal(centres), Some(((cx, cz), _))) => {
                 // Homologous spreading: each piece moves straight away from
                 // the supercontinent's centre at a speed in proportion to its
                 // distance from it, so every pair of neighbours parts and no
                 // piece runs into the one ahead of it.
+                let centre = nearest_centre(centres, (cx, cz), side);
                 let (dx, dz) = (
                     wrap_offset(centre.0, cx, side),
                     wrap_offset(centre.1, cz, side),
@@ -3345,6 +3451,15 @@ fn draw_world_motions(plates: &mut [Plate], m: &WorldMotion, n: usize, km_per_ce
                     heading = (dx / d, dz / d);
                 } else if let Some(push) = repulsion(&pieces, i, side) {
                     heading = push;
+                }
+                let h = m.history;
+                if h.swirl_deg != 0.0 || h.sideways != 0.0 {
+                    let sideways = if h.sideways != 0.0 {
+                        h.sideways * (2.0 * r(3) - 1.0)
+                    } else {
+                        0.0
+                    };
+                    heading = dispersal_heading(heading, h.swirl_rad(), sideways);
                 }
                 speed = m.speed_max * (d / spread).clamp(DISPERSE_MIN_SPEED, 1.0);
             }
@@ -5366,6 +5481,124 @@ mod tests {
         // Over 24 steps at no more than half speed the mover cannot cross
         // the 24-cell continent ahead.
         assert!(steps[39].1 - steps[16].1 < 24.0);
+    }
+
+    /// Where a ray from `at` along `heading` first reaches the far seam of
+    /// `centre` (larger wrapped axis offset half the side), wrapped.
+    fn seam_arrival(
+        centre: (f64, f64),
+        at: (f64, f64),
+        heading: (f64, f64),
+        side: f64,
+    ) -> (f64, f64) {
+        let half = 0.5 * side;
+        let (ox, oz) = (at.0 - centre.0, at.1 - centre.1);
+        let reach = |o: f64, h: f64| {
+            if h.abs() < 1e-12 {
+                f64::INFINITY
+            } else {
+                ((half * h.signum()) - o) / h
+            }
+        };
+        let t = reach(ox, heading.0).min(reach(oz, heading.1));
+        (
+            (at.0 + t * heading.0).rem_euclid(side),
+            (at.1 + t * heading.1).rem_euclid(side),
+        )
+    }
+
+    /// Radial dispersal sends pieces on opposite sides of the centre along
+    /// an axis or a diagonal to one wrapped point of the far seam; a swirl,
+    /// or sideways shares that do not cancel, send them to different points
+    /// (two opposite pieces whose hashed shares are equal and opposite still
+    /// meet: the sideways drift separates most pairs, not every pair).
+    #[test]
+    fn non_radial_headings_keep_opposite_pieces_apart_at_the_far_seam() {
+        let side = 512.0;
+        let centre = (100.0, 300.0);
+        let gap = |a: (f64, f64), b: (f64, f64)| {
+            let (dx, dz) = (wrap_offset(a.0, b.0, side), wrap_offset(a.1, b.1, side));
+            (dx * dx + dz * dz).sqrt()
+        };
+        for k in 0..8 {
+            let angle = std::f64::consts::FRAC_PI_4 * f64::from(k);
+            let out = (libm::cos(angle), libm::sin(angle));
+            let r = 60.0;
+            let a = (centre.0 + r * out.0, centre.1 + r * out.1);
+            let b = (centre.0 - r * out.0, centre.1 - r * out.1);
+            let back = (-out.0, -out.1);
+            let radial = gap(
+                seam_arrival(centre, a, dispersal_heading(out, 0.0, 0.0), side),
+                seam_arrival(centre, b, dispersal_heading(back, 0.0, 0.0), side),
+            );
+            assert!(radial < 1e-6, "angle {k}: radial pieces {radial} apart");
+            assert_eq!(dispersal_heading(out, 0.0, 0.0), out);
+            let swirl = 30f64.to_radians();
+            let swirled = gap(
+                seam_arrival(centre, a, dispersal_heading(out, swirl, 0.0), side),
+                seam_arrival(centre, b, dispersal_heading(back, swirl, 0.0), side),
+            );
+            assert!(swirled > 20.0, "angle {k}: swirled pieces {swirled} apart");
+            // Each piece draws its own share; these two do not cancel.
+            let fanned = gap(
+                seam_arrival(centre, a, dispersal_heading(out, 0.0, 0.5), side),
+                seam_arrival(centre, b, dispersal_heading(back, 0.0, 0.2), side),
+            );
+            assert!(fanned > 20.0, "angle {k}: fanned pieces {fanned} apart");
+            let h = dispersal_heading(out, swirl, 0.7);
+            assert!(((h.0 * h.0 + h.1 * h.1).sqrt() - 1.0).abs() < 1e-12);
+        }
+    }
+
+    /// The drift budget ends a piece's dispersal after its travel or near
+    /// the far seam, never without a budget; a freed piece then drifts at
+    /// `FREE_DRIFT_SPEED` on its hashed heading.
+    #[test]
+    fn the_drift_budget_switches_a_piece_to_free_drift() {
+        let n = 1000;
+        // 0.5 of half the side is 250 cells.
+        assert!(!dispersal_spent(10_000.0, 0.95, 0.0, n));
+        assert!(!dispersal_spent(249.0, 0.5, 0.5, n));
+        assert!(dispersal_spent(250.0, 0.5, 0.5, n));
+        assert!(dispersal_spent(0.0, 0.8, 0.5, n));
+        let centres = [(0.0, 0.0), (500.0, 500.0)];
+        assert!((centre_share(&centres, (450.0, 480.0), n as f64) - 0.1).abs() < 1e-12);
+        assert_eq!(
+            nearest_centre(&centres, (450.0, 480.0), n as f64),
+            (500.0, 500.0)
+        );
+        assert_eq!(
+            nearest_centre(&centres[..1], (450.0, 480.0), n as f64),
+            (0.0, 0.0)
+        );
+        // Two pieces on a 96-cell domain dispersing from the middle; the
+        // second's budget is spent.
+        let mut plates = blocks(96, &[(30..40, 40..56), (56..66, 40..56)]);
+        let phase = Phase::Dispersal(vec![(48.0, 48.0)]);
+        let history = HistoryParams {
+            budget: 0.5,
+            ..HistoryParams::default()
+        };
+        // The ocean plate at rest, so the frame taken out is minus its
+        // velocity after the draw.
+        let speed = vec![1.0, 1.0, 0.0];
+        let freed = [false, true, false];
+        let motion = WorldMotion {
+            salt: 9,
+            phase: &phase,
+            speed: &speed,
+            speed_max: 60.0,
+            history: &history,
+            freed: &freed,
+        };
+        draw_world_motions(&mut plates, &motion, 96, 4.8);
+        let frame = (-plates[2].vx, -plates[2].vz);
+        let drawn = |pl: &Plate| (pl.vx + frame.0, pl.vz + frame.1);
+        let (fx, fz) = drawn(&plates[1]);
+        assert!(((fx * fx + fz * fz).sqrt() - FREE_DRIFT_SPEED * 60.0).abs() < 1e-6);
+        // The other heads straight away from the centre (west).
+        let (vx, vz) = drawn(&plates[0]);
+        assert!(vx < 0.0 && vz.abs() < 1e-6 * vx.abs(), "{vx} {vz}");
     }
 
     /// Head on, a collision is thickened once: under the proportional rule

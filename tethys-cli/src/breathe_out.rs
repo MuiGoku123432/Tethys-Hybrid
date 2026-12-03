@@ -193,17 +193,25 @@ pub fn write(world: &World, sea_land: &[bool], dir: &Path) -> Result<(), String>
     // Where the land ends up against the far seam: land above sea level by
     // ring, shelves dim, the far seam yellow, the plates stalled at the end
     // black dots and the moving ones white, at their continental centroids.
-    let centre = h.supercontinent_centre;
+    let centres = &h.dispersal_centres[..];
     let mut seam = Canvas::new(n);
     for (c, (&above, &crust)) in sea_land.iter().zip(&land).enumerate() {
         let at = ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5);
         if above {
-            seam.px[c] = RINGS[seam_ring(centre, at, n)];
+            seam.px[c] = RINGS[seam_ring(centres, at, n)];
         } else if crust {
             seam.px[c] = SHELF;
         }
     }
-    seam.seam(centre, SEAM);
+    // With one centre the far seam is its two opposite lines; with several
+    // the last ring (red) is the farthest ground and each centre is crossed.
+    if let [centre] = centres {
+        seam.seam(*centre, SEAM);
+    } else {
+        for &centre in centres {
+            seam.cross(centre, 10, SEAM);
+        }
+    }
     seam.square(offset, side, SQUARE);
     for p in end_plates(h) {
         let Some(at) = p.centroid else {

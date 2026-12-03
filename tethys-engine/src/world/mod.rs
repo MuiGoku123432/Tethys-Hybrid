@@ -82,6 +82,7 @@ impl WorldConfig {
         physical.validate()?;
         let (history, history_bytes): (HistoryParams, _) =
             resolve_section(overrides.section("history"), "history")?;
+        history.validate()?;
         let broad = BroadParams::resolve(overrides)?;
         Ok(WorldConfig {
             spec: WorldSpec::new(seed, map.geometry()?),

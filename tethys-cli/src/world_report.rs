@@ -579,6 +579,21 @@ fn contact_rule(contact: Contact) -> &'static str {
 /// The overlap budget: continental crust consumed under another continent
 /// and the thickening it became.
 fn print_overlap(b: &BreatheReport) {
+    let h = &b.history;
+    println!(
+        "history settings: contact {:?}, overlap {:?}, dispersal.landmass {}, \
+         dispersal.landmasses {}, dispersal.budget {}, dispersal.swirl_deg {}, \
+         dispersal.sideways {}{} [the world-only history section; legacy: Legacy, Keep, 0.55, \
+         1, 0, 0, 0]",
+        h.contact,
+        h.overlap,
+        h.landmass,
+        h.landmasses,
+        h.budget,
+        h.swirl_deg,
+        h.sideways,
+        if h.is_legacy() { " (legacy)" } else { "" }
+    );
     let o = &b.overlap;
     let cell_km2 = b.cell_km * b.cell_km;
     let km3 = |m_cells: f64| m_cells / 1000.0 * cell_km2;
@@ -696,9 +711,10 @@ fn print_far_seam(b: &BreatheReport) {
         "far seam: land {} (domain {:.1} %, far-seam ring over domain {:.2}); continental crust \
          {} (domain {:.1} %, far-seam ring over domain {:.2}); continental plates ending in the \
          far-seam ring {} of {} ({} moving, {} stalled; {} stalled anywhere) [share of each \
-         ring's cells; rings by the larger wrapped axis offset from the supercontinent's centre \
-         (the dispersal centre the history recorded) over half the domain side, the last ring \
-         (0.75-1.00) along the seam lines opposite it; land = coarse structural elevation above \
+         ring's cells; rings by the larger wrapped axis offset from the nearest dispersal centre \
+         (the supercontinent's centre, or each starting landmass's) over half the domain side, \
+         the last ring (0.75-1.00) along the seam lines opposite it (with several centres the \
+         ground farthest from all); land = coarse structural elevation above \
          0 m on the {:.1} km cells (isostasy, flexure, dynamic topography; no swell, no border \
          taper); plates: those owning continental crust at the end, placed at the wrapped \
          centroid of that crust; stalled: realised mean speed under {:.0} mm/yr over the last \

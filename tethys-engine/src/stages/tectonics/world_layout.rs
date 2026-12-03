@@ -7,6 +7,7 @@
 
 use super::TectonicsParams;
 use super::history::{CONTINENTAL, CONTINENTAL_AGE_MYR, OCEANIC};
+use super::history_params::HistoryParams;
 use super::plates::{Cell, Plate};
 use crate::hash::{hash, unit_f32};
 use crate::noise;
@@ -104,6 +105,10 @@ pub(super) struct WorldLayout {
     /// The supercontinent's centre (coarse cells), which its pieces spread
     /// away from while dispersing.
     pub(super) centre: (f64, f64),
+    /// The centre of every starting landmass, `centre` first
+    /// (`history.dispersal.landmasses`; one under the legacy setting): each
+    /// piece disperses from the nearest.
+    pub(super) centres: Vec<(f64, f64)>,
     /// Each plate's speed as a fraction of `speed_max_mm_yr`, kept for the
     /// whole history: 0.3 to 1, most plates fast.
     pub(super) speed: Vec<f64>,
@@ -114,12 +119,23 @@ pub(super) struct WorldLayout {
     pub(super) relict: Relict,
 }
 
-/// The starting layout of the world keyed by `salt` on the n x n torus.
-pub(super) fn layout(salt: u64, n: usize, p: &TectonicsParams) -> WorldLayout {
+/// The starting layout of the world keyed by `salt` on the n x n torus,
+/// with the starting landmass(es) of the `history` dispersal settings.
+pub(super) fn layout(
+    salt: u64,
+    n: usize,
+    p: &TectonicsParams,
+    history: &HistoryParams,
+) -> WorldLayout {
     let side = n as f64;
     let r = |key: u64, i: u64| f64::from(unit_f32(hash(salt, key, 0, 0, i)));
     let centre = (side * r(SALT_SUPER, 0), side * r(SALT_SUPER, 1));
-    let land = supercontinent(salt, n, centre);
+    let centres = landmass_centres(centre, side, usize::from(history.landmasses));
+    let land = if centres.len() == 1 {
+        supercontinent(salt, n, centre, history.landmass)
+    } else {
+        landmasses(salt, n, &centres, history.landmass)
+    };
     let relict = relict_belts(salt, n, &land);
     let seeds = plate_seeds(salt, n, &land);
     let mut owner = plate_owners(salt, n, &seeds);
@@ -190,6 +206,7 @@ pub(super) fn layout(salt: u64, n: usize, p: &TectonicsParams) -> WorldLayout {
         attractors,
         window,
         centre,
+        centres,
         speed,
         dispersal_frac: lo + (hi - lo) * r(SALT_CYCLE, 0),
         relict,
@@ -457,16 +474,106 @@ impl Ellipse {
     }
 }
 
+/// Offsets of the starting landmasses' centres from the first, as shares of
+/// the side, for 1, 2 and 3 landmasses: as far apart as the square torus
+/// allows. Two sit half the side apart on both axes (0.71 of the side);
+/// three at (0, 0), (1/8, 1/2) and (1/2, 1/8), at least 0.515 of the side
+/// from each other (the best of a 48 x 48 grid search for the smallest
+/// pairwise distance).
+const LANDMASS_OFFSETS: [&[(f64, f64)]; 3] = [
+    &[(0.0, 0.0)],
+    &[(0.0, 0.0), (0.5, 0.5)],
+    &[(0.0, 0.0), (0.125, 0.5), (0.5, 0.125)],
+];
+
+/// The centres (coarse cells) of `count` (1 to 3) starting landmasses on the
+/// `side`-cell torus, the first at `centre`.
+pub(super) fn landmass_centres(centre: (f64, f64), side: f64, count: usize) -> Vec<(f64, f64)> {
+    LANDMASS_OFFSETS[count.clamp(1, 3) - 1]
+        .iter()
+        .map(|&(u, v)| {
+            if u == 0.0 && v == 0.0 {
+                centre
+            } else {
+                (
+                    (centre.0 + u * side).rem_euclid(side),
+                    (centre.1 + v * side).rem_euclid(side),
+                )
+            }
+        })
+        .collect()
+}
+
+/// Several starting landmasses (`history.dispersal.landmasses`): every cell
+/// belongs to the landmass whose shape (`cover_scales`, landmass `m` with
+/// its own hashed ellipses) covers it at the smallest scale (ties to the
+/// lower index), and each landmass takes, of its own cells, the ones of
+/// smallest scale (ties to the lower cell) up to its exact share of
+/// `frac` of the domain.
+fn landmasses(salt: u64, n: usize, centres: &[(f64, f64)], frac: f64) -> Vec<bool> {
+    landmass_ids(salt, n, centres, frac)
+        .iter()
+        .map(|&id| id > 0)
+        .collect()
+}
+
+/// [`landmasses`] with each land cell's landmass: its index plus one, 0 for
+/// sea.
+fn landmass_ids(salt: u64, n: usize, centres: &[(f64, f64)], frac: f64) -> Vec<u8> {
+    let k = centres.len();
+    let scales: Vec<Vec<f64>> = centres
+        .iter()
+        .enumerate()
+        .map(|(m, &c)| cover_scales(salt, n, c, m as u64))
+        .collect();
+    let total = ((frac * (n * n) as f64).round() as usize).clamp(1, n * n);
+    let mut mine: Vec<Vec<(f64, usize)>> = vec![Vec::new(); k];
+    for c in 0..n * n {
+        let mut best = (f64::INFINITY, 0);
+        for (m, s) in scales.iter().enumerate() {
+            if s[c] < best.0 {
+                best = (s[c], m);
+            }
+        }
+        mine[best.1].push((best.0, c));
+    }
+    let mut land = vec![0u8; n * n];
+    for (m, cells) in mine.iter_mut().enumerate() {
+        let want = total * (m + 1) / k - total * m / k;
+        cells.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        for &(_, c) in cells.iter().take(want) {
+            land[c] = m as u8 + 1;
+        }
+    }
+    land
+}
+
 /// The supercontinent mask: a union of `SUPER_ELLIPSES` hashed ellipses
 /// around `centre`, evaluated at each cell's warped centre, at the scale that
-/// covers `SUPERCONTINENT_AREA_FRAC` of the domain (cells whose cover scale
-/// is at most the target cell's are land, so ties all fall on the same side).
-fn supercontinent(salt: u64, n: usize, centre: (f64, f64)) -> Vec<bool> {
+/// covers `frac` of the domain (`SUPERCONTINENT_AREA_FRAC` under the legacy
+/// setting; cells whose cover scale is at most the target cell's are land,
+/// so ties all fall on the same side).
+fn supercontinent(salt: u64, n: usize, centre: (f64, f64), frac: f64) -> Vec<bool> {
+    let scale = cover_scales(salt, n, centre, 0);
+    let mut sorted = scale.clone();
+    sorted.sort_by(f64::total_cmp);
+    let target = ((frac * (n * n) as f64).round() as usize).clamp(1, n * n);
+    let cut = sorted[target - 1];
+    scale.iter().map(|&s| s <= cut).collect()
+}
+
+/// Hash index offset of landmass `m`'s ellipses: landmass 0 keeps today's.
+const LANDMASS_HASH_STRIDE: u64 = 1000;
+
+/// Every cell's cover scale of landmass `m`'s shape around `centre`: the
+/// smallest scale at which one of its `SUPER_ELLIPSES` hashed ellipses
+/// covers the cell's warped centre (`Ellipse::cover_scale`).
+fn cover_scales(salt: u64, n: usize, centre: (f64, f64), m: u64) -> Vec<f64> {
     let side = n as f64;
     let r = |i: u64| f64::from(unit_f32(hash(salt, SALT_SUPER, 0, 0, i)));
     let shapes: Vec<Ellipse> = (0..SUPER_ELLIPSES)
         .map(|e| {
-            let q = |i: u64| r(16 + 8 * e + i);
+            let q = |i: u64| r(LANDMASS_HASH_STRIDE * m + 16 + 8 * e + i);
             let a = 1.0 + 2.0 * q(0);
             let b = 0.35 + 0.35 * q(1);
             let angle = std::f64::consts::PI * q(2);
@@ -490,7 +597,7 @@ fn supercontinent(salt: u64, n: usize, centre: (f64, f64)) -> Vec<bool> {
         OUTLINE_WARP_GAIN,
         OUTLINE_WARP_FRAC,
     );
-    let scale: Vec<f64> = (0..n * n)
+    (0..n * n)
         .map(|c| {
             let (wx, wz) = warped(salt, n, c, (SALT_OUTLINE_U, SALT_OUTLINE_V), shape);
             let (dx, dz) = (
@@ -502,12 +609,7 @@ fn supercontinent(salt: u64, n: usize, centre: (f64, f64)) -> Vec<bool> {
                 .map(|e| e.cover_scale(dx, dz))
                 .fold(f64::INFINITY, f64::min)
         })
-        .collect();
-    let mut sorted = scale.clone();
-    sorted.sort_by(f64::total_cmp);
-    let target = ((SUPERCONTINENT_AREA_FRAC * (n * n) as f64).round() as usize).clamp(1, n * n);
-    let cut = sorted[target - 1];
-    scale.iter().map(|&s| s <= cut).collect()
+        .collect()
 }
 
 /// Domain side, in coarse cells, at which the relict belt count is
@@ -666,6 +768,79 @@ fn relict_belts(salt: u64, n: usize, land: &[bool]) -> Relict {
 mod tests {
     use super::*;
 
+    /// Two or three landmasses stand apart and split the area exactly; one
+    /// at the legacy share is today's supercontinent.
+    #[test]
+    fn several_landmasses_stand_apart_and_split_the_area_exactly() {
+        let n = 160;
+        let side = n as f64;
+        let salt = 5;
+        for k in 2..=3usize {
+            let centres = landmass_centres((37.0, 151.0), side, k);
+            assert_eq!(centres.len(), k);
+            for a in 0..k {
+                for b in a + 1..k {
+                    let (dx, dz) = (
+                        wrap_offset(centres[a].0, centres[b].0, side),
+                        wrap_offset(centres[a].1, centres[b].1, side),
+                    );
+                    let d = (dx * dx + dz * dz).sqrt() / side;
+                    assert!(d >= 0.515 - 1e-9, "{k} landmasses: {a}-{b} {d}");
+                }
+            }
+            let frac = 0.4;
+            let ids = landmass_ids(salt, n, &centres, frac);
+            let total = (frac * (n * n) as f64).round() as usize;
+            assert_eq!(ids.iter().filter(|&&id| id > 0).count(), total);
+            assert_eq!(
+                landmasses(salt, n, &centres, frac),
+                ids.iter().map(|&id| id > 0).collect::<Vec<bool>>()
+            );
+            // Each landmass holds its exact share, and nearly all of it lies
+            // nearer its own centre than any other.
+            for m in 0..k {
+                let want = total * (m + 1) / k - total * m / k;
+                let cells: Vec<usize> = (0..n * n).filter(|&c| ids[c] == m as u8 + 1).collect();
+                assert_eq!(cells.len(), want, "{k} landmasses: landmass {m}");
+                let own = cells
+                    .iter()
+                    .filter(|&&c| {
+                        let at = ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5);
+                        let d = |q: usize| {
+                            let (dx, dz) = (
+                                wrap_offset(centres[q].0, at.0, side),
+                                wrap_offset(centres[q].1, at.1, side),
+                            );
+                            dx * dx + dz * dz
+                        };
+                        (0..k).all(|q| d(m) <= d(q))
+                    })
+                    .count();
+                let share = own as f64 / want as f64;
+                assert!(
+                    share > 0.9,
+                    "{k} landmasses: landmass {m} {share} near its centre"
+                );
+            }
+        }
+        let one = landmass_centres((37.0, 151.0), side, 1);
+        assert_eq!(one, vec![(37.0, 151.0)]);
+        let p = TectonicsParams::default();
+        let smaller = HistoryParams {
+            landmass: 0.4,
+            landmasses: 2,
+            ..HistoryParams::default()
+        };
+        let world = layout(salt, n, &p, &smaller);
+        assert_eq!(world.centres.len(), 2);
+        let land: usize = world
+            .plates
+            .iter()
+            .map(|pl| pl.continental_cells().len())
+            .sum();
+        assert!(land as f64 <= 0.4 * (n * n) as f64, "land {land}");
+    }
+
     #[test]
     fn relict_belts_are_smooth_repeatable_and_wrap() {
         let n = 256;
@@ -711,7 +886,7 @@ mod tests {
         let p = TectonicsParams::default();
         for salt in 0..24u64 {
             let (cx, cz) = planned_centre(salt, n);
-            let world = layout(salt, n, &p);
+            let world = layout(salt, n, &p, &HistoryParams::default());
             assert_eq!(world.window, (cx, cz));
             let last = world.attractors.len() - 1;
             assert!(last >= 1, "salt {salt}: no window attractor");
@@ -733,8 +908,9 @@ mod tests {
     fn the_layout_seeds_plates_a_supercontinent_and_attractors() {
         let n = 160;
         let p = TectonicsParams::default();
-        let world = layout(11, n, &p);
+        let world = layout(11, n, &p, &HistoryParams::default());
         assert!((WORLD_PLATES_MIN..=WORLD_PLATES_MAX).contains(&world.plates.len()));
+        assert_eq!(world.centres, vec![world.centre]);
         assert!((2..=ATTRACTORS_MAX as usize + 1).contains(&world.attractors.len()));
         let land: usize = world
             .plates
@@ -752,7 +928,7 @@ mod tests {
         // The supercontinent is shared by several plates, so dispersal splits it.
         let carriers = world.plates.iter().filter(|pl| pl.continental).count();
         assert!(carriers >= 2, "{carriers} continental plates");
-        let again = layout(11, n, &p);
+        let again = layout(11, n, &p, &HistoryParams::default());
         for (a, b) in world.plates.iter().zip(&again.plates) {
             assert_eq!(a.continental_cells(), b.continental_cells());
         }

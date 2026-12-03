@@ -10,6 +10,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::params::ParamError;
+
 /// Bumped whenever the code behind a non-legacy `history` setting changes a
 /// world's bytes with the same parameters; part of the world key
 /// (`world_history` stage) when the section is not the default.
@@ -62,14 +64,80 @@ pub enum OverlapRule {
 }
 
 /// The `history` parameter section (world-only).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+///
+/// The dispersal settings (plan 02.6-03, options for the user to compare;
+/// none is a default) shape where the supercontinent's pieces go. Today every
+/// piece heads straight away from one centre, so the pieces converge on the
+/// seam lines opposite it, pile up there and stall (02.6-FLYOVER-1). Each
+/// setting's legacy value reproduces today's world bit for bit. The keys are
+/// `history.dispersal.*` (flat fields: `--set` takes one dot after the
+/// section).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct HistoryParams {
     /// The contact rule in force.
     pub contact: Contact,
     /// The fate of consumed crust under the proportional contact rule.
     pub overlap: OverlapRule,
+    /// (a) Share of the domain the starting landmass (or all of them
+    /// together) covers, before its rifts open: legacy 0.55. A smaller
+    /// landmass leaves more ocean for its pieces to spread into before they
+    /// meet, at the cost of land: today 0.55 ends at 25-31 % continental
+    /// crust (DEC-P22-06 wants 25-35 % land). Range 0.2-0.6.
+    #[serde(rename = "dispersal.landmass")]
+    pub landmass: f64,
+    /// (b) How many starting landmasses share that area: 1 (legacy), 2 or
+    /// 3, as far apart as the torus allows (`world_layout::landmass_centres`:
+    /// two at half the side on both axes, three about 0.52 of the side apart),
+    /// the area split exactly between them, each with its own hashed shape.
+    /// Every piece disperses from the centre of the landmass nearest it, so
+    /// pieces meet along the lines between landmasses instead of one far
+    /// seam.
+    #[serde(rename = "dispersal.landmasses")]
+    pub landmasses: u8,
+    /// (c) Drift budget: a piece stops dispersing once it has travelled this
+    /// share of half the domain side (or once its continental centroid is
+    /// within `DISPERSAL_SEAM_NEAR` of the far seam), and drifts freely and
+    /// slowly from then on (its hashed heading at
+    /// `history::FREE_DRIFT_SPEED` of the top speed) until convergence. 0
+    /// (legacy) is no budget. Range 0-1; 0.4-0.6 ends dispersal well before
+    /// the far seam for most pieces.
+    #[serde(rename = "dispersal.budget")]
+    pub budget: f64,
+    /// (d) Swirl: every dispersing piece's heading turns by this many
+    /// degrees from straight away from its centre (anticlockwise in x, z),
+    /// so the pieces spiral out and pieces from opposite sides reach the far
+    /// seam at different places instead of the same one. 0 (legacy). Range
+    /// -80 to 80.
+    #[serde(rename = "dispersal.swirl_deg")]
+    pub swirl_deg: f64,
+    /// (d) Sideways drift: every dispersing piece's heading gains a hashed
+    /// sideways component of up to this share of its outward one (each piece
+    /// its own, -1 to 1 times this), so neighbours fan out. 0 (legacy).
+    /// Range 0-1 (1 turns a heading by up to 45 degrees).
+    #[serde(rename = "dispersal.sideways")]
+    pub sideways: f64,
 }
+
+impl Default for HistoryParams {
+    fn default() -> HistoryParams {
+        HistoryParams {
+            contact: Contact::default(),
+            overlap: OverlapRule::default(),
+            landmass: super::world_layout::SUPERCONTINENT_AREA_FRAC,
+            landmasses: 1,
+            budget: 0.0,
+            swirl_deg: 0.0,
+            sideways: 0.0,
+        }
+    }
+}
+
+/// A piece of the supercontinent stops dispersing (`budget`) once its
+/// continental centroid is this far from its dispersal centre, as a share of
+/// half the side (the larger wrapped axis offset; the far-seam ring starts at
+/// 0.75), whatever it has travelled.
+pub const DISPERSAL_SEAM_NEAR: f64 = 0.8;
 
 impl HistoryParams {
     /// Whether every setting has its legacy value: the world history is
@@ -77,6 +145,31 @@ impl HistoryParams {
     /// section out.
     pub fn is_legacy(&self) -> bool {
         *self == HistoryParams::default()
+    }
+
+    /// Checks the dispersal settings' ranges.
+    pub fn validate(&self) -> Result<(), ParamError> {
+        let ranges = [
+            ("dispersal.landmass", self.landmass, 0.2, 0.6),
+            ("dispersal.landmasses", f64::from(self.landmasses), 1.0, 3.0),
+            ("dispersal.budget", self.budget, 0.0, 1.0),
+            ("dispersal.swirl_deg", self.swirl_deg, -80.0, 80.0),
+            ("dispersal.sideways", self.sideways, 0.0, 1.0),
+        ];
+        for (name, v, lo, hi) in ranges {
+            if !(lo..=hi).contains(&v) {
+                return Err(ParamError {
+                    field: format!("history.{name}"),
+                    message: format!("must be within {lo}..={hi}, got {v}"),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// The swirl in radians.
+    pub fn swirl_rad(&self) -> f64 {
+        self.swirl_deg.to_radians()
     }
 }
 
@@ -103,6 +196,48 @@ mod tests {
         let (p, _) = resolve_section::<HistoryParams>(overrides.section("history"), "history")
             .expect("resolves");
         assert_eq!(p.overlap, OverlapRule::Cap);
+    }
+
+    #[test]
+    fn dispersal_settings_parse_validate_and_leave_legacy_alone() {
+        let mut overrides = Overrides::default();
+        for (k, v) in [
+            ("history.dispersal.landmass", "0.4"),
+            ("history.dispersal.landmasses", "3"),
+            ("history.dispersal.budget", "0.5"),
+            ("history.dispersal.swirl_deg", "30"),
+            ("history.dispersal.sideways", "0.5"),
+        ] {
+            overrides.set(k, v).expect("valid");
+        }
+        let (p, _) = resolve_section::<HistoryParams>(overrides.section("history"), "history")
+            .expect("resolves");
+        assert_eq!(
+            (p.landmass, p.landmasses, p.budget, p.swirl_deg, p.sideways),
+            (0.4, 3, 0.5, 30.0, 0.5)
+        );
+        assert!(!p.is_legacy());
+        p.validate().expect("in range");
+        let bad = HistoryParams {
+            landmasses: 4,
+            ..HistoryParams::default()
+        };
+        assert_eq!(
+            bad.validate().expect_err("out of range").field,
+            "history.dispersal.landmasses"
+        );
+        // Spelling out the legacy values keeps the section legacy.
+        let mut same = Overrides::default();
+        same.set("history.dispersal.landmass", "0.55")
+            .expect("valid");
+        same.set("history.dispersal.landmasses", "1")
+            .expect("valid");
+        let (p, _) =
+            resolve_section::<HistoryParams>(same.section("history"), "history").expect("resolves");
+        assert!(p.is_legacy());
+        HistoryParams::default()
+            .validate()
+            .expect("legacy is valid");
     }
 
     #[test]

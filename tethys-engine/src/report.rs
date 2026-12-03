@@ -2114,6 +2114,7 @@ mod tests {
             history: crate::stages::tectonics::HistoryParams::default(),
             overlap: crate::stages::tectonics::history::OverlapBudget::default(),
             supercontinent_centre: (0.0, 0.0),
+            dispersal_centres: vec![(0.0, 0.0)],
             convergence_start: None,
             slab_stall: None,
         }

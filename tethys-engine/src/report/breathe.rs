@@ -685,15 +685,22 @@ pub fn convergence_move(
 /// last ring (0.75-1) is the far seam, opposite the supercontinent's centre.
 pub const SEAM_RING_EDGES: [f64; 4] = [0.25, 0.5, 0.75, 1.0];
 
-/// The far-seam ring (0..=3) of domain point `at` around `centre` on the
-/// `n`-cell torus: its larger wrapped axis offset from the centre over half
-/// the side (square rings, so the four rings tile the torus and the last one
-/// is the band along both seam lines opposite the centre).
-pub fn seam_ring(centre: (f64, f64), at: (f64, f64), n: usize) -> usize {
+/// The far-seam ring (0..=3) of domain point `at` around `centres` (the
+/// dispersal centres; one under the legacy setting) on the `n`-cell torus:
+/// its larger wrapped axis offset from the nearest centre over half the
+/// side (square rings, so with one centre the four rings tile the torus and
+/// the last one is the band along both seam lines opposite it; with several
+/// the last ring is the ground farthest from every centre).
+pub fn seam_ring(centres: &[(f64, f64)], at: (f64, f64), n: usize) -> usize {
     let side = n as f64;
-    let d = wrap_offset(centre.0, at.0, side)
-        .abs()
-        .max(wrap_offset(centre.1, at.1, side).abs())
+    let d = centres
+        .iter()
+        .map(|centre| {
+            wrap_offset(centre.0, at.0, side)
+                .abs()
+                .max(wrap_offset(centre.1, at.1, side).abs())
+        })
+        .fold(f64::INFINITY, f64::min)
         / (0.5 * side);
     SEAM_RING_EDGES
         .iter()
@@ -799,11 +806,11 @@ fn ratio(a: f64, b: f64) -> f64 {
 }
 
 /// The share of each far-seam ring's cells that `mask` holds, around
-/// `centre` on the `n`-cell torus, and its share of the whole domain.
-pub fn ring_shares(mask: &[bool], n: usize, centre: (f64, f64)) -> ([f64; 4], f64) {
+/// `centres` on the `n`-cell torus, and its share of the whole domain.
+pub fn ring_shares(mask: &[bool], n: usize, centres: &[(f64, f64)]) -> ([f64; 4], f64) {
     let (mut cells, mut set) = ([0usize; 4], [0usize; 4]);
     for (c, &on) in mask.iter().enumerate().take(n * n) {
-        let k = seam_ring(centre, ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5), n);
+        let k = seam_ring(centres, ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5), n);
         cells[k] += 1;
         set[k] += usize::from(on);
     }
@@ -817,11 +824,11 @@ pub fn ring_shares(mask: &[bool], n: usize, centre: (f64, f64)) -> ([f64; 4], f6
 /// the coarse domain grid.
 pub fn far_seam(h: &WorldHistory, sea_land: &[bool]) -> FarSeam {
     let n = h.n;
-    let centre = h.supercontinent_centre;
-    let (land, land_mean) = ring_shares(sea_land, n, centre);
-    let (crust, crust_mean) = ring_shares(&continental_land(h), n, centre);
+    let centres = &h.dispersal_centres[..];
+    let (land, land_mean) = ring_shares(sea_land, n, centres);
+    let (crust, crust_mean) = ring_shares(&continental_land(h), n, centres);
     let ends = end_plates(h);
-    let far = |p: &&EndPlate| p.centroid.is_some_and(|at| seam_ring(centre, at, n) == 3);
+    let far = |p: &&EndPlate| p.centroid.is_some_and(|at| seam_ring(centres, at, n) == 3);
     FarSeam {
         land,
         land_mean,
@@ -1142,7 +1149,7 @@ mod tests {
         // from the centre: x = 30 and z = 30. Land on the two columns either
         // side of x = 30, every row.
         let land: Vec<bool> = (0..n * n).map(|c| (29..31).contains(&(c % n))).collect();
-        let (shares, mean) = ring_shares(&land, n, centre);
+        let (shares, mean) = ring_shares(&land, n, &[centre]);
         assert_eq!(&shares[..3], &[0.0, 0.0, 0.0]);
         assert!(shares[3] > 0.0);
         assert!((mean - 2.0 / 40.0).abs() < 1e-12);
@@ -1154,20 +1161,25 @@ mod tests {
         let near: Vec<bool> = (0..n * n)
             .map(|c| (8..12).contains(&(c % n)) && (8..12).contains(&(c / n)))
             .collect();
-        let (shares, _) = ring_shares(&near, n, centre);
+        let (shares, _) = ring_shares(&near, n, &[centre]);
         assert!(shares[0] > 0.0 && shares[1..].iter().all(|&s| s == 0.0));
+        // With a second centre on the old far seam part of that land is
+        // near a centre, and the farthest ground lies between the two.
+        let (shares, _) = ring_shares(&land, n, &[centre, (30.0, 30.0)]);
+        assert!(shares[0] > 0.0, "{shares:?}");
+        assert_eq!(seam_ring(&[centre, (30.0, 30.0)], (30.5, 10.5), n), 3);
     }
 
     #[test]
     fn far_seam_rings_wrap_across_the_edge() {
         let n = 40;
         // 1.5 cells west of the centre across the edge: the first ring.
-        assert_eq!(seam_ring((1.0, 1.0), (39.5, 1.0), n), 0);
+        assert_eq!(seam_ring(&[(1.0, 1.0)], (39.5, 1.0), n), 0);
         // 20.5 cells east is 19.5 west across the wrap: 0.975 of half the
         // side, the far seam.
-        assert_eq!(seam_ring((1.0, 1.0), (21.5, 1.0), n), 3);
+        assert_eq!(seam_ring(&[(1.0, 1.0)], (21.5, 1.0), n), 3);
         // The larger axis offset decides: 6 east and 12 south is 0.6.
-        assert_eq!(seam_ring((1.0, 1.0), (7.0, 13.0), n), 2);
+        assert_eq!(seam_ring(&[(1.0, 1.0)], (7.0, 13.0), n), 2);
         // A plate's cells either side of the edge average to the edge.
         let tau = std::f64::consts::TAU;
         let xs = [0.5, 1.5, 38.5, 39.5];
