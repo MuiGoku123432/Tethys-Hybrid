@@ -160,13 +160,7 @@ pub fn write(world: &World, dir: &Path) -> Result<(), String> {
     onsets.write(&dir.join(format!("s{seed}_onsets.png")))?;
 
     let options = cut_options(&land, n, cell_km, (offset, side, band));
-    for (option, name) in options.iter().zip(["a", "b", "c", "d"]) {
-        let Some(o) = option else {
-            println!(
-                "cut option ({name}): none [no window up to the domain side slices no continent]"
-            );
-            continue;
-        };
+    for (o, name) in options.iter().zip(["a", "b", "c", "d"]) {
         print_option(name, o, cell_km);
         let mut canvas = Canvas::new(n);
         base(&mut canvas, o.offset, o.side);
@@ -212,7 +206,7 @@ fn sliced_continents(id: &[u32], n: usize, o: &CutOption, band: usize) -> Vec<bo
 fn print_option(name: &str, o: &CutOption, cell_km: f64) {
     println!(
         "cut option ({name}): {}; window {} cells ({:.0} km) a side at domain cell ({}, {}); {} \
-         continents sliced, {} drowned; land {:.1} % of the window, submerged {:.1} % of its \
+         continents sliced ({:.0} km2), {} drowned; land {:.1} % of the window, submerged {:.1} % of its \
          continental crust; land spread middle {:.1} %, rim {:.1} %, ratio {:.2} [continental \
          crust of the history on the coarse cells; sliced: a continent of at least 40000 km2 \
          with a cell in the window, not wholly inside its inner square (inside the border band); \
@@ -225,6 +219,7 @@ fn print_option(name: &str, o: &CutOption, cell_km: f64) {
         o.offset.0,
         o.offset.1,
         o.sliced,
+        o.sliced_km2,
         o.drowned,
         100.0 * o.land_share,
         100.0 * o.submerged_share,

@@ -31,6 +31,8 @@ pub struct CutOption {
     /// inner square; and continents drowned whole by option (c).
     pub sliced: usize,
     pub drowned: usize,
+    /// Whole area of the sliced continents, km2.
+    pub sliced_km2: f64,
     /// Continental share of the window that stays land: inside the inner
     /// square and not drowned.
     pub land_share: f64,
@@ -130,6 +132,7 @@ struct Field {
     cells: Vec<Vec<usize>>,
     blocks: Vec<Sums>,
     block: usize,
+    cell_km2: f64,
 }
 
 impl Field {
@@ -169,6 +172,7 @@ impl Field {
             cells,
             blocks: per.iter().map(|v| Sums::new(v, nb)).collect(),
             block,
+            cell_km2: cell_km * cell_km,
         }
     }
 
@@ -207,6 +211,16 @@ impl Field {
             .collect()
     }
 
+    /// Cells of the continents `places` marks sliced.
+    fn sliced_cells(&self, places: &[Place]) -> usize {
+        places
+            .iter()
+            .zip(&self.cells)
+            .filter(|&(&p, _)| p == Place::Sliced)
+            .map(|(_, c)| c.len())
+            .sum()
+    }
+
     /// Measures the window, drowning the continents `drown` marks.
     fn measure(
         &self,
@@ -240,11 +254,13 @@ impl Field {
         let rim_kept = kept - middle_land.min(kept);
         let rim_cells = cells - (mid * mid) as f64;
         let places = self.placement(offset, side);
+        let sliced_cells = self.sliced_cells(&places);
         CutOption {
             offset,
             side,
             sliced: places.iter().filter(|&&p| p == Place::Sliced).count(),
             drowned: drown.iter().filter(|&&d| d).count(),
+            sliced_km2: sliced_cells as f64 * self.cell_km2,
             land_share: f64::from(kept) / cells,
             submerged_share: if window_land > 0 {
                 f64::from(window_land - inner_land + drowned_inner) / f64::from(window_land)
@@ -267,26 +283,25 @@ enum Place {
 
 /// The four cuts of the read-out on the continental `land` of the `n` x `n`
 /// domain of `cell_km` cells, for a playable square of `side` cells today at
-/// `today` with a border band of `band` cells, the planned window centred at
-/// `planned`:
+/// `today` with a border band of `band` cells. The candidate windows are
+/// every side from `side` up to the domain in `SIZE_STEP_CELLS` steps at
+/// every offset in `SEARCH_STEP_CELLS` steps.
 ///
 /// - (a) today's window;
-/// - (b) straddling continents kept wholly in: the smallest window, from
-///   `side` up to the domain in `SIZE_STEP_CELLS` steps, that slices no
-///   continent, nearest today's centre;
+/// - (b) straddling continents kept wholly in: the candidate that slices the
+///   least continental crust (none when any candidate slices nothing), the
+///   smallest such, nearest today's centre;
 /// - (c) straddling continents kept wholly out: today's window with every
 ///   sliced continent drowned;
-/// - (d) a spread term: among the windows that slice no continent (every
-///   size of (b)), the one with the least middle/rim ratio and a land share
+/// - (d) a spread term: among the candidates that slice no more continental
+///   crust than (b), the one with the least middle/rim ratio and a land share
 ///   in `LAND_BAND`, else with at least today's land share, else any.
-///
-/// (b) and (d) are `None` when no window slices no continent.
 pub fn cut_options(
     land: &[bool],
     n: usize,
     cell_km: f64,
     (today, side, band): ((usize, usize), usize, usize),
-) -> [Option<CutOption>; 4] {
+) -> [CutOption; 4] {
     let field = Field::new(land, n, cell_km, band);
     let none = vec![false; field.cells.len()];
     let a = field.measure(today, side, &none, "today's cut".to_owned());
@@ -304,22 +319,19 @@ pub fn cut_options(
     let half = |s: usize| 0.5 * s as f64;
     let centre_of = |o: (usize, usize), s: usize| (o.0 as f64 + half(s), o.1 as f64 + half(s));
     let today_centre = centre_of(today, side);
-    let mut valid: Vec<((usize, usize), usize)> = Vec::new();
+    // Every candidate with the continental cells it slices.
+    let mut candidates: Vec<((usize, usize), usize, usize)> = Vec::new();
     let mut size = side;
     while size <= n {
         for oz in (0..n).step_by(SEARCH_STEP_CELLS) {
             for ox in (0..n).step_by(SEARCH_STEP_CELLS) {
-                if field
-                    .placement((ox, oz), size)
-                    .iter()
-                    .all(|&p| p != Place::Sliced)
-                {
-                    valid.push(((ox, oz), size));
-                }
+                let places = field.placement((ox, oz), size);
+                candidates.push(((ox, oz), size, field.sliced_cells(&places)));
             }
         }
         size += SIZE_STEP_CELLS;
     }
+    let least = candidates.iter().map(|c| c.2).min().unwrap_or(0);
     let distance = |o: (usize, usize), s: usize| {
         let (x, z) = centre_of(o, s);
         let (dx, dz) = (
@@ -328,30 +340,34 @@ pub fn cut_options(
         );
         libm::hypot(dx, dz)
     };
-    let b = valid
+    let (bs, bd, bo) = candidates
         .iter()
-        .map(|&(o, s)| (s, distance(o, s), o))
+        .filter(|c| c.2 == least)
+        .map(|&(o, s, _)| (s, distance(o, s), o))
         .min_by(|p, q| {
             p.0.cmp(&q.0)
                 .then(p.1.total_cmp(&q.1))
                 .then((p.2.1, p.2.0).cmp(&(q.2.1, q.2.0)))
         })
-        .map(|(s, d, o)| {
-            field.measure(
-                o,
-                s,
-                &none,
-                format!(
-                    "smallest unsliced window ({} of {} cells a side), centre {:.0} km from today's",
-                    s,
-                    side,
-                    d * cell_km
-                ),
-            )
-        });
-    let measured: Vec<CutOption> = valid
+        .unwrap_or((side, 0.0, today));
+    let b = field.measure(
+        bo,
+        bs,
+        &none,
+        format!(
+            "smallest window slicing the least continental crust ({:.0} km2{}), {} of {} cells \
+             a side, centre {:.0} km from today's",
+            least as f64 * cell_km * cell_km,
+            if least == 0 { ", none sliced" } else { "" },
+            bs,
+            side,
+            bd * cell_km
+        ),
+    );
+    let measured: Vec<CutOption> = candidates
         .iter()
-        .map(|&(o, s)| field.measure(o, s, &none, String::new()))
+        .filter(|c| c.2 <= least)
+        .map(|&(o, s, _)| field.measure(o, s, &none, String::new()))
         .collect();
     let pick = |ok: &dyn Fn(&CutOption) -> bool| {
         measured
@@ -365,10 +381,14 @@ pub fn cut_options(
             })
             .cloned()
     };
+    let scope = format!(
+        "the windows slicing at most {:.0} km2",
+        least as f64 * cell_km * cell_km
+    );
     let d = pick(&|o| (LAND_BAND.0..=LAND_BAND.1).contains(&o.land_share))
         .map(|mut o| {
             o.note = format!(
-                "least middle/rim of the unsliced windows with land {:.0}-{:.0} %",
+                "least middle/rim of {scope} with land {:.0}-{:.0} %",
                 100.0 * LAND_BAND.0,
                 100.0 * LAND_BAND.1
             );
@@ -377,8 +397,8 @@ pub fn cut_options(
         .or_else(|| {
             pick(&|o| o.land_share >= a.land_share).map(|mut o| {
                 o.note = format!(
-                    "least middle/rim of the unsliced windows with land at least today's {:.1} % \
-                     (none in {:.0}-{:.0} %)",
+                    "least middle/rim of {scope} with land at least today's {:.1} % (none in \
+                     {:.0}-{:.0} %)",
                     100.0 * a.land_share,
                     100.0 * LAND_BAND.0,
                     100.0 * LAND_BAND.1
@@ -389,14 +409,14 @@ pub fn cut_options(
         .or_else(|| {
             pick(&|_| true).map(|mut o| {
                 o.note = format!(
-                    "least middle/rim of the unsliced windows (none with land at least today's \
-                     {:.1} %)",
+                    "least middle/rim of {scope} (none with land at least today's {:.1} %)",
                     100.0 * a.land_share
                 );
                 o
             })
-        });
-    [Some(a), b, Some(c), d]
+        })
+        .unwrap_or_else(|| b.clone());
+    [a, b, c, d]
 }
 
 /// Whether domain cell `c` lies in the window at `offset` of `side` cells,
@@ -452,15 +472,11 @@ mod tests {
         // one across the east edge.
         let land = mask(n, &[(20, 20, 40, 40), (55, 20, 75, 40)]);
         let [a, b, c, d] = cut_options(&land, n, CELL_KM, ((0, 0), 64, 4));
-        let a = a.expect("today");
         assert_eq!(a.sliced, 1);
-        let c = c.expect("drowned");
+        assert_eq!(a.sliced_km2, 400.0 * CELL_KM * CELL_KM);
         assert_eq!(c.drowned, 1);
         assert!(c.land_share < a.land_share);
-        let b = b.expect("an unsliced window exists");
-        assert_eq!(b.sliced, 0);
-        assert_eq!(b.side, 64);
-        let d = d.expect("an unsliced window exists");
+        assert_eq!((b.sliced, b.side), (0, 64));
         assert_eq!(d.sliced, 0);
     }
 }
