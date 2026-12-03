@@ -140,11 +140,12 @@ Needs 02.6 (moving plates), because convergence is the source of belt uplift.
    - Reads U and K, plus epochs if 7.4 Q6 is accepted. It only has to rank uplift maps correctly; lakes, sediment and channel width stay in Phase 3.
    - A diagnostic, not part of creation. It writes a preview height field and a render that every later flyover shows beside the uneroded world.
    - It is the first piece of Phase 3's solver, not throwaway code.
-   - **Threshold-slope limit from the start (user requirement, 2026-12-02).**
-     - After each implicit step, no cell may stand above its lowest neighbour by more than tan(θc) times their distance. θc is a setting, starting near 30-35° at the 3.2 km grid, reviewed at the first preview flyover.
-     - Without it, n = 1 with rates of 5-5,000 m/Myr gives needles where U/K is high and flats elsewhere.
-     - The limit is how relief saturates in the preview: past the cap, surplus uplift becomes erosion rate, not height (findings section 2).
-     - The report states the share of land at the limit by setting.
+   - **Relief limit from the start (user requirement, 2026-12-02; amended by DEC-P25-09).**
+     - The limit is stated as **local relief per 10 km window, starting at 1,500 m real** (the findings' cap, section 2).
+     - On the grid it is enforced as the equivalent cell-to-cell angle: about 10° at 3.2 km (about 560 m per step). The angle is derived from the 10 km relief and the grid spacing, so it scales when the spacing changes.
+     - A 30-35° hillslope angle is not used: between 3.2 km cells it allows about 1,850 m per step and would never bind.
+     - Without the limit, n = 1 with rates of 5-5,000 m/Myr gives needles where U/K is high and flats elsewhere. With it, surplus uplift past the cap becomes erosion rate, not height.
+     - The report states the share of land at the limit by setting, and the measured 10 km relief, to confirm that the limit binds where it should.
    - Height and rate combine under 7.5, so height is never counted twice.
 3. **Erodibility audit and classes by setting.**
    - Audit how the existing layer is assigned (today's range is 0.1-10).
@@ -183,7 +184,7 @@ Needs 02.6 (moving plates), because convergence is the source of belt uplift.
 | 7 | Preview grid and time budget | **3.2 km grid (about 2.4 M cells). At most 2 minutes per world on 4 workers, about 10 % of the 12-20 min creation target (DEC-P25-03).** Diagnostic only, never in creation. | The published fast-solver timings are 8-34 s for 1-4 M cells (Python with numba). A Rust implicit solver with routing should fit in 2 minutes for a few epochs and a few hundred steps. If it doesn't, the first plan reports it and drops to a 6.4 km grid rather than growing the budget. |
 | 8 | Still unread | **A short reading task inside 02.7 plan 2, not a blocker:** Braun and Willett's own timings (needed to confirm the budget); Schott 2023's body and its MIT code, for the fast drainage-area approximation that could speed routing; a source for arc and plateau-interior rates before plan 3 fixes those classes. | None of them changes the order or the solver choice. The arc and plateau rates only refine class values. |
 
-### 7.5 Proposed decision: how heights and rates combine without counting height twice (DEC-P25-09, for the user)
+### 7.5 Decision: how heights and rates combine without counting height twice (DEC-P25-09, accepted by the user 2026-12-02 with amendments)
 
 **The risk.** The tectonic height already contains past uplift: the body comes from thickening, and the folds from `fold_relief`. Adding U times the whole history on top would count that uplift twice. Applying U for an open-ended time would let the rate, not the tectonics, set the body height.
 
@@ -194,7 +195,10 @@ Needs 02.6 (moving plates), because convergence is the source of belt uplift.
    - After the run, the preview's height smoothed over about 40 km is pinned back to the tectonic height smoothed the same way. The body never gains or loses anything from the rate.
    - Short wavelengths keep what U/K and the threshold slope carved.
    - The report states the size of that correction, as the median and p90 per setting. A large correction means T or the class rates are off.
-3. **This stays true in Phase 3.** Full erosion uses the same split, with rebound added in the loop. This matches the existing rule in `uplift.rs` ("Phase 3 must apply only the rate") and the Phase 3 sources ("apply present-day rock uplift over an explicit modelled interval").
+   - **In the preview the pin-back is a post-step.** The report states how many pits (closed depressions) and reversed river reaches (receivers that end up higher than their donors) it creates, as counts and as a share of channel cells. A post-step can break drainage, and these numbers show how much it did.
+3. **This stays true in Phase 3.** Full erosion uses the same split, with rebound added in the loop. **In Phase 3 the correction is applied inside the erosion loop as an adjustment to the uplift rate**, not as a post-step, so drainage stays valid at every step. This matches the existing rule in `uplift.rs` ("Phase 3 must apply only the rate") and the Phase 3 sources ("apply present-day rock uplift over an explicit modelled interval").
+
+**Interiors are bounded.** Interior relief is bounded by the background rate times T: 5-30 m/Myr over 10 Myr gives 50-300 m. If interiors read flat at the first preview flyover, the two levers are the background rate class and T, in that order (raising T costs time on every world). Changing them is a flyover decision, not a silent retune.
 
 **Why 10 Myr:**
 - **Long enough for both looks.** Active belts (1,000-5,000 m/Myr) reach threshold, steady-state relief well inside it, so their look is set by U/K and θc, not by T. A belt that stopped converging 5 Myr ago still shows as transient, with a rounded upper part over steep lower reaches.
