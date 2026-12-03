@@ -1,6 +1,6 @@
 # Replan: improving the kinematic engine (proposal, 2026-12-02)
 
-**Status: reviewed by the user 2026-12-02 (answers in section 6; recorded as DEC-P25-05 and DEC-P25-06).** Section 6 overrides sections 1-5 where they differ. **Section 7 (the uplift budget, 2026-12-02) is a proposal not yet reviewed;** it revises the 02.7 and 02.8 outlines in section 3. It follows the 02.5 no-go (DEC-P25-04). Source: the read-only audit of 2026-12-02 (02.4-SURVEY.md, the 02.1-02.4 flyover notes, 02.5-SPIKE.md and the code). Code line numbers are from that audit.
+**Status: reviewed by the user 2026-12-02 (answers in section 6; recorded as DEC-P25-05 and DEC-P25-06).** Section 6 overrides sections 1-5 where they differ. **Section 7 (the uplift budget) is approved in direction by the user (2026-12-02, DEC-P25-08)**, and its eight recommendations are accepted. Final sign-off on the 02.7 plans waits for the 02.6 contact-rule flyover. Section 7 revises the 02.7 and 02.8 outlines in section 3. It follows the 02.5 no-go (DEC-P25-04). Source: the read-only audit of 2026-12-02 (02.4-SURVEY.md, the 02.1-02.4 flyover notes, 02.5-SPIKE.md and the code). Code line numbers are from that audit.
 
 ## 1. The decision to reopen: "the kinematic rule is not re-tuned"
 
@@ -116,7 +116,7 @@ The old 02.8 (strength that weakens with strain and heals), now applied to the s
 7. **Change to 02.6:** a three-seed flyover right after the contact rule (step 2), before the dispersal and attractor work; the remaining steps are re-ranked from what it shows.
 8. Go ahead with the measure-only plan once the thin-sheet carry-over reports byte-identical; stop after the "before" numbers and renders.
 
-## 7. Proposal: the uplift budget (2026-12-02, not reviewed, nothing built)
+## 7. The uplift budget (approved in direction 2026-12-02, DEC-P25-08; 02.7 plans signed off after the 02.6 flyover; nothing built)
 
 Source: `.planning/research/2026-12-02-uplift-budget-findings.md` (tags M measured, S read, D abstract only, E judgement). It doesn't change 02.6.
 
@@ -140,6 +140,12 @@ Needs 02.6 (moving plates), because convergence is the source of belt uplift.
    - Reads U and K, plus epochs if 7.4 Q6 is accepted. It only has to rank uplift maps correctly; lakes, sediment and channel width stay in Phase 3.
    - A diagnostic, not part of creation. It writes a preview height field and a render that every later flyover shows beside the uneroded world.
    - It is the first piece of Phase 3's solver, not throwaway code.
+   - **Threshold-slope limit from the start (user requirement, 2026-12-02).**
+     - After each implicit step, no cell may stand above its lowest neighbour by more than tan(θc) times their distance. θc is a setting, starting near 30-35° at the 3.2 km grid, reviewed at the first preview flyover.
+     - Without it, n = 1 with rates of 5-5,000 m/Myr gives needles where U/K is high and flats elsewhere.
+     - The limit is how relief saturates in the preview: past the cap, surplus uplift becomes erosion rate, not height (findings section 2).
+     - The report states the share of land at the limit by setting.
+   - Height and rate combine under 7.5, so height is never counted twice.
 3. **Erodibility audit and classes by setting.**
    - Audit how the existing layer is assigned (today's range is 0.1-10).
    - Set classes:
@@ -164,7 +170,7 @@ Needs 02.6 (moving plates), because convergence is the source of belt uplift.
 - **Rift shoulders**, if they don't fit 02.7: a few hundred metres persisting on old margins.
 - Alongside the items already planned there: rift inversion, reactivated belts, domes with life cycles (intraplate findings), along-belt variation, fold grain, foothills and passes.
 
-### 7.4 The eight open questions: recommendations
+### 7.4 The eight open questions: recommendations (all accepted by the user 2026-12-02)
 
 | # | Question | Recommendation | Why |
 |---|---|---|---|
@@ -176,3 +182,32 @@ Needs 02.6 (moving plates), because convergence is the source of belt uplift.
 | 6 | One uplift map or epochs? | **Epochs: 3-5 per world, from the tectonic history's deformation age.** Put them in the data format in plan 1 even if 02.7 fills only the active epoch. | Timing is one of the main look levers: rising fronts against rounded old ridges, canyons cut back into late plateaus. Epochs rule out the analytical solver, which the implicit choice already does. Fixing the format first avoids a world-key and format change later. |
 | 7 | Preview grid and time budget | **3.2 km grid (about 2.4 M cells). At most 2 minutes per world on 4 workers, about 10 % of the 12-20 min creation target (DEC-P25-03).** Diagnostic only, never in creation. | The published fast-solver timings are 8-34 s for 1-4 M cells (Python with numba). A Rust implicit solver with routing should fit in 2 minutes for a few epochs and a few hundred steps. If it doesn't, the first plan reports it and drops to a 6.4 km grid rather than growing the budget. |
 | 8 | Still unread | **A short reading task inside 02.7 plan 2, not a blocker:** Braun and Willett's own timings (needed to confirm the budget); Schott 2023's body and its MIT code, for the fast drainage-area approximation that could speed routing; a source for arc and plateau-interior rates before plan 3 fixes those classes. | None of them changes the order or the solver choice. The arc and plateau rates only refine class values. |
+
+### 7.5 Proposed decision: how heights and rates combine without counting height twice (DEC-P25-09, for the user)
+
+**The risk.** The tectonic height already contains past uplift: the body comes from thickening, and the folds from `fold_relief`. Adding U times the whole history on top would count that uplift twice. Applying U for an open-ended time would let the rate, not the tectonics, set the body height.
+
+**Proposed rule:**
+1. **The tectonic height owns the body (long wavelengths).** The preview starts from the tectonic height: body from thickening, plus the capped local relief and `fold_relief`, as the relief stage writes them today.
+2. **The rate owns relief (short wavelengths), over one fixed interval.**
+   - The preview applies rock uplift U and erosion together over a stated interval **T = 10 Myr ending at the present** (`preview.interval_myr`, default 10).
+   - After the run, the preview's height smoothed over about 40 km is pinned back to the tectonic height smoothed the same way. The body never gains or loses anything from the rate.
+   - Short wavelengths keep what U/K and the threshold slope carved.
+   - The report states the size of that correction, as the median and p90 per setting. A large correction means T or the class rates are off.
+3. **This stays true in Phase 3.** Full erosion uses the same split, with rebound added in the loop. This matches the existing rule in `uplift.rs` ("Phase 3 must apply only the rate") and the Phase 3 sources ("apply present-day rock uplift over an explicit modelled interval").
+
+**Why 10 Myr:**
+- **Long enough for both looks.** Active belts (1,000-5,000 m/Myr) reach threshold, steady-state relief well inside it, so their look is set by U/K and θc, not by T. A belt that stopped converging 5 Myr ago still shows as transient, with a rounded upper part over steep lower reaches.
+- **Short enough that the history still matters.** Background land (5-30 m/Myr) moves only 50-300 m, so cratons and platforms keep their tectonic shape. A dead belt is not worn flat inside the window: plain stream power takes 1-10 Myr, and the residual rate and hard bands slow that.
+- **It matches the history's timing.** It equals one `motion_windows` window, so the last window's convergence and the preview interval describe the same time.
+- **K is set to match T.** The base erodibility is set so the median active-belt basin reaches steady state in about half of T (5 Myr). The report gives the share of active land at steady state. Changing T means re-checking that.
+
+**How it interacts with the epochs (Q6):**
+- An epoch is a rate with a start and an end, from the history's deformation ages. The data format keeps every epoch of the history.
+- The preview uses only the part of each epoch that overlaps the last 10 Myr. That gives at most 3-5 slices inside T, with boundaries at each cell's own convergence start or stop ages, which are continuous, not 10 Myr steps.
+- Older epochs act on the preview only through what they left behind:
+  - the tectonic height (body and capped relief);
+  - the erodibility classes and fabric;
+  - for relict belts, a residual rate inside T (02.8).
+  They are not replayed. Replaying them would count their uplift twice, because the tectonic height already holds it.
+- If Phase 3 later wants longer transient looks, such as a late plateau with canyons cut back far from its edges, T can grow. The re-anchoring of the body (rule 2) keeps that safe, at the cost of time.

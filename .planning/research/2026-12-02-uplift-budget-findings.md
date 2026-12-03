@@ -3,7 +3,7 @@
 **Question:** how much uplift, of what kinds and with what rock strength, does the tectonic stage need to supply so that Phase 3 erosion can carve good-looking terrain? And how can it be judged before Phase 3 exists?
 **Date:** 2026-12-02. **Status:** first pass, ready for discuss-phase. Follows the 02.5 no-go and the kinematic replan (`.planning/KINEMATIC-REPLAN.md`).
 
-*Copied into the repo 2026-12-02 from the user's paste (the original path `research/2026-12-02-uplift-budget-findings.md` is outside this repo). Folded into `.planning/KINEMATIC-REPLAN.md` section 7.*
+> **Copy.** This is a repo copy, taken 2026-12-02, of the project doc `research/2026-12-02-uplift-budget-findings.md` (dated 2026-12-02), which lives outside this repo. The project doc is the original: if they differ, it wins. Folded into `.planning/KINEMATIC-REPLAN.md` section 7.
 
 **Evidence tags:**
 - **(M)** *measured on Tethys worlds*, taken from earlier project docs and reports.
