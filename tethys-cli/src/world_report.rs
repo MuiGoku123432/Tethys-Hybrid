@@ -28,7 +28,7 @@ use tethys_engine::stages::tectonics::history::{
     AFTER_CONTACT_WINDOW_MYR, EventKind, FIRM_CONTACT_KM, FIRM_CONTACT_SHARE, LATE_TRAVEL_KM,
     LENGTH_MIN_STEP_CELLS, NEAR_CONTACT_KM, OVERLAP_BALANCE_TOLERANCE, RECENT_MOTION_MYR,
     RETRO_ARC_CODE, ROOM_RADIUS_KM, STALLED_MIN_NOMINAL_MM_YR, STALLED_WALL_SCALE, StallSplit,
-    THICKEN_CAP_M, THICKEN_RADIUS_KM, THICKEN_WIDENINGS,
+    TERRANE_SUTURE_M, THICKEN_CAP_M, THICKEN_RADIUS_KM, THICKEN_WIDENINGS, Weld, WeldKind,
 };
 use tethys_engine::stages::tectonics::{Contact, ContactMeasure, OverlapRule};
 use tethys_engine::world;
@@ -590,10 +590,11 @@ fn print_overlap(b: &BreatheReport) {
         "history settings: contact {:?}, overlap {:?}, dispersal.landmass {}, \
          dispersal.landmasses {}, dispersal.budget {}, dispersal.swirl_deg {}, \
          dispersal.sideways {}, stiff_residual {}, stiff_radius_km {}, contact_measure {:?}, \
-         contact_scale_km {}, contact_drive_km2 {}{} [the world-only history section; legacy: \
-         Legacy, Keep, 0.55, 1, 0, 0, 0; stiff_residual and stiff_radius_km are read only under \
-         overlap = stiff; contact_measure under contact = proportional; contact_scale_km and \
-         contact_drive_km2 under contact_measure = length]",
+         contact_scale_km {}, contact_drive_km2 {}, terrane_weld_km2 {}, collision_weld_myr \
+         {}{} [the world-only history section; legacy: Legacy, Keep, 0.55, 1, 0, 0, 0; \
+         stiff_residual and stiff_radius_km are read only under overlap = stiff; \
+         contact_measure, terrane_weld_km2 and collision_weld_myr under contact = proportional \
+         (welds 0 = off); contact_scale_km and contact_drive_km2 under contact_measure = length]",
         h.contact,
         h.overlap,
         h.landmass,
@@ -606,6 +607,8 @@ fn print_overlap(b: &BreatheReport) {
         h.contact_measure,
         h.contact_scale_km,
         h.contact_drive_km2,
+        h.terrane_weld_km2,
+        h.collision_weld_myr,
         if h.is_legacy() { " (legacy)" } else { "" }
     );
     let o = &b.overlap;
@@ -1007,6 +1010,108 @@ fn print_consumption(c: &Consumption) {
     );
 }
 
+/// Plan 02.6-06's welds: stranded terranes welded on as land at their first
+/// firm contact, and pairs welded into one plate after a stalled firm
+/// contact.
+fn print_welds(b: &BreatheReport, welds: &[Weld]) {
+    let h = &b.history;
+    let of = |kind: WeldKind| -> Vec<&Weld> { welds.iter().filter(|w| w.kind == kind).collect() };
+    let (terranes, collisions) = (of(WeldKind::Terrane), of(WeldKind::Collision));
+    // Adding 0 turns the -0 of an empty sum into 0.
+    let sum = |ws: &[&Weld], f: fn(&Weld) -> f64| ws.iter().map(|w| f(w)).sum::<f64>() + 0.0;
+    // Terrane welds per 10 Myr of history: count and continent kept, M km2.
+    let mut bins: Vec<(usize, f64)> = Vec::new();
+    for w in &terranes {
+        let k = (w.t_myr / 10.0) as usize;
+        if bins.len() <= k {
+            bins.resize(k + 1, (0, 0.0));
+        }
+        bins[k].0 += 1;
+        bins[k].1 += w.continental_km2;
+    }
+    let by_time: Vec<String> = bins
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.0 > 0)
+        .map(|(k, b)| {
+            format!(
+                "{}-{} Myr {} ({:.2} M km2)",
+                10 * k,
+                10 * k + 10,
+                b.0,
+                b.1 / 1e6
+            )
+        })
+        .collect();
+    let mut areas: Vec<f64> = terranes.iter().map(|w| w.continental_km2).collect();
+    areas.sort_by(f64::total_cmp);
+    let p50 = areas
+        .get(areas.len().saturating_sub(1) / 2)
+        .copied()
+        .unwrap_or(0.0);
+    let span = |ws: &[&Weld]| match (ws.first(), ws.last()) {
+        (Some(a), Some(z)) => format!("{:.0}-{:.0} Myr", a.t_myr, z.t_myr),
+        _ => "none".to_owned(),
+    };
+    let list: Vec<String> = collisions
+        .iter()
+        .map(|w| {
+            format!(
+                "plate {} onto {} at {:.0} Myr (firm from {:.0} Myr, continent {:.2} M km2 onto a \
+                 group of {:.2} M km2)",
+                w.donor,
+                w.receiver,
+                w.t_myr,
+                w.first_firm_myr,
+                w.continental_km2 / 1e6,
+                w.receiver_km2 / 1e6
+            )
+        })
+        .collect();
+    let off = |v: f64, unit: &str| {
+        if v > 0.0 {
+            format!("{v} {unit}")
+        } else {
+            "off".to_owned()
+        }
+    };
+    println!(
+        "welds: terrane {}, {} welded, {:.0} km2 of continent kept, p50 {:.0} km2, largest {:.0} \
+         km2, {}, by time {}; collision {}, {} welded, {:.0} km2 of continent: {} [a pair counts only after its \
+         continents were seen apart (not touching); terrane = at a pair's first firm contact \
+         after that, the weld group with less continental crust, if under the threshold, \
+         moves its continental cells with their crust onto the overriding plate (the group with \
+         more continental crust, ties to the lower plate id; its plate that carried most of the \
+         contact), its ocean floor stays on its own plate, and crust consumed from groups under \
+         the threshold thickens only to {:.0} km; collision = a pair after its first firm contact \
+         whose continents touched in every step since and whose groups both moved under \
+         {STALLED_MIN_NOMINAL_MM_YR:.0} mm/yr over the set time: every cell of the group with less \
+         continental crust moves onto the other's plate; firm = the pair's own hits pass a \
+         contact share of {FIRM_CONTACT_SHARE} or a contact length of {FIRM_CONTACT_KM:.0} km; \
+         area = continental cells moved, km2]",
+        off(h.terrane_weld_km2, "km2"),
+        terranes.len(),
+        sum(&terranes, |w| w.continental_km2),
+        p50,
+        areas.last().copied().unwrap_or(0.0),
+        span(&terranes),
+        if by_time.is_empty() {
+            "none".to_owned()
+        } else {
+            by_time.join(", ")
+        },
+        off(h.collision_weld_myr, "Myr"),
+        collisions.len(),
+        sum(&collisions, |w| w.continental_km2),
+        if list.is_empty() {
+            "none".to_owned()
+        } else {
+            list.join("; ")
+        },
+        TERRANE_SUTURE_M / 1000.0
+    );
+}
+
 /// Plan 02.6-04's contact diagnoses (proportional rule only).
 fn print_contact(b: &BreatheReport) {
     let Some(c) = &b.contact else {
@@ -1022,6 +1127,7 @@ fn print_contact(b: &BreatheReport) {
     print_stall_split(&c.stall_split);
     print_coast_belts(&c.coast_belts);
     print_consumption(&c.consumption);
+    print_welds(b, &c.welds);
     let o = &b.overlap;
     let cell_km2 = b.cell_km * b.cell_km;
     println!(

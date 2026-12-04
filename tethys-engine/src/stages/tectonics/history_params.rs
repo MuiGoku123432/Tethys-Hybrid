@@ -187,6 +187,21 @@ pub struct HistoryParams {
     /// turns the drive off (every group against the fixed scale). Range 0 or
     /// 10,000-100,000,000.
     pub contact_drive_km2: f64,
+    /// The stranded-terrane weld (plan 02.6-06, VISION-REGISTER V28.009),
+    /// km2 of continental crust: at a pair's first firm contact, a partner
+    /// whose weld group holds less continent than this welds onto the
+    /// overriding plate as land instead of being consumed (`weld`), and the
+    /// crust consumed from such small partners before then thickens their
+    /// suture only to `contact::TERRANE_SUTURE_M`. 0 (default) is off;
+    /// proposed 250,000 (about 500 km across). Range 0-10,000,000. Read only
+    /// under `history.contact = proportional`.
+    pub terrane_weld_km2: f64,
+    /// The collision weld (plan 02.6-06), Myr: a pair that has had a firm
+    /// contact and stood side by side, both groups slower than the speed
+    /// rule's stall line, for this long welds into one plate (`weld`). 0
+    /// (default) is off. Range 0-100. Read only under `history.contact =
+    /// proportional`.
+    pub collision_weld_myr: f64,
 }
 
 /// The default of `HistoryParams::stiff_residual`: the frozen contact rule's
@@ -227,6 +242,8 @@ impl Default for HistoryParams {
             contact_measure: ContactMeasure::default(),
             contact_scale_km: CONTACT_SCALE_KM,
             contact_drive_km2: CONTACT_DRIVE_KM2,
+            terrane_weld_km2: 0.0,
+            collision_weld_myr: 0.0,
         }
     }
 }
@@ -256,6 +273,8 @@ impl HistoryParams {
             ("stiff_residual", self.stiff_residual, 0.01, 0.2),
             ("contact_scale_km", self.contact_scale_km, 50.0, 2000.0),
             ("contact_drive_km2", self.contact_drive_km2, 0.0, 1e8),
+            ("terrane_weld_km2", self.terrane_weld_km2, 0.0, 1e7),
+            ("collision_weld_myr", self.collision_weld_myr, 0.0, 100.0),
         ];
         if self.contact_drive_km2 > 0.0 && self.contact_drive_km2 < 10_000.0 {
             return Err(ParamError {
@@ -453,6 +472,41 @@ mod tests {
         }
         .validate()
         .expect("0 turns the drive off");
+    }
+
+    #[test]
+    fn the_weld_settings_parse_validate_and_default_off() {
+        let p = HistoryParams::default();
+        assert_eq!((p.terrane_weld_km2, p.collision_weld_myr), (0.0, 0.0));
+        let mut overrides = Overrides::default();
+        for (k, v) in [
+            ("history.contact", "proportional"),
+            ("history.terrane_weld_km2", "250000"),
+            ("history.collision_weld_myr", "10"),
+        ] {
+            overrides.set(k, v).expect("valid");
+        }
+        let (p, _) = resolve_section::<HistoryParams>(overrides.section("history"), "history")
+            .expect("resolves");
+        assert_eq!(
+            (p.terrane_weld_km2, p.collision_weld_myr),
+            (250_000.0, 10.0)
+        );
+        p.validate().expect("in range");
+        let mut alone = Overrides::default();
+        alone.set("history.terrane_weld_km2", "0").expect("valid");
+        alone.set("history.collision_weld_myr", "0").expect("valid");
+        let (p, _) = resolve_section::<HistoryParams>(alone.section("history"), "history")
+            .expect("resolves");
+        assert!(p.is_legacy());
+        let bad = HistoryParams {
+            collision_weld_myr: 200.0,
+            ..HistoryParams::default()
+        };
+        assert_eq!(
+            bad.validate().expect_err("out of range").field,
+            "history.collision_weld_myr"
+        );
     }
 
     #[test]

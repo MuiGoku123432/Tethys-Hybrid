@@ -234,6 +234,12 @@ pub const THICKEN_RADIUS_KM: f64 = 100.0;
 pub const THICKEN_WIDENINGS: u32 = 4;
 /// The thickness the overlap thickening fills to: the cap of every rule.
 pub const THICKEN_CAP_M: f64 = MAX_THICKNESS_M;
+/// The thickness crust consumed from a small partner thickens its suture to
+/// under the stranded-terrane weld (`history.terrane_weld_km2`, plan
+/// 02.6-06): modest, about the crust of a young accreted margin (the
+/// Canadian Cordillera's accreted terranes stand on 33-40 km of crust, the
+/// sutures a little thicker), not the 75 km cap of a great collision.
+pub const TERRANE_SUTURE_M: f64 = 45_000.0;
 
 /// Continental crust a gather consumed under another continent: world cell
 /// `cell`, the thickness (metres) of the consumed raster cell.
@@ -341,35 +347,53 @@ const THICKEN_PASSES: u32 = 3;
 /// exactly up to the unplaced remainder: every metre added to a raster cell
 /// is counted, and a raster cell two world cells map to takes both shares.
 /// Cells are visited in row-major order, so the result is deterministic.
+#[cfg(test)]
 pub(super) fn thicken(
     plates: &mut [Plate],
     comp: &Composite,
     overlaps: &[Overlap],
     n: usize,
     cell_m: f64,
+    rules: (OverlapRule, usize),
+    placement: &mut Vec<f64>,
+) -> Thickened {
+    thicken_with(plates, comp, overlaps, (n, cell_m), rules, None, placement)
+}
+
+/// `thicken` with crust consumed from the plates `small` flags thickening
+/// only to `cap_m` (the stranded-terrane weld's suture, plan 02.6-06); the
+/// rest of their volume is left (returned under cap and stiff). `None` is
+/// `thicken` bit for bit.
+pub(super) fn thicken_with(
+    plates: &mut [Plate],
+    comp: &Composite,
+    overlaps: &[Overlap],
+    (n, cell_m): (usize, f64),
     (rule, stiff_radii): (OverlapRule, usize),
+    small: Option<(&[bool], f64)>,
     placement: &mut Vec<f64>,
 ) -> Thickened {
     if overlaps.is_empty() {
         return Thickened::default();
     }
-    let mut sources: Vec<(usize, f64, usize)> = overlaps
+    let capped = |loser: usize| small.is_some_and(|(s, _)| s.get(loser).copied().unwrap_or(false));
+    let mut sources: Vec<(usize, bool, f64, usize)> = overlaps
         .iter()
-        .map(|o| (o.cell, o.thickness_m, o.loser))
+        .map(|o| (o.cell, capped(o.loser), o.thickness_m, o.loser))
         .collect();
-    sources.sort_by_key(|s| s.0);
-    // Per world cell: the volume, and (a measurement) the plate whose crust
-    // gave the thickest single share of it.
-    let mut merged: Vec<(usize, f64, usize, f64)> = Vec::with_capacity(sources.len());
-    for (cell, v, loser) in sources {
+    sources.sort_by_key(|s| (s.0, s.1));
+    // Per world cell (and cap): the volume, and (a measurement) the plate
+    // whose crust gave the thickest single share of it.
+    let mut merged: Vec<(usize, f64, usize, f64, bool)> = Vec::with_capacity(sources.len());
+    for (cell, small, v, loser) in sources {
         match merged.last_mut() {
-            Some(last) if last.0 == cell => {
+            Some(last) if last.0 == cell && last.4 == small => {
                 last.1 += v;
                 if v > last.3 {
                     (last.2, last.3) = (loser, v);
                 }
             }
-            _ => merged.push((cell, v, loser, v)),
+            _ => merged.push((cell, v, loser, v, small)),
         }
     }
     let radius = THICKEN_RADIUS_KM * 1000.0 / cell_m;
@@ -384,9 +408,14 @@ pub(super) fn thicken(
         OverlapRule::Cap => (1, 0),
         OverlapRule::Stiff => (stiff_radii, THICKEN_WIDENINGS as usize + 1),
     };
-    for (cell, volume, loser, _) in merged {
+    for (cell, volume, loser, _, small_source) in merged {
         let mut left = volume;
         let source = u16::try_from(loser).unwrap_or(NO_SOURCE);
+        // The thickness this volume fills to.
+        let cap = match small {
+            Some((_, cap_m)) if small_source => cap_m,
+            _ => MAX_THICKNESS_M,
+        };
         'radii: for (k, slot) in kernels.iter_mut().enumerate().take(radii) {
             if left <= 1e-6 {
                 break;
@@ -403,7 +432,7 @@ pub(super) fn thicken(
                 // thickness.
                 let room = |p: usize, l: usize| {
                     let local = &plates[p].local;
-                    MAX_THICKNESS_M - local.thickness[l] - local.fill[l]
+                    cap - local.thickness[l] - local.fill[l]
                 };
                 let total: f64 = targets
                     .iter()
@@ -418,7 +447,7 @@ pub(super) fn thicken(
                     let local = &mut plates[t.plate].local;
                     let fill = local.fill[t.cell];
                     let thickness = &mut local.thickness[t.cell];
-                    let space = MAX_THICKNESS_M - *thickness - fill;
+                    let space = cap - *thickness - fill;
                     if space <= 0.0 {
                         continue;
                     }
@@ -739,9 +768,20 @@ pub(super) struct ContactLog {
     /// the crust consumed under its continent (as the winner).
     losses: Vec<Loss>,
     gains: Vec<Loss>,
+    /// Per plate, the step a weld moved its continent onto another plate
+    /// (plan 02.6-06); its travel after contact ends there.
+    docked: Vec<Option<usize>>,
 }
 
 impl ContactLog {
+    /// A weld moved plate `i`'s continent onto another plate in step `step`.
+    pub(super) fn dock(&mut self, i: usize, step: usize) {
+        if self.docked.len() <= i {
+            self.docked.resize(i + 1, None);
+        }
+        self.docked[i].get_or_insert(step);
+    }
+
     /// Before the moves of step `step`: plates with a contact share above 0
     /// that never touched before start their contact now, at `travel`.
     pub(super) fn touch(&mut self, share: &[f64], travel: &[f64]) {
@@ -890,6 +930,8 @@ pub struct ContactDiag {
     pub partners: Vec<Partner>,
     /// Every plate under whose continent an overlap consumed crust.
     pub consumers: Vec<Consumer>,
+    /// The welds of plan 02.6-06, in order (empty with both welds off).
+    pub welds: Vec<super::weld::Weld>,
     /// Per present cell, the plate whose consumed crust placed most of its
     /// overlap thickening (`NO_SOURCE` for none), n x n.
     pub placed_src: Vec<u16>,
@@ -933,7 +975,13 @@ impl ContactLog {
                     log.travel[k0 + j - 1]
                 }
             };
-            let len = log.travel.len() - k0;
+            // A plate whose continent a weld moved onto another plate ends
+            // its travel with that step (plan 02.6-06).
+            let len = match self.docked.get(rank).copied().flatten() {
+                Some(s) => (s + 1).saturating_sub(log.from_step + k0),
+                None => log.travel.len() - k0,
+            }
+            .min(log.travel.len() - k0);
             let speed = |j: usize| (at(j) - at(j - window)) * km_per_cell / (window as f64 * dt);
             let stall =
                 (window..=len).find(|&j| speed(j) < super::history::STALLED_MIN_NOMINAL_MM_YR);

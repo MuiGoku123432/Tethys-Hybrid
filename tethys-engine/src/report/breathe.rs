@@ -15,7 +15,7 @@ use crate::stages::tectonics::HistoryParams;
 use crate::stages::tectonics::history::{
     AfterContact, CONTINENTAL, Consumer, ContactDiag, MotionWindow, NEAR_CONTACT_KM, NO_SOURCE,
     OnsetPlate, OverlapBudget, Partner, STALLED_MIN_NOMINAL_MM_YR, STALLED_WALL_SCALE, StallOnset,
-    StallSplit, WorldHistory,
+    StallSplit, Weld, WorldHistory,
 };
 use crate::torus::{components, distance_transform, feature_transform, wrap_offset, wrap_period};
 use crate::world::cut::planned_centre;
@@ -1224,6 +1224,8 @@ pub struct ContactReport {
     pub stall_split: Vec<StallSplit>,
     pub coast_belts: CoastBelts,
     pub consumption: Consumption,
+    /// Plan 02.6-06's welds, in order.
+    pub welds: Vec<Weld>,
 }
 
 /// Who consumed the crust (plan 02.6-05): the plates under whose continents
@@ -1583,6 +1585,7 @@ pub fn breathe_report(h: &WorldHistory, frame: &Frame, elevation_m: &[f64]) -> B
             stall_split: d.stall_split.clone(),
             coast_belts: CoastBelts::of(h, d, cell_km, elevation_m),
             consumption: Consumption::of(d, h.history.contact_drive_km2),
+            welds: d.welds.clone(),
         }),
     }
 }

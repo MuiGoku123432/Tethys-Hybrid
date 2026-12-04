@@ -20,7 +20,7 @@ pub use super::contact::{
     AFTER_CONTACT_WINDOW_MYR, AfterContact, Consumer, ContactDiag, FIRM_CONTACT_KM,
     FIRM_CONTACT_SHARE, LATE_TRAVEL_KM, LENGTH_MIN_STEP_CELLS, NEAR_CONTACT_KM, NO_SOURCE,
     OVERLAP_BALANCE_TOLERANCE, OverlapBudget, Partner, ROOM_RADIUS_KM, STIFF_RADIUS_KM, StallSplit,
-    THICKEN_CAP_M, THICKEN_RADIUS_KM, THICKEN_WIDENINGS, is_firm,
+    TERRANE_SUTURE_M, THICKEN_CAP_M, THICKEN_RADIUS_KM, THICKEN_WIDENINGS, is_firm,
 };
 use super::features::{self, Feature, Features, HotspotTrack, Plume};
 use super::history_params::{Contact, ContactMeasure, HistoryParams, OverlapRule};
@@ -28,7 +28,7 @@ use super::mantle::{self, Mantle, MantleDiag};
 use super::physical::{PhysicalParams, Rules};
 use super::plates::{
     Cell, Composite, GapRule, MAX_THICKNESS_M, NO_CELL, Plate, composite, composite_wrapped,
-    composite_wrapped_logged, continental_fraction, suture_hole_cap_cells,
+    composite_wrapped_logged, continental_fraction, suture_hole_cap_cells, transfer,
 };
 use super::rules::{
     self, AccretionParams, ArcParams, Boundaries, CollisionParams, CouplingParams, CoverParams,
@@ -41,6 +41,8 @@ use super::slabs::{
     SlabSource, SlabStall, pick_plume_sites, plume_density_layers,
 };
 use super::subduction::SubductionParams;
+use super::weld::{PairSeen, WeldRules, WeldState};
+pub use super::weld::{Weld, WeldKind};
 use super::world_layout::{self, RELICT_SPAN_MYR, Relict};
 use super::{
     REGIME_NEUTRAL_MM_YR_BOUNDS, REGIME_OFFSET_MM_YR_BOUNDS, SPEED_LIMIT_MM_YR, TectonicsParams,
@@ -1365,6 +1367,11 @@ fn world_step(
     // room, contact length (km) and area (km2) in the pass that set its
     // factor (a measurement).
     let mut probed: Option<Probed> = None;
+    // The welds of plan 02.6-06 (proportional rule only): what the pair
+    // probe saw before the moves.
+    let welding = contact == Contact::Proportional
+        && (history.terrane_weld_km2 > 0.0 || history.collision_weld_myr > 0.0);
+    let mut weld_seen: Option<PairSeen> = None;
     let second = match contact {
         Contact::Legacy => {
             let first = scales(&vec![1.0; plates.len()]);
@@ -1469,14 +1476,24 @@ fn world_step(
                 (factors, seen)
             };
             let (first, seen) = factors(&vec![1.0; plates.len()]);
-            if first.iter().all(|&f| f == 1.0) {
-                probed = Some(seen);
-                first
+            let (second, seen) = if first.iter().all(|&f| f == 1.0) {
+                (None, seen)
             } else {
                 let (second, seen) = factors(&first);
-                probed = Some(seen);
-                second
+                (Some(second), seen)
+            };
+            if welding {
+                // Who touches whom, firmly, with the other plates moved as in
+                // the pass that set the factors (`first`, all 1 when it was
+                // the only pass).
+                let contacts = ahead
+                    .as_ref()
+                    .map(|a| pair_contacts(plates, &nominal, a, &first))
+                    .unwrap_or_default();
+                weld_seen = Some(pair_seen(&contacts, &groups, plates, km_per_cell));
             }
+            probed = Some(seen);
+            second.unwrap_or(first)
         }
     };
     if let Some(seen) = &probed {
@@ -1598,6 +1615,79 @@ fn world_step(
         features.prune(plates);
         bounds = bounds_of(plates, &comp);
     }
+    if let Some(seen) = &weld_seen {
+        let groups = weld_groups(plates.len(), rifts);
+        let window = if history.collision_weld_myr > 0.0 {
+            ((history.collision_weld_myr / dt).round() as usize).max(1)
+        } else {
+            0
+        };
+        // Group pairs whose continents stand side by side after the move.
+        let mut touching = std::collections::BTreeSet::new();
+        let mut pairs = std::collections::BTreeSet::new();
+        continental_contacts(&comp, n, &mut pairs);
+        for (a, b) in pairs {
+            let (ga, gb) = (groups[usize::from(a)], groups[usize::from(b)]);
+            if ga != gb {
+                touching.insert((ga.min(gb), ga.max(gb)));
+            }
+        }
+        let step = (t / dt).round() as usize;
+        let rules = WeldRules {
+            terrane_km2: history.terrane_weld_km2,
+            window,
+            continent_km2: WALL_MIN_KM2,
+            km_per_cell,
+            dt,
+        };
+        let docks = diag
+            .welds
+            .plan(step, seen, &groups, &touching, travel, rules);
+        for d in &docks {
+            let whole = d.kind == WeldKind::Collision;
+            let (mut continental, mut owned) = (0usize, 0usize);
+            for donor in (0..plates.len()).filter(|&q| groups[q] == d.donor) {
+                let local = &plates[donor].local;
+                let take: Vec<bool> = (0..local.owned.len())
+                    .map(|l| local.owned[l] && (whole || local.crust_type[l] == CONTINENTAL))
+                    .collect();
+                continental += (0..take.len())
+                    .filter(|&l| take[l] && local.crust_type[l] == CONTINENTAL)
+                    .count();
+                owned += take.iter().filter(|&&x| x).count();
+                transfer(plates, donor, d.receiver, &take);
+                if !plates[donor].local.owned.contains(&true) {
+                    let gone = &mut plates[donor];
+                    (gone.removed, gone.continental, gone.micro) = (true, false, false);
+                }
+                diag.contact.dock(donor, step);
+            }
+            diag.welds.done.push(Weld {
+                kind: d.kind,
+                t_myr: t + dt,
+                first_firm_myr: d.first_firm_step as f64 * dt,
+                donor: plates[d.donor].rank,
+                receiver: plates[d.receiver].rank,
+                continental_km2: continental as f64 * cell_km2,
+                owned_km2: owned as f64 * cell_km2,
+                receiver_km2: d.receiver_km2,
+            });
+        }
+        if !docks.is_empty() {
+            // The welded crust carries its volcanoes to the receiving plate.
+            features.rehome(plates);
+            comp = composite_wrapped_logged(
+                plates,
+                n,
+                &rule,
+                cap,
+                Some(&comp.plate_id),
+                Some(&mut overlaps),
+            );
+            features.prune(plates);
+            bounds = bounds_of(plates, &comp);
+        }
+    }
     diag.overlap.lose(&overlaps);
     if contact == Contact::Proportional {
         // Consumption after a plate of the pair travelled far past its first
@@ -1610,13 +1700,28 @@ fn world_step(
             }
         }
         diag.contact.lose((t / dt).round() as usize, &overlaps);
-        let done = contact::thicken(
+        // Under the stranded-terrane weld, crust consumed from partners
+        // under its threshold thickens their suture only modestly.
+        let small: Option<Vec<bool>> = weld_seen
+            .as_ref()
+            .filter(|_| history.terrane_weld_km2 > 0.0)
+            .map(|seen| {
+                let groups = weld_groups(plates.len(), rifts);
+                groups
+                    .iter()
+                    .map(|&g| {
+                        let a = seen.continental_km2.get(g).copied().unwrap_or(0.0);
+                        a > 0.0 && a < history.terrane_weld_km2
+                    })
+                    .collect()
+            });
+        let done = contact::thicken_with(
             plates,
             &comp,
             &overlaps,
-            n,
-            ctx.cell_m,
+            (n, ctx.cell_m),
             (history.overlap, history.stiff_radii()),
+            small.as_deref().map(|s| (s, TERRANE_SUTURE_M)),
             &mut diag.contact.placement,
         );
         diag.overlap.thickened_m_cells += done.placed;
@@ -2287,6 +2392,126 @@ struct WallDiag {
     /// What the proportional contact rule did, step by step (empty under the
     /// legacy rule).
     contact: contact::ContactLog,
+    /// The welds' state (plan 02.6-06): not a diagnostic, it changes the
+    /// history; untouched with both welds off.
+    welds: WeldState,
+}
+
+/// One plate's contacts in a step (`pair_contacts`): its front cells and,
+/// per partner plate, the hits and the contact length (cells).
+type PairContact = (usize, Vec<(usize, usize, f64)>);
+
+/// Each plate's contacts this step by partner (plan 02.6-06): the probe of
+/// `Plate::contact_probe` with the partner kept. For every plate with
+/// continental crust, its front cells (after its full nominal step, a
+/// continental cell centre that leaves the plate's own continent or lands on
+/// another's) and, per plate whose continent its front newly lands on with
+/// the other plates moved by `assumed`, the hits and the contact length they
+/// cross (cells; each hit over its step displacement, at least
+/// `LENGTH_MIN_STEP_CELLS`). A probe: it changes nothing.
+fn pair_contacts(
+    plates: &[Plate],
+    nominal: &[(f64, f64, f64)],
+    a: &Ahead<'_>,
+    assumed: &[f64],
+) -> Vec<PairContact> {
+    crate::par::map_ranges(plates.len(), |range| {
+        range
+            .map(|i| {
+                let pl = &plates[i];
+                if pl.continental_cell_count() == 0 {
+                    return (0, Vec::new());
+                }
+                let now = pl.continental_points(nominal[i], 0.0);
+                let next = pl.continental_points(nominal[i], 1.0);
+                let mut front = 0;
+                let mut by: std::collections::BTreeMap<usize, (usize, f64)> =
+                    std::collections::BTreeMap::new();
+                for (&(x0, z0), &(x1, z1)) in now.iter().zip(&next) {
+                    let blocker = a.blocker(i, assumed, x1, z1);
+                    if blocker.is_some() || a.roots[a.cell(x1, z1)] != i {
+                        front += 1;
+                        if let Some(q) = blocker
+                            && a.open(i, assumed, x0, z0)
+                        {
+                            let d = ((x1 - x0) * (x1 - x0) + (z1 - z0) * (z1 - z0)).sqrt();
+                            let e = by.entry(q).or_insert((0, 0.0));
+                            e.0 += 1;
+                            e.1 += 1.0 / d.max(LENGTH_MIN_STEP_CELLS);
+                        }
+                    }
+                }
+                (front, by.into_iter().map(|(q, (h, l))| (q, h, l)).collect())
+            })
+            .collect()
+    })
+}
+
+/// The weld-group pairs in firm contact this step from `pair_contacts`: a
+/// pair is firm when either group's hits on the other pass `is_firm` (share
+/// of that group's front, or length on cells of `km_per_cell`), and each
+/// group's continental area (km2) at the step's start.
+fn pair_seen(
+    contacts: &[PairContact],
+    groups: &[usize],
+    plates: &[Plate],
+    km_per_cell: f64,
+) -> PairSeen {
+    use std::collections::BTreeMap;
+    let cell_km2 = km_per_cell * km_per_cell;
+    let mut continental_km2 = vec![0.0; plates.len()];
+    for (i, pl) in plates.iter().enumerate() {
+        continental_km2[groups[i]] += pl.continental_cell_count() as f64 * cell_km2;
+    }
+    let mut front = vec![0usize; plates.len()];
+    for (i, (f, _)) in contacts.iter().enumerate() {
+        front[groups[i]] += f;
+    }
+    // Hits and length one group puts on another, and hits per plate pair.
+    let mut directed: BTreeMap<(usize, usize), (usize, f64)> = BTreeMap::new();
+    // Keyed by (group pair, plate pair), each lower group first.
+    type Carrier = ((usize, usize), (usize, usize));
+    let mut carried: BTreeMap<Carrier, usize> = BTreeMap::new();
+    for (i, (_, list)) in contacts.iter().enumerate() {
+        for &(q, hits, length) in list {
+            let (gi, gq) = (groups[i], groups[q]);
+            if gi == gq {
+                continue;
+            }
+            let e = directed.entry((gi, gq)).or_insert((0, 0.0));
+            e.0 += hits;
+            e.1 += length;
+            let (pair, plates) = if gi < gq {
+                ((gi, gq), (i, q))
+            } else {
+                ((gq, gi), (q, i))
+            };
+            *carried.entry((pair, plates)).or_insert(0) += hits;
+        }
+    }
+    let mut firm: BTreeMap<(usize, usize), (usize, usize)> = BTreeMap::new();
+    for (&(gi, gq), &(hits, length)) in &directed {
+        if is_firm(
+            contact::contact_share(front[gi], hits),
+            length * km_per_cell,
+        ) {
+            firm.insert((gi.min(gq), gi.max(gq)), (usize::MAX, usize::MAX));
+        }
+    }
+    // The plate pair carrying most hits (ties to the lower plates).
+    let mut most: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    for (&(pair, plates), &hits) in &carried {
+        if let Some(slot) = firm.get_mut(&pair)
+            && most.get(&pair).is_none_or(|&m| hits > m)
+        {
+            *slot = plates;
+            most.insert(pair, hits);
+        }
+    }
+    PairSeen {
+        firm,
+        continental_km2,
+    }
 }
 
 /// The weld group of every one of `plates` plates: the lowest plate welded to
@@ -2977,6 +3202,7 @@ pub fn run_world_reporting(
             stall_split: diag.contact.stall_split(&motion_windows, dt, recent_steps),
             partners: diag.contact.partners((dt, cell_km2), &end_km2, &rift_child),
             consumers: diag.contact.consumers((dt, cell_km2, km_per_cell)),
+            welds: std::mem::take(&mut diag.welds.done),
             placed_src: (0..n * n)
                 .map(|c| {
                     let l = comp.local[c];
@@ -5927,6 +6153,205 @@ mod tests {
         // And it is plan 02.6-02's rule: the same as `collide`.
         let plain = collide(&shapes, false, Contact::Proportional, 40);
         assert_eq!(collide_under(&shapes, &share, 40), plain);
+    }
+
+    /// What `run_welds` returns.
+    type WeldRun = (
+        Vec<Plate>,
+        WallDiag,
+        Vec<(Vec<f64>, Vec<f64>, OverlapBudget)>,
+    );
+
+    /// Plates `movers` (plate, eastward mm/yr) move, the rest stand, for
+    /// `steps` steps of `dt` Myr under `history` on the 128-cell test torus.
+    /// Returns the plates, the history's records and, per step, the scales,
+    /// every plate's travel (cells) and the overlap budget.
+    fn run_welds(
+        shapes: &[(std::ops::Range<usize>, std::ops::Range<usize>)],
+        movers: &[(usize, f64)],
+        history: &HistoryParams,
+        (steps, dt): (usize, f64),
+    ) -> WeldRun {
+        let n = 128;
+        let mut plates = blocks(n, shapes);
+        for &(i, vx) in movers {
+            plates[i].vx = vx;
+        }
+        let p = TectonicsParams {
+            step_myr: dt as f32,
+            ..TectonicsParams::default()
+        };
+        let cell_m = 4800.0;
+        let set = step_rules(&p, (f64::INFINITY, cell_m), (3, (0, 0)), 0.0);
+        let mut book = Episodes::with_cap(MAX_WORLD_EVENTS);
+        let mut travel = vec![0.0; plates.len()];
+        let mut diag = WallDiag::default();
+        let mut last = None;
+        let mut out = Vec::new();
+        for step in 0..steps {
+            let ctx = StepCtx {
+                n,
+                cell_m,
+                t: step as f64 * dt,
+                dt,
+            };
+            let (comp, _, scale) = world_step(
+                &mut plates,
+                &set,
+                &ctx,
+                &p,
+                last.as_ref(),
+                (
+                    &mut book,
+                    &mut travel,
+                    &mut [],
+                    &mut Features::new(0, n, cell_m, Vec::new()),
+                    None,
+                    &mut diag,
+                ),
+                (1.0, history),
+            );
+            out.push((scale, travel.clone(), diag.overlap));
+            last = Some(comp);
+        }
+        (plates, diag, out)
+    }
+
+    /// The frozen contact rule (DEC-P25-10) with the welds given.
+    fn frozen(terrane_weld_km2: f64, collision_weld_myr: f64) -> HistoryParams {
+        HistoryParams {
+            contact: Contact::Proportional,
+            overlap: OverlapRule::Stiff,
+            contact_measure: ContactMeasure::Length,
+            terrane_weld_km2,
+            collision_weld_myr,
+            ..HistoryParams::default()
+        }
+    }
+
+    /// Owned continental cells over all plates.
+    fn continental_cells(plates: &[Plate]) -> usize {
+        plates.iter().map(Plate::continental_cell_count).sum()
+    }
+
+    /// A long continent (20 x 40 cells, 18,432 km2) runs into a block of 8 x
+    /// 8 cells (1,475 km2) at rest. With the stranded-terrane weld at 5,000
+    /// km2 the block welds on at its first firm contact and keeps its crust;
+    /// without it the contact consumes it.
+    #[test]
+    fn a_small_partner_welds_on_and_keeps_its_area() {
+        let shapes = [(10..30, 20..60), (46..54, 36..44)];
+        let before = continental_cells(&blocks(128, &shapes));
+        let (on, on_diag, on_runs) =
+            run_welds(&shapes, &[(0, 60.0)], &frozen(5000.0, 0.0), (40, 1.0));
+        let (off, _, off_runs) = run_welds(&shapes, &[(0, 60.0)], &frozen(0.0, 0.0), (40, 1.0));
+        // The block welds on; so may the few cells of suture crust the
+        // ocean plate (2) holds at the contact, a speck under the threshold.
+        let welds = &on_diag.welds.done;
+        let block: Vec<&Weld> = welds.iter().filter(|w| w.donor == 1).collect();
+        assert_eq!(block.len(), 1, "{welds:?}");
+        assert!(
+            welds
+                .iter()
+                .all(|w| w.kind == WeldKind::Terrane && w.receiver == 0)
+        );
+        assert!(
+            welds.iter().all(|w| w.donor == 1 || w.donor == 2),
+            "{welds:?}"
+        );
+        assert!(block[0].continental_km2 > 0.8 * 64.0 * 23.04, "{welds:?}");
+        // The block now rides plate 0.
+        assert_eq!(on[1].continental_cell_count(), 0);
+        assert!(on[1].removed);
+        assert!(on[0].continental_cell_count() + 8 >= before);
+        let lost = |runs: &[(Vec<f64>, Vec<f64>, OverlapBudget)]| {
+            runs.last().expect("steps ran").2.lost_cells
+        };
+        assert!(lost(&on_runs) <= 8, "welded, lost {}", lost(&on_runs));
+        assert!(
+            lost(&off_runs) >= 16,
+            "not welded, lost {}",
+            lost(&off_runs)
+        );
+        assert!(continental_cells(&on) + 8 >= before);
+        assert!(continental_cells(&on) >= continental_cells(&off));
+        // Welded on, the block moves with plate 0 and nothing stops it.
+        let travel = |k: usize| on_runs[k].1[0];
+        assert!(
+            travel(39) - travel(34) > 4.5,
+            "{} {}",
+            travel(39),
+            travel(34)
+        );
+    }
+
+    /// A block that starts against the continent pushing it (never apart,
+    /// as the pieces of the starting landmass are) is not welded on, though
+    /// it is under the threshold and the contact is firm.
+    #[test]
+    fn pieces_that_never_parted_are_not_welded() {
+        let shapes = [(10..30, 20..60), (30..38, 36..44)];
+        let (_, diag, runs) = run_welds(&shapes, &[(0, 60.0)], &frozen(5000.0, 0.0), (20, 1.0));
+        assert!(
+            diag.welds.done.iter().all(|w| w.donor != 1),
+            "{:?}",
+            diag.welds.done
+        );
+        assert!(runs.last().expect("steps ran").2.lost_cells > 0);
+    }
+
+    /// A partner over the threshold is consumed as before, step for step,
+    /// and with both welds off the frozen rule is unchanged.
+    #[test]
+    fn a_large_partner_is_consumed_as_before() {
+        let shapes = [(10..30, 20..60), (46..54, 36..44)];
+        let movers = [(0, 60.0)];
+        // 100 km2: under the block (1,475 km2) and the ocean plate's few
+        // cells of suture crust (184 km2).
+        let (_, diag, large) = run_welds(&shapes, &movers, &frozen(100.0, 0.0), (40, 1.0));
+        let (_, _, off) = run_welds(&shapes, &movers, &frozen(0.0, 0.0), (40, 1.0));
+        assert!(diag.welds.done.is_empty());
+        assert_eq!(large, off);
+        assert!(off.last().expect("steps ran").2.lost_cells > 0);
+        // Off is the plan 02.6-05 harness: the length rule with no weld.
+        let plain = HistoryParams {
+            contact: Contact::Proportional,
+            overlap: OverlapRule::Stiff,
+            contact_measure: ContactMeasure::Length,
+            ..HistoryParams::default()
+        };
+        let (_, _, before) = run_welds(&shapes, &movers, &plain, (40, 1.0));
+        assert_eq!(before, off);
+    }
+
+    /// Two continents meet head on (28 x 24 and 24 x 24 cells) and the
+    /// mover creeps at the residual, under the speed rule's stall line
+    /// (steps of 0.1 Myr, so a full step is 48 mm/yr). With the collision
+    /// weld at 1 Myr (10 steps) the smaller one welds onto the mover's plate
+    /// after its stalled firm contact; then nothing more is consumed and the
+    /// two move on as one plate at the full step.
+    #[test]
+    fn a_pair_stalled_in_firm_contact_welds_and_moves_as_one() {
+        let shapes = [(6..34, 20..44), (50..74, 20..44)];
+        let before = continental_cells(&blocks(128, &shapes));
+        let (plates, diag, runs) = run_welds(&shapes, &[(0, 60.0)], &frozen(0.0, 1.0), (60, 0.1));
+        let welds = &diag.welds.done;
+        assert_eq!(welds.len(), 1, "{welds:?}");
+        let w = welds[0];
+        assert_eq!((w.kind, w.donor, w.receiver), (WeldKind::Collision, 1, 0));
+        assert!(w.t_myr - w.first_firm_myr >= 1.0 - 1e-9, "{w:?}");
+        let k = (w.t_myr / 0.1).round() as usize;
+        assert!(k + 10 < 60, "welded too late to watch: {w:?}");
+        assert!(plates[1].removed);
+        assert!(plates[0].continental_cell_count() + 48 >= before);
+        // Before the weld the mover crept; after it, nothing is consumed and
+        // it moves its full step carrying the other.
+        let (lost_at, lost_end) = (runs[k].2.lost_cells, runs[59].2.lost_cells);
+        assert_eq!(lost_at, lost_end);
+        let crept = runs[k - 1].1[0] - runs[k - 6].1[0];
+        let moved = runs[59].1[0] - runs[54].1[0];
+        assert!(crept < 1.0, "crept {crept}");
+        assert!(moved > 4.5, "moved {moved}");
     }
 
     /// Head on, the proportional rule slows the moving continent but never

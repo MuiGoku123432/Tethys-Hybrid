@@ -25,6 +25,7 @@ mod plates;
 pub(crate) mod rules;
 mod slabs;
 mod subduction;
+mod weld;
 pub mod world_layout;
 
 pub use history_params::{
