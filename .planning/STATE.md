@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "02.6"
 current_phase_name: "Room to breathe (the freeze and crowding)"
 status: waiting_for_user
-stopped_at: "02.6 plan 05 (contact by length with a tail, coast belts, stall split, freeze test) complete; waiting for the user on 02.6-LENGTH.md"
-last_updated: "2026-12-03T21:48:47.000Z"
-last_activity: 2026-12-03
-last_activity_desc: "02.6-05: history.contact_measure = length with contact_scale_km and contact_drive_km2, stall split, coast belts, stranded-terrane estimate, three seeds on (c)+stiff; freeze test missed"
-state_head: 18fcb7c
+stopped_at: "02.6 plan 06 (frozen contact rule, new bars, stranded-terrane and collision welds) complete; waiting for the user on 02.6-WELD.md"
+last_updated: "2026-12-04T03:30:00.000Z"
+last_activity: 2026-12-04
+last_activity_desc: "02.6-06: DEC-P25-10 defaults frozen, stall bars count non-firm stalls, motion bar 10-100 mm/yr, history.terrane_weld_km2 and history.collision_weld_myr, three seeds; terrane weld passes the freeze test at the median"
+state_head: 68a6030
 progress:
   total_phases: 17
   completed_phases: 5
   total_plans: 72
-  completed_plans: 69
+  completed_plans: 70
 milestone_name: POC
 ---
 
@@ -24,11 +24,12 @@ milestone_name: POC
 See: .planning/PROJECT.md (updated 2026-11-21)
 
 **Core value:** Geography first, terrain second: a seed becomes a whole continent whose landforms are consequences of simulated processes, and what the viewer inspects is exactly what Minecraft builds.
-**Current focus:** Phase 02.6 room to breathe on the kinematic engine (DEC-P25-06): plan 05 measured contact by length (the last contact-rule tuning round) on (c)+stiff; the freeze test is missed (consumption 5.3 / 6.3 M km² median / worst, land above 3 km 23 / 27 % of land); the user decides whether to freeze, change the residual, build the stranded-terrane weld, or move to attractors and the cut (nothing made default).
+**Current focus:** Phase 02.6 room to breathe on the kinematic engine (DEC-P25-06): the contact rule is frozen (DEC-P25-10); plan 06 added the stranded-terrane weld (passes the freeze test at the median: consumed 4.85 / 5.26 M km², land above 3 km 18.8 / 21.8 % of land) and a collision weld (re-welds the starting pieces, not recommended); the user decides on the welds, then the late-history reorganisation options and the cut (nothing made default beyond the frozen sub-setting defaults).
 
 ## Current Position
 
-Phase: 02.6 (Room to breathe) — plan 05 (contact by length, tail, coast belts, stall split, freeze test) COMPLETE 2026-12-03; waiting for the user
+Phase: 02.6 (Room to breathe) — plan 06 (weld step: frozen defaults, new bars, stranded-terrane and collision welds) COMPLETE 2026-12-04; waiting for the user
+Plan 06 read-out: `.planning/phases/02.6-room-to-breathe/02.6-WELD.md` (terrane weld at 250,000 km2: consumed 4.78 / 5.26 / 4.85 M km2, land above 3 km 18.8 / 21.8 / 18.5 % of land, crust p50 35.9-37.2 km, travel tail 2-4 plates past 1,000 km, coast-belt microcontinent share 1-3 %; playable land 15-23 % (cut); motion 10-100 mm/yr 21-35 % missed; firm-collision stalls 44-49 % at 60 Myr, 51-74 % at the end; collision weld at 10 Myr re-welds starting pieces from early dispersal, 11-18 plates left, breakup fails on seed 1, 30 Myr round no better; mid-size islands not produced by the weld).
 Read-out: `.planning/phases/02.6-room-to-breathe/02.6-LENGTH.md` (freeze test missed on both numbers on every seed: consumed 6.34 / 5.27 / 5.25 M km², land above 3 km 26.9 / 23.2 / 22.6 % of land; length 100 km: median travel after firm contact 61-84 km, 2-11 plates past 1,000 km; playable land 26.6-28.2 % met; median crust 36.9 km; stall bars worse (57 / 62 %); 94-100 % of stalls are firm collisions; coast belts mostly at sutures with both sides present, fully consumed pieces 0-10 %; stranded-terrane weld at first contact under 250,000 km² proposed, +0.9-3.1 points of land; remaining consumption is residual creep of stalled plates).
 Plan 04 read-out:`.planning/phases/02.6-room-to-breathe/02.6-STIFF.md` (89-94 % of keep's consumption comes after 200 km of travel past first contact; the straight steps are the edge of keep's widened thickening inside one plate; stiff at 100 km and residual 0.05: land above 3 km 26-33 % of land (target 5-15), median crust 40 km (50 on seed 1), domain land 20-23 %, stall bars lost; belts at contacts visible but too wide and high).
 Plan 03 read-out: `.planning/phases/02.6-room-to-breathe/02.6-DISPERSAL-OPTIONS.md` (recommended: `history.dispersal.budget = 0.5`, pile-up gone and both stall bars met at the median; runner-up landmass 0.50 + budget; overlap: keep recommended, cap halves the plateau but also the land; the double-thickening fix was 0.4 % of the volume).
@@ -303,6 +304,7 @@ Full log with Decided/Assumed/Deferred/Rejected status is in PROJECT.md Key Deci
 - [Phase 02.6]: 02.6-02: history.contact = legacy | proportional (world-only, keyed only when not legacy); proportional factor 1/(1 + 4c/A), room term A within 400 km added so the thickening can absorb the residual; overlap thickening within 100 km, balance tolerance 1 %; proportional is not the default
 - [Phase 02.6]: 02.6-04: history.overlap = stiff (world-only): thickens within history.stiff_radius_km (100/200/400, default 200) up to the cap, returns the rest, spreads the returned volume as a virtual fill so thickness + fill = keep's thickness (the contact stiffens as under keep); history.stiff_residual (default 0.1, keep 0.2) sets the resistance under stiff only; tuned round 2 = residual 0.05, 100 km; not default
 - [Phase 02.6]: 02.6-05: history.contact_measure = share | length (world-only, default share): length reads min(L / contact_scale_km, 1) x min(1, contact_drive_km2 / weld-group area), L = probe hits over their step displacement; defaults 300 km and 1,000,000 km2; tuned round 2 = 100 km; freeze test missed; not default
+- [Phase 02.6]: 02.6-06: DEC-P25-10 frozen values are the defaults of the non-legacy sub-settings (stiff_residual 0.05, stiff_radius_km 100, contact_scale_km 100, drive 1,000,000; contact stays legacy); stall bars count stalls without a firm collision, firm-collision stalls reported with no ceiling, motion bar 10-100 mm/yr (20-100 beside); history.terrane_weld_km2 (welds a parted partner under the threshold onto the overriding plate at first firm contact via the accretion transfer, suture to 45 km) and history.collision_weld_myr (parted pair touching and stalled for the set time welds into one plate), both default off; collision weld not recommended (re-welds starting pieces)
 - [Phase 02.6]: 02.6-03: under proportional the overlap thickening replaces the collision rule's nominal-rate thickening (it was 0.4 % of the volume); history.overlap = keep | cap and history.dispersal.{landmass, landmasses, budget, swirl_deg, sideways} are world-only options, legacy values bit for bit; none made default; recommended budget 0.5 with keep, user to decide
 
 ### Pending Todos
@@ -349,6 +351,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-03T21:48:47.000Z
-Stopped at: Completed 02.6-05-PLAN.md (waiting for the user on 02.6-LENGTH.md)
+Last session: 2026-12-04T03:30:00.000Z
+Stopped at: Completed 02.6-06-PLAN.md (waiting for the user on 02.6-WELD.md)
 Resume file: None

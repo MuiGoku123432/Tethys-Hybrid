@@ -480,6 +480,7 @@ Plans:
 - [x] 02.6-03-PLAN.md - Collision thickened once under proportional, `history.overlap = keep | cap` measured, dispersal options behind `history.dispersal.*` compared on three seeds (02.6-DISPERSAL-OPTIONS.md, recommended budget 0.5); waiting for the user to pick an option and confirm the overlap rule
 - [x] 02.6-04-PLAN.md - Travel-after-contact, placement and straight-step diagnoses; `history.overlap = stiff` (cap near the contact, returned volume still fills the belt) with `history.stiff_residual` / `stiff_radius_km`, judged on (c) on three seeds against the user's targets (02.6-STIFF.md); waiting for the user
 - [x] 02.6-05-PLAN.md - Contact by length (`history.contact_measure = length`, `contact_scale_km`, `contact_drive_km2` for the tail), stall split, coast belts and a stranded-terrane proposal, three seeds on (c)+stiff; freeze test missed (02.6-LENGTH.md); waiting for the user
+- [x] 02.6-06-PLAN.md - Contact rule frozen (DEC-P25-10 defaults), stall bars without firm collisions and the 10-100 mm/yr motion bar, stranded-terrane weld (`history.terrane_weld_km2`) and collision weld (`history.collision_weld_myr`), three seeds (02.6-WELD.md: terrane weld passes the freeze test at the median; collision weld re-welds the starting pieces, not recommended); waiting for the user
 
 ### Phase 02.7: Thin-sheet belts, plateaus and rifts (INSERTED, replanned 2026-12-02)
 
