@@ -771,6 +771,9 @@ pub(super) struct ContactLog {
     /// Per plate, the step a weld moved its continent onto another plate
     /// (plan 02.6-06); its travel after contact ends there.
     docked: Vec<Option<usize>>,
+    /// Per plate pair (lower index first), the last step an overlap
+    /// consumed crust between them (plan 02.6-07's active belts).
+    pair_last: std::collections::BTreeMap<(usize, usize), usize>,
 }
 
 impl ContactLog {
@@ -842,7 +845,19 @@ impl ContactLog {
             gain.cells += 1;
             gain.m_cells += o.thickness_m;
             gain.first_step.get_or_insert(step);
+            self.pair_last
+                .insert((o.loser.min(o.winner), o.loser.max(o.winner)), step);
         }
+    }
+
+    /// The plate pairs (lower index first) an overlap consumed crust
+    /// between at step `from` or later.
+    pub(super) fn pairs_since(&self, from: usize) -> Vec<(u16, u16)> {
+        self.pair_last
+            .iter()
+            .filter(|&(_, &last)| last >= from)
+            .map(|(&(a, b), _)| (a as u16, b as u16))
+            .collect()
     }
 
     /// Every plate under whose continent the gathers consumed crust, with
@@ -932,6 +947,10 @@ pub struct ContactDiag {
     pub consumers: Vec<Consumer>,
     /// The welds of plan 02.6-06, in order (empty with both welds off).
     pub welds: Vec<super::weld::Weld>,
+    /// The plate pairs (lower index first) whose overlaps still consumed
+    /// crust in the last `RECENT_MOTION_MYR` window: converging contact at
+    /// the present (plan 02.6-07's active belts).
+    pub active_pairs: Vec<(u16, u16)>,
     /// Per present cell, the plate whose consumed crust placed most of its
     /// overlap thickening (`NO_SOURCE` for none), n x n.
     pub placed_src: Vec<u16>,

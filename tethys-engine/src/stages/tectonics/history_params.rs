@@ -95,6 +95,47 @@ pub enum ContactMeasure {
     Length,
 }
 
+/// What replaces the pull to the centre in the late history
+/// (`history.late`, plan 02.6-07; options for the user, none a default).
+///
+/// Under `attractors` the continents converge on today's attractor points
+/// from the end of dispersal (`world_layout::BREAKUP`, 80-90 % of the
+/// history). Under every other value there is no attractor phase: dispersal
+/// (and the free drift after the drift budget) runs on, and at
+/// `history.late_myr` before the present (`none` excepted) every plate takes
+/// a new motion drawn once from the seed and the world at that step
+/// (`late::late_motions`), kept to the present.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Late {
+    /// Today's convergence phase, bit for bit.
+    #[default]
+    Attractors,
+    /// (r0) No late step: the plates keep the motion they have, dispersal
+    /// and free drift continuing to the present.
+    None,
+    /// (A) New poles: every plate a new seeded heading, speed and spin.
+    Poles,
+    /// (B) Assigned boundary mix: each plate pair along a present boundary
+    /// gets a class (converging, diverging, sliding) toward a target mix by
+    /// boundary length in every quarter, then the plate velocities that best
+    /// give those relative motions (least squares).
+    Mix,
+    /// (C) Slab pull: plates head toward the margins where their own ocean
+    /// floor meets another plate's continent (a trench proxy) and away from
+    /// young ridges, at a speed growing with their trench share.
+    SlabPull,
+    /// (D) Late centres: two or three new divergence centres spread across
+    /// the map, away from the old supercontinent centre; every plate moves
+    /// away from the nearest.
+    Centres,
+    /// (A)+(C): the slab-pull heading turned by a seeded angle and its speed
+    /// blended with a seeded one (`late::POLES_PULL_*`).
+    PolesPull,
+    /// (D)+(C): half the centres heading, half the slab-pull heading.
+    CentresPull,
+}
+
 /// The `history` parameter section (world-only).
 ///
 /// The dispersal settings (plan 02.6-03, options for the user to compare;
@@ -192,9 +233,11 @@ pub struct HistoryParams {
     /// whose weld group holds less continent than this welds onto the
     /// overriding plate as land instead of being consumed (`weld`), and the
     /// crust consumed from such small partners before then thickens their
-    /// suture only to `contact::TERRANE_SUTURE_M`. 0 (default) is off;
-    /// proposed 250,000 (about 500 km across). Range 0-10,000,000. Read only
-    /// under `history.contact = proportional`.
+    /// suture only to `contact::TERRANE_SUTURE_M`. 0 is off; the default is
+    /// `TERRANE_WELD_KM2` (250,000, about 500 km across; DEC-P25-11, plan
+    /// 02.6-07; plan 02.6-06's default was 0). Range 0-10,000,000. Read only
+    /// under `history.contact = proportional`, so a legacy world spelling
+    /// out 0 still runs today's history (its key moves, its bytes do not).
     pub terrane_weld_km2: f64,
     /// The collision weld (plan 02.6-06), Myr: a pair that has had a firm
     /// contact and stood side by side, both groups slower than the speed
@@ -202,7 +245,30 @@ pub struct HistoryParams {
     /// (default) is off. Range 0-100. Read only under `history.contact =
     /// proportional`.
     pub collision_weld_myr: f64,
+    /// What replaces the pull to the centre in the late history (plan
+    /// 02.6-07): `attractors` (default, today's), `none`, `poles`, `mix`,
+    /// `slab_pull`, `centres`, `poles_pull`, `centres_pull` ([`Late`]).
+    pub late: Late,
+    /// The late reorganisation's start, Myr before the present (default
+    /// `LATE_MYR`, 20). Range 5-60. Read only when `late` is neither
+    /// `attractors` nor `none`.
+    pub late_myr: f64,
 }
+
+/// The default of `HistoryParams::late_myr`: the reorganisation 20 Myr
+/// before the present, the short end of the user's 20-30 Myr. Plates on
+/// new headings that run into a continent re-stall within a few Myr (gaps of
+/// 100-300 km at 20-80 mm/yr), so the shorter start leaves the least time to
+/// freeze again before the motion bar's last 10 Myr window, and the least
+/// change to the contact work before it; 30 is the other value tested.
+pub const LATE_MYR: f64 = 20.0;
+
+/// The default of `HistoryParams::terrane_weld_km2`: the stranded-terrane
+/// weld joins the frozen contact rule at 250,000 km2 (DEC-P25-11). It is read
+/// only under `history.contact = proportional`, so legacy and kinematic
+/// worlds are unchanged; plan 02.6-06's welds-off worlds reproduce with
+/// `history.terrane_weld_km2=0` set.
+pub const TERRANE_WELD_KM2: f64 = 250_000.0;
 
 /// The default of `HistoryParams::stiff_residual`: the frozen contact rule's
 /// (DEC-P25-10, plan 02.6-05's round 2). Plan 02.6-04's default was 0.1;
@@ -242,8 +308,10 @@ impl Default for HistoryParams {
             contact_measure: ContactMeasure::default(),
             contact_scale_km: CONTACT_SCALE_KM,
             contact_drive_km2: CONTACT_DRIVE_KM2,
-            terrane_weld_km2: 0.0,
+            terrane_weld_km2: TERRANE_WELD_KM2,
             collision_weld_myr: 0.0,
+            late: Late::default(),
+            late_myr: LATE_MYR,
         }
     }
 }
@@ -275,6 +343,7 @@ impl HistoryParams {
             ("contact_drive_km2", self.contact_drive_km2, 0.0, 1e8),
             ("terrane_weld_km2", self.terrane_weld_km2, 0.0, 1e7),
             ("collision_weld_myr", self.collision_weld_myr, 0.0, 100.0),
+            ("late_myr", self.late_myr, 5.0, 60.0),
         ];
         if self.contact_drive_km2 > 0.0 && self.contact_drive_km2 < 10_000.0 {
             return Err(ParamError {
@@ -475,9 +544,13 @@ mod tests {
     }
 
     #[test]
-    fn the_weld_settings_parse_validate_and_default_off() {
+    fn the_weld_settings_parse_validate_and_default_to_the_terrane_weld() {
         let p = HistoryParams::default();
-        assert_eq!((p.terrane_weld_km2, p.collision_weld_myr), (0.0, 0.0));
+        assert_eq!(
+            (p.terrane_weld_km2, p.collision_weld_myr),
+            (TERRANE_WELD_KM2, 0.0)
+        );
+        assert_eq!(TERRANE_WELD_KM2, 250_000.0);
         let mut overrides = Overrides::default();
         for (k, v) in [
             ("history.contact", "proportional"),
@@ -494,11 +567,20 @@ mod tests {
         );
         p.validate().expect("in range");
         let mut alone = Overrides::default();
-        alone.set("history.terrane_weld_km2", "0").expect("valid");
+        alone
+            .set("history.terrane_weld_km2", "250000")
+            .expect("valid");
         alone.set("history.collision_weld_myr", "0").expect("valid");
         let (p, _) = resolve_section::<HistoryParams>(alone.section("history"), "history")
             .expect("resolves");
         assert!(p.is_legacy());
+        // Plan 02.6-06's welds-off worlds spell out 0.
+        let mut off = Overrides::default();
+        off.set("history.terrane_weld_km2", "0").expect("valid");
+        let (p, _) =
+            resolve_section::<HistoryParams>(off.section("history"), "history").expect("resolves");
+        assert_eq!(p.terrane_weld_km2, 0.0);
+        assert!(!p.is_legacy());
         let bad = HistoryParams {
             collision_weld_myr: 200.0,
             ..HistoryParams::default()
@@ -506,6 +588,44 @@ mod tests {
         assert_eq!(
             bad.validate().expect_err("out of range").field,
             "history.collision_weld_myr"
+        );
+    }
+
+    #[test]
+    fn the_late_settings_parse_validate_and_default_to_the_attractors() {
+        let p = HistoryParams::default();
+        assert_eq!((p.late, p.late_myr), (Late::Attractors, LATE_MYR));
+        for (text, late) in [
+            ("attractors", Late::Attractors),
+            ("none", Late::None),
+            ("poles", Late::Poles),
+            ("mix", Late::Mix),
+            ("slab_pull", Late::SlabPull),
+            ("centres", Late::Centres),
+            ("poles_pull", Late::PolesPull),
+            ("centres_pull", Late::CentresPull),
+        ] {
+            let mut overrides = Overrides::default();
+            overrides.set("history.late", text).expect("valid");
+            overrides.set("history.late_myr", "30").expect("valid");
+            let (p, _) = resolve_section::<HistoryParams>(overrides.section("history"), "history")
+                .expect("resolves");
+            assert_eq!((p.late, p.late_myr), (late, 30.0));
+            p.validate().expect("in range");
+        }
+        let mut alone = Overrides::default();
+        alone.set("history.late", "attractors").expect("valid");
+        alone.set("history.late_myr", "20").expect("valid");
+        let (p, _) = resolve_section::<HistoryParams>(alone.section("history"), "history")
+            .expect("resolves");
+        assert!(p.is_legacy());
+        let bad = HistoryParams {
+            late_myr: 100.0,
+            ..HistoryParams::default()
+        };
+        assert_eq!(
+            bad.validate().expect_err("out of range").field,
+            "history.late_myr"
         );
     }
 

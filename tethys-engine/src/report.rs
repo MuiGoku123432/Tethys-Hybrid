@@ -2118,6 +2118,8 @@ mod tests {
             dispersal_centres: vec![(0.0, 0.0)],
             convergence_start: None,
             slab_stall: None,
+            present_pairs: Vec::new(),
+            late: None,
         }
     }
 

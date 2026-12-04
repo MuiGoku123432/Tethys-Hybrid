@@ -23,7 +23,8 @@ pub use super::contact::{
     TERRANE_SUTURE_M, THICKEN_CAP_M, THICKEN_RADIUS_KM, THICKEN_WIDENINGS, is_firm,
 };
 use super::features::{self, Feature, Features, HotspotTrack, Plume};
-use super::history_params::{Contact, ContactMeasure, HistoryParams, OverlapRule};
+use super::history_params::{Contact, ContactMeasure, HistoryParams, Late, OverlapRule};
+use super::late::{self, LateDiag, LateMotion};
 use super::mantle::{self, Mantle, MantleDiag};
 use super::physical::{PhysicalParams, Rules};
 use super::plates::{
@@ -2248,6 +2249,17 @@ pub struct WorldHistory {
     /// How much of the slab mass was laid down by stalled downgoing plates;
     /// `None` under `Rules::Kinematic`.
     pub slab_stall: Option<SlabStall>,
+    /// Every present plate boundary classed by the relative motion across it
+    /// (`late::present_pairs`, codes `late::PairClass`): per cell, its east
+    /// edge in the low four bits and its south edge in the high four, n x n.
+    /// The velocities are each plate's nominal motion at the end of the
+    /// history times its realised share over the last `RECENT_MOTION_MYR`
+    /// window. A measurement only (plan 02.6-07).
+    pub present_pairs: Vec<u8>,
+    /// What the late reorganisation drew (`history.late`); `None` under
+    /// `attractors` and `none`, or when the history is shorter than
+    /// `history.late_myr`.
+    pub late: Option<LateDiag>,
 }
 
 /// How a plate moved over the last `RECENT_MOTION_MYR` of the history.
@@ -2973,9 +2985,35 @@ pub fn run_world_reporting(
     let mut together: Vec<(u8, u8)> = Vec::new();
     let mut carried: Vec<bool> = plate_continental.clone();
     let mut contacts: std::collections::BTreeSet<(u8, u8)> = std::collections::BTreeSet::new();
+    // The late reorganisation's step (`history.late` other than `attractors`
+    // and `none`): `late_myr` before the present, never at step 0.
+    let late_step = match history.late {
+        Late::Attractors | Late::None => None,
+        _ => {
+            let back = (history.late_myr / dt).round() as usize;
+            (back < steps).then(|| steps - back)
+        }
+    };
+    let mut late_diag: Option<LateDiag> = None;
     for step in 0..steps {
         let t = step as f64 * dt;
         let converging = step >= dispersal_steps;
+        if Some(step) == late_step
+            && let Some(comp) = &last
+        {
+            let drawn = late_reorganisation(
+                &plates,
+                comp,
+                (salt, n, km_per_cell, t),
+                (world.centre, world.window),
+                history.late,
+            );
+            if let Some((motions, mut d)) = drawn {
+                d.start_myr = t;
+                late_diag = Some(d);
+                phase = Phase::Late(motions);
+            }
+        }
         if step == dispersal_steps {
             if let Some(comp) = &last {
                 (together, carried) = continents_together(comp, n);
@@ -2985,12 +3023,16 @@ pub fn run_world_reporting(
                     continental: comp.crust_type.iter().map(|&c| c == CONTINENTAL).collect(),
                 });
             }
-            phase = Phase::Convergence(assign_attractors(
-                &plates,
-                &world.attractors,
-                world.window,
-                n,
-            ));
+            // Under any other `history.late` there is no attractor phase:
+            // dispersal and the free drift run on until the late step.
+            if history.late == Late::Attractors {
+                phase = Phase::Convergence(assign_attractors(
+                    &plates,
+                    &world.attractors,
+                    world.window,
+                    n,
+                ));
+            }
         }
         for (k, _) in rift_steps.iter().enumerate().filter(|&(_, &at)| at == step) {
             let draw = MicroRiftDraw {
@@ -3004,8 +3046,10 @@ pub fn run_world_reporting(
                 travel.push(0.0);
                 freed.push(freed[parent]);
                 plate_continental.push(true);
-                if let Phase::Convergence(targets) = &mut phase {
-                    targets.push(targets[parent]);
+                match &mut phase {
+                    Phase::Convergence(targets) => targets.push(targets[parent]),
+                    Phase::Late(motions) => motions.push(motions[parent]),
+                    Phase::Dispersal(_) => {}
                 }
                 rifts.push(w);
                 // The sliver carries its volcanoes off with it.
@@ -3021,7 +3065,7 @@ pub fn run_world_reporting(
                 };
             }
         }
-        if step % steer == 0 || step == dispersal_steps {
+        if step % steer == 0 || step == dispersal_steps || Some(step) == late_step {
             if let Phase::Dispersal(centres) = &phase
                 && history.budget > 0.0
             {
@@ -3128,6 +3172,12 @@ pub fn run_world_reporting(
     motion.resize(plates.len(), RecentMotion::default());
     let realised: Vec<f64> = motion.iter().map(RecentMotion::realised_scale).collect();
     let plate_motion = plate_motions(&plates, &comp, &motion);
+    let present_pairs = late::present_pairs(&comp.plate_id, n, &|id, x, z| {
+        let i = usize::from(id);
+        let (vx, vz) = plates[i].velocity_at(x, z, km_per_cell);
+        let share = realised.get(i).copied().unwrap_or(1.0);
+        (vx * share, vz * share)
+    });
     let slab_stall = ledger
         .as_ref()
         .map(|ledger| ledger.stalled_masses(t_end, f64::from(physical.lower_mantle_slowdown)));
@@ -3203,6 +3253,7 @@ pub fn run_world_reporting(
             partners: diag.contact.partners((dt, cell_km2), &end_km2, &rift_child),
             consumers: diag.contact.consumers((dt, cell_km2, km_per_cell)),
             welds: std::mem::take(&mut diag.welds.done),
+            active_pairs: diag.contact.pairs_since(steps.saturating_sub(recent_steps)),
             placed_src: (0..n * n)
                 .map(|c| {
                     let l = comp.local[c];
@@ -3276,7 +3327,64 @@ pub fn run_world_reporting(
         dispersal_centres: world.centres.clone(),
         convergence_start,
         slab_stall,
+        present_pairs,
+        late: late_diag,
     }
+}
+
+/// The late reorganisation's motions (`late::late_motions`) for the plates
+/// and composite `comp` of the step at history time `t`, with the
+/// supercontinent's and the planned window's centres; `None` under
+/// `attractors` and `none`.
+fn late_reorganisation(
+    plates: &[Plate],
+    comp: &Composite,
+    (salt, n, km_per_cell, t): (u64, usize, f64, f64),
+    (old_centre, window): ((f64, f64), (f64, f64)),
+    kind: Late,
+) -> Option<(Vec<LateMotion>, LateDiag)> {
+    let side = n as f64;
+    let tau = std::f64::consts::TAU;
+    // Wrapped (circular) centroids of every plate's owned cells.
+    let mut sums = vec![[0.0f64; 5]; plates.len()];
+    for c in 0..n * n {
+        let i = usize::from(comp.plate_id[c]);
+        if comp.local[c] == NO_CELL || i >= sums.len() {
+            continue;
+        }
+        let (x, z) = ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5);
+        let s = &mut sums[i];
+        s[0] += 1.0;
+        s[1] += libm::cos(tau * x / side);
+        s[2] += libm::sin(tau * x / side);
+        s[3] += libm::cos(tau * z / side);
+        s[4] += libm::sin(tau * z / side);
+    }
+    let at = |c: f64, s: f64| (libm::atan2(s, c) / tau * side).rem_euclid(side);
+    let states: Vec<late::PlateState> = plates
+        .iter()
+        .zip(&sums)
+        .map(|(plate, s)| late::PlateState {
+            cells: s[0],
+            centroid: (at(s[1], s[2]), at(s[3], s[4])),
+            continental_centroid: continental_centroid(plate),
+            reach_km: plate.spin_reach() * km_per_cell,
+        })
+        .collect();
+    let continental: Vec<bool> = comp.crust_type.iter().map(|&c| c == CONTINENTAL).collect();
+    let age: Vec<f64> = comp.birth.iter().map(|&b| t - b).collect();
+    let w = late::LateWorld {
+        salt,
+        n,
+        km_per_cell,
+        plate_id: &comp.plate_id,
+        continental: &continental,
+        age_myr: &age,
+        plates: &states,
+        old_centre,
+        window,
+    };
+    late::late_motions(kind, &w)
 }
 
 /// Stamps the relict belts into the plates' memory at t0 and logs each as one
@@ -3676,6 +3784,9 @@ enum Phase {
     Dispersal(Vec<(f64, f64)>),
     /// The point each continental plate converges on (coarse cells).
     Convergence(Vec<Option<(f64, f64)>>),
+    /// The late reorganisation (`history.late`, plan 02.6-07): every
+    /// plate's motion drawn at its start, kept to the present.
+    Late(Vec<LateMotion>),
 }
 
 /// Each plate's continental centroid and continental cell count, if it
@@ -3807,6 +3918,21 @@ fn dispersal_heading(out: (f64, f64), swirl: f64, sideways: f64) -> (f64, f64) {
 /// no-net-rotation frame and no plate is a fixed reference.
 fn draw_world_motions(plates: &mut [Plate], m: &WorldMotion, n: usize, km_per_cell: f64) {
     let side = n as f64;
+    if let Phase::Late(motions) = m.phase {
+        // The late reorganisation's motions, every plate, then the same
+        // no-net-rotation frame as below.
+        for (plate, late) in plates.iter_mut().zip(motions) {
+            plate.vx = late.vx;
+            plate.vz = late.vz;
+            plate.omega = late.omega;
+        }
+        let frame = wrapped_frame(plates, km_per_cell);
+        for plate in plates.iter_mut() {
+            plate.vx -= frame.vx;
+            plate.vz -= frame.vz;
+        }
+        return;
+    }
     let pieces = continents(plates);
     // The farthest piece from the centre while dispersing, at least a cell.
     let spread = match m.phase {
@@ -3822,7 +3948,7 @@ fn draw_world_motions(plates: &mut [Plate], m: &WorldMotion, n: usize, km_per_ce
                 (dx * dx + dz * dz).sqrt()
             })
             .fold(1.0, f64::max),
-        Phase::Convergence(_) => 1.0,
+        Phase::Convergence(_) | Phase::Late(_) => 1.0,
     };
     for (i, plate) in plates.iter_mut().enumerate() {
         let r = |j: u64| {
@@ -3884,7 +4010,7 @@ fn draw_world_motions(plates: &mut [Plate], m: &WorldMotion, n: usize, km_per_ce
                     }
                 }
             }
-            (_, None) => {}
+            (Phase::Late(_), _) | (_, None) => {}
         }
         plate.vx = speed * heading.0;
         plate.vz = speed * heading.1;
@@ -6003,8 +6129,11 @@ mod tests {
                 ),
                 (
                     1.0,
+                    // Plan 02.6-02's harness: no weld (the terrane weld's
+                    // default is 250,000 km2 since plan 02.6-07).
                     &HistoryParams {
                         contact,
+                        terrane_weld_km2: 0.0,
                         ..HistoryParams::default()
                     },
                 ),
@@ -6106,11 +6235,14 @@ mod tests {
     /// travels further after its first contact.
     #[test]
     fn a_large_plate_in_a_long_head_on_collision_travels_further() {
+        // Plan 02.6-05's rule, no weld: both movers are under the terrane
+        // weld's default threshold.
         let history = HistoryParams {
             contact: Contact::Proportional,
             contact_measure: ContactMeasure::Length,
             contact_scale_km: 100.0,
             contact_drive_km2: 12_000.0,
+            terrane_weld_km2: 0.0,
             ..HistoryParams::default()
         };
         let after_contact = |mover: std::ops::Range<usize>| {
@@ -6139,6 +6271,7 @@ mod tests {
         let shapes = [(10..34, 20..44), (50..74, 20..44)];
         let share = HistoryParams {
             contact: Contact::Proportional,
+            terrane_weld_km2: 0.0,
             ..HistoryParams::default()
         };
         let other = HistoryParams {
@@ -6318,6 +6451,7 @@ mod tests {
             contact: Contact::Proportional,
             overlap: OverlapRule::Stiff,
             contact_measure: ContactMeasure::Length,
+            terrane_weld_km2: 0.0,
             ..HistoryParams::default()
         };
         let (_, _, before) = run_welds(&shapes, &movers, &plain, (40, 1.0));
@@ -6459,6 +6593,91 @@ mod tests {
     /// The drift budget ends a piece's dispersal after its travel or near
     /// the far seam, never without a budget; a freed piece then drifts at
     /// `FREE_DRIFT_SPEED` on its hashed heading.
+    /// `history.late` (plan 02.6-07): under `attractors` the late settings
+    /// are never read (a world with another `late_myr` is the same bit for
+    /// bit); `none` and an option change the late history, and an option
+    /// draws its motions `late_myr` before the present.
+    #[test]
+    fn the_late_settings_leave_the_attractors_alone_and_change_the_late_history() {
+        let p = TectonicsParams::default();
+        let physical = PhysicalParams::default();
+        let base = HistoryParams {
+            contact: Contact::Proportional,
+            overlap: OverlapRule::Stiff,
+            contact_measure: ContactMeasure::Length,
+            budget: 0.5,
+            ..HistoryParams::default()
+        };
+        let run = |h: &HistoryParams| run_world_reporting(31, 160, &p, &physical, h, &|_, _| {});
+        let today = run(&base);
+        assert_eq!(base.late, Late::Attractors);
+        assert!(today.late.is_none());
+        assert!(today.dispersal_steps < today.steps);
+        let other_myr = run(&HistoryParams {
+            late_myr: 45.0,
+            ..base.clone()
+        });
+        assert_eq!(world_bits(&today), world_bits(&other_myr));
+        let none = run(&HistoryParams {
+            late: Late::None,
+            ..base.clone()
+        });
+        assert!(none.late.is_none());
+        assert_ne!(world_bits(&today), world_bits(&none));
+        let poles = run(&HistoryParams {
+            late: Late::Poles,
+            ..base.clone()
+        });
+        let d = poles.late.as_ref().expect("the reorganisation drew");
+        assert_eq!(d.late, Some(Late::Poles));
+        assert!(
+            (poles.t_end_myr - d.start_myr - base.late_myr).abs()
+                < poles.t_end_myr / poles.steps as f64
+        );
+        assert_ne!(world_bits(&none), world_bits(&poles));
+        assert_eq!(today.present_pairs.len(), 160 * 160);
+        assert!(today.present_pairs.iter().any(|&c| c != 0));
+    }
+
+    /// The late phase sets every plate's drawn motion, less the
+    /// no-net-rotation frame.
+    #[test]
+    fn the_late_phase_draws_the_reorganised_motions() {
+        let mut plates = blocks(96, &[(30..40, 40..56), (56..66, 40..56)]);
+        let motions = vec![
+            LateMotion {
+                vx: 30.0,
+                vz: 0.0,
+                omega: 0.0,
+            },
+            LateMotion {
+                vx: 0.0,
+                vz: -50.0,
+                omega: 0.0,
+            },
+            LateMotion::default(),
+        ];
+        let phase = Phase::Late(motions.clone());
+        let history = HistoryParams::default();
+        let speed = vec![1.0, 1.0, 1.0];
+        let freed = [false; 3];
+        let motion = WorldMotion {
+            salt: 9,
+            phase: &phase,
+            speed: &speed,
+            speed_max: 60.0,
+            history: &history,
+            freed: &freed,
+        };
+        draw_world_motions(&mut plates, &motion, 96, 4.8);
+        let frame = (-plates[2].vx, -plates[2].vz);
+        for (plate, m) in plates.iter().zip(&motions) {
+            assert!((plate.vx + frame.0 - m.vx).abs() < 1e-9);
+            assert!((plate.vz + frame.1 - m.vz).abs() < 1e-9);
+            assert_eq!(plate.omega, 0.0);
+        }
+    }
+
     #[test]
     fn the_drift_budget_switches_a_piece_to_free_drift() {
         let n = 1000;

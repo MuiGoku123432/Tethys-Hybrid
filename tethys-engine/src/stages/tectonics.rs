@@ -19,6 +19,7 @@ mod contact;
 pub mod features;
 pub mod history;
 mod history_params;
+pub mod late;
 pub(crate) mod mantle;
 mod physical;
 mod plates;
@@ -30,7 +31,7 @@ pub mod world_layout;
 
 pub use history_params::{
     CONTACT_DRIVE_KM2, CONTACT_SCALE_KM, Contact, ContactMeasure, HISTORY_CODE_VERSION,
-    HistoryParams, OverlapRule,
+    HistoryParams, LATE_MYR, Late, OverlapRule, TERRANE_WELD_KM2,
 };
 pub use mantle::MantleDiag;
 pub use physical::{PHYSICAL_CODE_VERSION, PhysicalParams, Rules};
