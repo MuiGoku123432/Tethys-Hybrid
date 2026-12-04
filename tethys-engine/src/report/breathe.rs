@@ -185,7 +185,7 @@ pub fn sea_gap(land: &[bool], m: usize, cell_km: f64, inside: Option<&[bool]>) -
 
 /// The median of `values` (the mean of the middle two for an even count; 0
 /// when empty).
-fn median(values: &mut [f64]) -> f64 {
+pub(crate) fn median(values: &mut [f64]) -> f64 {
     if values.is_empty() {
         return 0.0;
     }

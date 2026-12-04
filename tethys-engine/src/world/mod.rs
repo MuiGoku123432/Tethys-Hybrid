@@ -143,6 +143,18 @@ pub fn cut_choice(
     land: &[bool],
     rule: cut_rule::CutRule,
 ) -> cut_rule::CutChoice {
+    cut_choice_ranked(history, config, land, rule, config.cut.coast_rank)
+}
+
+/// [`cut_choice`] with the coast rule ranked by `coast_rank` whatever the
+/// config says (the read-out shows both rankings on one history).
+pub fn cut_choice_ranked(
+    history: &WorldHistory,
+    config: &WorldConfig,
+    land: &[bool],
+    rule: cut_rule::CutRule,
+    coast_rank: cut_rule::CoastRank,
+) -> cut_rule::CutChoice {
     let geometry = &config.spec.geometry;
     let n = geometry.domain_coarse_cells() as usize;
     let m = geometry.coarse_cells() as usize;
@@ -157,6 +169,7 @@ pub fn cut_choice(
             band,
             today,
             cell_km: history.cell_m / 1000.0,
+            coast_rank,
         },
     )
 }

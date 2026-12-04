@@ -21,9 +21,10 @@
 //!   `COAST_EDGE_CELLS` inside the square's edge, and is kept whole (the band
 //!   does not drown it), or is drowned whole. When the kept land holds more
 //!   than 35 % of the square, kept continents reaching the band are drowned,
-//!   smallest first, until it does not. The window is the one with land
-//!   nearest 25-35 %, then its kept continents broken up, then spread, then
-//!   the least continental land drowned, then nearest today's.
+//!   smallest first, until it does not. The window's ranking is
+//!   `cut.coast_rank` ([`CoastRank`]): `breakup` (default, plan 02.6-09,
+//!   DEC-P25-14) ranks breakup and sea gaps first with land in 25-35 % as a
+//!   condition; `land` is plan 02.6-08's (land nearest 25-35 % first).
 //! - `spread` (f): among the windows slicing the least (as `no_slice`), land
 //!   in 25-35 % first (else within `SPREAD_LAND_SLACK` points of the
 //!   nearest), the `SPREAD_SHORTLIST` with the least middle/rim, and of those
@@ -33,7 +34,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::noise::smoothstep;
 use crate::report::breathe::{
-    BREAKUP_LARGEST_SHARE, BREAKUP_MIN_CONTINENTS, open_coast, playable_grid,
+    BREAKUP_LARGEST_SHARE, BREAKUP_MIN_CONTINENTS, median, open_coast, playable_grid,
 };
 use crate::report::cut_options::{CutOption, Field, LAND_BAND, Place, SEARCH_STEP_CELLS};
 use crate::report::world::CONTINENT_KM2;
@@ -75,14 +76,46 @@ impl CutRule {
     }
 }
 
+/// How the coast rule ranks its windows (`cut.coast_rank`, read only under
+/// `cut.rule = coast`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoastRank {
+    /// Plan 02.6-09 (DEC-P25-14): breakup and sea gaps first, land in
+    /// 25-35 % a condition. See [`coast`]'s ranking.
+    #[default]
+    Breakup,
+    /// Plan 02.6-08's round 2: land nearest 25-35 % first, then the kept
+    /// continents broken up, then spread, then the least continental land
+    /// drowned, then nearest today's. It crowded seed 2444543505858278042
+    /// (one continent of 84 % of the land).
+    Land,
+}
+
+impl CoastRank {
+    /// The read-out's words.
+    pub fn words(self) -> &'static str {
+        match self {
+            CoastRank::Breakup => "breakup first",
+            CoastRank::Land => "land first (plan 02.6-08)",
+        }
+    }
+}
+
 /// The world-only `cut` section (plan 02.6-08). Its canonical bytes enter
 /// the world key's `cut` stage only when it is not the default, so every
-/// legacy key stays.
+/// legacy key stays. (Plan 02.6-09's `coast_rank` is part of the bytes of
+/// every non-legacy cut, so plan 02.6-08's `no_slice`, `spread` and `coast`
+/// worlds get new keys; plan 02.6-08's `coast` reproduces, same bytes, with
+/// `cut.coast_rank=land`.)
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct CutParams {
     /// `legacy` (default), `no_slice`, `coast` or `spread` ([`CutRule`]).
     pub rule: CutRule,
+    /// The coast rule's window ranking: `breakup` (default) or `land`
+    /// ([`CoastRank`]). Read only under `rule = coast`.
+    pub coast_rank: CoastRank,
 }
 
 impl CutParams {
@@ -137,6 +170,8 @@ pub struct CutChoice {
     pub note: String,
     /// The coast-following border (`coast` only).
     pub border: Option<BorderShape>,
+    /// The coast rule's ranking (`coast` only).
+    pub coast_rank: Option<CoastRank>,
 }
 
 impl CutChoice {
@@ -161,6 +196,8 @@ pub struct CutInput<'a> {
     /// Today's window (`cut::choose_window`).
     pub today: (usize, usize),
     pub cell_km: f64,
+    /// The coast rule's ranking.
+    pub coast_rank: CoastRank,
 }
 
 impl CutInput<'_> {
@@ -215,6 +252,7 @@ fn from_option(rule: CutRule, input: &CutInput<'_>, o: &CutOption, note: String)
         from_today_km: input.distance_to_today(o.offset) * input.cell_km,
         note,
         border: None,
+        coast_rank: None,
     }
 }
 
@@ -397,13 +435,13 @@ fn coast(input: &CutInput<'_>) -> CutChoice {
     let cell_km2 = input.cell_km * input.cell_km;
     let continent_cells = |cells: usize| cells as f64 * cell_km2 >= CONTINENT_KM2 * (1.0 - 1e-9);
     // The window: continents that cannot be kept whole (any cell under
-    // `COAST_EDGE_CELLS` from the edge) are drowned. Ranked by the land kept
-    // (nearest 25-35 %), then breakup of the continents kept, then spread,
-    // then the least continental land drowned, then nearest today's (plan
-    // 02.6-08 round 2: ranking by the least land drowned first kept 13 % land
-    // on seed 2 and one continent of 84 % on seed 2444543505858278042).
+    // `COAST_EDGE_CELLS` from the edge) are drowned; `rank_windows` picks it.
     let field = Field::new(input.land, n, input.cell_km, COAST_EDGE_CELLS);
-    let scored: Vec<(CutOption, bool, usize)> = input
+    let gaps = match input.coast_rank {
+        CoastRank::Breakup => continent_gaps(&field, n),
+        CoastRank::Land => Vec::new(),
+    };
+    let scored: Vec<Window> = input
         .offsets()
         .map(|o| {
             let places = field.placement(o, m);
@@ -418,31 +456,41 @@ fn coast(input: &CutInput<'_>) -> CutChoice {
                 .iter()
                 .enumerate()
                 .filter(|&(_, &p)| p == Place::Inside)
-                .map(|(k, _)| field.cells[k].len())
+                .map(|(k, _)| k)
                 .collect();
-            let total: usize = kept.iter().sum();
-            let largest = kept.iter().copied().max().unwrap_or(0);
+            let sizes: Vec<usize> = kept.iter().map(|&k| field.cells[k].len()).collect();
+            let total: usize = sizes.iter().sum();
+            let largest = sizes.iter().copied().max().unwrap_or(0);
             let broken = kept.len() >= BREAKUP_MIN_CONTINENTS
                 && (largest as f64) < BREAKUP_LARGEST_SHARE * total as f64;
-            (field.measure(o, m, &drowned, String::new()), broken, lost)
+            let option = field.measure(o, m, &drowned, String::new());
+            // The largest kept continent's share of the land kept (islands
+            // included, as the breakup lines read it).
+            let land_cells = option.land_share * (m * m) as f64;
+            let largest_share = if land_cells > 0.0 {
+                (largest as f64 / land_cells).min(1.0)
+            } else {
+                1.0
+            };
+            let gap_median = if gaps.is_empty() {
+                0.0
+            } else {
+                kept_gap_median(&gaps, &kept)
+            };
+            Window {
+                option,
+                broken,
+                lost,
+                continents: kept.len(),
+                largest_share,
+                gap_median,
+            }
         })
         .collect();
-    let least = scored.iter().map(|s| s.2).min().unwrap_or(0);
-    let picked = scored.iter().min_by(|(p, pb, pl), (q, qb, ql)| {
-        CutInput::band_gap(p.land_share)
-            .cmp(&CutInput::band_gap(q.land_share))
-            .then((!pb).cmp(&!qb))
-            .then((p.ratio() > SPREAD_BAR).cmp(&(q.ratio() > SPREAD_BAR)))
-            .then(pl.cmp(ql))
-            .then(
-                input
-                    .distance_to_today(p.offset)
-                    .total_cmp(&input.distance_to_today(q.offset)),
-            )
-            .then((p.offset.1, p.offset.0).cmp(&(q.offset.1, q.offset.0)))
-    });
-    let best = picked.map_or(input.today, |(o, _, _)| o.offset);
-    let best_lost = picked.map_or(0, |s| s.2);
+    let least = scored.iter().map(|s| s.lost).min().unwrap_or(0);
+    let (picked, ranking) = rank_windows(input, &scored);
+    let best = picked.map_or(input.today, |w| w.option.offset);
+    let best_lost = picked.map_or(0, |w| w.lost);
     // Every land piece, kept whole or drowned whole.
     let (label, count) = components(input.land, n);
     let mut ps = pieces(input, &label, count as usize, best);
@@ -558,11 +606,8 @@ fn coast(input: &CutInput<'_>) -> CutChoice {
         from_today_km: input.distance_to_today(best) * input.cell_km,
         note: format!(
             "border follows the coast: land kept whole at least {COAST_EDGE_CELLS} cells inside \
-             the edge or drowned whole; the window with land nearest {:.0}-{:.0} %, then the \
-             continents kept broken up, then spread, then the least continental land drowned \
-             ({:.0} km2 in the window; least possible {:.0} km2), then nearest today's{}",
-            100.0 * LAND_BAND.0,
-            100.0 * LAND_BAND.1,
+             the edge or drowned whole; {ranking} ({:.0} km2 drowned in the window; least \
+             possible {:.0} km2){}",
             best_lost as f64 * cell_km2,
             least as f64 * cell_km2,
             if dropped > 0 {
@@ -572,7 +617,178 @@ fn coast(input: &CutInput<'_>) -> CutChoice {
             }
         ),
         border: Some(border),
+        coast_rank: Some(input.coast_rank),
     }
+}
+
+/// One candidate window of the coast rule and what its ranking reads.
+struct Window {
+    option: CutOption,
+    /// Plan 02.6-08's breakup flag: at least `BREAKUP_MIN_CONTINENTS` kept
+    /// with the largest under `BREAKUP_LARGEST_SHARE` of the kept continents.
+    broken: bool,
+    /// Continental cells drowned in the window.
+    lost: usize,
+    /// Continents kept whole, the largest's share of the land kept, and the
+    /// median of each kept continent's smallest sea gap (cells, proxy of
+    /// [`continent_gaps`]; 0 with fewer than two).
+    continents: usize,
+    largest_share: f64,
+    gap_median: f64,
+}
+
+/// The smallest sea gap between every two continents of `field`, in cells:
+/// the wrapped distance from one continent's nearest cell to the other's,
+/// less one cell (two continents one sea cell apart are one cell apart, as
+/// the sea-gap lines count it). It stands in for the report's sea gap
+/// (`report::breathe::sea_gap`, which reads only neighbouring regions)
+/// so that each window's kept continents can be read without measuring the
+/// window: whatever the window drowns, the gaps between the continents it
+/// keeps stay these.
+fn continent_gaps(field: &Field, n: usize) -> Vec<Vec<f64>> {
+    let count = field.cells.len();
+    let mut gaps = vec![vec![f64::INFINITY; count]; count];
+    for k in 0..count {
+        let mut mask = vec![false; n * n];
+        for &c in &field.cells[k] {
+            mask[c] = true;
+        }
+        let d = distance_transform(&mask, n);
+        for j in (0..count).filter(|&j| j != k) {
+            let least = field.cells[j]
+                .iter()
+                .map(|&c| d[c])
+                .fold(f64::INFINITY, f64::min);
+            gaps[k][j] = (least - 1.0).max(0.0);
+        }
+    }
+    gaps
+}
+
+/// The median over the `kept` continents of each one's smallest gap to
+/// another kept continent (0 with fewer than two).
+fn kept_gap_median(gaps: &[Vec<f64>], kept: &[usize]) -> f64 {
+    if kept.len() < 2 {
+        return 0.0;
+    }
+    let mut smallest: Vec<f64> = kept
+        .iter()
+        .map(|&k| {
+            kept.iter()
+                .filter(|&&j| j != k)
+                .map(|&j| gaps[k][j])
+                .fold(f64::INFINITY, f64::min)
+        })
+        .collect();
+    median(&mut smallest)
+}
+
+/// The coast rule's pick among `scored`, and the ranking in words.
+///
+/// Under `CoastRank::Breakup` (plan 02.6-09, DEC-P25-14):
+/// 1. **Land is a condition**: only windows whose land kept lies in
+///    25-35 % of the square (`LAND_BAND`) take part. When none does, the
+///    windows nearest the band (fewest whole points outside it) take part
+///    instead, and the note says so.
+/// 2. **Breakup tier**: of those, the windows keeping at least
+///    `BREAKUP_MIN_CONTINENTS` continents whole rank first (when none does,
+///    all take part).
+/// 3. **Breakup and sea gaps, equal weight**: each window takes its rank by
+///    the largest kept continent's share of the land kept (smaller first)
+///    and its rank by the median of each kept continent's smallest sea gap
+///    ([`continent_gaps`], larger first); a window's rank is the number of
+///    windows strictly better on that measure. The least sum of the two
+///    ranks wins.
+/// 4. Ties: spread (middle/rim at most `SPREAD_BAR` first), then the least
+///    continental land drowned, then nearest today's, then the offset.
+///
+/// Under `CoastRank::Land`, plan 02.6-08's round 2: land nearest 25-35 %
+/// (whole points outside), then plan 02.6-08's breakup flag, then spread,
+/// then the least land drowned, then nearest today's.
+fn rank_windows<'a>(input: &CutInput<'_>, scored: &'a [Window]) -> (Option<&'a Window>, String) {
+    let ties = |p: &Window, q: &Window| {
+        (p.option.ratio() > SPREAD_BAR)
+            .cmp(&(q.option.ratio() > SPREAD_BAR))
+            .then(p.lost.cmp(&q.lost))
+            .then(
+                input
+                    .distance_to_today(p.option.offset)
+                    .total_cmp(&input.distance_to_today(q.option.offset)),
+            )
+            .then(
+                (p.option.offset.1, p.option.offset.0).cmp(&(q.option.offset.1, q.option.offset.0)),
+            )
+    };
+    let band = format!("{:.0}-{:.0} %", 100.0 * LAND_BAND.0, 100.0 * LAND_BAND.1);
+    if input.coast_rank == CoastRank::Land {
+        let picked = scored.iter().min_by(|p, q| {
+            CutInput::band_gap(p.option.land_share)
+                .cmp(&CutInput::band_gap(q.option.land_share))
+                .then((!p.broken).cmp(&!q.broken))
+                .then_with(|| ties(p, q))
+        });
+        return (
+            picked,
+            format!(
+                "ranked land first (plan 02.6-08): the window with land nearest {band}, then the \
+                 continents kept broken up, then spread, then the least continental land \
+                 drowned, then nearest today's"
+            ),
+        );
+    }
+    let nearest = scored
+        .iter()
+        .map(|w| CutInput::band_gap(w.option.land_share))
+        .min()
+        .unwrap_or(0);
+    let pool: Vec<&Window> = scored
+        .iter()
+        .filter(|w| CutInput::band_gap(w.option.land_share) == nearest)
+        .collect();
+    let tier = pool.iter().any(|w| w.continents >= BREAKUP_MIN_CONTINENTS);
+    let pool: Vec<&Window> = pool
+        .into_iter()
+        .filter(|w| !tier || w.continents >= BREAKUP_MIN_CONTINENTS)
+        .collect();
+    // Rank = how many windows are strictly better on the measure.
+    let mut by_largest: Vec<f64> = pool.iter().map(|w| w.largest_share).collect();
+    by_largest.sort_by(f64::total_cmp);
+    let mut by_gap: Vec<f64> = pool.iter().map(|w| w.gap_median).collect();
+    by_gap.sort_by(f64::total_cmp);
+    let score = |w: &Window| {
+        let smaller = by_largest.partition_point(|&v| v < w.largest_share);
+        let wider = by_gap.len() - by_gap.partition_point(|&v| v <= w.gap_median);
+        smaller + wider
+    };
+    let picked = pool
+        .iter()
+        .copied()
+        .min_by(|p, q| score(p).cmp(&score(q)).then_with(|| ties(p, q)));
+    let cell_km = input.cell_km;
+    let words = format!(
+        "ranked breakup first: windows with land in {band}{}, of those the ones keeping at \
+         least {BREAKUP_MIN_CONTINENTS} continents whole{} ({} windows), then the least sum of \
+         two ranks, equal weight: the largest kept continent's share of the land kept (smaller \
+         first) and the median of each kept continent's smallest sea gap (larger first; gap: \
+         nearest cells less one cell, km), then spread, then the least continental land \
+         drowned, then nearest today's; the pick keeps {} continents, largest {:.0} % of the \
+         land, gap median {:.0} km",
+        if nearest == 0 {
+            String::new()
+        } else {
+            format!(" (none in range: the nearest, {nearest} points outside)")
+        },
+        if tier {
+            ""
+        } else {
+            " (none does: all of them)"
+        },
+        pool.len(),
+        picked.map_or(0, |w| w.continents),
+        100.0 * picked.map_or(0.0, |w| w.largest_share),
+        picked.map_or(0.0, |w| w.gap_median) * cell_km,
+    );
+    (picked, words)
 }
 
 #[cfg(test)]
@@ -608,6 +824,7 @@ mod tests {
             band,
             today,
             cell_km: CELL_KM,
+            coast_rank: CoastRank::default(),
         }
     }
 
@@ -627,8 +844,54 @@ mod tests {
             o.set("cut.rule", text).expect("valid");
             let (p, _) = resolve_section::<CutParams>(o.section("cut"), "cut").expect("resolves");
             assert_eq!(p.rule, rule);
+            assert_eq!(p.coast_rank, CoastRank::Breakup);
             assert!(!p.is_legacy());
         }
+        // Plan 02.6-08's coast ranking stays selectable.
+        let mut o = Overrides::default();
+        o.set("cut.rule", "coast").expect("valid");
+        o.set("cut.coast_rank", "land").expect("valid");
+        let (p, _) = resolve_section::<CutParams>(o.section("cut"), "cut").expect("resolves");
+        assert_eq!((p.rule, p.coast_rank), (CutRule::Coast, CoastRank::Land));
+        // Spelled out at its default it leaves the section legacy.
+        let mut alone = Overrides::default();
+        alone.set("cut.coast_rank", "breakup").expect("valid");
+        let (p, _) = resolve_section::<CutParams>(alone.section("cut"), "cut").expect("resolves");
+        assert!(p.is_legacy());
+    }
+
+    /// (e) ranked breakup first (plan 02.6-09): with two windows whose land
+    /// is in 25-35 %, it takes the one with four continents wide apart over
+    /// the fuller one, a large continent with two small ones close by.
+    #[test]
+    fn coast_ranks_a_broken_up_window_with_wide_gaps_over_a_crowded_one() {
+        let (n, m) = (320, 128);
+        // Broken up: four continents of 34 x 34 cells (1,156 cells of 100
+        // km2), 30 cells apart, 28.2 % of the window together; any three
+        // are 21 %, under the band. The inner square (12 cells in) holds
+        // all four only at offset (8, 8).
+        let broken = [
+            (20, 20, 54, 54),
+            (84, 20, 118, 54),
+            (20, 84, 54, 118),
+            (84, 84, 118, 118),
+        ];
+        // Crowded and fuller: a continent of 64 x 64 and two of 20 x 21, 2
+        // cells from it: 30.1 % of the window, the largest 83 % of it.
+        let crowded = [(180, 20, 244, 84), (246, 20, 266, 41), (180, 86, 200, 107)];
+        let rects: Vec<_> = broken.iter().chain(&crowded).copied().collect();
+        let land = mask(n, &rects);
+        let mut at = input(&land, n, m, 4, (180, 8));
+        let c = choose(CutRule::Coast, &at);
+        assert_eq!(c.coast_rank, Some(CoastRank::Breakup));
+        assert_eq!(c.offset, (8, 8), "{c:?}");
+        assert!((0.25..=0.35).contains(&c.land_share), "{c:?}");
+        assert!(c.note.contains("keeps 4 continents"), "{}", c.note);
+        // Plan 02.6-08's ranking stays available and runs.
+        at.coast_rank = CoastRank::Land;
+        let e8 = choose(CutRule::Coast, &at);
+        assert_eq!(e8.coast_rank, Some(CoastRank::Land));
+        assert!(e8.note.contains("land first"), "{}", e8.note);
     }
 
     /// `legacy` reports today's window and nothing else.
