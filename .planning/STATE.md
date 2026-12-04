@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "02.6"
 current_phase_name: "Room to breathe (the freeze and crowding)"
 status: waiting_for_user
-stopped_at: "02.6 plan 07 (late-history reorganisation options) complete; waiting for the user on 02.6-LATE-OPTIONS.md"
-last_updated: "2026-12-04T12:00:00.000Z"
+stopped_at: "02.6 plan 08 (motion bar reading, (D) at 15 Myr, cut options) complete; waiting for the user on 02.6-CUT-OPTIONS.md"
+last_updated: "2026-12-04T23:00:00.000Z"
 last_activity: 2026-12-04
-last_activity_desc: "02.6-07: terrane weld default 250,000 km2, history.late options (none, poles, mix, slab_pull, centres, combinations), pair-mix and active-belt lines, 24 worlds; no option meets the motion bar, (D) late centres at 20 Myr closest (43 / 24 %)"
-state_head: d5bdc0e
+last_activity_desc: "02.6-08: motion bar over plates not in firm collision (met 100 % on every seed) with its guard (68 / 82 %, missed at the median); (D) at 15 Myr not adopted by the stated rule, history.late defaults to centres at 20 Myr under proportional; cut.rule (legacy, no_slice, coast, spread) on three seeds: only the coast-following border slices no continent; nothing made default"
+state_head: 18f3504
 progress:
   total_phases: 17
   completed_phases: 5
-  total_plans: 72
-  completed_plans: 71
+  total_plans: 73
+  completed_plans: 72
 milestone_name: POC
 ---
 
@@ -24,10 +24,12 @@ milestone_name: POC
 See: .planning/PROJECT.md (updated 2026-11-21)
 
 **Core value:** Geography first, terrain second: a seed becomes a whole continent whose landforms are consequences of simulated processes, and what the viewer inspects is exactly what Minecraft builds.
-**Current focus:** Phase 02.6 room to breathe on the kinematic engine (DEC-P25-06): the contact rule is frozen with the terrane weld (DEC-P25-10, DEC-P25-11); plan 07 built late-history reorganisation options (`history.late`, default attractors) and compared them on three seeds (02.6-LATE-OPTIONS.md): no option meets the motion bar, (D) late centres at 20 Myr closest (43 / 24 % against 21 / 21 % for the attractors), recommended as the candidate; the user picks, then the cut, land fraction and the 02.6 flyover. Earlier: plan 06 added the stranded-terrane weld (passes the freeze test at the median: consumed 4.85 / 5.26 M km², land above 3 km 18.8 / 21.8 % of land) and a collision weld (re-welds the starting pieces, not recommended); the user decides on the welds, then the late-history reorganisation options and the cut (nothing made default beyond the frozen sub-setting defaults).
+**Current focus:** Phase 02.6 room to breathe on the kinematic engine (DEC-P25-06): plan 08 (DEC-P25-13) read the motion bar over plates not in a firm collision with a guard, kept (D) late centres at 20 Myr as the default under the proportional rule (15 Myr not adopted), and built cut options (`cut.rule`, default legacy) with seed 2 as the test case (02.6-CUT-OPTIONS.md); the user picks a cut, then land fraction and the 02.6 flyover. Before that: the contact rule is frozen with the terrane weld (DEC-P25-10, DEC-P25-11); plan 07 built late-history reorganisation options (`history.late`, default attractors) and compared them on three seeds (02.6-LATE-OPTIONS.md): no option meets the motion bar, (D) late centres at 20 Myr closest (43 / 24 % against 21 / 21 % for the attractors), recommended as the candidate; the user picks, then the cut, land fraction and the 02.6 flyover. Earlier: plan 06 added the stranded-terrane weld (passes the freeze test at the median: consumed 4.85 / 5.26 M km², land above 3 km 18.8 / 21.8 % of land) and a collision weld (re-welds the starting pieces, not recommended); the user decides on the welds, then the late-history reorganisation options and the cut (nothing made default beyond the frozen sub-setting defaults).
 
 ## Current Position
 
+Phase: 02.6 (Room to breathe) — plan 08 (motion bar, (D) at 15 Myr, cut options) COMPLETE 2026-12-04; waiting for the user
+Plan 08 read-out: `.planning/phases/02.6-room-to-breathe/02.6-CUT-OPTIONS.md` (motion bar now over plates not in a firm collision: 100 / 100 / 100 % met; guard, firm-collision share at the end, 68 / 82 / 59 %, missed at the median; (D) at 15 Myr failed the adoption rule (worst-seed bar 94 against 100, guard median 9 points better, not 10), so `history.late` defaults to `centres` at 20 Myr under the proportional rule; no window of any size slices no continent on any seed; `cut.rule` legacy / no_slice / coast / spread built, 15 worlds: only coast slices none (land 23-29 %, largest continent 39 / 56 / 84 %), no_slice and spread halve the slicing; no cut meets the room-to-breathe bars; recommendation: coast border, window ranking for the user; nothing made default).
 Phase: 02.6 (Room to breathe) — plan 07 (late-history reorganisation options) COMPLETE 2026-12-04; waiting for the user
 Plan 07 read-out: `.planning/phases/02.6-room-to-breathe/02.6-LATE-OPTIONS.md` (24 worlds: r0 none, r1 attractors, (A) poles, (B) mix, (C) slab_pull, (D) centres, (D)+(C), (D) at 30 Myr; motion 10-100 mm/yr median / worst: r1 21 / 21, r0 16 / 15, (D) 43 / 24, the rest 24-26 / 11-20; firm-collision stalls at the end (D) 47 / 71 %, r1 62 / 74 %; all three boundary kinds in every playable quarter on every run; (B), (C), (D)+(C) gather continents (largest playable 79-92 % on seed 2444); median crust 35.5-37.7 km everywhere, consumed medians 4.85-5.33 M km2 (r1 4.85); land above 3 km diagnostic only (DEC-P25-12); creation 426-457 s; nothing made default).
 Plan 06 (weld step) COMPLETE 2026-12-04.
