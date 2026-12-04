@@ -27,8 +27,11 @@ use crate::stages::tectonics::history::{
 use crate::torus::{self, wrap_period};
 use crate::world::{RegionJobs, World, WorldRegions};
 
-use super::breathe::{BreatheReport, Frame, breathe_report};
+use super::breathe::{AfterCut, BreatheReport, Frame, after_cut, breathe_report};
 use super::components;
+use crate::stages::crust::ABYSS_DEPTH_M;
+use crate::world::cut_choice;
+use crate::world::cut_rule::{CutChoice, CutRule};
 
 /// A landmass at least this large (km²) is a continent in the world report:
 /// about 8,000 blocks (200 km) square, the smallest continent the world is
@@ -1211,6 +1214,9 @@ pub struct WorldReport {
     /// Room to breathe: continents, sea gaps, land spread, open coast, speed
     /// rules and where plates stalled (phase 02.6).
     pub breathe: BreatheReport,
+    /// The cut (plan 02.6-08): the world's cut rule, what every rule would
+    /// choose on this history, and the square's land after the world's cut.
+    pub cut: CutReport,
     /// Area in km2 of land broad cells of the playable square that are level
     /// (`level_cells`: height range in the window of about 10 km at most
     /// `LEVEL_UPLAND_RELIEF_M`) and at or above each `LEVEL_UPLAND_HEIGHTS_M`
@@ -1244,6 +1250,58 @@ pub struct WorldReport {
 
 /// The report of `world` over its broad pass and the region files built so
 /// far, hillshading with `shade`.
+/// The cut lines of a world (plan 02.6-08).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CutReport {
+    /// The world's rule.
+    pub rule: CutRule,
+    /// Every rule's choice on this history, in `CutRule::ALL` order, the
+    /// world's own among them; the border shapes dropped.
+    pub choices: Vec<CutChoice>,
+    /// The square's land after the world's own cut.
+    pub after: AfterCut,
+}
+
+/// [`CutReport`] of `world` with `elevation_m` its coarse structural
+/// elevation.
+pub fn cut_report(world: &World, elevation_m: &[f64]) -> CutReport {
+    let h = &world.history;
+    let land: Vec<bool> = elevation_m.iter().map(|&e| e > 0.0).collect();
+    let choices = CutRule::ALL
+        .iter()
+        .map(|&rule| {
+            let mut c = cut_choice(h, &world.config, &land, rule);
+            c.border = None;
+            c
+        })
+        .collect();
+    let geometry = &world.config.spec.geometry;
+    let offset = (
+        (world.crop.offset_blocks.0 / COARSE_CELL_BLOCKS) as usize,
+        (world.crop.offset_blocks.1 / COARSE_CELL_BLOCKS) as usize,
+    );
+    let side = geometry.coarse_cells() as usize;
+    let cell = COARSE_CELL_BLOCKS as f64;
+    let playable = geometry.playable_blocks;
+    let taper = |lx: usize, lz: usize| {
+        world
+            .crop
+            .taper(playable, (lx as f64 + 0.5) * cell, (lz as f64 + 0.5) * cell)
+    };
+    CutReport {
+        rule: world.config.cut.rule,
+        choices,
+        after: after_cut(
+            elevation_m,
+            h.n,
+            (offset, side),
+            &taper,
+            -ABYSS_DEPTH_M,
+            h.cell_m / 1000.0,
+        ),
+    }
+}
+
 pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineError> {
     let spec = &world.config.spec;
     let geometry = &spec.geometry;
@@ -1267,6 +1325,14 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
     let h = &world.history;
     let domain = geometry.domain_blocks;
     let (ox, oz) = world.crop.offset_blocks;
+    let elevation_m = domain_structural_elevation_m(&world.history, &world.config.broad.crust)
+        .ok_or_else(|| EngineError::Stage {
+            stage: "report",
+            message: format!(
+                "world domain of {} coarse cells is not 2-3-5 smooth",
+                world.history.n
+            ),
+        })?;
     let coarse = |c: usize, offset: i64| {
         let block = c as i64 * cb + cb / 2 + offset;
         (block.rem_euclid(domain) / COARSE_CELL_BLOCKS) as usize
@@ -1515,6 +1581,7 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
             (share(st.above_660_kg), share(st.all_kg))
         }),
         onsets: onset_summary(&world.history.stall_onsets),
+        cut: cut_report(world, &elevation_m),
         breathe: breathe_report(
             &world.history,
             &Frame::new(
@@ -1526,15 +1593,7 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
                 ),
                 geometry.coarse_cells() as usize,
             ),
-            &domain_structural_elevation_m(&world.history, &world.config.broad.crust).ok_or_else(
-                || EngineError::Stage {
-                    stage: "report",
-                    message: format!(
-                        "world domain of {} coarse cells is not 2-3-5 smooth",
-                        world.history.n
-                    ),
-                },
-            )?,
+            &elevation_m,
         ),
         chains: plume_chains(
             &world.history.features,

@@ -259,6 +259,47 @@ pub fn write(world: &World, sea_land: &[bool], dir: &Path) -> Result<(), String>
     pairs.write(&dir.join(format!("s{seed}_pairs.png")))?;
     write_fields(world, &dir.join(format!("s{seed}_fields.bin")))?;
 
+    // The world's own cut (plan 02.6-08): land above sea level over the
+    // domain, dimmed outside the playable square; inside it the land the
+    // border keeps, and in dark red the land it drowns (the coarse structural
+    // elevation pulled toward the abyss by the crop's taper, as the broad
+    // pass pulls it).
+    let elevation =
+        tethys_engine::stages::broad::domain_structural_elevation_m(h, &world.config.broad.crust)
+            .ok_or("the world domain is not 2-3-5 smooth")?;
+    let floor = -tethys_engine::stages::crust::ABYSS_DEPTH_M;
+    let playable = geometry.playable_blocks;
+    let cell = COARSE_CELL_BLOCKS as f64;
+    let mut cut = Canvas::new(n);
+    for (c, &above) in sea_land.iter().enumerate() {
+        let lx = (c % n + n - offset.0) % n;
+        let lz = (c / n + n - offset.1) % n;
+        let inside = lx < side && lz < side;
+        cut.px[c] = if !inside {
+            if above {
+                DIM_LAND
+            } else if land[c] {
+                SHELF
+            } else {
+                OCEAN
+            }
+        } else {
+            let t = world
+                .crop
+                .taper(playable, (lx as f64 + 0.5) * cell, (lz as f64 + 0.5) * cell);
+            let e = elevation[c];
+            let after = e + (floor - e) * t;
+            match (above, after > 0.0) {
+                (true, true) => LAND,
+                (true, false) => DROWNED,
+                _ if land[c] => SHELF,
+                _ => OCEAN,
+            }
+        };
+    }
+    cut.square(offset, side, SQUARE);
+    cut.write(&dir.join(format!("s{seed}_cut.png")))?;
+
     // The cut options count a continent as land above sea level (DEC-P25-07).
     let options = cut_options(sea_land, n, cell_km, (offset, side, band));
     let found = tethys_engine::report::breathe::continents(sea_land, n, cell_km);

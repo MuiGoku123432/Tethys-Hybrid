@@ -485,6 +485,82 @@ pub fn plate_speeds(windows: &[MotionWindow]) -> Option<PlateSpeeds> {
     })
 }
 
+/// The firm-collision guard (DEC-P25-13): the share of the plates in a firm
+/// collision at the end should stay at about this at the median.
+pub const FIRM_GUARD_SHARE: f64 = 0.6;
+
+/// The motion bar as DEC-P25-13 reads it (plan 02.6-08): over the plates
+/// owning cells at the end that are not in a firm collision over the last
+/// window, the share moving in `MOTION_BAND_MM_YR`; with the firm-collision
+/// guard and the all-plates readings beside it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MotionBar {
+    /// Plates owning cells at the end, and of them in a firm collision over
+    /// the last window (`ContactDiag::firm_at_end`).
+    pub plates: usize,
+    pub firm: usize,
+    /// Plates not in a firm collision, and of them in `MOTION_BAND_MM_YR`.
+    pub free: usize,
+    pub free_in_band: usize,
+    /// Every plate in `MOTION_BAND_MM_YR` and in `SPEED_BAND_MM_YR` (the
+    /// old readings).
+    pub all_in_band: usize,
+    pub all_in_speed_band: usize,
+}
+
+impl MotionBar {
+    /// Share of the plates not in a firm collision moving in the band.
+    pub fn free_share(&self) -> f64 {
+        self.free_in_band as f64 / self.free.max(1) as f64
+    }
+
+    /// Share of all plates in a firm collision (the guard).
+    pub fn firm_share(&self) -> f64 {
+        self.firm as f64 / self.plates.max(1) as f64
+    }
+
+    /// Whether the bar holds: at least `MOTION_BAR_SHARE` of the plates not
+    /// in a firm collision in the band.
+    pub fn met(&self) -> bool {
+        self.free > 0 && self.free_share() >= MOTION_BAR_SHARE
+    }
+}
+
+/// The [`MotionBar`] of the last of `windows` with `firm` (per plate, in a
+/// firm collision over that window); `None` without a window or without the
+/// firm flags (the legacy contact rule logs no contact).
+pub fn motion_bar(windows: &[MotionWindow], firm: &[bool]) -> Option<MotionBar> {
+    let last = windows.last()?;
+    if firm.is_empty() {
+        return None;
+    }
+    let within = |v: f64, (lo, hi): (f64, f64)| (lo..=hi).contains(&v);
+    let mut bar = MotionBar {
+        plates: 0,
+        firm: 0,
+        free: 0,
+        free_in_band: 0,
+        all_in_band: 0,
+        all_in_speed_band: 0,
+    };
+    for (p, &v) in last.realised_mm_yr.iter().enumerate() {
+        if !last.owns_cells[p] {
+            continue;
+        }
+        bar.plates += 1;
+        let in_band = within(v, MOTION_BAND_MM_YR);
+        bar.all_in_band += usize::from(in_band);
+        bar.all_in_speed_band += usize::from(within(v, SPEED_BAND_MM_YR));
+        if firm.get(p).copied().unwrap_or(false) {
+            bar.firm += 1;
+        } else {
+            bar.free += 1;
+            bar.free_in_band += usize::from(in_band);
+        }
+    }
+    Some(bar)
+}
+
 /// One stall bar's window (DEC-P25-10): its plates, the speed-rule stalls,
 /// and of them the firm collisions (`None` under the legacy contact rule,
 /// which logs no contact, so every stall counts against the bar).
@@ -1611,6 +1687,9 @@ pub struct BreatheReport {
     pub spread_planned: LandSpread,
     pub windows: Vec<SpeedWindow>,
     pub speeds: Option<PlateSpeeds>,
+    /// The motion bar over the plates not in a firm collision, with its
+    /// guard (DEC-P25-13); `None` under the legacy contact rule.
+    pub motion: Option<MotionBar>,
     pub onsets: OnsetPlaces,
     pub convergence: Option<ConvergenceMove>,
     /// The `history` rules the history ran under, and the continental crust
@@ -1668,6 +1747,52 @@ impl Frame {
     }
 }
 
+/// The playable square's land after the cut (plan 02.6-08): land above sea
+/// level on the coarse cells, with the crop's border taper applied as the
+/// broad pass applies it (pulled toward the abyss), measured as the
+/// room-to-breathe bars measure the square.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AfterCut {
+    pub landscape: Landscape,
+    pub spread: LandSpread,
+    /// Share of the square that stays land.
+    pub land_share: f64,
+}
+
+/// [`AfterCut`] of the coarse structural elevation `elevation_m` (n x n)
+/// for the square of `side` cells at `offset`, with `taper(lx, lz)` the
+/// crop's taper at the square's cell (lx, lz) centre and `floor_m` the depth
+/// it pulls toward.
+pub fn after_cut(
+    elevation_m: &[f64],
+    n: usize,
+    (offset, side): ((usize, usize), usize),
+    taper: &dyn Fn(usize, usize) -> f64,
+    floor_m: f64,
+    cell_km: f64,
+) -> AfterCut {
+    let m = 2 * side;
+    let mut land = vec![false; m * m];
+    let mut inside = vec![false; m * m];
+    let mut kept = 0usize;
+    for lz in 0..side {
+        for lx in 0..side {
+            let e = elevation_m[((offset.1 + lz) % n) * n + (offset.0 + lx) % n];
+            let after = e + (floor_m - e) * taper(lx, lz);
+            let l = after > 0.0;
+            land[lz * m + lx] = l;
+            inside[lz * m + lx] = true;
+            kept += usize::from(l);
+        }
+    }
+    let half = 0.5 * side as f64;
+    AfterCut {
+        landscape: Landscape::of(&land, m, cell_km, Some(&inside)),
+        spread: land_spread(&land, m, (half, half), side as f64),
+        land_share: kept as f64 / (side * side).max(1) as f64,
+    }
+}
+
 /// The present continental crust of the history, n x n.
 pub fn continental_land(h: &WorldHistory) -> Vec<bool> {
     h.crust_type.iter().map(|&t| t == CONTINENTAL).collect()
@@ -1694,6 +1819,10 @@ pub fn breathe_report(h: &WorldHistory, frame: &Frame, elevation_m: &[f64]) -> B
         spread_planned: land_spread(&land, n, frame.planned, side),
         windows: speed_windows(&h.motion_windows),
         speeds: plate_speeds(&h.motion_windows),
+        motion: h
+            .contact_diag
+            .as_ref()
+            .and_then(|d| motion_bar(&h.motion_windows, &d.firm_at_end)),
         onsets: onset_places(h, frame.planned, side),
         convergence: convergence_move(h, frame.planned, side),
         history: h.history.clone(),
@@ -1870,6 +1999,36 @@ mod tests {
         assert_eq!(s.last_in_motion_band, 1);
         let wide = plate_speeds(&windows[..2]).expect("speeds");
         assert_eq!((wide.last_in_band, wide.last_in_motion_band), (0, 1));
+    }
+
+    /// The motion bar of DEC-P25-13 reads only the plates not in a firm
+    /// collision; the guard is the firm share of all plates, and the old
+    /// all-plates readings stay beside it.
+    #[test]
+    fn the_motion_bar_leaves_out_plates_in_a_firm_collision() {
+        let mut last = window(100.0, &[2.0, 3.0, 40.0, 15.0, 8.0, 120.0, 25.0]);
+        // Plate 6 owns no cells at the end: never counted.
+        last.owns_cells[6] = false;
+        let windows = [window(90.0, &[50.0; 7]), last];
+        // Plates 0, 1 (stalled) and 2 (moving) in a firm collision.
+        let firm = [true, true, true, false, false, false, false];
+        let bar = motion_bar(&windows, &firm).expect("bar");
+        assert_eq!((bar.plates, bar.firm, bar.free), (6, 3, 3));
+        // Free plates 15, 8 and 120: only 15 is in 10-100.
+        assert_eq!(bar.free_in_band, 1);
+        assert!(!bar.met());
+        assert!((bar.firm_share() - 0.5).abs() < 1e-12);
+        // All plates: 40 and 15 in 10-100, 40 in 20-100.
+        assert_eq!((bar.all_in_band, bar.all_in_speed_band), (2, 1));
+        // With plate 4 at 12 mm/yr, two of three free plates move: met.
+        let mut faster = windows.clone();
+        faster[1].realised_mm_yr[4] = 12.0;
+        let bar = motion_bar(&faster, &firm).expect("bar");
+        assert_eq!(bar.free_in_band, 2);
+        assert!(bar.met());
+        // No flags (legacy) or no window: no bar.
+        assert!(motion_bar(&windows, &[]).is_none());
+        assert!(motion_bar(&[], &firm).is_none());
     }
 
     /// The stall bars count only stalls without a firm collision; without a

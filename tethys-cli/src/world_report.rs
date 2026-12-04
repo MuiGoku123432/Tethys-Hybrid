@@ -11,10 +11,10 @@ use tethys_engine::report::breathe::PairMix;
 use tethys_engine::report::breathe::{
     AfterContactStats, BELT_MIN_CELLS, BELT_PLACED_M, BREAKUP_LARGEST_SHARE,
     BREAKUP_MIN_CONTINENTS, BreatheReport, CONSUMER_LIST, CoastBelts, Consumption,
-    FULLY_CONSUMED_LEFT, HIGH_M, MICRO_KM2, MOSTLY_CONSUMED, MOTION_BAND_MM_YR, MOTION_BAR_SHARE,
-    ONSET_BIN_MYR, ONSET_DISTANCE_EDGES, OPEN_COAST_BAND_KM, OPEN_SEA_KM, SEAM_RING_EDGES,
-    SPEED_BAND_MM_YR, STALL_BAR_AT_MYR, SUTURE_NEAR_KM, SpeedWindow, TAIL_KM, TAIL_LIST,
-    TERRANE_LARGE_KM2, stall_bars,
+    FIRM_GUARD_SHARE, FULLY_CONSUMED_LEFT, HIGH_M, MICRO_KM2, MOSTLY_CONSUMED, MOTION_BAND_MM_YR,
+    MOTION_BAR_SHARE, ONSET_BIN_MYR, ONSET_DISTANCE_EDGES, OPEN_COAST_BAND_KM, OPEN_SEA_KM,
+    SEAM_RING_EDGES, SPEED_BAND_MM_YR, STALL_BAR_AT_MYR, SUTURE_NEAR_KM, SpeedWindow, TAIL_KM,
+    TAIL_LIST, TERRANE_LARGE_KM2, stall_bars,
 };
 use tethys_engine::report::world::CONTINENT_KM2;
 use tethys_engine::report::world::{
@@ -402,6 +402,7 @@ fn print_report(r: &WorldReport) {
         100.0 * o.small_share
     );
     print_breathe(&r.breathe);
+    print_cut(&r.cut, r.breathe.cell_km);
     print_overlap(&r.breathe);
     print_contact(&r.breathe);
     print_far_seam(&r.breathe);
@@ -570,6 +571,90 @@ fn print_report(r: &WorldReport) {
 }
 
 /// `x` as a whole number of km, or `-` when absent.
+/// Plan 02.6-08's cut lines: the world's cut rule, every rule's choice on
+/// this history, and the square's land after the world's cut.
+fn print_cut(c: &tethys_engine::report::world::CutReport, cell_km: f64) {
+    use tethys_engine::world::cut_rule::{COAST_EDGE_CELLS, CutRule};
+    let filter = format!(
+        "land above sea level of the history on the {cell_km:.1} km coarse cells (coarse \
+         structural elevation above 0 m); continent: a 4-connected piece of it of at least \
+         {CONTINENT_KM2:.0} km2; sliced: a continent with a cell in the window not wholly inside \
+         the border band's inner square and not kept or drowned whole; drowned: drowned whole by \
+         the coast rule; kept in the band: kept whole by the coast rule while reaching into the \
+         band; land: land above sea in the square after the border (band land counts unless the \
+         rule drops it: under legacy, no_slice and spread the inner square, under coast the kept \
+         pieces, at least {COAST_EDGE_CELLS} cells from the edge); middle = central square of half \
+         the area"
+    );
+    for ch in &c.choices {
+        let own = if ch.rule == c.rule {
+            ", the world's cut"
+        } else {
+            ""
+        };
+        println!(
+            "cut rule ({}) {:?}{own}: window at domain cell ({}, {}), {} cells a side, centre {:.0} \
+             km from today's; {} continents sliced ({:.0} km2), {} drowned whole ({:.0} km2), {} \
+             kept whole in the band; land {:.1} % of the square; middle {:.1} %, rim {:.1} %, \
+             middle/rim {:.2}{}; {} [{filter}]",
+            ch.rule.letter(),
+            ch.rule,
+            ch.offset.0,
+            ch.offset.1,
+            ch.side,
+            ch.from_today_km,
+            ch.sliced,
+            ch.sliced_km2,
+            ch.drowned,
+            ch.drowned_km2,
+            ch.kept_in_band,
+            100.0 * ch.land_share,
+            100.0 * ch.middle,
+            100.0 * ch.rim,
+            ch.ratio(),
+            ch.open_coast.map_or_else(String::new, |o| format!(
+                "; coast facing open sea {:.0} %",
+                100.0 * o
+            )),
+            ch.note
+        );
+    }
+    let a = &c.after;
+    let l = &a.landscape;
+    println!(
+        "after the cut ({:?}): land {:.1} % of the square; {} continents, largest {:.0} % of the \
+         land ({}); sea gap median {} km, worst {} km; coast facing open sea {}; land spread \
+         middle {:.1} %, rim {:.1} %, ratio {:.2} [land above sea level of the history on the \
+         {cell_km:.1} km coarse cells of the playable square with the world's border taper applied \
+         at each cell centre as the broad pass applies it (pulled toward the abyss); the \
+         room-to-breathe measures of the playable square on that land; rule {}]",
+        c.rule,
+        100.0 * a.land_share,
+        l.continents,
+        100.0 * l.largest_share,
+        if l.is_breakup() {
+            "broken up"
+        } else {
+            "not broken up"
+        },
+        km(l.gap.median_km),
+        km(l.gap.worst_km),
+        l.coast.map_or_else(
+            || "-".to_owned(),
+            |o| format!("{:.0} %", 100.0 * o.open_share)
+        ),
+        100.0 * a.spread.middle,
+        100.0 * a.spread.rim,
+        a.spread.ratio(),
+        match c.rule {
+            CutRule::Legacy => "legacy (today's cut)",
+            CutRule::NoSlice => "no_slice",
+            CutRule::Coast => "coast",
+            CutRule::Spread => "spread",
+        }
+    );
+}
+
 fn km(x: Option<f64>) -> String {
     x.map_or_else(|| "-".to_owned(), |v| format!("{v:.0}"))
 }
@@ -595,11 +680,12 @@ fn print_overlap(b: &BreatheReport) {
          dispersal.landmasses {}, dispersal.budget {}, dispersal.swirl_deg {}, \
          dispersal.sideways {}, stiff_residual {}, stiff_radius_km {}, contact_measure {:?}, \
          contact_scale_km {}, contact_drive_km2 {}, terrane_weld_km2 {}, collision_weld_myr \
-         {}, late {:?}, late_myr {}{} [the world-only history section; legacy: Legacy, Keep, 0.55, \
-         1, 0, 0, 0, attractors; stiff_residual and stiff_radius_km are read only under overlap = \
-         stiff; contact_measure, terrane_weld_km2 and collision_weld_myr under contact = \
-         proportional (welds 0 = off); contact_scale_km and contact_drive_km2 under \
-         contact_measure = length; late_myr unless late is attractors or none]",
+         {}, late {:?} (in force {:?}), late_myr {}{} [the world-only history section; legacy: \
+         Legacy, Keep, 0.55, 1, 0, 0, 0; stiff_residual and stiff_radius_km are read only under \
+         overlap = stiff; contact_measure, terrane_weld_km2, collision_weld_myr and late under \
+         contact = proportional (welds 0 = off; the legacy contact rule runs the attractors, \
+         DEC-P25-13); contact_scale_km and contact_drive_km2 under contact_measure = length; \
+         late_myr unless the late rule in force is attractors or none]",
         h.contact,
         h.overlap,
         h.landmass,
@@ -615,6 +701,7 @@ fn print_overlap(b: &BreatheReport) {
         h.terrane_weld_km2,
         h.collision_weld_myr,
         h.late,
+        h.late_in_force(),
         h.late_myr,
         if h.is_legacy() { " (legacy)" } else { "" }
     );
@@ -1470,7 +1557,7 @@ fn print_breathe(b: &BreatheReport) {
 /// mix and its spread, and the belts still active at the present.
 fn print_late(b: &BreatheReport) {
     let h = &b.history;
-    match (&b.late, h.late) {
+    match (&b.late, h.late_in_force()) {
         (Some(d), _) => {
             let mut extra = String::new();
             if !d.centres.is_empty() {
@@ -1508,7 +1595,9 @@ fn print_late(b: &BreatheReport) {
                  every plate's motion drawn once at that step from the seed and the world then, kept \
                  to the present; no attractor phase; boundary mix as converging / diverging / \
                  sliding by boundary length at the step]",
-                h.late, d.start_myr, h.late_myr
+                h.late_in_force(),
+                d.start_myr,
+                h.late_myr
             );
         }
         (None, Late::Attractors) => println!(
@@ -1686,14 +1775,54 @@ fn print_bars(b: &BreatheReport) {
             firm.join("; ")
         }
     );
-    match &b.speeds {
-        Some(s) => {
+    let speed_rule = format!(
+        "realised mean speed over the last {RECENT_MOTION_MYR:.0} Myr window of the plates owning \
+         cells at the end"
+    );
+    match (&b.motion, &b.speeds) {
+        (Some(m), _) => {
+            let all = |k: usize| 100.0 * k as f64 / m.plates.max(1) as f64;
+            println!(
+                "motion bar: {} of {} plates not in a firm collision at {:.0}-{:.0} mm/yr ({:.0} %), \
+                 at least {:.0} %: {}; all plates at {:.0}-{:.0} mm/yr {} of {} ({:.0} %), at \
+                 {:.0}-{:.0} mm/yr {} ({:.0} %) [{speed_rule}; the bar counts only the plates not \
+                 in a firm collision over that window (DEC-P25-13), {firm_filter}; the all-plates \
+                 readings are the old ones, for comparison]",
+                m.free_in_band,
+                m.free,
+                MOTION_BAND_MM_YR.0,
+                MOTION_BAND_MM_YR.1,
+                100.0 * m.free_share(),
+                100.0 * MOTION_BAR_SHARE,
+                met(m.met()),
+                MOTION_BAND_MM_YR.0,
+                MOTION_BAND_MM_YR.1,
+                m.all_in_band,
+                m.plates,
+                all(m.all_in_band),
+                SPEED_BAND_MM_YR.0,
+                SPEED_BAND_MM_YR.1,
+                m.all_in_speed_band,
+                all(m.all_in_speed_band),
+            );
+            println!(
+                "firm-collision guard: {} of {} plates in a firm collision at the end ({:.0} %), \
+                 about {:.0} % or less at the median over the seeds [the plates owning cells at the \
+                 end; {firm_filter}, over the last {RECENT_MOTION_MYR:.0} Myr window, stalled or \
+                 not; per seed, the verdict over the seeds is the read-out's (DEC-P25-13)]",
+                m.firm,
+                m.plates,
+                100.0 * m.firm_share(),
+                100.0 * FIRM_GUARD_SHARE
+            );
+        }
+        (None, Some(s)) => {
             let share = |k: usize| k as f64 / s.plates.max(1) as f64;
             println!(
                 "motion bar: {} of {} plates at {:.0}-{:.0} mm/yr ({:.0} %), at least {:.0} %: {}; \
-                 at {:.0}-{:.0} mm/yr {} ({:.0} %) [realised mean speed over the last \
-                 {RECENT_MOTION_MYR:.0} Myr window of the plates owning cells at the end; the bar's \
-                 band is {:.0}-{:.0} mm/yr (DEC-P25-10), the old {:.0}-{:.0} beside it]",
+                 at {:.0}-{:.0} mm/yr {} ({:.0} %) [{speed_rule}; the legacy contact rule logs no \
+                 contact, so every plate counts; the bar's band is {:.0}-{:.0} mm/yr (DEC-P25-10), \
+                 the old {:.0}-{:.0} beside it]",
                 s.last_in_motion_band,
                 s.plates,
                 MOTION_BAND_MM_YR.0,
@@ -1710,8 +1839,11 @@ fn print_bars(b: &BreatheReport) {
                 SPEED_BAND_MM_YR.0,
                 SPEED_BAND_MM_YR.1
             );
+            println!(
+                "firm-collision guard: not measured (the legacy contact rule logs no contact)"
+            );
         }
-        None => println!("motion bar: no full window [realised window mean speeds]"),
+        (None, None) => println!("motion bar: no full window [realised window mean speeds]"),
     }
 }
 
