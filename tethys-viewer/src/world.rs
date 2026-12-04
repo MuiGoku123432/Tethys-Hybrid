@@ -20,7 +20,6 @@ use tethys_engine::params::{DETAIL_CELL_BLOCKS, REGION_CORE_CELLS};
 use tethys_engine::pipeline::{EngineError, WorldDirs, sweep_tmp};
 use tethys_engine::stages::broad::{broad_pass, write_broad};
 use tethys_engine::stages::tectonics::world_history_with;
-use tethys_engine::world::cut::Crop;
 use tethys_engine::world::{
     BuildControl, BuildEvent, BuildOptions, BuildSummary, RegionJobs, RegionState, World,
     WorldConfig, WorldRegions, build_regions,
@@ -230,7 +229,7 @@ pub fn create(
         return Ok(None);
     };
     let Some(crop) = step(2, cancel, send, || {
-        Ok(Crop::from_history(&history, &config.spec.geometry))
+        Ok(tethys_engine::world::crop_of(&history, &config))
     })?
     else {
         return Ok(None);

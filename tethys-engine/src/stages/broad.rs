@@ -44,7 +44,7 @@ use crate::stages::tectonics::{
 };
 use crate::stages::uplift::{self, CellFrame, UpliftInputs, UpliftParams, Zones};
 use crate::torus;
-use crate::world::cut::{CUT_CODE_VERSION, Crop, border_taper};
+use crate::world::cut::{CUT_CODE_VERSION, Crop};
 use crate::{ENGINE_VERSION, grid::WindowSums};
 
 /// Code version of the broad pass, its stage entry in the world key. It
@@ -260,7 +260,7 @@ pub fn broad_pass_tiled(
     let event: Vec<u16> = code.iter().map(|&c| present.event_id[c as usize]).collect();
     let orogeny_age = sample(&sampler, &at, whole, &present.orogeny_age);
     let taper: Vec<f32> = map_cells(whole, |x, z| {
-        border_taper(world.geometry.playable_blocks, at.x(x), at.z(z)) as f32
+        crop.taper(world.geometry.playable_blocks, at.x(x), at.z(z)) as f32
     });
 
     let (mut elevation, low_cause, mut plateau) = {
@@ -1037,6 +1037,30 @@ pub fn broad_world_key_with_history(
     history: Option<&[u8]>,
     p: &BroadParams,
 ) -> [u8; 32] {
+    broad_world_key_with_cut(
+        world,
+        world_map_bytes,
+        tectonics,
+        physical,
+        history,
+        None,
+        p,
+    )
+}
+
+/// [`broad_world_key_with_history`] with the canonical bytes of a non-legacy
+/// `cut` section (plan 02.6-08) as the `cut` stage's parameters; `None` (the
+/// legacy section) leaves them empty, so the key is the one
+/// `broad_world_key_with_history` gives.
+pub fn broad_world_key_with_cut(
+    world: &WorldSpec,
+    world_map_bytes: &[u8],
+    tectonics: &[u8],
+    physical: &[u8],
+    history: Option<&[u8]>,
+    cut: Option<&[u8]>,
+    p: &BroadParams,
+) -> [u8; 32] {
     let mut stages = vec![
         WorldStageKey {
             name: "world_tectonics",
@@ -1060,7 +1084,7 @@ pub fn broad_world_key_with_history(
         WorldStageKey {
             name: "cut",
             code_version: CUT_CODE_VERSION,
-            params: &[],
+            params: cut.unwrap_or(&[]),
         },
         WorldStageKey {
             name: BROAD_STAGE,

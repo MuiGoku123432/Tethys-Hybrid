@@ -62,13 +62,13 @@ impl CutOption {
 
 /// Exact counts over wrapped rectangles of an `n` x `n` grid: a summed-area
 /// table over the grid tiled to `2 n` a side.
-struct Sums {
+pub(crate) struct Sums {
     n: usize,
     table: Vec<u32>,
 }
 
 impl Sums {
-    fn new(values: &[u32], n: usize) -> Sums {
+    pub(crate) fn new(values: &[u32], n: usize) -> Sums {
         let side = 2 * n + 1;
         let mut table = vec![0u32; side * side];
         for z in 0..2 * n {
@@ -83,7 +83,7 @@ impl Sums {
 
     /// Sum over the `w` x `h` rectangle (w, h at most n) whose north-west
     /// cell is (x, z), wrapped.
-    fn rect(&self, x: usize, z: usize, w: usize, h: usize) -> u32 {
+    pub(crate) fn rect(&self, x: usize, z: usize, w: usize, h: usize) -> u32 {
         let side = 2 * self.n + 1;
         let (x, z) = (x % self.n, z % self.n);
         let at = |i: usize, j: usize| self.table[j * side + i];
@@ -93,7 +93,7 @@ impl Sums {
 
 /// The smallest wrapped arc (start, length) of an `n`-cell circle holding
 /// every occupied position.
-fn covering_arc(occupied: &[bool]) -> (usize, usize) {
+pub(crate) fn covering_arc(occupied: &[bool]) -> (usize, usize) {
     let n = occupied.len();
     if occupied.iter().all(|&o| o) {
         return (0, n);
@@ -118,12 +118,12 @@ fn covering_arc(occupied: &[bool]) -> (usize, usize) {
 
 /// Whether arc `(a, len)` lies inside `[from, from + span)` on the circle of
 /// `n`.
-fn arc_inside((a, len): (usize, usize), from: usize, span: usize, n: usize) -> bool {
+pub(crate) fn arc_inside((a, len): (usize, usize), from: usize, span: usize, n: usize) -> bool {
     len <= span && (a + n - from % n) % n + len <= span
 }
 
 /// The window geometry and the land, prepared for counting.
-struct Field {
+pub(crate) struct Field {
     n: usize,
     band: usize,
     land: Sums,
@@ -131,14 +131,14 @@ struct Field {
     /// of its cells per `block` x `block` block (exact for rectangles on the
     /// block lines).
     arcs: Vec<((usize, usize), (usize, usize))>,
-    cells: Vec<Vec<usize>>,
+    pub(crate) cells: Vec<Vec<usize>>,
     blocks: Vec<Sums>,
     block: usize,
     cell_km2: f64,
 }
 
 impl Field {
-    fn new(land: &[bool], n: usize, cell_km: f64, band: usize) -> Field {
+    pub(crate) fn new(land: &[bool], n: usize, cell_km: f64, band: usize) -> Field {
         let found = continents(land, n, cell_km);
         let count = found.area_km2.len();
         let block = if n.is_multiple_of(SEARCH_STEP_CELLS) {
@@ -181,7 +181,7 @@ impl Field {
     /// Cells of continent `k` in the `w` x `h` wrapped rectangle at (x, z):
     /// from the block table when the rectangle lies on block lines, else
     /// counted cell by cell.
-    fn count(&self, k: usize, (x, z): (usize, usize), w: usize, h: usize) -> u32 {
+    pub(crate) fn count(&self, k: usize, (x, z): (usize, usize), w: usize, h: usize) -> u32 {
         let b = self.block;
         if [x, z, w, h].iter().all(|v| v.is_multiple_of(b)) {
             return self.blocks[k].rect(x / b, z / b, w / b, h / b);
@@ -196,7 +196,7 @@ impl Field {
 
     /// Per continent: wholly inside the inner square, wholly outside the
     /// window, or sliced.
-    fn placement(&self, (ox, oz): (usize, usize), side: usize) -> Vec<Place> {
+    pub(crate) fn placement(&self, (ox, oz): (usize, usize), side: usize) -> Vec<Place> {
         let inner = side.saturating_sub(2 * self.band);
         (0..self.cells.len())
             .map(|k| {
@@ -214,7 +214,7 @@ impl Field {
     }
 
     /// Cells of the continents `places` marks sliced.
-    fn sliced_cells(&self, places: &[Place]) -> usize {
+    pub(crate) fn sliced_cells(&self, places: &[Place]) -> usize {
         places
             .iter()
             .zip(&self.cells)
@@ -224,7 +224,7 @@ impl Field {
     }
 
     /// Measures the window, drowning the continents `drown` marks.
-    fn measure(
+    pub(crate) fn measure(
         &self,
         offset: (usize, usize),
         side: usize,
@@ -277,7 +277,7 @@ impl Field {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Place {
+pub(crate) enum Place {
     Inside,
     Outside,
     Sliced,

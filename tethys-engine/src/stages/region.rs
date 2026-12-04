@@ -38,7 +38,7 @@ use crate::stages::crust::{EdificeWindow, draw_edifices_in};
 use crate::stages::tectonics::history::WorldHistory;
 use crate::stages::tectonics::{WorldSampler, axial_components, code_keys};
 use crate::stages::uplift::CellFrame;
-use crate::world::cut::{Crop, border_taper};
+use crate::world::cut::Crop;
 use crate::world::inputs::RegionInputs;
 use crate::{ENGINE_VERSION, grid::WindowSums};
 use std::borrow::Cow;
@@ -114,6 +114,8 @@ pub struct RegionWorld<'a> {
     inputs: Cow<'a, RegionInputs>,
     broad: &'a Broad,
     p: &'a BroadParams,
+    /// The crop, for the border taper of the edifices.
+    crop: Crop,
     sampler: WorldSampler,
     /// The key every code layer votes on, per world cell (`code_keys`).
     keys: Vec<u32>,
@@ -167,6 +169,7 @@ impl<'a> RegionWorld<'a> {
             inputs,
             broad,
             p,
+            crop: crop.clone(),
             sampler,
             keys,
             fold_cos,
@@ -251,7 +254,8 @@ impl<'a> RegionWorld<'a> {
         };
         let mut elevation = broad_at(&self.broad.base_elevation);
         let taper: Vec<f32> = map_cells(win, |x, z| {
-            border_taper(self.world.geometry.playable_blocks, at.x(x), at.z(z)) as f32
+            self.crop
+                .taper(self.world.geometry.playable_blocks, at.x(x), at.z(z)) as f32
         });
         let mpc = WORLD_METRES_PER_BLOCK * DETAIL_CELL_BLOCKS as f64;
         let metres = |c: i64| (c * DETAIL_CELL_BLOCKS) as f64 * WORLD_METRES_PER_BLOCK;

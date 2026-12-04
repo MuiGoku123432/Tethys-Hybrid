@@ -684,7 +684,7 @@ fn run_world_tectonics(args: &WorldTectonicsArgs) -> Result<bool, String> {
         write_png(path, &seafloor_image(&h))?;
     }
     if let Some(path) = &args.crop_out {
-        let crop = Crop::from_history(&h, &spec.geometry);
+        let crop = world::crop_of(&h, &config);
         write_png(
             path,
             &crop_image(&h, &crop, spec.geometry.coarse_cells() as usize),
@@ -813,7 +813,7 @@ fn run_world_tectonics(args: &WorldTectonicsArgs) -> Result<bool, String> {
         h.plumes.len()
     );
     if let Some(path) = &args.broad_out {
-        let crop = Crop::from_history(&h, &spec.geometry);
+        let crop = world::crop_of(&h, &config);
         let started = std::time::Instant::now();
         let broad = broad_pass(&spec, &h, &crop, &broad_params).map_err(|e| e.to_string())?;
         let seconds = started.elapsed().as_secs_f64();

@@ -17,6 +17,7 @@
 //! history fields regions read as a sidecar ([`inputs`]) and reopens from it.
 
 pub mod cut;
+pub mod cut_rule;
 pub mod files;
 pub mod inputs;
 pub mod sample;
@@ -30,7 +31,7 @@ use std::time::Duration;
 use crate::params::{Overrides, ParamError, REGION_CORE_BLOCKS, WorldMapParams, resolve_section};
 use crate::pipeline::{EngineError, WorldDirs, WorldSpec, sweep_tmp};
 use crate::stages::broad::{
-    Broad, BroadFiles, BroadParams, broad_pass, broad_world_key_with_history, write_broad,
+    Broad, BroadFiles, BroadParams, broad_pass, broad_world_key_with_cut, write_broad,
 };
 use crate::stages::region::{RegionWorld, region_key_of, write_region};
 use crate::stages::tectonics::history::{WorldHistory, world_params};
@@ -38,6 +39,7 @@ use crate::stages::tectonics::{
     HistoryParams, PhysicalParams, TectonicsParams, world_history_reporting,
 };
 use cut::Crop;
+use cut_rule::CutParams;
 
 /// Everything that decides a world's bytes, resolved from the overrides.
 #[derive(Debug, Clone)]
@@ -61,6 +63,12 @@ pub struct WorldConfig {
     /// Canonical bytes of the `history` section; the world key hashes them
     /// only when the section is not the default, so legacy keys don't move.
     pub history_bytes: Vec<u8>,
+    /// The world-only `cut` section (plan 02.6-08): which cut rule places
+    /// the playable square; its legacy value is today's cut.
+    pub cut: CutParams,
+    /// Canonical bytes of the `cut` section; the world key hashes them in
+    /// the `cut` stage only when the section is not the default.
+    pub cut_bytes: Vec<u8>,
     pub broad: BroadParams,
 }
 
@@ -83,6 +91,7 @@ impl WorldConfig {
         let (history, history_bytes): (HistoryParams, _) =
             resolve_section(overrides.section("history"), "history")?;
         history.validate()?;
+        let (cut, cut_bytes): (CutParams, _) = resolve_section(overrides.section("cut"), "cut")?;
         let broad = BroadParams::resolve(overrides)?;
         Ok(WorldConfig {
             spec: WorldSpec::new(seed, map.geometry()?),
@@ -93,21 +102,79 @@ impl WorldConfig {
             physical_bytes,
             history,
             history_bytes,
+            cut,
+            cut_bytes,
             broad,
         })
     }
 
     /// The world key: names the world's cache directory.
     pub fn key(&self) -> [u8; 32] {
-        broad_world_key_with_history(
+        broad_world_key_with_cut(
             &self.spec,
             &self.map_bytes,
             &self.tectonics_bytes,
             &self.physical_bytes,
             (!self.history.is_legacy()).then_some(&self.history_bytes[..]),
+            (!self.cut.is_legacy()).then_some(&self.cut_bytes[..]),
             &self.broad,
         )
     }
+}
+
+/// The land and today's window the cut rules of `config` choose from:
+/// land above sea level on the coarse domain (continental crust when the
+/// domain is not 2-3-5 smooth), and `cut::choose_window`'s pick.
+pub fn cut_input_land(history: &WorldHistory, config: &WorldConfig) -> Vec<bool> {
+    crate::stages::broad::domain_land_above_sea(history, &config.broad.crust).unwrap_or_else(|| {
+        history
+            .continental_fraction
+            .iter()
+            .map(|&f| f >= 0.5)
+            .collect()
+    })
+}
+
+/// The choice of `rule` on `history` (plan 02.6-08's cut rules); `land` from
+/// [`cut_input_land`].
+pub fn cut_choice(
+    history: &WorldHistory,
+    config: &WorldConfig,
+    land: &[bool],
+    rule: cut_rule::CutRule,
+) -> cut_rule::CutChoice {
+    let geometry = &config.spec.geometry;
+    let n = geometry.domain_coarse_cells() as usize;
+    let m = geometry.coarse_cells() as usize;
+    let band = cut::band_cells(cut::BORDER_BAND_BLOCKS, crate::params::COARSE_CELL_BLOCKS);
+    let today = cut::choose_window(&history.continental_fraction, n, m, band).offset;
+    cut_rule::choose(
+        rule,
+        &cut_rule::CutInput {
+            land,
+            n,
+            side: m,
+            band,
+            today,
+            cell_km: history.cell_m / 1000.0,
+        },
+    )
+}
+
+/// The crop of `history` under `config`'s cut rule: today's cut, bit for
+/// bit, under the legacy rule.
+pub fn crop_of(history: &WorldHistory, config: &WorldConfig) -> Crop {
+    if config.cut.is_legacy() {
+        return Crop::from_history(history, &config.spec.geometry);
+    }
+    let land = cut_input_land(history, config);
+    let choice = cut_choice(history, config, &land, config.cut.rule);
+    let geometry = &config.spec.geometry;
+    let n = geometry.domain_coarse_cells() as usize;
+    let m = geometry.coarse_cells() as usize;
+    let band = cut::band_cells(cut::BORDER_BAND_BLOCKS, crate::params::COARSE_CELL_BLOCKS);
+    let w = cut::measure_window(&history.continental_fraction, n, m, band, choice.offset);
+    Crop::of_window(&w, choice.border)
 }
 
 /// A created world: its history and broad pass in memory, the broad files on
@@ -218,7 +285,7 @@ pub fn create_world_reporting(
         },
     )?;
     report(Stage::Cut, 0, 1);
-    let crop = Crop::from_history(&history, &config.spec.geometry);
+    let crop = crop_of(&history, &config);
     report(Stage::Cut, 1, 1);
     report(Stage::Broad, 0, 1);
     let broad = broad_pass(&config.spec, &history, &crop, &config.broad)?;
@@ -1034,6 +1101,35 @@ pub fn prune_worlds(out: &Path) -> std::io::Result<Vec<CachedWorld>> {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    /// The cut section (plan 02.6-08): the legacy rule leaves the world key
+    /// as it was, any other rule moves it.
+    #[test]
+    fn the_legacy_cut_keeps_the_key_and_other_rules_move_it() {
+        let legacy = WorldConfig::resolve(5, &Overrides::default()).expect("resolves");
+        assert!(legacy.cut.is_legacy());
+        let before = crate::stages::broad::broad_world_key_with_history(
+            &legacy.spec,
+            &legacy.map_bytes,
+            &legacy.tectonics_bytes,
+            &legacy.physical_bytes,
+            None,
+            &legacy.broad,
+        );
+        assert_eq!(legacy.key(), before);
+        let mut spelled = Overrides::default();
+        spelled.set("cut.rule", "legacy").expect("valid");
+        let same = WorldConfig::resolve(5, &spelled).expect("resolves");
+        assert_eq!(same.key(), before);
+        let mut keys = vec![before];
+        for rule in ["no_slice", "coast", "spread"] {
+            let mut o = Overrides::default();
+            o.set("cut.rule", rule).expect("valid");
+            let c = WorldConfig::resolve(5, &o).expect("resolves");
+            assert!(!keys.contains(&c.key()), "{rule}");
+            keys.push(c.key());
+        }
+    }
 
     const SIDE: u32 = 4;
 
