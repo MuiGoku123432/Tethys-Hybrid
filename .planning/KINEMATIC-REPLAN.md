@@ -134,6 +134,7 @@ Needs 02.6 (moving plates), because convergence is the source of belt uplift.
    - The `uplift_rate`, `erodibility` and `fabric` fields (`tethys-engine/src/stages/uplift.rs`) are kept on the world path, not discarded.
    - New report lines: the share of land at rate 0; the rate distribution by setting (collision, arc, rift, strike-slip, craton or platform, relict belt); the erodibility distribution by setting.
    - No height change. Pins unchanged.
+   - **Carried from 02.6 (DEC-P25-13, user 2026-12-04):** nearly all collisions creep at the frozen residual, about 1-4 mm/yr, at the present. Report the uplift rates belts get from that, and whether any belt reaches the active class. If none do, propose a residual that starts higher for young collisions and fades with time in contact (DEC-P25-10's residual is not reopened inside 02.6).
 2. **Coarse erosion preview.**
    - Implicit O(n) stream power (Braun and Willett 2013, the solver the Phase 3 sources already recommend), on about a 3.2 km grid (about 2.4 M cells at the default width).
    - Deterministic: fixed receiver tie-breaks, `libm`, output independent of thread count (`par.rs`).
