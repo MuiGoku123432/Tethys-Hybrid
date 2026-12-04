@@ -21,9 +21,9 @@
 //!   `COAST_EDGE_CELLS` inside the square's edge, and is kept whole (the band
 //!   does not drown it), or is drowned whole. When the kept land holds more
 //!   than 35 % of the square, kept continents reaching the band are drowned,
-//!   smallest first, until it does not. The window is the one whose drowned
-//!   continents hold the least land, then land nearest 25-35 %, then nearest
-//!   today's.
+//!   smallest first, until it does not. The window is the one with land
+//!   nearest 25-35 %, then its kept continents broken up, then spread, then
+//!   the least continental land drowned, then nearest today's.
 //! - `spread` (f): among the windows slicing the least (as `no_slice`), land
 //!   in 25-35 % first (else within `SPREAD_LAND_SLACK` points of the
 //!   nearest), the `SPREAD_SHORTLIST` with the least middle/rim, and of those
@@ -32,7 +32,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::noise::smoothstep;
-use crate::report::breathe::{open_coast, playable_grid};
+use crate::report::breathe::{
+    BREAKUP_LARGEST_SHARE, BREAKUP_MIN_CONTINENTS, open_coast, playable_grid,
+};
 use crate::report::cut_options::{CutOption, Field, LAND_BAND, Place, SEARCH_STEP_CELLS};
 use crate::report::world::CONTINENT_KM2;
 use crate::torus::{components, distance_transform, wrap_offset};
@@ -395,41 +397,52 @@ fn coast(input: &CutInput<'_>) -> CutChoice {
     let cell_km2 = input.cell_km * input.cell_km;
     let continent_cells = |cells: usize| cells as f64 * cell_km2 >= CONTINENT_KM2 * (1.0 - 1e-9);
     // The window: continents that cannot be kept whole (any cell under
-    // `COAST_EDGE_CELLS` from the edge) are drowned; the least land drowned.
+    // `COAST_EDGE_CELLS` from the edge) are drowned. Ranked by the land kept
+    // (nearest 25-35 %), then breakup of the continents kept, then spread,
+    // then the least continental land drowned, then nearest today's (plan
+    // 02.6-08 round 2: ranking by the least land drowned first kept 13 % land
+    // on seed 2 and one continent of 84 % on seed 2444543505858278042).
     let field = Field::new(input.land, n, input.cell_km, COAST_EDGE_CELLS);
-    let scored: Vec<((usize, usize), usize, Vec<bool>)> = input
+    let scored: Vec<(CutOption, bool, usize)> = input
         .offsets()
         .map(|o| {
             let places = field.placement(o, m);
             let drowned: Vec<bool> = places.iter().map(|&p| p == Place::Sliced).collect();
-            let lost = places
+            let lost: usize = places
                 .iter()
                 .enumerate()
                 .filter(|&(_, &p)| p == Place::Sliced)
                 .map(|(k, _)| field.count(k, o, m, m) as usize)
                 .sum();
-            (o, lost, drowned)
+            let kept: Vec<usize> = places
+                .iter()
+                .enumerate()
+                .filter(|&(_, &p)| p == Place::Inside)
+                .map(|(k, _)| field.cells[k].len())
+                .collect();
+            let total: usize = kept.iter().sum();
+            let largest = kept.iter().copied().max().unwrap_or(0);
+            let broken = kept.len() >= BREAKUP_MIN_CONTINENTS
+                && (largest as f64) < BREAKUP_LARGEST_SHARE * total as f64;
+            (field.measure(o, m, &drowned, String::new()), broken, lost)
         })
         .collect();
-    let least = scored.iter().map(|s| s.1).min().unwrap_or(0);
-    let pool: Vec<CutOption> = scored
-        .iter()
-        .filter(|s| s.1 == least)
-        .map(|(o, _, d)| field.measure(*o, m, d, String::new()))
-        .collect();
-    let best = pool
-        .iter()
-        .min_by(|p, q| {
-            CutInput::band_gap(p.land_share)
-                .cmp(&CutInput::band_gap(q.land_share))
-                .then(
-                    input
-                        .distance_to_today(p.offset)
-                        .total_cmp(&input.distance_to_today(q.offset)),
-                )
-                .then((p.offset.1, p.offset.0).cmp(&(q.offset.1, q.offset.0)))
-        })
-        .map_or(input.today, |o| o.offset);
+    let least = scored.iter().map(|s| s.2).min().unwrap_or(0);
+    let picked = scored.iter().min_by(|(p, pb, pl), (q, qb, ql)| {
+        CutInput::band_gap(p.land_share)
+            .cmp(&CutInput::band_gap(q.land_share))
+            .then((!pb).cmp(&!qb))
+            .then((p.ratio() > SPREAD_BAR).cmp(&(q.ratio() > SPREAD_BAR)))
+            .then(pl.cmp(ql))
+            .then(
+                input
+                    .distance_to_today(p.offset)
+                    .total_cmp(&input.distance_to_today(q.offset)),
+            )
+            .then((p.offset.1, p.offset.0).cmp(&(q.offset.1, q.offset.0)))
+    });
+    let best = picked.map_or(input.today, |(o, _, _)| o.offset);
+    let best_lost = picked.map_or(0, |s| s.2);
     // Every land piece, kept whole or drowned whole.
     let (label, count) = components(input.land, n);
     let mut ps = pieces(input, &label, count as usize, best);
@@ -545,12 +558,13 @@ fn coast(input: &CutInput<'_>) -> CutChoice {
         from_today_km: input.distance_to_today(best) * input.cell_km,
         note: format!(
             "border follows the coast: land kept whole at least {COAST_EDGE_CELLS} cells inside \
-             the edge or drowned whole; the window drowning the least continental land ({:.0} \
-             km2), then land nearest {:.0}-{:.0} %, nearest today's ({} candidates){}",
-            least as f64 * cell_km2,
+             the edge or drowned whole; the window with land nearest {:.0}-{:.0} %, then the \
+             continents kept broken up, then spread, then the least continental land drowned \
+             ({:.0} km2 in the window; least possible {:.0} km2), then nearest today's{}",
             100.0 * LAND_BAND.0,
             100.0 * LAND_BAND.1,
-            pool.len(),
+            best_lost as f64 * cell_km2,
+            least as f64 * cell_km2,
             if dropped > 0 {
                 format!("; {dropped} kept continents in the band drowned to bring land to 35 %")
             } else {
