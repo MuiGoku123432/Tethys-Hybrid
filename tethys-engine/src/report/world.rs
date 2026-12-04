@@ -30,8 +30,8 @@ use crate::world::{RegionJobs, World, WorldRegions};
 use super::breathe::{AfterCut, BreatheReport, Frame, after_cut, breathe_report};
 use super::components;
 use crate::stages::crust::ABYSS_DEPTH_M;
-use crate::world::cut_choice;
-use crate::world::cut_rule::{CutChoice, CutRule};
+use crate::world::cut_choice_ranked;
+use crate::world::cut_rule::{CoastRank, CutChoice, CutRule};
 
 /// A landmass at least this large (km²) is a continent in the world report:
 /// about 8,000 blocks (200 km) square, the smallest continent the world is
@@ -1253,10 +1253,12 @@ pub struct WorldReport {
 /// The cut lines of a world (plan 02.6-08).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CutReport {
-    /// The world's rule.
+    /// The world's rule and its coast ranking.
     pub rule: CutRule,
+    pub coast_rank: CoastRank,
     /// Every rule's choice on this history, in `CutRule::ALL` order, the
-    /// world's own among them; the border shapes dropped.
+    /// world's own among them, then the coast rule under its other ranking
+    /// (plan 02.6-09); the border shapes dropped.
     pub choices: Vec<CutChoice>,
     /// The square's land after the world's own cut.
     pub after: AfterCut,
@@ -1267,10 +1269,17 @@ pub struct CutReport {
 pub fn cut_report(world: &World, elevation_m: &[f64]) -> CutReport {
     let h = &world.history;
     let land: Vec<bool> = elevation_m.iter().map(|&e| e > 0.0).collect();
+    let own_rank = world.config.cut.coast_rank;
+    let other_rank = match own_rank {
+        CoastRank::Breakup => CoastRank::Land,
+        CoastRank::Land => CoastRank::Breakup,
+    };
     let choices = CutRule::ALL
         .iter()
-        .map(|&rule| {
-            let mut c = cut_choice(h, &world.config, &land, rule);
+        .map(|&rule| (rule, own_rank))
+        .chain([(CutRule::Coast, other_rank)])
+        .map(|(rule, rank)| {
+            let mut c = cut_choice_ranked(h, &world.config, &land, rule, rank);
             c.border = None;
             c
         })
@@ -1290,6 +1299,7 @@ pub fn cut_report(world: &World, elevation_m: &[f64]) -> CutReport {
     };
     CutReport {
         rule: world.config.cut.rule,
+        coast_rank: own_rank,
         choices,
         after: after_cut(
             elevation_m,

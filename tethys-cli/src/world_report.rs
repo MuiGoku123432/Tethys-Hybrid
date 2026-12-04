@@ -574,7 +574,7 @@ fn print_report(r: &WorldReport) {
 /// Plan 02.6-08's cut lines: the world's cut rule, every rule's choice on
 /// this history, and the square's land after the world's cut.
 fn print_cut(c: &tethys_engine::report::world::CutReport, cell_km: f64) {
-    use tethys_engine::world::cut_rule::{COAST_EDGE_CELLS, CutRule};
+    use tethys_engine::world::cut_rule::{COAST_EDGE_CELLS, CoastRank, CutRule};
     let filter = format!(
         "land above sea level of the history on the {cell_km:.1} km coarse cells (coarse \
          structural elevation above 0 m); continent: a 4-connected piece of it of at least \
@@ -587,17 +587,26 @@ fn print_cut(c: &tethys_engine::report::world::CutReport, cell_km: f64) {
          the area"
     );
     for ch in &c.choices {
-        let own = if ch.rule == c.rule {
+        let own = if ch.rule == c.rule
+            && (ch.rule != CutRule::Coast || ch.coast_rank == Some(c.coast_rank))
+        {
             ", the world's cut"
         } else {
             ""
         };
+        // Plan 02.6-08's coast ranking reads (e8), the default's (e).
+        let letter = match ch.coast_rank {
+            Some(CoastRank::Land) => "e8",
+            _ => ch.rule.letter(),
+        };
+        let rank = ch
+            .coast_rank
+            .map_or_else(String::new, |r| format!(", {}", r.words()));
         println!(
-            "cut rule ({}) {:?}{own}: window at domain cell ({}, {}), {} cells a side, centre {:.0} \
-             km from today's; {} continents sliced ({:.0} km2), {} drowned whole ({:.0} km2), {} \
-             kept whole in the band; land {:.1} % of the square; middle {:.1} %, rim {:.1} %, \
-             middle/rim {:.2}{}; {} [{filter}]",
-            ch.rule.letter(),
+            "cut rule ({letter}) {:?}{rank}{own}: window at domain cell ({}, {}), {} cells a side, \
+             centre {:.0} km from today's; {} continents sliced ({:.0} km2), {} drowned whole \
+             ({:.0} km2), {} kept whole in the band; land {:.1} % of the square; middle {:.1} %, \
+             rim {:.1} %, middle/rim {:.2}{}; {} [{filter}]",
             ch.rule,
             ch.offset.0,
             ch.offset.1,
