@@ -258,18 +258,21 @@ pub struct HistoryParams {
     /// attractors (its key moves, its bytes do not).
     pub late: Late,
     /// The late reorganisation's start, Myr before the present (default
-    /// `LATE_MYR`). Range 5-60. Read only when the late rule in force is
+    /// `LATE_MYR`, 15 since plan 02.6-09, DEC-P25-14). Range 5-60. Read only when the late rule in force is
     /// neither `attractors` nor `none`.
     pub late_myr: f64,
 }
 
-/// The default of `HistoryParams::late_myr`: the reorganisation 20 Myr
-/// before the present, the short end of the user's 20-30 Myr. Plates on
-/// new headings that run into a continent re-stall within a few Myr (gaps of
-/// 100-300 km at 20-80 mm/yr), so the shorter start leaves the least time to
-/// freeze again before the motion bar's last 10 Myr window, and the least
-/// change to the contact work before it; 30 is the other value tested.
-pub const LATE_MYR: f64 = 20.0;
+/// The default of `HistoryParams::late_myr`: the reorganisation 15 Myr
+/// before the present (DEC-P25-14, plan 02.6-09). Plates on new headings
+/// that run into a continent re-stall within a few Myr (gaps of 100-300 km
+/// at 20-80 mm/yr), so a short start leaves the least time to freeze again
+/// before the motion bar's last 10 Myr window. Of the starts tested (15, 20
+/// and 30 Myr), 15 is the only one passing the firm-collision guard at the
+/// median over the three tuning seeds (59 % against 68 % at 20 Myr, plan
+/// 02.6-08). Plan 02.6-08's default was 20; its worlds reproduce with
+/// `history.late_myr=20` set.
+pub const LATE_MYR: f64 = 15.0;
 
 /// The default of `HistoryParams::terrane_weld_km2`: the stranded-terrane
 /// weld joins the frozen contact rule at 250,000 km2 (DEC-P25-11). It is read
@@ -612,6 +615,8 @@ mod tests {
     fn the_late_settings_parse_validate_and_default_to_centres_under_proportional() {
         let p = HistoryParams::default();
         assert_eq!((p.late, p.late_myr), (Late::Centres, LATE_MYR));
+        // DEC-P25-14: late centres start 15 Myr before the present.
+        assert_eq!(LATE_MYR, 15.0);
         // The legacy contact rule runs today's attractors whatever `late`
         // says; the proportional rule runs `late`.
         assert_eq!(p.late_in_force(), Late::Attractors);

@@ -1843,7 +1843,10 @@ fn print_bars(b: &BreatheReport) {
                 "firm-collision guard: not measured (the legacy contact rule logs no contact)"
             );
         }
-        (None, None) => println!("motion bar: no full window [realised window mean speeds]"),
+        (None, None) => {
+            println!("motion bar: no full window [realised window mean speeds]");
+            println!("firm-collision guard: not measured (no full window)");
+        }
     }
 }
 
