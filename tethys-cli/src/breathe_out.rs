@@ -323,6 +323,57 @@ pub fn write(world: &World, sea_land: &[bool], dir: &Path) -> Result<(), String>
     cut.square(offset, side, SQUARE);
     cut.write(&dir.join(format!("s{seed}_cut.png")))?;
 
+    // Plan 02.6-10: the playable square after each cut the read-out
+    // compares, at the coarse cell, so the cut-only options can be judged on
+    // one history: the world's own (`own`), the coast rule under each
+    // ranking (`e`, `e8`, `e10`) and, on a coast world drowning no necks,
+    // the world's coast cut with necks drowned at each probe height
+    // (`e_necks<m>`).
+    let mut squares: Vec<(String, tethys_engine::world::cut::Crop)> =
+        vec![("own".to_owned(), world.crop.clone())];
+    {
+        use tethys_engine::world::cut_rule::{CoastRank, CutRule};
+        for rank in CoastRank::ALL {
+            let c = tethys_engine::world::cut_choice_ranked(
+                h,
+                &world.config,
+                sea_land,
+                CutRule::Coast,
+                rank,
+            );
+            squares.push((
+                rank.letter().to_owned(),
+                tethys_engine::world::crop_of_choice(h, &world.config, c),
+            ));
+        }
+        if world.config.cut.rule == CutRule::Coast && world.config.cut.drown_necks_m == 0.0 {
+            let own = tethys_engine::world::cut_choice(h, &world.config, sea_land, CutRule::Coast);
+            for below in tethys_engine::report::world::NECK_PROBES_M {
+                let (c, _) = tethys_engine::world::with_necks_drowned(
+                    h,
+                    &world.config,
+                    &elevation,
+                    own.clone(),
+                    below,
+                );
+                squares.push((
+                    format!("e_necks{below:.0}"),
+                    tethys_engine::world::crop_of_choice(h, &world.config, c),
+                ));
+            }
+        }
+    }
+    for (tag, crop) in &squares {
+        write_square(
+            &elevation,
+            n,
+            side,
+            crop,
+            (playable, floor),
+            &dir.join(format!("s{seed}_sq_{tag}.png")),
+        )?;
+    }
+
     // The cut options count a continent as land above sea level (DEC-P25-07).
     let options = cut_options(sea_land, n, cell_km, (offset, side, band));
     let found = tethys_engine::report::breathe::continents(sea_land, n, cell_km);
@@ -348,6 +399,55 @@ pub fn write(world: &World, sea_land: &[bool], dir: &Path) -> Result<(), String>
         canvas.write(&dir.join(format!("s{seed}_cut_{name}.png")))?;
     }
     Ok(())
+}
+
+/// The playable square of `crop` at the coarse cell (`side` cells of the
+/// `n`-cell domain `elevation`): the structural elevation pulled toward
+/// `floor` by the crop's taper at each cell centre, coloured on the render's
+/// elevation scale and hillshaded as `tethys render` shades (no shelves,
+/// swell or coast roughness: the broad pass adds those).
+fn write_square(
+    elevation: &[f64],
+    n: usize,
+    side: usize,
+    crop: &tethys_engine::world::cut::Crop,
+    (playable, floor): (i64, f64),
+    path: &Path,
+) -> Result<(), String> {
+    let cell = COARSE_CELL_BLOCKS as f64;
+    let (ox, oz) = (
+        (crop.offset_blocks.0 / COARSE_CELL_BLOCKS) as usize,
+        (crop.offset_blocks.1 / COARSE_CELL_BLOCKS) as usize,
+    );
+    let mut height = Vec::with_capacity(side * side);
+    for lz in 0..side {
+        for lx in 0..side {
+            let e = elevation[((oz + lz) % n) * n + (ox + lx) % n];
+            let t = crop.taper(playable, (lx as f64 + 0.5) * cell, (lz as f64 + 0.5) * cell);
+            height.push((e + (floor - e) * t) as f32);
+        }
+    }
+    let shade = render::hillshade(
+        &height,
+        side as u32,
+        side as u32,
+        cell * WORLD_METRES_PER_BLOCK,
+    );
+    let img = render::Rgba {
+        width: side as u32,
+        height: side as u32,
+        pixels: height
+            .iter()
+            .zip(&shade)
+            .flat_map(|(&e, &s)| {
+                let c = render::elevation_colour(e);
+                let k = |v: u8| (f32::from(v) * s).round() as u8;
+                [k(c[0]), k(c[1]), k(c[2]), 255]
+            })
+            .collect(),
+    };
+    let png = render::encode_png(&img).map_err(|e| e.to_string())?;
+    std::fs::write(path, png).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 /// Dumps the coarse domain fields behind the straight-step diagnosis (plan
