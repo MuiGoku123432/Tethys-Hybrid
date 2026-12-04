@@ -594,11 +594,11 @@ fn print_cut(c: &tethys_engine::report::world::CutReport, cell_km: f64) {
         } else {
             ""
         };
-        // Plan 02.6-08's coast ranking reads (e8), the default's (e).
-        let letter = match ch.coast_rank {
-            Some(CoastRank::Land) => "e8",
-            _ => ch.rule.letter(),
-        };
+        // Plan 02.6-08's coast ranking reads (e8), plan 02.6-10's (e10),
+        // the default's (e).
+        let letter = ch
+            .coast_rank
+            .map_or_else(|| ch.rule.letter(), CoastRank::letter);
         let rank = ch
             .coast_rank
             .map_or_else(String::new, |r| format!(", {}", r.words()));
@@ -663,6 +663,38 @@ fn print_cut(c: &tethys_engine::report::world::CutReport, cell_km: f64) {
         }
     );
     print_fusing("not fused (playable square)", &a.fusing, cell_km, "");
+    for (rank, after) in &c.coast_after {
+        let l = &after.landscape;
+        print_fusing(
+            &format!("not fused (cut rule ({}))", rank.letter()),
+            &after.fusing,
+            cell_km,
+            &format!(
+                "; the square of the coast rule ranked {} on this history, not the world's cut \
+                 unless it is cut rule (e) under cut.rule = coast: land {:.1} % of the square, \
+                 {} continents",
+                rank.words(),
+                100.0 * after.land_share,
+                l.continents
+            ),
+        );
+    }
+    for (below, (necks, cells), after) in &c.necks_after {
+        print_fusing(
+            &format!("not fused (cut rule (e), necks under {below:.0} m drowned)"),
+            &after.fusing,
+            cell_km,
+            &format!(
+                "; option (e) on this history: the world's coast cut with the land bridges under \
+                 the neck width whose median height is at most {below:.0} m drowned to a strait \
+                 (cut.drown_necks_m): {necks} necks, {cells} land cells ({:.0} km2) taken; land \
+                 {:.1} % of the square against {:.1} %",
+                *cells as f64 * cell_km * cell_km,
+                100.0 * after.land_share,
+                100.0 * a.land_share
+            ),
+        );
+    }
 }
 
 /// Plan 02.6-10's "not fused" line for `f`, labelled `label`, with `extra`

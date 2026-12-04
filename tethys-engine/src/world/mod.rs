@@ -92,6 +92,7 @@ impl WorldConfig {
             resolve_section(overrides.section("history"), "history")?;
         history.validate()?;
         let (cut, cut_bytes): (CutParams, _) = resolve_section(overrides.section("cut"), "cut")?;
+        cut.validate()?;
         let broad = BroadParams::resolve(overrides)?;
         Ok(WorldConfig {
             spec: WorldSpec::new(seed, map.geometry()?),
@@ -180,8 +181,63 @@ pub fn crop_of(history: &WorldHistory, config: &WorldConfig) -> Crop {
     if config.cut.is_legacy() {
         return Crop::from_history(history, &config.spec.geometry);
     }
+    if config.cut.rule == cut_rule::CutRule::Coast
+        && config.cut.drown_necks_m > 0.0
+        && let Some(elevation) =
+            crate::stages::broad::domain_structural_elevation_m(history, &config.broad.crust)
+    {
+        let land: Vec<bool> = elevation.iter().map(|&e| e > 0.0).collect();
+        let choice = cut_choice(history, config, &land, config.cut.rule);
+        let (choice, _) = with_necks_drowned(
+            history,
+            config,
+            &elevation,
+            choice,
+            config.cut.drown_necks_m,
+        );
+        return crop_of_choice(history, config, choice);
+    }
     let land = cut_input_land(history, config);
     let choice = cut_choice(history, config, &land, config.cut.rule);
+    crop_of_choice(history, config, choice)
+}
+
+/// `choice` (the coast rule's) with the low necks of its kept land drowned
+/// (`cut_rule::drown_necks`, plan 02.6-10's option (e)) at `below_m`, on the
+/// coarse structural `elevation` of `history`; the necks and land cells
+/// drowned. A choice with no border is returned as it is.
+pub fn with_necks_drowned(
+    history: &WorldHistory,
+    config: &WorldConfig,
+    elevation: &[f64],
+    mut choice: cut_rule::CutChoice,
+    below_m: f64,
+) -> (cut_rule::CutChoice, (usize, usize)) {
+    let Some(border) = choice.border.as_mut() else {
+        return (choice, (0, 0));
+    };
+    let n = config.spec.geometry.domain_coarse_cells() as usize;
+    let drowned = cut_rule::drown_necks(
+        border,
+        elevation,
+        (n, choice.offset),
+        history.cell_m / 1000.0,
+        below_m,
+        -crate::stages::crust::ABYSS_DEPTH_M,
+    );
+    choice.note.push_str(&format!(
+        "; {} low necks drowned at {below_m:.0} m or less ({} land cells taken)",
+        drowned.0, drowned.1
+    ));
+    (choice, drowned)
+}
+
+/// The crop of `choice` (a cut rule's window and border) on `history`.
+pub fn crop_of_choice(
+    history: &WorldHistory,
+    config: &WorldConfig,
+    choice: cut_rule::CutChoice,
+) -> Crop {
     let geometry = &config.spec.geometry;
     let n = geometry.domain_coarse_cells() as usize;
     let m = geometry.coarse_cells() as usize;

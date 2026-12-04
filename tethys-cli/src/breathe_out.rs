@@ -298,8 +298,9 @@ pub fn write(world: &World, sea_land: &[bool], dir: &Path) -> Result<(), String>
         };
     }
     // Under another rule than today's (plan 02.6-09): today's window in
-    // yellow and, under the coast rule, its other ranking's window in cyan,
-    // under the world's own square (white).
+    // yellow and, under the coast rule, its other ranking's window in cyan
+    // (breakup first's under plan 02.6-10's `fused`), under the world's own
+    // square (white).
     if !world.config.cut.is_legacy() {
         use tethys_engine::world::cut_rule::{CoastRank, CutRule};
         let today = tethys_engine::world::cut_choice(h, &world.config, sea_land, CutRule::Legacy);
@@ -307,7 +308,7 @@ pub fn write(world: &World, sea_land: &[bool], dir: &Path) -> Result<(), String>
         if world.config.cut.rule == CutRule::Coast {
             let other = match world.config.cut.coast_rank {
                 CoastRank::Breakup => CoastRank::Land,
-                CoastRank::Land => CoastRank::Breakup,
+                CoastRank::Land | CoastRank::Fused => CoastRank::Breakup,
             };
             let o = tethys_engine::world::cut_choice_ranked(
                 h,

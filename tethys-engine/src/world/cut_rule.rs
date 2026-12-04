@@ -34,11 +34,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::noise::smoothstep;
 use crate::report::breathe::{
-    BREAKUP_LARGEST_SHARE, BREAKUP_MIN_CONTINENTS, median, open_coast, playable_grid,
+    BREAKUP_LARGEST_SHARE, BREAKUP_MIN_CONTINENTS, Fusing, NECK_KM, median, open_coast,
+    playable_grid,
 };
 use crate::report::cut_options::{CutOption, Field, LAND_BAND, Place, SEARCH_STEP_CELLS};
 use crate::report::world::CONTINENT_KM2;
-use crate::torus::{components, distance_transform, wrap_offset};
+use crate::torus::{components, distance_transform, open_land, wrap_offset};
 
 use super::cut::BorderShape;
 
@@ -90,14 +91,32 @@ pub enum CoastRank {
     /// drowned, then nearest today's. It crowded seed 2444543505858278042
     /// (one continent of 84 % of the land).
     Land,
+    /// Plan 02.6-10, option (d): "not fused" first. Only windows whose land
+    /// kept lies in 20-35 % of the square (`FUSED_LAND_BAND`) take part (the
+    /// nearest when none does); of those, the windows the "not fused"
+    /// measure passes (`report::breathe::Fusing`, read per window from the
+    /// continents it keeps, [`coast`]) rank first; then `Breakup`'s ranking.
+    Fused,
 }
 
 impl CoastRank {
+    pub const ALL: [CoastRank; 3] = [CoastRank::Breakup, CoastRank::Land, CoastRank::Fused];
+
+    /// The read-out's letter of the coast rule under this ranking.
+    pub fn letter(self) -> &'static str {
+        match self {
+            CoastRank::Breakup => "e",
+            CoastRank::Land => "e8",
+            CoastRank::Fused => "e10",
+        }
+    }
+
     /// The read-out's words.
     pub fn words(self) -> &'static str {
         match self {
             CoastRank::Breakup => "breakup first",
             CoastRank::Land => "land first (plan 02.6-08)",
+            CoastRank::Fused => "not fused first (plan 02.6-10)",
         }
     }
 }
@@ -113,9 +132,15 @@ impl CoastRank {
 pub struct CutParams {
     /// `legacy` (default), `no_slice`, `coast` or `spread` ([`CutRule`]).
     pub rule: CutRule,
-    /// The coast rule's window ranking: `breakup` (default) or `land`
-    /// ([`CoastRank`]). Read only under `rule = coast`.
+    /// The coast rule's window ranking: `breakup` (default), `land` or
+    /// `fused` ([`CoastRank`]). Read only under `rule = coast`.
     pub coast_rank: CoastRank,
+    /// (Plan 02.6-10, option (e), drown low necks) Under `rule = coast`:
+    /// the land bridges of the square's kept land narrower than
+    /// `report::breathe::NECK_KM` whose median coarse height is at most this
+    /// many metres become straits ([`drown_necks`]). 0 (legacy) drowns
+    /// none. Range 0-5,000.
+    pub drown_necks_m: f64,
 }
 
 impl CutParams {
@@ -123,6 +148,100 @@ impl CutParams {
     pub fn is_legacy(&self) -> bool {
         *self == CutParams::default()
     }
+
+    /// Checks the ranges.
+    pub fn validate(&self) -> Result<(), crate::params::ParamError> {
+        if !(0.0..=5000.0).contains(&self.drown_necks_m) {
+            return Err(crate::params::ParamError {
+                field: "cut.drown_necks_m".to_owned(),
+                message: format!("must be within 0..=5000, got {}", self.drown_necks_m),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Under `cut.drown_necks_m` (plan 02.6-10, option (e)): a drowned neck is
+/// pulled down to this depth below sea level, m: a shallow strait over the
+/// shelf (the broad pass's coast roughness and swell stay well above it).
+pub const STRAIT_DEPTH_M: f64 = 150.0;
+/// ... and the strait reaches this far beyond the neck into the land on
+/// either side, km, so a short neck opens into a strait at least about twice
+/// this wide rather than a crack.
+pub const STRAIT_WIDEN_KM: f64 = 25.0;
+
+/// Drowns the low necks of the coast rule's kept land (plan 02.6-10, option
+/// (e)) by writing them into `border`: the square's kept land (coarse
+/// structural elevation above 0 m with the keep weight at 1, `elevation_m`
+/// the n x n domain field, the square at `offset`) is opened at `NECK_KM`
+/// (`torus::open_land`, on a grid padded so nothing wraps); a neck is a
+/// 4-connected patch the opening removed that touches two or more of the
+/// pieces left (a bridge, not a peninsula or a coastal fringe), and a low
+/// one has a median height of at most `below_m`. Each low neck, widened by
+/// `STRAIT_WIDEN_KM` into the kept land, is pulled to `-STRAIT_DEPTH_M`: the
+/// cell's drown weight is set to 1 and its keep weight to 1 - w, so the
+/// taper there is w = (e + `STRAIT_DEPTH_M`) / (e - `floor_m`). Returns the
+/// necks drowned and the land cells they take.
+pub fn drown_necks(
+    border: &mut BorderShape,
+    elevation_m: &[f64],
+    (n, offset): (usize, (usize, usize)),
+    cell_km: f64,
+    below_m: f64,
+    floor_m: f64,
+) -> (usize, usize) {
+    let m = border.side;
+    let p = 2 * m;
+    let full = u16::MAX;
+    let e_at = |lx: usize, lz: usize| elevation_m[((offset.1 + lz) % n) * n + (offset.0 + lx) % n];
+    let mut kept = vec![false; p * p];
+    for lz in 0..m {
+        for lx in 0..m {
+            kept[lz * p + lx] = border.keep[lz * m + lx] == full && e_at(lx, lz) > 0.0;
+        }
+    }
+    let opened = open_land(&kept, p, cell_km, NECK_KM);
+    let (piece, _) = components(&opened, p);
+    let neck: Vec<bool> = kept.iter().zip(&opened).map(|(&k, &o)| k && !o).collect();
+    let (label, count) = components(&neck, p);
+    let mut touched = vec![std::collections::BTreeSet::new(); count as usize];
+    let mut heights: Vec<Vec<f64>> = vec![Vec::new(); count as usize];
+    for (c, &l) in label.iter().enumerate() {
+        if l == u32::MAX {
+            continue;
+        }
+        heights[l as usize].push(e_at(c % p, c / p));
+        for nc in crate::torus::neighbours4(c, p) {
+            if piece[nc] != u32::MAX {
+                touched[l as usize].insert(piece[nc]);
+            }
+        }
+    }
+    let low: Vec<bool> = (0..count as usize)
+        .map(|l| touched[l].len() >= 2 && median(&mut heights[l]) <= below_m)
+        .collect();
+    let necks = low.iter().filter(|&&d| d).count();
+    let strait: Vec<bool> = label
+        .iter()
+        .map(|&l| l != u32::MAX && low[l as usize])
+        .collect();
+    let to_strait = distance_transform(&strait, p);
+    let reach = STRAIT_WIDEN_KM / cell_km + 0.5;
+    let mut taken = 0usize;
+    for lz in 0..m {
+        for lx in 0..m {
+            let c = lz * p + lx;
+            if !kept[c] || to_strait[c] > reach {
+                continue;
+            }
+            let e = e_at(lx, lz);
+            let w = ((e + STRAIT_DEPTH_M) / (e - floor_m)).clamp(0.0, 1.0);
+            border.drown[lz * m + lx] = full;
+            border.keep[lz * m + lx] = BorderShape::quantise(1.0 - w);
+            taken += 1;
+        }
+    }
+    (necks, taken)
 }
 
 /// Under `coast`, kept land lies at least this many coarse cells (about 58
@@ -135,6 +254,10 @@ pub const COAST_EDGE_CELLS: usize = 12;
 pub const SPREAD_SHORTLIST: usize = 12;
 /// The spread bar (DEC-P25-07): middle/rim at most this.
 pub const SPREAD_BAR: f64 = 1.2;
+/// Under `coast_rank = fused` (plan 02.6-10), the land band a window's kept
+/// land must lie in: 20-35 % of the square (DEC-P25-15 makes land in the
+/// square a playability check of 20-35 %, not a bar).
+pub const FUSED_LAND_BAND: (f64, f64) = (0.20, 0.35);
 /// Under `spread`, when no window has land in 25-35 %, the shortlist takes
 /// windows up to this many points further outside it than the nearest.
 pub const SPREAD_LAND_SLACK: i64 = 2;
@@ -221,7 +344,12 @@ impl CutInput<'_> {
     /// How far a land share lies outside `LAND_BAND`, in whole points (0
     /// inside it).
     fn band_gap(share: f64) -> i64 {
-        (100.0 * (LAND_BAND.0 - share).max(share - LAND_BAND.1).max(0.0)).ceil() as i64
+        Self::band_gap_in(share, LAND_BAND)
+    }
+
+    /// How far a land share lies outside `band`, in whole points.
+    fn band_gap_in(share: f64, band: (f64, f64)) -> i64 {
+        (100.0 * (band.0 - share).max(share - band.1).max(0.0)).ceil() as i64
     }
 }
 
@@ -438,8 +566,14 @@ fn coast(input: &CutInput<'_>) -> CutChoice {
     // `COAST_EDGE_CELLS` from the edge) are drowned; `rank_windows` picks it.
     let field = Field::new(input.land, n, input.cell_km, COAST_EDGE_CELLS);
     let gaps = match input.coast_rank {
-        CoastRank::Breakup => continent_gaps(&field, n),
+        CoastRank::Breakup | CoastRank::Fused => continent_gaps(&field, n),
         CoastRank::Land => Vec::new(),
+    };
+    // Under `fused`: each continent's land left after its necks are cut,
+    // and its largest piece of it (cells).
+    let opened = match input.coast_rank {
+        CoastRank::Fused => opened_pieces(&field, input),
+        _ => Vec::new(),
     };
     let scored: Vec<Window> = input
         .offsets()
@@ -477,6 +611,22 @@ fn coast(input: &CutInput<'_>) -> CutChoice {
             } else {
                 kept_gap_median(&gaps, &kept)
             };
+            let fused = !opened.is_empty() && {
+                let left: usize = kept.iter().map(|&k| opened[k].0).sum();
+                let most = kept.iter().map(|&k| opened[k].1).max().unwrap_or(0);
+                let opened_share = if left > 0 {
+                    most as f64 / left as f64
+                } else {
+                    0.0
+                };
+                Fusing {
+                    largest_share,
+                    opened_share,
+                    opened_land: 0.0,
+                    gap_median_km: (kept.len() >= 2).then_some(gap_median * input.cell_km),
+                }
+                .is_fused()
+            };
             Window {
                 option,
                 broken,
@@ -484,6 +634,7 @@ fn coast(input: &CutInput<'_>) -> CutChoice {
                 continents: kept.len(),
                 largest_share,
                 gap_median,
+                fused,
             }
         })
         .collect();
@@ -635,6 +786,35 @@ struct Window {
     continents: usize,
     largest_share: f64,
     gap_median: f64,
+    /// Under `CoastRank::Fused`: the "not fused" measure fails on the kept
+    /// continents (their largest share, the necks cut per continent by
+    /// [`opened_pieces`], the gap proxy); false under the other rankings.
+    fused: bool,
+}
+
+/// Per continent of `field`: the cells of it left after the land's necks
+/// narrower than `NECK_KM` are cut (`torus::open_land` on the whole
+/// domain's land), and the cells of its largest 4-connected piece of them.
+/// The opening keeps to each land piece (a disc of land cannot span sea), so
+/// a window's kept continents read their necks without being measured: the
+/// largest piece among them over all they keep stands in for the after-cut
+/// line's "after cutting necks" share.
+fn opened_pieces(field: &Field, input: &CutInput<'_>) -> Vec<(usize, usize)> {
+    let opened = open_land(input.land, input.n, input.cell_km, NECK_KM);
+    let (label, _) = components(&opened, input.n);
+    field
+        .cells
+        .iter()
+        .map(|cells| {
+            let mut per: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
+            for &c in cells {
+                if label[c] != u32::MAX {
+                    *per.entry(label[c]).or_default() += 1;
+                }
+            }
+            (per.values().sum(), per.values().copied().max().unwrap_or(0))
+        })
+        .collect()
 }
 
 /// The smallest sea gap between every two continents of `field`, in cells:
@@ -736,15 +916,19 @@ fn rank_windows<'a>(input: &CutInput<'_>, scored: &'a [Window]) -> (Option<&'a W
             ),
         );
     }
-    let nearest = scored
-        .iter()
-        .map(|w| CutInput::band_gap(w.option.land_share))
-        .min()
-        .unwrap_or(0);
-    let pool: Vec<&Window> = scored
-        .iter()
-        .filter(|w| CutInput::band_gap(w.option.land_share) == nearest)
-        .collect();
+    let fused_rank = input.coast_rank == CoastRank::Fused;
+    let land_band = if fused_rank {
+        FUSED_LAND_BAND
+    } else {
+        LAND_BAND
+    };
+    let band = format!("{:.0}-{:.0} %", 100.0 * land_band.0, 100.0 * land_band.1);
+    let gap = |w: &Window| CutInput::band_gap_in(w.option.land_share, land_band);
+    let nearest = scored.iter().map(gap).min().unwrap_or(0);
+    let pool: Vec<&Window> = scored.iter().filter(|w| gap(w) == nearest).collect();
+    // Under `fused`: the windows the "not fused" measure passes first.
+    let unfused = fused_rank && pool.iter().any(|w| !w.fused);
+    let pool: Vec<&Window> = pool.into_iter().filter(|w| !unfused || !w.fused).collect();
     let tier = pool.iter().any(|w| w.continents >= BREAKUP_MIN_CONTINENTS);
     let pool: Vec<&Window> = pool
         .into_iter()
@@ -766,17 +950,30 @@ fn rank_windows<'a>(input: &CutInput<'_>, scored: &'a [Window]) -> (Option<&'a W
         .min_by(|p, q| score(p).cmp(&score(q)).then_with(|| ties(p, q)));
     let cell_km = input.cell_km;
     let words = format!(
-        "ranked breakup first: windows with land in {band}{}, of those the ones keeping at \
+        "ranked {}: windows with land in {band}{}{}, of those the ones keeping at \
          least {BREAKUP_MIN_CONTINENTS} continents whole{} ({} windows), then the least sum of \
          two ranks, equal weight: the largest kept continent's share of the land kept (smaller \
          first) and the median of each kept continent's smallest sea gap (larger first; gap: \
          nearest cells less one cell, km), then spread, then the least continental land \
          drowned, then nearest today's; the pick keeps {} continents, largest {:.0} % of the \
          land, gap median {:.0} km",
+        if fused_rank {
+            "not fused first"
+        } else {
+            "breakup first"
+        },
         if nearest == 0 {
             String::new()
         } else {
             format!(" (none in range: the nearest, {nearest} points outside)")
+        },
+        match (fused_rank, unfused) {
+            (false, _) => "",
+            (true, true) => {
+                ", of those the ones the not-fused measure passes (largest kept continent's \
+                 share, the necks cut per continent, the gap proxy)"
+            }
+            (true, false) => ", none of them passing the not-fused measure",
         },
         if tier {
             ""
@@ -892,6 +1089,115 @@ mod tests {
         let e8 = choose(CutRule::Coast, &at);
         assert_eq!(e8.coast_rank, Some(CoastRank::Land));
         assert!(e8.note.contains("land first"), "{}", e8.note);
+    }
+
+    /// Plan 02.6-10's cut settings: `coast_rank = fused` (d) and
+    /// `drown_necks_m` (e) parse and validate; at their legacy values the
+    /// section stays legacy.
+    #[test]
+    fn the_fusing_cut_settings_parse_and_validate() {
+        use crate::params::{Overrides, resolve_section};
+        let mut o = Overrides::default();
+        o.set("cut.rule", "coast").expect("valid");
+        o.set("cut.coast_rank", "fused").expect("valid");
+        o.set("cut.drown_necks_m", "500").expect("valid");
+        let (p, _) = resolve_section::<CutParams>(o.section("cut"), "cut").expect("resolves");
+        assert_eq!((p.coast_rank, p.drown_necks_m), (CoastRank::Fused, 500.0));
+        p.validate().expect("in range");
+        let mut alone = Overrides::default();
+        alone.set("cut.drown_necks_m", "0").expect("valid");
+        let (p, _) = resolve_section::<CutParams>(alone.section("cut"), "cut").expect("resolves");
+        assert!(p.is_legacy());
+        let bad = CutParams {
+            drown_necks_m: -1.0,
+            ..CutParams::default()
+        };
+        assert_eq!(
+            bad.validate().expect_err("negative").field,
+            "cut.drown_necks_m"
+        );
+    }
+
+    /// (d) not fused first (plan 02.6-10): window A keeps one mass of two
+    /// 45 x 45 continents joined by a 4-cell (40 km) neck with two small
+    /// ones 1 cell off it (30 % land, fused: the neck holds over 25 points);
+    /// window B keeps two 45 x 45 continents 10 cells (100 km) apart (24.7 %
+    /// land, not fused). Breakup first takes A (B's land is under 25 %);
+    /// not fused first takes B (land in 20-35 %), deterministically.
+    #[test]
+    fn coast_ranked_not_fused_first_takes_the_separate_pieces() {
+        let (n, m) = (320, 128);
+        let fused = [
+            (20, 20, 65, 65),
+            (65, 40, 75, 44),
+            (75, 20, 120, 65),
+            (20, 66, 40, 87),
+            (75, 66, 95, 87),
+        ];
+        let apart = [(192, 20, 237, 65), (247, 20, 292, 65)];
+        let rects: Vec<_> = fused.iter().chain(&apart).copied().collect();
+        let land = mask(n, &rects);
+        let mut at = input(&land, n, m, 4, (0, 0));
+        let e = choose(CutRule::Coast, &at);
+        assert!(e.offset.0 < 100, "{e:?}");
+        at.coast_rank = CoastRank::Fused;
+        let d = choose(CutRule::Coast, &at);
+        assert_eq!(d.coast_rank, Some(CoastRank::Fused));
+        assert_eq!(d.offset.0, 176, "{d:?}");
+        assert!(d.note.contains("not fused first"), "{}", d.note);
+        assert!(
+            d.note.contains("ones the not-fused measure passes"),
+            "{}",
+            d.note
+        );
+        assert_eq!(choose(CutRule::Coast, &at), d);
+    }
+
+    /// (e) drown low necks (plan 02.6-10): two kept continents joined by a
+    /// 30 km neck at 100 m become two, the neck a strait at
+    /// `-STRAIT_DEPTH_M`; the same neck at 2,000 m stays under a 500 m
+    /// height, and nothing else changes.
+    #[test]
+    fn low_necks_drown_to_a_strait_and_high_ones_stay() {
+        let m = 128;
+        let cell = 5.0;
+        let floor = -crate::stages::crust::ABYSS_DEPTH_M;
+        let land = mask(m, &[(20, 20, 60, 60), (60, 38, 70, 44), (70, 20, 110, 60)]);
+        let neck = |c: usize| (60..70).contains(&(c % m)) && (38..44).contains(&(c / m));
+        let border = BorderShape {
+            side: m,
+            keep: land.iter().map(|&l| if l { u16::MAX } else { 0 }).collect(),
+            drown: vec![0; m * m],
+        };
+        let field = |neck_m: f64| -> Vec<f64> {
+            (0..m * m)
+                .map(|c| match (land[c], neck(c)) {
+                    (true, true) => neck_m,
+                    (true, false) => 300.0,
+                    _ => -3000.0,
+                })
+                .collect()
+        };
+        let low = field(100.0);
+        let mut b = border.clone();
+        let (necks, taken) = drown_necks(&mut b, &low, (m, (0, 0)), cell, 500.0, floor);
+        assert_eq!(necks, 1);
+        assert!(taken >= 60, "{taken}");
+        // The taper at a neck cell's centre brings it to the strait depth.
+        let c = 41 * m + 65;
+        let w = f64::from(b.drown[c]) / f64::from(u16::MAX)
+            * (1.0 - f64::from(b.keep[c]) / f64::from(u16::MAX));
+        let after = low[c] + (floor - low[c]) * w;
+        assert!((after + STRAIT_DEPTH_M).abs() < 1.0, "{after}");
+        // Far inside a continent nothing changes.
+        assert_eq!(b.keep[40 * m + 30], u16::MAX);
+        assert_eq!(b.drown[40 * m + 30], 0);
+        let mut high = border.clone();
+        assert_eq!(
+            drown_necks(&mut high, &field(2000.0), (m, (0, 0)), cell, 500.0, floor),
+            (0, 0)
+        );
+        assert_eq!(high, border);
     }
 
     /// `legacy` reports today's window and nothing else.

@@ -1257,12 +1257,25 @@ pub struct CutReport {
     pub rule: CutRule,
     pub coast_rank: CoastRank,
     /// Every rule's choice on this history, in `CutRule::ALL` order, the
-    /// world's own among them, then the coast rule under its other ranking
-    /// (plan 02.6-09); the border shapes dropped.
+    /// world's own among them, then the coast rule under each other ranking
+    /// (plans 02.6-09 and 02.6-10); the border shapes dropped.
     pub choices: Vec<CutChoice>,
     /// The square's land after the world's own cut.
     pub after: AfterCut,
+    /// Plan 02.6-10: the square's land after the coast rule under each
+    /// ranking that is not the world's own cut, on the same history (the
+    /// cut-only options read without a build).
+    pub coast_after: Vec<(CoastRank, AfterCut)>,
+    /// Plan 02.6-10's option (e) on the same history: the world's own coast
+    /// cut with its low necks drowned at each of `NECK_PROBES_M` (the
+    /// height, the necks and land cells drowned, the square after); empty
+    /// unless the world's cut is the coast rule with no necks drowned.
+    pub necks_after: Vec<(f64, (usize, usize), AfterCut)>,
 }
+
+/// The neck heights, m, option (e) is read at on a coast world that drowns
+/// none (plan 02.6-10): low necks only, and every neck.
+pub const NECK_PROBES_M: [f64; 2] = [500.0, 5000.0];
 
 /// [`CutReport`] of `world` with `elevation_m` its coarse structural
 /// elevation.
@@ -1270,45 +1283,73 @@ pub fn cut_report(world: &World, elevation_m: &[f64]) -> CutReport {
     let h = &world.history;
     let land: Vec<bool> = elevation_m.iter().map(|&e| e > 0.0).collect();
     let own_rank = world.config.cut.coast_rank;
-    let other_rank = match own_rank {
-        CoastRank::Breakup => CoastRank::Land,
-        CoastRank::Land => CoastRank::Breakup,
-    };
-    let choices = CutRule::ALL
+    let others: Vec<CoastRank> = CoastRank::ALL
         .iter()
-        .map(|&rule| (rule, own_rank))
-        .chain([(CutRule::Coast, other_rank)])
-        .map(|(rule, rank)| {
-            let mut c = cut_choice_ranked(h, &world.config, &land, rule, rank);
-            c.border = None;
-            c
-        })
+        .copied()
+        .filter(|&r| r != own_rank)
         .collect();
+    let own_is_coast = world.config.cut.rule == CutRule::Coast;
     let geometry = &world.config.spec.geometry;
-    let offset = (
-        (world.crop.offset_blocks.0 / COARSE_CELL_BLOCKS) as usize,
-        (world.crop.offset_blocks.1 / COARSE_CELL_BLOCKS) as usize,
-    );
     let side = geometry.coarse_cells() as usize;
     let cell = COARSE_CELL_BLOCKS as f64;
     let playable = geometry.playable_blocks;
-    let taper = |lx: usize, lz: usize| {
-        world
-            .crop
-            .taper(playable, (lx as f64 + 0.5) * cell, (lz as f64 + 0.5) * cell)
-    };
-    CutReport {
-        rule: world.config.cut.rule,
-        coast_rank: own_rank,
-        choices,
-        after: after_cut(
+    let after_of = |crop: &crate::world::cut::Crop| {
+        let offset = (
+            (crop.offset_blocks.0 / COARSE_CELL_BLOCKS) as usize,
+            (crop.offset_blocks.1 / COARSE_CELL_BLOCKS) as usize,
+        );
+        let taper = |lx: usize, lz: usize| {
+            crop.taper(playable, (lx as f64 + 0.5) * cell, (lz as f64 + 0.5) * cell)
+        };
+        after_cut(
             elevation_m,
             h.n,
             (offset, side),
             &taper,
             -ABYSS_DEPTH_M,
             h.cell_m / 1000.0,
-        ),
+        )
+    };
+    let mut coast_after = Vec::new();
+    let mut choices: Vec<CutChoice> = CutRule::ALL
+        .iter()
+        .map(|&rule| cut_choice_ranked(h, &world.config, &land, rule, own_rank))
+        .collect();
+    for &rank in &others {
+        let c = cut_choice_ranked(h, &world.config, &land, CutRule::Coast, rank);
+        let crop = crate::world::crop_of_choice(h, &world.config, c.clone());
+        coast_after.push((rank, after_of(&crop)));
+        choices.push(c);
+    }
+    // Under another rule the coast rule's own ranking is read the same way.
+    if !own_is_coast {
+        let c = &choices[CutRule::ALL
+            .iter()
+            .position(|&r| r == CutRule::Coast)
+            .expect("coast is a rule")];
+        let crop = crate::world::crop_of_choice(h, &world.config, c.clone());
+        coast_after.insert(0, (own_rank, after_of(&crop)));
+    }
+    let mut necks_after = Vec::new();
+    if own_is_coast && world.config.cut.drown_necks_m == 0.0 {
+        let own = cut_choice_ranked(h, &world.config, &land, CutRule::Coast, own_rank);
+        for below in NECK_PROBES_M {
+            let (c, drowned) =
+                crate::world::with_necks_drowned(h, &world.config, elevation_m, own.clone(), below);
+            let crop = crate::world::crop_of_choice(h, &world.config, c);
+            necks_after.push((below, drowned, after_of(&crop)));
+        }
+    }
+    for c in &mut choices {
+        c.border = None;
+    }
+    CutReport {
+        rule: world.config.cut.rule,
+        coast_rank: own_rank,
+        choices,
+        after: after_of(&world.crop),
+        coast_after,
+        necks_after,
     }
 }
 
