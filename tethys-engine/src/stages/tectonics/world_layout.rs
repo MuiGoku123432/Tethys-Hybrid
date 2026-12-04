@@ -137,7 +137,7 @@ pub(super) fn layout(
         landmasses(salt, n, &centres, history.landmass)
     };
     let relict = relict_belts(salt, n, &land);
-    let seeds = plate_seeds(salt, n, &land);
+    let seeds = plate_seeds(salt, n, &land, land_plates(history.pieces));
     let mut owner = plate_owners(salt, n, &seeds);
     // The warped boundaries can cut a plate into pieces; each joins the
     // plate along its rim, so every plate is one piece of the torus, then
@@ -221,25 +221,38 @@ struct Seed {
 }
 
 /// A count hashed in `lo..=hi` from unit draw `u`.
+/// The range the count of continental plates is drawn from under
+/// `history.dispersal.pieces` (plan 02.6-10, option (a)): `LAND_PLATES`
+/// itself at 1 (legacy, bit for bit), else each end scaled by `pieces` and
+/// rounded, at least 2.
+pub(super) fn land_plates(pieces: f64) -> (usize, usize) {
+    if pieces == 1.0 {
+        return LAND_PLATES;
+    }
+    let scaled = |k: usize| ((k as f64 * pieces).round() as usize).max(2);
+    (scaled(LAND_PLATES.0), scaled(LAND_PLATES.1))
+}
+
 fn count_in(u: f64, (lo, hi): (usize, usize)) -> usize {
     let span = hi - lo + 1;
     lo + ((u * span as f64) as usize).min(span - 1)
 }
 
-/// Plate seeds: first a hashed count in `LAND_PLATES` on cells of the
+/// Plate seeds: first a hashed count in `land_plates` (`LAND_PLATES` under the
+/// legacy `history.dispersal.pieces`) on cells of the
 /// supercontinent `land`, then a hashed count in `OCEAN_PLATES` on cells off
 /// it. Each seed keeps at least `SEED_SPACING` of its group's mean spacing
 /// from the seeds of its group before it (the first of `SEED_TRIES` hashed
 /// cells that does, or the last tried). Free placement, unlike a grid, gives
 /// plate boundaries, and so rift lines, at every angle; seeding the
 /// supercontinent densely cuts it into many continents of different sizes.
-fn plate_seeds(salt: u64, n: usize, land: &[bool]) -> Vec<Seed> {
+fn plate_seeds(salt: u64, n: usize, land: &[bool], land_plates: (usize, usize)) -> Vec<Seed> {
     let side = n as f64;
     let r = |key: u64, i: u64| f64::from(unit_f32(hash(salt, key, 0, 0, i)));
     let on_land: Vec<usize> = (0..n * n).filter(|&c| land[c]).collect();
     let off_land: Vec<usize> = (0..n * n).filter(|&c| !land[c]).collect();
     let groups = [
-        (SALT_LAND_PLATES, &on_land, LAND_PLATES),
+        (SALT_LAND_PLATES, &on_land, land_plates),
         (SALT_PLATES, &off_land, OCEAN_PLATES),
     ];
     let mut seeds: Vec<Seed> = Vec::new();
@@ -931,6 +944,36 @@ mod tests {
         let again = layout(11, n, &p, &HistoryParams::default());
         for (a, b) in world.plates.iter().zip(&again.plates) {
             assert_eq!(a.continental_cells(), b.continental_cells());
+        }
+    }
+
+    /// Plan 02.6-10, option (a): `history.dispersal.pieces` scales the count
+    /// of continental plates; 1 is today's range itself, and a layout with
+    /// fewer pieces is as deterministic as today's.
+    #[test]
+    fn fewer_pieces_seed_fewer_continental_plates() {
+        assert_eq!(land_plates(1.0), LAND_PLATES);
+        assert_eq!(land_plates(0.5), (21, 30));
+        assert_eq!(land_plates(0.3), (13, 18));
+        let n = 160;
+        let p = TectonicsParams::default();
+        let carriers = |h: &HistoryParams| {
+            layout(11, n, &p, h)
+                .plates
+                .iter()
+                .filter(|pl| pl.continental)
+                .count()
+        };
+        let half = HistoryParams {
+            pieces: 0.5,
+            ..HistoryParams::default()
+        };
+        let (today, fewer) = (carriers(&HistoryParams::default()), carriers(&half));
+        assert!(fewer < today, "{fewer} against {today}");
+        let (a, b) = (layout(11, n, &p, &half), layout(11, n, &p, &half));
+        assert_eq!(a.plates.len(), b.plates.len());
+        for (x, y) in a.plates.iter().zip(&b.plates) {
+            assert_eq!(x.continental_cells(), y.continental_cells());
         }
     }
 }

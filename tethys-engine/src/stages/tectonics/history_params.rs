@@ -261,6 +261,48 @@ pub struct HistoryParams {
     /// `LATE_MYR`, 15 since plan 02.6-09, DEC-P25-14). Range 5-60. Read only when the late rule in force is
     /// neither `attractors` nor `none`.
     pub late_myr: f64,
+    /// (Plan 02.6-10, option (a), fewer and larger pieces) The share of
+    /// today's count of continental plates seeded in the supercontinent
+    /// (`world_layout::LAND_PLATES`, 42-60): each carries one piece away, so
+    /// at 0.5 the pieces are half as many (21-30) and twice as large, and
+    /// there are fewer of them to collide and fuse. 1 (legacy) is today's
+    /// count, bit for bit. Range 0.3-1.
+    #[serde(rename = "dispersal.pieces")]
+    pub pieces: f64,
+    /// (Plan 02.6-10, options (b) and (c)) Where the late centres stand
+    /// ([`LatePlace`]): `seeded` (legacy), `window` or `necks`. Read only when
+    /// the late rule in force draws centres (`centres`, `centres_pull`).
+    pub late_place: LatePlace,
+}
+
+/// Where the late reorganisation's divergence centres stand (`history.
+/// late_place`, plan 02.6-10). Every plate moves away from the nearest
+/// centre (`late::away_from_centres`), so plates on either side of the
+/// bisector between two centres close on each other there: today's seeded
+/// centres inside the planned window draw pieces together along those lines
+/// and fuse them inside the playable square.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LatePlace {
+    /// Today's: two or three seeded centres inside the planned window
+    /// (`late::late_centres`), bit for bit.
+    #[default]
+    Seeded,
+    /// (b) Keep them apart: one centre, the planned window's own centre.
+    /// Every plate moves straight away from it, faster the further it
+    /// stands (as dispersal does), so the pieces round the window spread
+    /// apart like dots on an inflating balloon and the only bisector, where
+    /// pieces close on each other, is the domain's far side, which the
+    /// playable square leaves out.
+    Window,
+    /// (c) Re-rift the necks: today's seeded centres plus one on each of
+    /// the largest land necks at the reorganisation (`late::neck_centres`):
+    /// a narrow continental bridge between two large pieces. The plates on
+    /// either side of a neck are nearest its centre and move apart from it,
+    /// so a mass joined by a neck splits there with sea between the halves;
+    /// the rest moves as under `seeded`. A neck inside one plate (a weld
+    /// group merged into one) does not split: that needs a new rift.
+    Necks,
 }
 
 /// The default of `HistoryParams::late_myr`: the reorganisation 15 Myr
@@ -323,6 +365,8 @@ impl Default for HistoryParams {
             collision_weld_myr: 0.0,
             late: Late::default(),
             late_myr: LATE_MYR,
+            pieces: 1.0,
+            late_place: LatePlace::default(),
         }
     }
 }
@@ -355,6 +399,7 @@ impl HistoryParams {
             ("terrane_weld_km2", self.terrane_weld_km2, 0.0, 1e7),
             ("collision_weld_myr", self.collision_weld_myr, 0.0, 100.0),
             ("late_myr", self.late_myr, 5.0, 60.0),
+            ("dispersal.pieces", self.pieces, 0.3, 1.0),
         ];
         if self.contact_drive_km2 > 0.0 && self.contact_drive_km2 < 10_000.0 {
             return Err(ParamError {
@@ -671,6 +716,41 @@ mod tests {
         assert_eq!(
             bad.validate().expect_err("out of range").field,
             "history.late_myr"
+        );
+    }
+
+    /// Plan 02.6-10's history options: `dispersal.pieces` (a) and
+    /// `late_place` (b, c) parse and validate, and spelled out at their
+    /// legacy values leave the section legacy.
+    #[test]
+    fn the_fusing_options_parse_validate_and_leave_legacy_alone() {
+        let p = HistoryParams::default();
+        assert_eq!((p.pieces, p.late_place), (1.0, LatePlace::Seeded));
+        for (k, v) in [
+            ("history.dispersal.pieces", "0.5"),
+            ("history.late_place", "window"),
+            ("history.late_place", "necks"),
+        ] {
+            let mut o = Overrides::default();
+            o.set(k, v).expect("valid");
+            let (p, _) = resolve_section::<HistoryParams>(o.section("history"), "history")
+                .expect("resolves");
+            assert!(!p.is_legacy(), "{k}={v}");
+            p.validate().expect("in range");
+        }
+        let mut alone = Overrides::default();
+        alone.set("history.dispersal.pieces", "1").expect("valid");
+        alone.set("history.late_place", "seeded").expect("valid");
+        let (p, _) = resolve_section::<HistoryParams>(alone.section("history"), "history")
+            .expect("resolves");
+        assert!(p.is_legacy());
+        let bad = HistoryParams {
+            pieces: 0.1,
+            ..HistoryParams::default()
+        };
+        assert_eq!(
+            bad.validate().expect_err("out of range").field,
+            "history.dispersal.pieces"
         );
     }
 

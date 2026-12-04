@@ -18,6 +18,7 @@ use crate::stages::tectonics::history::{
     StallSplit, Weld, WorldHistory,
 };
 use crate::stages::tectonics::late::{LateDiag, PairClass, quarter};
+pub use crate::torus::open_land;
 use crate::torus::{components, distance_transform, feature_transform, wrap_offset, wrap_period};
 use crate::world::cut::planned_centre;
 
@@ -1803,26 +1804,6 @@ impl Fusing {
             && (self.neck_points() > FUSED_NECK_POINTS
                 || self.gap_median_km.unwrap_or(0.0) < FUSED_GAP_KM)
     }
-}
-
-/// `land` (m x m torus of `cell_km` cells) with its land bridges narrower
-/// than `neck_km` cut: a morphological opening by a disc of radius `neck_km
-/// / 2` plus half a cell (the distance from a cell centre to the edge of a
-/// neighbouring sea cell). Erosion keeps a land cell whose centre lies more
-/// than that radius from every sea cell's centre; dilation by the same disc
-/// gives back every cell within the radius of a kept one. So a neck of k
-/// cells (k x `cell_km` wide) survives only when k x `cell_km` exceeds
-/// `neck_km`; the opening is land everywhere.
-pub fn open_land(land: &[bool], m: usize, cell_km: f64, neck_km: f64) -> Vec<bool> {
-    let radius = 0.5 * neck_km / cell_km + 0.5;
-    let sea: Vec<bool> = land.iter().map(|&l| !l).collect();
-    let to_sea = distance_transform(&sea, m);
-    let core: Vec<bool> = to_sea.iter().map(|&d| d > radius).collect();
-    let to_core = distance_transform(&core, m);
-    land.iter()
-        .zip(&to_core)
-        .map(|(&l, &d)| l && d <= radius)
-        .collect()
 }
 
 /// [`Fusing`] of `land` (m x m torus of `cell_km` cells) whose continents

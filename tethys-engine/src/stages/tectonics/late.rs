@@ -18,9 +18,9 @@
 use std::collections::BTreeMap;
 
 use crate::hash::{hash, unit_f32};
-use crate::torus::{neighbours4, wrap_offset};
+use crate::torus::{components, neighbours4, open_land, wrap_offset};
 
-use super::history_params::Late;
+use super::history_params::{Late, LatePlace};
 
 const SALT_LATE: u64 = 0x574c_4154; // "WLAT"
 const SALT_LATE_CENTRES: u64 = 0x574c_4345; // "WLCE"
@@ -202,6 +202,8 @@ pub struct LateWorld<'a> {
     /// (coarse cells).
     pub old_centre: (f64, f64),
     pub window: (f64, f64),
+    /// Where the centres of (D) stand (`history.late_place`, plan 02.6-10).
+    pub place: LatePlace,
 }
 
 /// What the reorganisation drew, for the report.
@@ -242,7 +244,7 @@ pub fn late_motions(late: Late, w: &LateWorld<'_>) -> Option<(Vec<LateMotion>, L
         }
         Late::SlabPull => slab_pull(w),
         Late::Centres => {
-            let centres = late_centres(w);
+            let centres = placed_centres(w);
             let m = away_from_centres(w, &centres);
             diag.centres = centres;
             m
@@ -256,7 +258,7 @@ pub fn late_motions(late: Late, w: &LateWorld<'_>) -> Option<(Vec<LateMotion>, L
                 .collect()
         }
         Late::CentresPull => {
-            let centres = late_centres(w);
+            let centres = placed_centres(w);
             let (d, c) = (away_from_centres(w, &centres), slab_pull(w));
             diag.centres = centres;
             d.iter()
@@ -742,6 +744,116 @@ pub fn late_centres(w: &LateWorld<'_>) -> Vec<(f64, f64)> {
     centres
 }
 
+/// (D)'s centres where `w.place` puts them (plan 02.6-10): today's seeded
+/// ones ([`late_centres`]), the planned window's centre alone (`window`), or
+/// today's plus one on each of the largest necks ([`neck_centres`]).
+pub fn placed_centres(w: &LateWorld<'_>) -> Vec<(f64, f64)> {
+    match w.place {
+        LatePlace::Seeded => late_centres(w),
+        LatePlace::Window => vec![w.window],
+        LatePlace::Necks => {
+            let mut centres = late_centres(w);
+            centres.extend(neck_centres(w));
+            centres
+        }
+    }
+}
+
+/// `history.late_place = necks` (plan 02.6-10, option (c)): land bridges
+/// narrower than this are necks, km. Twice the "not fused" measure's
+/// `NECK_KM`: 15 Myr before the present the bridges the measure later cuts
+/// are still closing, and a bridge of 100 km between pieces of 250,000 km2 or
+/// more (each at least 500 km across) is still a neck.
+pub const LATE_NECK_KM: f64 = 100.0;
+/// A neck counts when the second-largest piece it joins holds at least this
+/// much continental crust, km2: the stranded-terrane weld's size
+/// (`TERRANE_WELD_KM2`), so a neck that only ties on a terrane, which welds
+/// anyway, is left alone.
+pub const LATE_NECK_PIECE_KM2: f64 = 250_000.0;
+/// At most this many neck centres, the necks with the largest smaller piece
+/// first (the most land a split would part), each at least
+/// `LATE_NECKS_APART` of the side from those taken.
+pub const LATE_NECKS_MAX: usize = 3;
+pub const LATE_NECKS_APART: f64 = 0.1;
+
+/// The centres of the largest necks of the continental crust at the
+/// reorganisation: the continental mask opened at `LATE_NECK_KM`
+/// (`torus::open_land`) falls into pieces; a neck is a 4-connected patch of
+/// what the opening removed that touches (4-neighbours) two or more pieces.
+/// Each neck is scored by the cells of the second-largest piece it touches,
+/// kept when that is at least `LATE_NECK_PIECE_KM2`; the best
+/// `LATE_NECKS_MAX` at least `LATE_NECKS_APART` of the side apart give their
+/// wrapped centroid (ties: the neck whose first cell comes first in row-major
+/// order). Deterministic from the world at the step; no draw.
+pub fn neck_centres(w: &LateWorld<'_>) -> Vec<(f64, f64)> {
+    let n = w.n;
+    let opened = open_land(w.continental, n, w.km_per_cell, LATE_NECK_KM);
+    let (piece, pieces) = components(&opened, n);
+    let mut size = vec![0usize; pieces as usize];
+    for &p in piece.iter().filter(|&&p| p != u32::MAX) {
+        size[p as usize] += 1;
+    }
+    let neck: Vec<bool> = w
+        .continental
+        .iter()
+        .zip(&opened)
+        .map(|(&c, &o)| c && !o)
+        .collect();
+    let (label, count) = components(&neck, n);
+    let mut touched: Vec<std::collections::BTreeSet<u32>> =
+        vec![std::collections::BTreeSet::new(); count as usize];
+    let tau = std::f64::consts::TAU;
+    let side = n as f64;
+    // Per neck: cells and circular sums of x and z (wrapped centroid).
+    let mut sums = vec![[0.0f64; 5]; count as usize];
+    for (c, &l) in label.iter().enumerate() {
+        if l == u32::MAX {
+            continue;
+        }
+        for nc in neighbours4(c, n) {
+            if piece[nc] != u32::MAX {
+                touched[l as usize].insert(piece[nc]);
+            }
+        }
+        let (x, z) = ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5);
+        let s = &mut sums[l as usize];
+        s[0] += 1.0;
+        s[1] += libm::cos(tau * x / side);
+        s[2] += libm::sin(tau * x / side);
+        s[3] += libm::cos(tau * z / side);
+        s[4] += libm::sin(tau * z / side);
+    }
+    let cell_km2 = w.km_per_cell * w.km_per_cell;
+    let at = |c: f64, s: f64| (libm::atan2(s, c) / tau * side).rem_euclid(side);
+    // (score, label): the second-largest touched piece, cells.
+    let mut necks: Vec<(usize, u32)> = touched
+        .iter()
+        .enumerate()
+        .filter_map(|(l, t)| {
+            let mut sizes: Vec<usize> = t.iter().map(|&p| size[p as usize]).collect();
+            sizes.sort_unstable_by(|a, b| b.cmp(a));
+            let second = *sizes.get(1)?;
+            (second as f64 * cell_km2 >= LATE_NECK_PIECE_KM2).then_some((second, l as u32))
+        })
+        .collect();
+    necks.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let mut centres: Vec<(f64, f64)> = Vec::new();
+    for (_, l) in necks {
+        if centres.len() == LATE_NECKS_MAX {
+            break;
+        }
+        let s = sums[l as usize];
+        let c = (at(s[1], s[2]), at(s[3], s[4]));
+        if centres
+            .iter()
+            .all(|&t| wrapped_distance(c, t, side) >= LATE_NECKS_APART * side)
+        {
+            centres.push(c);
+        }
+    }
+    centres
+}
+
 /// Every plate moving away from the nearest of `centres` (its continental
 /// centroid if it has continent, else its centroid), at a speed growing with
 /// the distance (`CENTRES_MM_YR`, `CENTRES_REACH`); no spin.
@@ -863,7 +975,58 @@ mod tests {
             plates,
             old_centre: (0.0, 0.0),
             window: (n as f64 / 2.0, n as f64 / 2.0),
+            place: LatePlace::Seeded,
         }
+    }
+
+    /// Plan 02.6-10: two continents of 110 x 110 cells (4.8 km, about 280,000
+    /// km2 each) joined by a neck 8 cells (38 km) wide and 30 long: one neck
+    /// centre, on the neck; the continents apart, none. `seeded` keeps
+    /// today's centres, `window` takes the window's centre alone, `necks`
+    /// adds the neck's to today's, and every placement is deterministic.
+    #[test]
+    fn late_centres_stand_where_the_place_says() {
+        let n = 300;
+        let blobs = |neck: bool| -> Vec<bool> {
+            (0..n * n)
+                .map(|c| {
+                    let (x, z) = (c % n, c / n);
+                    let blob = (20..130).contains(&z)
+                        && ((20..130).contains(&x) || (160..270).contains(&x));
+                    blob || (neck && (130..160).contains(&x) && (70..78).contains(&z))
+                })
+                .collect()
+        };
+        let (plate_id, plates) = grid_world(n, 4);
+        let age = vec![50.0; n * n];
+        let joined = blobs(true);
+        let w = world(7, n, &plate_id, &joined, &age, &plates);
+        let necks = neck_centres(&w);
+        assert_eq!(necks.len(), 1, "{necks:?}");
+        let (x, z) = necks[0];
+        assert!(
+            (x - 145.0).abs() < 2.0 && (z - 74.0).abs() < 2.0,
+            "{necks:?}"
+        );
+        assert_eq!(neck_centres(&w), necks);
+        let apart = blobs(false);
+        assert!(neck_centres(&world(7, n, &plate_id, &apart, &age, &plates)).is_empty());
+
+        let seeded = late_centres(&w);
+        assert_eq!(placed_centres(&w), seeded);
+        let window = LateWorld {
+            place: LatePlace::Window,
+            ..world(7, n, &plate_id, &joined, &age, &plates)
+        };
+        assert_eq!(placed_centres(&window), vec![(150.0, 150.0)]);
+        let with_necks = LateWorld {
+            place: LatePlace::Necks,
+            ..world(7, n, &plate_id, &joined, &age, &plates)
+        };
+        let mut want = seeded.clone();
+        want.extend(necks);
+        assert_eq!(placed_centres(&with_necks), want);
+        assert_eq!(placed_centres(&with_necks), placed_centres(&with_necks));
     }
 
     #[test]

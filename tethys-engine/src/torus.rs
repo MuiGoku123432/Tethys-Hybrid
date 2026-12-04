@@ -85,6 +85,26 @@ pub fn components(mask: &[bool], n: usize) -> (Vec<u32>, u32) {
     (label, count)
 }
 
+/// `land` (m x m torus of `cell_km` cells) with its land bridges narrower
+/// than `neck_km` cut: a morphological opening by a disc of radius `neck_km
+/// / 2` plus half a cell (the distance from a cell centre to the edge of a
+/// neighbouring sea cell). Erosion keeps a land cell whose centre lies more
+/// than that radius from every sea cell's centre; dilation by the same disc
+/// gives back every cell within the radius of a kept one. So a neck of k
+/// cells (k x `cell_km` wide) survives only when k x `cell_km` exceeds
+/// `neck_km`; the opening is land everywhere.
+pub fn open_land(land: &[bool], m: usize, cell_km: f64, neck_km: f64) -> Vec<bool> {
+    let radius = 0.5 * neck_km / cell_km + 0.5;
+    let sea: Vec<bool> = land.iter().map(|&l| !l).collect();
+    let to_sea = distance_transform(&sea, m);
+    let core: Vec<bool> = to_sea.iter().map(|&d| d > radius).collect();
+    let to_core = distance_transform(&core, m);
+    land.iter()
+        .zip(&to_core)
+        .map(|(&l, &d)| l && d <= radius)
+        .collect()
+}
+
 /// Uniform cubic B-spline value of an n x n periodic field at world position
 /// (`x`, `z`), in blocks from the field's origin, with `cell_blocks` blocks per
 /// cell. Cell k's centre sits at (k + 0.5) `cell_blocks`. Taps wrap across the

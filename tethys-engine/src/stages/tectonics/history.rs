@@ -3007,7 +3007,7 @@ pub fn run_world_reporting(
                 comp,
                 (salt, n, km_per_cell, t),
                 (world.centre, world.window),
-                late,
+                (late, history.late_place),
             );
             if let Some((motions, mut d)) = drawn {
                 d.start_myr = t;
@@ -3343,7 +3343,7 @@ fn late_reorganisation(
     comp: &Composite,
     (salt, n, km_per_cell, t): (u64, usize, f64, f64),
     (old_centre, window): ((f64, f64), (f64, f64)),
-    kind: Late,
+    (kind, place): (Late, super::LatePlace),
 ) -> Option<(Vec<LateMotion>, LateDiag)> {
     let side = n as f64;
     let tau = std::f64::consts::TAU;
@@ -3385,6 +3385,7 @@ fn late_reorganisation(
         plates: &states,
         old_centre,
         window,
+        place,
     };
     late::late_motions(kind, &w)
 }
