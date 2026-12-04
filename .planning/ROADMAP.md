@@ -503,6 +503,8 @@ Plans:
 **Depends on:** Phase 02.7
 **Plans:** 0 plans
 
+**Carried from 02.6 (DEC-P25-11):** the 02.6 stranded-terrane weld turns small pieces into coast, not islands, so mid-size continental islands (V28.009) need their own source here (for example rifted slivers that stay offshore).
+
 **Success Criteria** (draft): the superseded 02.7 criteria 1, 4, 5 and 6 (block-scale roughness, passes, old worn belt and domed upland, islands against the kinematic baseline), pins and ENG-08, and a three-seed before/after flyover judged on the five rules (human gate).
 
 Plans:
