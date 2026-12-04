@@ -941,6 +941,9 @@ pub struct ContactDiag {
     pub after_firm_length: Vec<AfterContact>,
     /// The speed-rule stalls of every motion window split by cause.
     pub stall_split: Vec<StallSplit>,
+    /// Per plate (index = plate), in a firm collision over the last motion
+    /// window, stalled or not (`ContactLog::firm_at_end`; plan 02.6-08).
+    pub firm_at_end: Vec<bool>,
     /// Every plate that lost continental crust to an overlap.
     pub partners: Vec<Partner>,
     /// Every plate under whose continent an overlap consumed crust.
@@ -1042,6 +1045,43 @@ impl ContactLog {
     /// of the window's steps, those in contact (share above 0) as often but
     /// never as firmly, those drawn slower than that speed without contact,
     /// and the rest; and the welded ones among the stalled.
+    /// Per plate, whether it was in a firm collision over the last of
+    /// `windows` (each `steps` steps long, of `dt` Myr): its weld group's
+    /// contact firm (`is_firm`) in at least half of the window's steps, as
+    /// `stall_split` counts firm, whatever its speed (plan 02.6-08, the
+    /// motion bar of DEC-P25-13). Plates owning no cells at the window's end
+    /// are false. Empty without a window.
+    pub(super) fn firm_at_end(
+        &self,
+        windows: &[super::history::MotionWindow],
+        dt: f64,
+        steps: usize,
+    ) -> Vec<bool> {
+        let Some(w) = windows.last() else {
+            return Vec::new();
+        };
+        let end = (w.t_myr / dt).round() as usize;
+        let begin = end.saturating_sub(steps);
+        (0..w.realised_mm_yr.len())
+            .map(|p| {
+                w.owns_cells[p]
+                    && self.plates.get(p).is_some_and(|log| {
+                        let ks: Vec<usize> = (begin.max(log.from_step)..end)
+                            .map(|s| s - log.from_step)
+                            .filter(|&k| k < log.share.len())
+                            .collect();
+                        let half = ks.len().div_ceil(2).max(1);
+                        ks.iter()
+                            .filter(|&&k| {
+                                is_firm(f64::from(log.share[k]), f64::from(log.length[k]))
+                            })
+                            .count()
+                            >= half
+                    })
+            })
+            .collect()
+    }
+
     pub(super) fn stall_split(
         &self,
         windows: &[super::history::MotionWindow],

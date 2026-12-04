@@ -2987,7 +2987,8 @@ pub fn run_world_reporting(
     let mut contacts: std::collections::BTreeSet<(u8, u8)> = std::collections::BTreeSet::new();
     // The late reorganisation's step (`history.late` other than `attractors`
     // and `none`): `late_myr` before the present, never at step 0.
-    let late_step = match history.late {
+    let late = history.late_in_force();
+    let late_step = match late {
         Late::Attractors | Late::None => None,
         _ => {
             let back = (history.late_myr / dt).round() as usize;
@@ -3006,7 +3007,7 @@ pub fn run_world_reporting(
                 comp,
                 (salt, n, km_per_cell, t),
                 (world.centre, world.window),
-                history.late,
+                late,
             );
             if let Some((motions, mut d)) = drawn {
                 d.start_myr = t;
@@ -3025,7 +3026,7 @@ pub fn run_world_reporting(
             }
             // Under any other `history.late` there is no attractor phase:
             // dispersal and the free drift run on until the late step.
-            if history.late == Late::Attractors {
+            if late == Late::Attractors {
                 phase = Phase::Convergence(assign_attractors(
                     &plates,
                     &world.attractors,
@@ -3250,6 +3251,7 @@ pub fn run_world_reporting(
                 .contact
                 .after_contact(&contact::is_firm, at, WALL_MIN_KM2),
             stall_split: diag.contact.stall_split(&motion_windows, dt, recent_steps),
+            firm_at_end: diag.contact.firm_at_end(&motion_windows, dt, recent_steps),
             partners: diag.contact.partners((dt, cell_km2), &end_km2, &rift_child),
             consumers: diag.contact.consumers((dt, cell_km2, km_per_cell)),
             welds: std::mem::take(&mut diag.welds.done),
@@ -6606,11 +6608,12 @@ mod tests {
             overlap: OverlapRule::Stiff,
             contact_measure: ContactMeasure::Length,
             budget: 0.5,
+            late: Late::Attractors,
             ..HistoryParams::default()
         };
         let run = |h: &HistoryParams| run_world_reporting(31, 160, &p, &physical, h, &|_, _| {});
         let today = run(&base);
-        assert_eq!(base.late, Late::Attractors);
+        assert_eq!(base.late_in_force(), Late::Attractors);
         assert!(today.late.is_none());
         assert!(today.dispersal_steps < today.steps);
         let other_myr = run(&HistoryParams {

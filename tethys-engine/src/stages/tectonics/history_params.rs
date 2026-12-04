@@ -96,7 +96,10 @@ pub enum ContactMeasure {
 }
 
 /// What replaces the pull to the centre in the late history
-/// (`history.late`, plan 02.6-07; options for the user, none a default).
+/// (`history.late`, plan 02.6-07). Since plan 02.6-08 (DEC-P25-13) the
+/// default is `centres`, read only under `history.contact = proportional`
+/// (as the terrane weld is): a world on the legacy contact rule runs today's
+/// attractors whatever this says (`HistoryParams::late_in_force`).
 ///
 /// Under `attractors` the continents converge on today's attractor points
 /// from the end of dispersal (`world_layout::BREAKUP`, 80-90 % of the
@@ -108,8 +111,8 @@ pub enum ContactMeasure {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Late {
-    /// Today's convergence phase, bit for bit.
-    #[default]
+    /// Today's convergence phase, bit for bit: the legacy value, and what
+    /// every world on the legacy contact rule runs.
     Attractors,
     /// (r0) No late step: the plates keep the motion they have, dispersal
     /// and free drift continuing to the present.
@@ -127,7 +130,8 @@ pub enum Late {
     SlabPull,
     /// (D) Late centres: two or three new divergence centres spread across
     /// the map, away from the old supercontinent centre; every plate moves
-    /// away from the nearest.
+    /// away from the nearest. The default (DEC-P25-13).
+    #[default]
     Centres,
     /// (A)+(C): the slab-pull heading turned by a seeded angle and its speed
     /// blended with a seeded one (`late::POLES_PULL_*`).
@@ -246,12 +250,16 @@ pub struct HistoryParams {
     /// proportional`.
     pub collision_weld_myr: f64,
     /// What replaces the pull to the centre in the late history (plan
-    /// 02.6-07): `attractors` (default, today's), `none`, `poles`, `mix`,
-    /// `slab_pull`, `centres`, `poles_pull`, `centres_pull` ([`Late`]).
+    /// 02.6-07): `attractors` (today's, the legacy rule's), `none`, `poles`,
+    /// `mix`, `slab_pull`, `centres` (default since plan 02.6-08,
+    /// DEC-P25-13), `poles_pull`, `centres_pull` ([`Late`]). Read only under
+    /// `history.contact = proportional` ([`HistoryParams::late_in_force`]),
+    /// so a legacy world spelling out another value still runs today's
+    /// attractors (its key moves, its bytes do not).
     pub late: Late,
     /// The late reorganisation's start, Myr before the present (default
-    /// `LATE_MYR`, 20). Range 5-60. Read only when `late` is neither
-    /// `attractors` nor `none`.
+    /// `LATE_MYR`). Range 5-60. Read only when the late rule in force is
+    /// neither `attractors` nor `none`.
     pub late_myr: f64,
 }
 
@@ -379,6 +387,15 @@ impl HistoryParams {
     /// (`contact::stiff_radii`; 2 for a radius `validate` would refuse).
     pub fn stiff_radii(&self) -> usize {
         self.stiff_radii_checked().unwrap_or(2)
+    }
+
+    /// The late rule the history runs: `late` under the proportional
+    /// contact rule, today's attractors under the legacy one (DEC-P25-13).
+    pub fn late_in_force(&self) -> Late {
+        match self.contact {
+            Contact::Proportional => self.late,
+            Contact::Legacy => Late::Attractors,
+        }
     }
 
     /// The swirl in radians.
@@ -592,9 +609,30 @@ mod tests {
     }
 
     #[test]
-    fn the_late_settings_parse_validate_and_default_to_the_attractors() {
+    fn the_late_settings_parse_validate_and_default_to_centres_under_proportional() {
         let p = HistoryParams::default();
-        assert_eq!((p.late, p.late_myr), (Late::Attractors, LATE_MYR));
+        assert_eq!((p.late, p.late_myr), (Late::Centres, LATE_MYR));
+        // The legacy contact rule runs today's attractors whatever `late`
+        // says; the proportional rule runs `late`.
+        assert_eq!(p.late_in_force(), Late::Attractors);
+        let poles = HistoryParams {
+            late: Late::Poles,
+            ..HistoryParams::default()
+        };
+        assert_eq!(poles.late_in_force(), Late::Attractors);
+        let proportional = HistoryParams {
+            contact: Contact::Proportional,
+            ..HistoryParams::default()
+        };
+        assert_eq!(proportional.late_in_force(), Late::Centres);
+        assert_eq!(
+            HistoryParams {
+                late: Late::Attractors,
+                ..proportional.clone()
+            }
+            .late_in_force(),
+            Late::Attractors
+        );
         for (text, late) in [
             ("attractors", Late::Attractors),
             ("none", Late::None),
@@ -614,8 +652,10 @@ mod tests {
             p.validate().expect("in range");
         }
         let mut alone = Overrides::default();
-        alone.set("history.late", "attractors").expect("valid");
-        alone.set("history.late_myr", "20").expect("valid");
+        alone.set("history.late", "centres").expect("valid");
+        alone
+            .set("history.late_myr", &LATE_MYR.to_string())
+            .expect("valid");
         let (p, _) = resolve_section::<HistoryParams>(alone.section("history"), "history")
             .expect("resolves");
         assert!(p.is_legacy());
