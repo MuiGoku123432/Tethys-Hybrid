@@ -17,6 +17,7 @@ use crate::stages::tectonics::history::{
     OnsetPlate, OverlapBudget, Partner, STALLED_MIN_NOMINAL_MM_YR, STALLED_WALL_SCALE, StallOnset,
     StallSplit, Weld, WorldHistory,
 };
+use crate::stages::tectonics::late::{LateDiag, PairClass, quarter};
 use crate::torus::{components, distance_transform, feature_transform, wrap_offset, wrap_period};
 use crate::world::cut::planned_centre;
 
@@ -1477,6 +1478,125 @@ impl CoastBelts {
     }
 }
 
+/// Present plate-boundary length by the relative motion across it (plan
+/// 02.6-07), km, in the order converging, diverging, sliding, still
+/// (`late::PairClass`), over the whole domain, the playable square, each
+/// quarter of the playable square and each quarter of the domain (split at
+/// the playable square's centre lines and the lines opposite them, so each
+/// domain quarter holds one quarter of the square; `late::quarter`, 0
+/// north-west, 1 north-east, 2 south-west, 3 south-east). An edge counts
+/// where the cell on its west or north side stands.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PairMix {
+    pub domain: [f64; 4],
+    pub playable: [f64; 4],
+    pub playable_quarters: [[f64; 4]; 4],
+    pub domain_quarters: [[f64; 4]; 4],
+}
+
+impl PairMix {
+    /// The mix of `h.present_pairs` in `frame`, edges of `cell_km`.
+    pub fn of(h: &WorldHistory, frame: &Frame, cell_km: f64) -> PairMix {
+        let n = h.n;
+        let side = n as f64;
+        let centre = frame.playable_centre(n);
+        let mut mix = PairMix::default();
+        if h.present_pairs.len() != n * n {
+            return mix;
+        }
+        for (c, &code) in h.present_pairs.iter().enumerate() {
+            if code == 0 {
+                continue;
+            }
+            let (x, z) = (c % n, c / n);
+            let at = (x as f64 + 0.5, z as f64 + 0.5);
+            let q = quarter(centre, at, side);
+            let inside = (x + n - frame.offset.0) % n < frame.side
+                && (z + n - frame.offset.1) % n < frame.side;
+            for edge in [code & 0xf, code >> 4] {
+                let Some(class) = PairClass::from_code(edge) else {
+                    continue;
+                };
+                let k = class as usize - 1;
+                mix.domain[k] += cell_km;
+                mix.domain_quarters[q][k] += cell_km;
+                if inside {
+                    mix.playable[k] += cell_km;
+                    mix.playable_quarters[q][k] += cell_km;
+                }
+            }
+        }
+        mix
+    }
+
+    /// Each class's share of `lengths` (all four classes together).
+    pub fn shares(lengths: &[f64; 4]) -> [f64; 4] {
+        let total: f64 = lengths.iter().sum();
+        lengths.map(|l| ratio(l, total))
+    }
+}
+
+/// Belts still active at the present against relict ones (plan 02.6-07): a
+/// belt cell is present continental crust with at least `BELT_PLACED_M` of
+/// overlap thickening; it is active when the pair of its plate and the plate
+/// whose consumed crust placed most of its thickening (`placed_src`) still
+/// consumed crust between them in the last `RECENT_MOTION_MYR` window
+/// (`ContactDiag::active_pairs`), relict otherwise. Cells and placed volume,
+/// km3, over the whole domain and the playable square.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ActiveBelts {
+    pub cells: usize,
+    pub km3: f64,
+    pub active_cells: usize,
+    pub active_km3: f64,
+    pub playable_km3: f64,
+    pub playable_active_km3: f64,
+    /// Active pairs at the present.
+    pub pairs: usize,
+}
+
+impl ActiveBelts {
+    pub fn of(h: &WorldHistory, d: &ContactDiag, frame: &Frame, cell_km: f64) -> ActiveBelts {
+        let n = h.n;
+        let cell_km2 = cell_km * cell_km;
+        let mut out = ActiveBelts {
+            pairs: d.active_pairs.len(),
+            ..ActiveBelts::default()
+        };
+        for c in 0..n * n {
+            if h.crust_type[c] != CONTINENTAL {
+                continue;
+            }
+            let placed = d.placed_near_m[c] + d.placed_far_m[c];
+            if placed < BELT_PLACED_M {
+                continue;
+            }
+            let km3 = placed / 1000.0 * cell_km2;
+            let (own, src) = (u16::from(h.plate_id[c]), d.placed_src[c]);
+            let active = src != NO_SOURCE
+                && d.active_pairs
+                    .binary_search(&(own.min(src), own.max(src)))
+                    .is_ok();
+            let (x, z) = (c % n, c / n);
+            let inside = (x + n - frame.offset.0) % n < frame.side
+                && (z + n - frame.offset.1) % n < frame.side;
+            out.cells += 1;
+            out.km3 += km3;
+            if inside {
+                out.playable_km3 += km3;
+            }
+            if active {
+                out.active_cells += 1;
+                out.active_km3 += km3;
+                if inside {
+                    out.playable_active_km3 += km3;
+                }
+            }
+        }
+        out
+    }
+}
+
 /// The room-to-breathe numbers of one world.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BreatheReport {
@@ -1507,6 +1627,11 @@ pub struct BreatheReport {
     pub sea_playable: Landscape,
     /// Plan 02.6-04's contact diagnoses; `None` under the legacy rule.
     pub contact: Option<ContactReport>,
+    /// Plan 02.6-07: the present pair mix, the active belts (`None` under
+    /// the legacy rule) and the late reorganisation's draw.
+    pub pair_mix: PairMix,
+    pub active_belts: Option<ActiveBelts>,
+    pub late: Option<LateDiag>,
 }
 
 /// Where the playable square and the planned window sit, in domain coarse
@@ -1587,6 +1712,12 @@ pub fn breathe_report(h: &WorldHistory, frame: &Frame, elevation_m: &[f64]) -> B
             consumption: Consumption::of(d, h.history.contact_drive_km2),
             welds: d.welds.clone(),
         }),
+        pair_mix: PairMix::of(h, frame, cell_km),
+        active_belts: h
+            .contact_diag
+            .as_ref()
+            .map(|d| ActiveBelts::of(h, d, frame, cell_km)),
+        late: h.late.clone(),
     }
 }
 

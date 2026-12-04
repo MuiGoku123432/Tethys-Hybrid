@@ -13,6 +13,7 @@ use tethys_engine::report::breathe::{
     Frame, Meeting, continental_land, converging, end_plates, meeting, onset_point, seam_ring,
 };
 use tethys_engine::report::cut_options::{CutOption, cut_options, in_window};
+use tethys_engine::stages::tectonics::late::PairClass;
 use tethys_engine::world::World;
 use tethys_engine::world::cut::{BORDER_BAND_BLOCKS, band_cells};
 use tethys_render as render;
@@ -41,6 +42,15 @@ const SHELF: [u8; 3] = [60, 80, 110];
 const SEAM: [u8; 3] = [255, 255, 0];
 const STALLED_END: [u8; 3] = [20, 20, 20];
 const MOVING_END: [u8; 3] = [250, 250, 250];
+/// The boundary map (plan 02.6-07): present plate boundaries by the
+/// relative motion across them, over dimmed land (`late::PairClass` order).
+const PAIR_COLOURS: [[u8; 3]; 4] = [
+    [235, 50, 40],
+    [40, 200, 240],
+    [250, 210, 40],
+    [150, 150, 150],
+];
+const DIM_LAND: [u8; 3] = [120, 112, 92];
 
 /// An `n` x `n` image, north up (row z = domain z).
 struct Canvas {
@@ -222,6 +232,31 @@ pub fn write(world: &World, sea_land: &[bool], dir: &Path) -> Result<(), String>
     }
     marks(&mut seam);
     seam.write(&dir.join(format!("s{seed}_far_seam.png")))?;
+
+    // The boundary map: every present plate boundary coloured by the
+    // relative motion across it (converging red, diverging cyan, sliding
+    // yellow, still grey), 3 px wide, over dimmed land above sea level.
+    let mut pairs = Canvas::new(n);
+    for (c, &above) in sea_land.iter().enumerate() {
+        if above {
+            pairs.px[c] = DIM_LAND;
+        } else if land[c] {
+            pairs.px[c] = SHELF;
+        }
+    }
+    if h.present_pairs.len() == n * n {
+        for (c, &code) in h.present_pairs.iter().enumerate() {
+            for edge in [code & 0xf, code >> 4] {
+                if let Some(class) = PairClass::from_code(edge) {
+                    let at = ((c % n) as f64 + 0.5, (c / n) as f64 + 0.5);
+                    pairs.dot(at, 1, PAIR_COLOURS[class as usize - 1]);
+                }
+            }
+        }
+    }
+    pairs.square(offset, side, SQUARE);
+    marks(&mut pairs);
+    pairs.write(&dir.join(format!("s{seed}_pairs.png")))?;
     write_fields(world, &dir.join(format!("s{seed}_fields.bin")))?;
 
     // The cut options count a continent as land above sea level (DEC-P25-07).

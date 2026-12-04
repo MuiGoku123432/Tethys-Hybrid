@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use tethys_engine::determinism::check_world_determinism;
 use tethys_engine::params::{COARSE_CELL_BLOCKS, WORLD_METRES_PER_BLOCK};
+use tethys_engine::report::breathe::PairMix;
 use tethys_engine::report::breathe::{
     AfterContactStats, BELT_MIN_CELLS, BELT_PLACED_M, BREAKUP_LARGEST_SHARE,
     BREAKUP_MIN_CONTINENTS, BreatheReport, CONSUMER_LIST, CoastBelts, Consumption,
@@ -30,7 +31,10 @@ use tethys_engine::stages::tectonics::history::{
     RETRO_ARC_CODE, ROOM_RADIUS_KM, STALLED_MIN_NOMINAL_MM_YR, STALLED_WALL_SCALE, StallSplit,
     TERRANE_SUTURE_M, THICKEN_CAP_M, THICKEN_RADIUS_KM, THICKEN_WIDENINGS, Weld, WeldKind,
 };
-use tethys_engine::stages::tectonics::{Contact, ContactMeasure, OverlapRule};
+use tethys_engine::stages::tectonics::late::{
+    CENTRES_APART, MIX_MM_YR, MIX_TARGET, SLIDE_DEG, STILL_MM_YR,
+};
+use tethys_engine::stages::tectonics::{Contact, ContactMeasure, Late, OverlapRule};
 use tethys_engine::world;
 use tethys_render as render;
 
@@ -591,10 +595,11 @@ fn print_overlap(b: &BreatheReport) {
          dispersal.landmasses {}, dispersal.budget {}, dispersal.swirl_deg {}, \
          dispersal.sideways {}, stiff_residual {}, stiff_radius_km {}, contact_measure {:?}, \
          contact_scale_km {}, contact_drive_km2 {}, terrane_weld_km2 {}, collision_weld_myr \
-         {}{} [the world-only history section; legacy: Legacy, Keep, 0.55, 1, 0, 0, 0; \
-         stiff_residual and stiff_radius_km are read only under overlap = stiff; \
-         contact_measure, terrane_weld_km2 and collision_weld_myr under contact = proportional \
-         (welds 0 = off); contact_scale_km and contact_drive_km2 under contact_measure = length]",
+         {}, late {:?}, late_myr {}{} [the world-only history section; legacy: Legacy, Keep, 0.55, \
+         1, 0, 0, 0, attractors; stiff_residual and stiff_radius_km are read only under overlap = \
+         stiff; contact_measure, terrane_weld_km2 and collision_weld_myr under contact = \
+         proportional (welds 0 = off); contact_scale_km and contact_drive_km2 under \
+         contact_measure = length; late_myr unless late is attractors or none]",
         h.contact,
         h.overlap,
         h.landmass,
@@ -609,6 +614,8 @@ fn print_overlap(b: &BreatheReport) {
         h.contact_drive_km2,
         h.terrane_weld_km2,
         h.collision_weld_myr,
+        h.late,
+        h.late_myr,
         if h.is_legacy() { " (legacy)" } else { "" }
     );
     let o = &b.overlap;
@@ -1378,6 +1385,7 @@ fn print_breathe(b: &BreatheReport) {
         None => println!("plate speeds: no full window [realised window mean speeds]"),
     }
     print_bars(b);
+    print_late(b);
     let bins = |d: &[usize; 5]| {
         let mut parts = Vec::new();
         let mut from = 0.0;
@@ -1456,6 +1464,155 @@ fn print_breathe(b: &BreatheReport) {
         ),
         None => println!("convergence move: none [the history never converges]"),
     }
+}
+
+/// Plan 02.6-07's lines: the late reorganisation's draw, the present pair
+/// mix and its spread, and the belts still active at the present.
+fn print_late(b: &BreatheReport) {
+    let h = &b.history;
+    match (&b.late, h.late) {
+        (Some(d), _) => {
+            let mut extra = String::new();
+            if !d.centres.is_empty() {
+                let at: Vec<String> = d
+                    .centres
+                    .iter()
+                    .map(|c| format!("({:.0}, {:.0})", c.0, c.1))
+                    .collect();
+                extra.push_str(&format!(
+                    "; centres {} at domain cells {} (at least {:.2} of the side apart)",
+                    d.centres.len(),
+                    at.join(", "),
+                    CENTRES_APART
+                ));
+            }
+            let assigned: f64 = d.mix_assigned.iter().sum();
+            if assigned > 0.0 {
+                let solved: f64 = d.mix_solved.iter().sum::<f64>().max(1.0);
+                extra.push_str(&format!(
+                    "; boundary mix assigned {:.0} / {:.0} / {:.0} %, solved {:.0} / {:.0} / {:.0} % \
+                     (target {:.0} / {:.0} / {:.0} %, {MIX_MM_YR:.0} mm/yr asked of each pair)",
+                    100.0 * d.mix_assigned[0] / assigned,
+                    100.0 * d.mix_assigned[1] / assigned,
+                    100.0 * d.mix_assigned[2] / assigned,
+                    100.0 * d.mix_solved[0] / solved,
+                    100.0 * d.mix_solved[1] / solved,
+                    100.0 * d.mix_solved[2] / solved,
+                    100.0 * MIX_TARGET[0],
+                    100.0 * MIX_TARGET[1],
+                    100.0 * MIX_TARGET[2]
+                ));
+            }
+            println!(
+                "late step: {:?} at {:.1} Myr ({:.0} Myr before the present){extra} [history.late; \
+                 every plate's motion drawn once at that step from the seed and the world then, kept \
+                 to the present; no attractor phase; boundary mix as converging / diverging / \
+                 sliding by boundary length at the step]",
+                h.late, d.start_myr, h.late_myr
+            );
+        }
+        (None, Late::Attractors) => println!(
+            "late step: none, today's attractors from the end of dispersal [history.late = \
+             attractors]"
+        ),
+        (None, Late::None) => println!(
+            "late step: none, dispersal and free drift run to the present [history.late = none]"
+        ),
+        (None, late) => println!(
+            "late step: {late:?} not drawn (the history is shorter than history.late_myr) \
+             [history.late]"
+        ),
+    }
+    let m = &b.pair_mix;
+    let fmt = |l: &[f64; 4]| {
+        let s = PairMix::shares(l);
+        format!(
+            "{:.0} / {:.0} / {:.0} % (still {:.0} %) of {:.0} km",
+            100.0 * s[0],
+            100.0 * s[1],
+            100.0 * s[2],
+            100.0 * s[3],
+            l.iter().sum::<f64>()
+        )
+    };
+    let quarters = |q: &[[f64; 4]; 4]| {
+        ["NW", "NE", "SW", "SE"]
+            .iter()
+            .zip(q)
+            .map(|(name, l)| format!("{name} {}", fmt(l)))
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    // Spread: each class's lowest and highest share over the playable
+    // square's quarters.
+    let spread: Vec<String> = ["converging", "diverging", "sliding"]
+        .iter()
+        .enumerate()
+        .map(|(k, name)| {
+            let shares: Vec<f64> = m
+                .playable_quarters
+                .iter()
+                .map(|l| PairMix::shares(l)[k])
+                .collect();
+            let lo = shares.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = shares.iter().copied().fold(0.0, f64::max);
+            let present = shares.iter().filter(|&&v| v >= 0.1).count();
+            format!(
+                "{name} {:.0}-{:.0} %, at least 10 % in {present} of 4",
+                100.0 * lo,
+                100.0 * hi
+            )
+        })
+        .collect();
+    println!(
+        "pair mix: domain {}; playable square {}; spread over the playable quarters: {} [present \
+         plate boundaries as converging / diverging / sliding by length; relative velocity \
+         across each 4.8 km cell edge from each plate's nominal motion at the end times its \
+         realised share over the last {RECENT_MOTION_MYR:.0} Myr window; sliding = within \
+         {SLIDE_DEG:.0} degrees of the boundary line (a third of the directions each), else \
+         converging or diverging by the sign across it; still = relative speed under \
+         {STILL_MM_YR:.0} mm/yr; boundary normal from a 7 x 7 cell window; quarters split at the \
+         playable square's centre lines]",
+        fmt(&m.domain),
+        fmt(&m.playable),
+        spread.join("; ")
+    );
+    println!(
+        "pair mix by quarter: playable square {}; domain {} [the same per quarter, 0 NW 1 NE 2 SW \
+         3 SE; the domain's quarters split at the playable square's centre lines and the lines \
+         opposite, each holding one quarter of the square]",
+        quarters(&m.playable_quarters),
+        quarters(&m.domain_quarters)
+    );
+    match &b.active_belts {
+        Some(a) => println!(
+            "active belts: {:.1} % of the belt volume active ({:.0} of {:.0} km3, {} of {} cells), \
+             relict {:.1} %; playable square {:.1} % active ({:.0} of {:.0} km3); {} pairs still \
+             consuming [belt = present continental crust with at least {:.0} km of overlap \
+             thickening; active = its plate and the plate whose consumed crust placed most of its \
+             thickening still consumed crust between them in the last {RECENT_MOTION_MYR:.0} Myr \
+             window (converging continental contact at the present), relict otherwise; belt \
+             length not measured]",
+            100.0 * ratio(a.active_km3, a.km3),
+            a.active_km3,
+            a.km3,
+            a.active_cells,
+            a.cells,
+            100.0 * (1.0 - ratio(a.active_km3, a.km3)),
+            100.0 * ratio(a.playable_active_km3, a.playable_km3),
+            a.playable_active_km3,
+            a.playable_km3,
+            a.pairs,
+            BELT_PLACED_M / 1000.0
+        ),
+        None => println!(
+            "active belts: not measured (the legacy contact rule logs no overlap thickening)"
+        ),
+    }
+}
+
+fn ratio(a: f64, b: f64) -> f64 {
+    if b > 0.0 { a / b } else { 0.0 }
 }
 
 /// DEC-P25-10's motion bars: the stall bars count only stalls without a
