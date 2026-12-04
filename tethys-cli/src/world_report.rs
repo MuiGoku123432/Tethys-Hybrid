@@ -662,6 +662,42 @@ fn print_cut(c: &tethys_engine::report::world::CutReport, cell_km: f64) {
             CutRule::Spread => "spread",
         }
     );
+    print_fusing("not fused (playable square)", &a.fusing, cell_km, "");
+}
+
+/// Plan 02.6-10's "not fused" line for `f`, labelled `label`, with `extra`
+/// appended to its filter.
+pub(crate) fn print_fusing(
+    label: &str,
+    f: &tethys_engine::report::breathe::Fusing,
+    cell_km: f64,
+    extra: &str,
+) {
+    use tethys_engine::report::breathe::{
+        FUSED_GAP_KM, FUSED_LARGEST_SHARE, FUSED_NECK_POINTS, NECK_KM,
+    };
+    println!(
+        "{label}: largest {:.0} % of the land; after cutting necks under {NECK_KM:.0} km {:.0} % \
+         ({:.0} % of the land left); necks hold {:.0} points; sea gap median {} km; {} [land \
+         above sea level of the history on the {cell_km:.1} km coarse cells of the playable \
+         square after the world's border taper, as on the after-the-cut line; largest: the \
+         largest continent's share of all land; necks cut by a morphological opening with a disc \
+         of radius {:.0} km plus half a cell (erosion keeps a land cell whose centre lies further \
+         than that from every sea cell's centre, dilation by the same disc), then the largest \
+         4-connected piece of what is left as a share of what is left; necks hold: the \
+         difference in points; sea gap: each continent's smallest, median, as on the sea-gap \
+         lines; fused: largest at least {:.0} % and (necks hold more than {FUSED_NECK_POINTS:.0} \
+         points or sea gap median under {FUSED_GAP_KM:.0} km, none with one continent) \
+         (DEC-P25-15, calibrated in plan 02.6-10){extra}]",
+        100.0 * f.largest_share,
+        100.0 * f.opened_share,
+        100.0 * f.opened_land,
+        f.neck_points(),
+        km(f.gap_median_km),
+        if f.is_fused() { "fused" } else { "not fused" },
+        0.5 * NECK_KM,
+        100.0 * FUSED_LARGEST_SHARE,
+    );
 }
 
 fn km(x: Option<f64>) -> String {

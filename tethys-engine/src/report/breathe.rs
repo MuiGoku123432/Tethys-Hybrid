@@ -1757,6 +1757,101 @@ pub struct AfterCut {
     pub spread: LandSpread,
     /// Share of the square that stays land.
     pub land_share: f64,
+    /// Plan 02.6-10's "not fused" measure on the same land.
+    pub fusing: Fusing,
+}
+
+/// "Not fused" (plan 02.6-10, DEC-P25-15): land bridges narrower than this
+/// are cut, km.
+pub const NECK_KM: f64 = 50.0;
+/// Fused needs the largest landmass to hold at least this share of the land.
+pub const FUSED_LARGEST_SHARE: f64 = 0.60;
+/// ... and either the necks to hold more than this many points of its share
+/// (largest share less the largest piece's share after the necks are cut)
+pub const FUSED_NECK_POINTS: f64 = 25.0;
+/// ... or the median of each continent's smallest sea gap to be under this,
+/// km.
+pub const FUSED_GAP_KM: f64 = 50.0;
+
+/// How fused the land of a square is (plan 02.6-10): one sprawling mass
+/// with thin cracks for seas, or separate pieces with water between them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fusing {
+    /// The largest continent's share of all land (as `Landscape`).
+    pub largest_share: f64,
+    /// After the necks are cut ([`open_land`]): the largest piece's share of
+    /// the land left.
+    pub opened_share: f64,
+    /// The share of the land the cut necks leave.
+    pub opened_land: f64,
+    /// Median of each continent's smallest sea gap (as `Landscape`), km;
+    /// `None` with fewer than two continents.
+    pub gap_median_km: Option<f64>,
+}
+
+impl Fusing {
+    /// The points of the largest landmass's share its necks hold.
+    pub fn neck_points(&self) -> f64 {
+        100.0 * (self.largest_share - self.opened_share)
+    }
+
+    /// Fused: the largest landmass holds at least `FUSED_LARGEST_SHARE` of
+    /// the land, and its necks hold more than `FUSED_NECK_POINTS` points or
+    /// the sea-gap median is under `FUSED_GAP_KM` (no gap reads as 0).
+    pub fn is_fused(&self) -> bool {
+        self.largest_share >= FUSED_LARGEST_SHARE
+            && (self.neck_points() > FUSED_NECK_POINTS
+                || self.gap_median_km.unwrap_or(0.0) < FUSED_GAP_KM)
+    }
+}
+
+/// `land` (m x m torus of `cell_km` cells) with its land bridges narrower
+/// than `neck_km` cut: a morphological opening by a disc of radius `neck_km
+/// / 2` plus half a cell (the distance from a cell centre to the edge of a
+/// neighbouring sea cell). Erosion keeps a land cell whose centre lies more
+/// than that radius from every sea cell's centre; dilation by the same disc
+/// gives back every cell within the radius of a kept one. So a neck of k
+/// cells (k x `cell_km` wide) survives only when k x `cell_km` exceeds
+/// `neck_km`; the opening is land everywhere.
+pub fn open_land(land: &[bool], m: usize, cell_km: f64, neck_km: f64) -> Vec<bool> {
+    let radius = 0.5 * neck_km / cell_km + 0.5;
+    let sea: Vec<bool> = land.iter().map(|&l| !l).collect();
+    let to_sea = distance_transform(&sea, m);
+    let core: Vec<bool> = to_sea.iter().map(|&d| d > radius).collect();
+    let to_core = distance_transform(&core, m);
+    land.iter()
+        .zip(&to_core)
+        .map(|(&l, &d)| l && d <= radius)
+        .collect()
+}
+
+/// [`Fusing`] of `land` (m x m torus of `cell_km` cells) whose continents
+/// `landscape` measured: the necks cut by [`open_land`] at `NECK_KM`, then
+/// the largest 4-connected piece of what is left (any size) as a share of
+/// what is left.
+pub fn fusing(land: &[bool], m: usize, cell_km: f64, landscape: &Landscape) -> Fusing {
+    let opened = open_land(land, m, cell_km, NECK_KM);
+    let (label, count) = components(&opened, m);
+    let mut size = vec![0usize; count as usize];
+    for &l in label.iter().filter(|&&l| l != u32::MAX) {
+        size[l as usize] += 1;
+    }
+    let left: usize = size.iter().sum();
+    let all = land.iter().filter(|&&l| l).count();
+    Fusing {
+        largest_share: landscape.largest_share,
+        opened_share: if left > 0 {
+            size.iter().copied().max().unwrap_or(0) as f64 / left as f64
+        } else {
+            0.0
+        },
+        opened_land: if all > 0 {
+            left as f64 / all as f64
+        } else {
+            0.0
+        },
+        gap_median_km: landscape.gap.median_km,
+    }
 }
 
 /// [`AfterCut`] of the coarse structural elevation `elevation_m` (n x n)
@@ -1786,8 +1881,10 @@ pub fn after_cut(
         }
     }
     let half = 0.5 * side as f64;
+    let landscape = Landscape::of(&land, m, cell_km, Some(&inside));
     AfterCut {
-        landscape: Landscape::of(&land, m, cell_km, Some(&inside)),
+        fusing: fusing(&land, m, cell_km, &landscape),
+        landscape,
         spread: land_spread(&land, m, (half, half), side as f64),
         land_share: kept as f64 / (side * side).max(1) as f64,
     }
@@ -1870,6 +1967,50 @@ mod tests {
 
     // 10 km cells: a continent needs 400 cells, a 20 x 20 square.
     const CELL_KM: f64 = 10.0;
+
+    /// Plan 02.6-10: two blobs (62 % and 38 % of the land) joined by a 20
+    /// km neck read as fused (the neck holds the largest landmass's share
+    /// above `FUSED_LARGEST_SHARE`); the same blobs 80 km apart do not, though
+    /// the larger still holds over 60 % of the land.
+    #[test]
+    fn a_narrow_neck_fuses_and_a_strait_does_not() {
+        const CELL: f64 = 5.0;
+        let m = 300;
+        // 64 x 64 and 50 x 50 cells (320 and 250 km); the neck is 4 cells (20
+        // km) wide and 16 long, so the blobs stand 80 km apart either way.
+        let joined = mask(
+            m,
+            &[(20, 20, 84, 84), (84, 40, 100, 44), (100, 20, 150, 70)],
+        );
+        let apart = mask(m, &[(20, 20, 84, 84), (100, 20, 150, 70)]);
+        let read = |land: &[bool]| fusing(land, m, CELL, &Landscape::of(land, m, CELL, None));
+
+        let f = read(&joined);
+        assert!((f.largest_share - 1.0).abs() < 1e-9, "{f:?}");
+        // The neck is cut and the corners rounded; the larger blob is left.
+        assert!((0.60..0.65).contains(&f.opened_share), "{f:?}");
+        assert!(f.neck_points() > FUSED_NECK_POINTS, "{f:?}");
+        assert!(f.is_fused(), "{f:?}");
+
+        let g = read(&apart);
+        assert!(g.largest_share >= FUSED_LARGEST_SHARE, "{g:?}");
+        assert!(g.neck_points().abs() < 3.0, "{g:?}");
+        assert_eq!(g.gap_median_km, Some(80.0));
+        assert!(!g.is_fused(), "{g:?}");
+
+        // A neck just wider than `NECK_KM` (11 cells, 55 km) is not cut; one
+        // just narrower (9 cells, 45 km) is.
+        let wide = mask(
+            m,
+            &[(20, 20, 84, 84), (84, 40, 100, 51), (100, 20, 150, 70)],
+        );
+        assert!(read(&wide).neck_points() < 1.0);
+        let narrow = mask(
+            m,
+            &[(20, 20, 84, 84), (84, 40, 100, 49), (100, 20, 150, 70)],
+        );
+        assert!(read(&narrow).neck_points() > FUSED_NECK_POINTS);
+    }
 
     #[test]
     fn two_squares_at_a_known_gap() {
