@@ -1772,7 +1772,7 @@ pub const NECK_KM: f64 = 50.0;
 /// DEC-P25-15's proposed bar (60 %, 25 points, 50 km) gets 17 of 18 right
 /// (7009, largest 55 %, reads not fused). Each threshold sits in the middle
 /// of the gap between the two groups on its measure: no approved world with
-/// a short gap or long necks holds more than 39 % (7004, 7006, 7008, 7015),
+/// a sea-gap median under 50 km holds more than 37 % (7004, 7006, 7008),
 /// and the rejected 7009 holds 55 %; approved necks hold at most 32 points
 /// (7017) and the one rejected world only the necks mark holds 45 (7012);
 /// approved gaps among the large-landmass worlds are at least 54 km (7001,
