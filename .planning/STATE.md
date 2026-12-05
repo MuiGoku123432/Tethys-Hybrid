@@ -4,16 +4,16 @@ milestone: v1.0
 current_phase: "02.6"
 current_phase_name: "Room to breathe (the freeze and crowding)"
 status: waiting_for_user
-stopped_at: "02.6 plan 09 (late 15 Myr default, coast cut re-ranked, fresh-seed survey) complete; waiting for the user on 02.6-SURVEY.md"
-last_updated: "2026-12-04T21:00:00.000Z"
-last_activity: 2026-12-04
-last_activity_desc: "02.6-09: history.late_myr defaults to 15 under proportional; coast cut ranked breakup and sea gaps first with land 25-35 % a condition (cut.coast_rank, plan 08 ranking kept as land): gaps 221 / 107 km, largest 59 / 84 %, no in-range window broken up on any tuning seed; 18-seed fresh survey: crowded like seed 2 1 of 18, guard median 70 %, land 25 % reachable on 8; tuning seeds optimistic on the guard; cut not made default. Before: 02.6-08: motion bar over plates not in firm collision (met 100 % on every seed) with its guard (68 / 82 %, missed at the median); (D) at 15 Myr not adopted by the stated rule, history.late defaults to centres at 20 Myr under proportional; cut.rule (legacy, no_slice, coast, spread) on three seeds: only the coast-following border slices no continent; nothing made default"
-state_head: f15e180
+stopped_at: "02.6 plan 10 (not-fused measure, holes, fusing options) complete; waiting for the user on 02.6-FUSING.md"
+last_updated: "2026-12-05T08:30:00.000Z"
+last_activity: 2026-12-05
+last_activity_desc: "02.6-10: not-fused line calibrated on the survey verdict (largest >= 50 % and necks > 38 points or gap < 50 km: 18 of 18; proposed 60/25/50 17 of 18); baseline already not fused on 11 of 12 fresh seeds (7101-7112) and 12 of 12 held out (7201-7212); options (a) pieces 0.5 10/12, (b) late centre at window 11/12 (hold-out 8/12), (c) neck centres 11/12, (d) cut ranked not fused first 12/12 (hold-out 12/12, land -3 to 4 points), (e) low necks drowned 12/12 (cosmetic); holes = trapped ocean basins kept at -5.5 km with no shelf, fix proposed not built; nothing made default. Before: 02.6-09: history.late_myr defaults to 15 under proportional; coast cut ranked breakup and sea gaps first with land 25-35 % a condition (cut.coast_rank, plan 08 ranking kept as land): gaps 221 / 107 km, largest 59 / 84 %, no in-range window broken up on any tuning seed; 18-seed fresh survey: crowded like seed 2 1 of 18, guard median 70 %, land 25 % reachable on 8; tuning seeds optimistic on the guard; cut not made default. Before: 02.6-08: motion bar over plates not in firm collision (met 100 % on every seed) with its guard (68 / 82 %, missed at the median); (D) at 15 Myr not adopted by the stated rule, history.late defaults to centres at 20 Myr under proportional; cut.rule (legacy, no_slice, coast, spread) on three seeds: only the coast-following border slices no continent; nothing made default"
+state_head: 6b5713c
 progress:
   total_phases: 17
   completed_phases: 5
-  total_plans: 74
-  completed_plans: 73
+  total_plans: 75
+  completed_plans: 74
 milestone_name: POC
 ---
 
@@ -24,10 +24,12 @@ milestone_name: POC
 See: .planning/PROJECT.md (updated 2026-11-21)
 
 **Core value:** Geography first, terrain second: a seed becomes a whole continent whose landforms are consequences of simulated processes, and what the viewer inspects is exactly what Minecraft builds.
-**Current focus:** Phase 02.6 room to breathe on the kinematic engine (DEC-P25-06): plan 09 (DEC-P25-14) made late centres start at 15 Myr by default, re-ranked the coast-following cut (breakup and sea gaps first, land 25-35 % a condition; not default) and surveyed 18 fresh seeds (02.6-SURVEY.md); next: land fraction, then the 02.6 flyover. Before: plan 08 (DEC-P25-13) read the motion bar over plates not in a firm collision with a guard, kept (D) late centres at 20 Myr as the default under the proportional rule (15 Myr not adopted), and built cut options (`cut.rule`, default legacy) with seed 2 as the test case (02.6-CUT-OPTIONS.md); the user picks a cut, then land fraction and the 02.6 flyover. Before that: the contact rule is frozen with the terrane weld (DEC-P25-10, DEC-P25-11); plan 07 built late-history reorganisation options (`history.late`, default attractors) and compared them on three seeds (02.6-LATE-OPTIONS.md): no option meets the motion bar, (D) late centres at 20 Myr closest (43 / 24 % against 21 / 21 % for the attractors), recommended as the candidate; the user picks, then the cut, land fraction and the 02.6 flyover. Earlier: plan 06 added the stranded-terrane weld (passes the freeze test at the median: consumed 4.85 / 5.26 M km², land above 3 km 18.8 / 21.8 % of land) and a collision weld (re-welds the starting pieces, not recommended); the user decides on the welds, then the late-history reorganisation options and the cut (nothing made default beyond the frozen sub-setting defaults).
+**Current focus:** Phase 02.6: plan 10 (DEC-P25-15) built and calibrated the not-fused measure and compared five fusing options on fresh seeds (02.6-FUSING.md); by the measure the baseline already meets the target (23 of 24 fresh worlds), so the user judges the baseline sheets first; then land fraction. Before: Phase 02.6 room to breathe on the kinematic engine (DEC-P25-06): plan 09 (DEC-P25-14) made late centres start at 15 Myr by default, re-ranked the coast-following cut (breakup and sea gaps first, land 25-35 % a condition; not default) and surveyed 18 fresh seeds (02.6-SURVEY.md); next: land fraction, then the 02.6 flyover. Before: plan 08 (DEC-P25-13) read the motion bar over plates not in a firm collision with a guard, kept (D) late centres at 20 Myr as the default under the proportional rule (15 Myr not adopted), and built cut options (`cut.rule`, default legacy) with seed 2 as the test case (02.6-CUT-OPTIONS.md); the user picks a cut, then land fraction and the 02.6 flyover. Before that: the contact rule is frozen with the terrane weld (DEC-P25-10, DEC-P25-11); plan 07 built late-history reorganisation options (`history.late`, default attractors) and compared them on three seeds (02.6-LATE-OPTIONS.md): no option meets the motion bar, (D) late centres at 20 Myr closest (43 / 24 % against 21 / 21 % for the attractors), recommended as the candidate; the user picks, then the cut, land fraction and the 02.6 flyover. Earlier: plan 06 added the stranded-terrane weld (passes the freeze test at the median: consumed 4.85 / 5.26 M km², land above 3 km 18.8 / 21.8 % of land) and a collision weld (re-welds the starting pieces, not recommended); the user decides on the welds, then the late-history reorganisation options and the cut (nothing made default beyond the frozen sub-setting defaults).
 
 ## Current Position
 
+Phase: 02.6 (Room to breathe) — plan 10 (not-fused measure, holes, fusing options) COMPLETE 2026-12-05; waiting for the user
+Plan 10 read-out: `.planning/phases/02.6-room-to-breathe/02.6-FUSING.md` (fused = largest landmass >= 50 % and (necks > 38 points or sea-gap median < 50 km), 18 of 18 on the survey verdict; not fused out of 12 on 7101-7112: baseline 11, (a) `history.dispersal.pieces=0.5` 10, (b) `history.late_place=window` 11, (c) `history.late_place=necks` 11, (d) `cut.coast_rank=fused` 12, (e) `cut.drown_necks_m=500` 12; hold-out 7201-7212: baseline, (d), (e) 12, (b) 8; deep-blue holes are trapped ocean basins kept at about -5.5 km with no shelf by the inland-sea rule, fix proposed, not built; nothing made default).
 Phase: 02.6 (Room to breathe) — plan 09 (late 15 Myr default, coast cut re-ranked, fresh-seed survey) COMPLETE 2026-12-04; waiting for the user
 Plan 09 read-out: `.planning/phases/02.6-room-to-breathe/02.6-SURVEY.md` (`history.late_myr` 15 by default, seed 1 reproduces plan 08's (D) 15 Myr world; `cut.coast_rank = breakup` (default under `cut.rule = coast`) ranks land 25-35 % as a condition, >= 3 continents, then the rank sum of the largest share and the median smallest sea gap; three seeds: gap median 362 / 221 / 107 km, largest 59 / 57 / 84 %, land 20.4 / 28.4 / 25.9 %; no coast-cut window with >= 20 % land is broken up on any tuning seed; survey of 7001-7018: medians 6 continents, largest 56 %, gap 52 km, land 24.9 %, guard 70 %, motion bar met 18 / 18; crowded like seed 2 (largest >= 50 % and firm >= 75 %) 1 of 18; land 25-35 % reachable on 8 of 18; tuning seeds typical on consumption and land, optimistic on the guard (p11) and motion; cut not made default).
 Phase: 02.6 (Room to breathe) — plan 08 (motion bar, (D) at 15 Myr, cut options) COMPLETE 2026-12-04; waiting for the user
@@ -358,6 +360,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-04T03:30:00.000Z
-Stopped at: Completed 02.6-06-PLAN.md (waiting for the user on 02.6-WELD.md)
+Last session: 2026-12-05T08:30:00.000Z
+Stopped at: Completed 02.6-10-PLAN.md (waiting for the user on 02.6-FUSING.md)
 Resume file: None
