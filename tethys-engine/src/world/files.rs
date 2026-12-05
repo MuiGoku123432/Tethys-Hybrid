@@ -14,6 +14,7 @@ use crate::stages::region::region_key_of;
 use crate::world::World;
 use crate::world::cut::CROP_SIDECAR;
 use crate::world::sample::{BroadHeights, WorldLayout};
+use crate::world::uplift_epochs::{UPLIFT_SIDECAR, UpliftEpochs};
 
 /// The files of one world in the cache: its broad tiles and sidecars and the
 /// keyed path of every region.
@@ -153,7 +154,19 @@ impl WorldFiles {
             plateau: vec![0.0; len],
             band_widths_m: table(BAND_WIDTHS_SIDECAR)?,
             oldest_widths_m: table(OLDEST_WIDTHS_SIDECAR)?,
+            uplift: None,
         };
+        // Only worlds off the legacy history keep their uplift (plan 02.7-01).
+        let uplift_path = self.dirs.sidecar_path(UPLIFT_SIDECAR, &self.key);
+        if uplift_path.exists() {
+            let sidecar = read_sidecar(&uplift_path)?;
+            broad.uplift = Some(UpliftEpochs::from_sidecar(&sidecar, &self.key).map_err(
+                |message| EngineError::Stage {
+                    stage: BROAD_STAGE,
+                    message,
+                },
+            )?);
+        }
         let name = |i: usize| BROAD_LAYERS[i].name;
         for (tile, path, _) in &self.broad.tiles {
             let file = mapfile::read(path)?;

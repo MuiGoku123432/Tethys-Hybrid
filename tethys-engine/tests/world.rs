@@ -905,6 +905,57 @@ fn broad_pass_repeats_and_its_tiles_match_the_whole_grid() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Plan 02.7-01: with `keep_uplift` the broad pass keeps the uplift rate,
+/// erodibility and fabric; the tiles equal the whole grid for them too, the
+/// broad height is unchanged bit for bit, and the `uplift_epochs` sidecar
+/// round-trips while the broad files' sidecar list (which the region keys
+/// hash) stays as it was. Without it nothing is kept or written.
+#[test]
+#[ignore = "a 98,304-block world history and three broad passes; run with --ignored"]
+fn kept_uplift_matches_the_whole_grid_and_moves_no_broad_byte() {
+    use tethys_engine::world::uplift_epochs::{UPLIFT_SIDECAR, UpliftEpochs};
+    let (spec, h, crop) = small_world();
+    let off = BroadParams::default();
+    let on = BroadParams {
+        keep_uplift: true,
+        ..BroadParams::default()
+    };
+    let plain = broad_pass(spec, h, crop, &off).expect("broad pass runs");
+    assert!(plain.uplift.is_none());
+    let kept = broad_pass(spec, h, crop, &on).expect("broad pass runs");
+    assert!(same_bits(&kept.height, &plain.height));
+    let whole = broad_pass_tiled(spec, h, crop, &on, usize::MAX).expect("broad pass runs");
+    let (tiles, whole) = (
+        kept.uplift
+            .as_ref()
+            .and_then(UpliftEpochs::present)
+            .expect("kept"),
+        whole
+            .uplift
+            .as_ref()
+            .and_then(UpliftEpochs::present)
+            .expect("kept"),
+    );
+    for (a, b) in tiles.iter().zip(whole) {
+        assert!(same_bits(a, b), "tiles and the whole grid differ");
+    }
+    assert!(tiles[0].iter().any(|&r| r > 0.0), "no uplift kept");
+
+    let dir = fresh_dir("kept-uplift");
+    let key = broad_world_key(spec, b"{}", b"{}", b"{}", &off);
+    let dirs = WorldDirs::new(&dir, spec.seed, &key);
+    let files = write_broad(&dirs, &key, spec, crop, &plain, &off).expect("writes");
+    let path = dirs.sidecar_path(UPLIFT_SIDECAR, &key);
+    assert!(!path.exists());
+    let kept_files = write_broad(&dirs, &key, spec, crop, &kept, &on).expect("writes");
+    assert_eq!(kept_files.sidecars, files.sidecars);
+    assert_eq!(kept_files.tiles, files.tiles);
+    let back =
+        UpliftEpochs::from_sidecar(&read_sidecar(&path).expect("reads"), &key).expect("decodes");
+    assert_eq!(Some(&back), kept.uplift.as_ref());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// blake3 of every coarse field of a world history, little-endian, as hex.
 // note: deliberately duplicates the private `world_bits` of the history's unit
 // tests, field for field in the same order (two uses, one per test tree).

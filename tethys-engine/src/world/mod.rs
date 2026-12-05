@@ -23,6 +23,7 @@ pub mod inputs;
 pub mod sample;
 pub mod seas;
 pub mod session;
+pub mod uplift_epochs;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -108,6 +109,9 @@ impl WorldConfig {
             broad.seas_bytes = seas_bytes;
         }
         broad.seas = sea_params;
+        // Plan 02.7-01: worlds off the legacy history keep their uplift
+        // (`uplift_epochs`); legacy and kinematic worlds write nothing new.
+        broad.keep_uplift = !history.is_legacy();
         Ok(WorldConfig {
             spec: WorldSpec::new(seed, map.geometry()?),
             map_bytes,

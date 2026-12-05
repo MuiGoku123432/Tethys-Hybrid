@@ -46,6 +46,7 @@ use crate::stages::uplift::{self, CellFrame, UpliftInputs, UpliftParams, Zones};
 use crate::torus;
 use crate::world::cut::{CUT_CODE_VERSION, Crop};
 use crate::world::seas::{SEAS_CODE_VERSION, SeaParams};
+use crate::world::uplift_epochs::{UPLIFT_SIDECAR, UpliftEpochs};
 use crate::{ENGINE_VERSION, grid::WindowSums};
 
 /// Code version of the broad pass, its stage entry in the world key. It
@@ -145,6 +146,12 @@ pub struct BroadParams {
     /// the world key (the `broad_seas` stage) and the broad tiles' parameter
     /// hash only then, so legacy keys and files stay.
     pub seas_bytes: Vec<u8>,
+    /// Whether the broad pass keeps the uplift stage's `uplift_rate`,
+    /// `erodibility` and `fabric` and writes them as the `uplift_epochs`
+    /// sidecar (plan 02.7-01). Not hashed: it adds a file and changes no
+    /// byte of the others. `resolve` leaves it off and
+    /// `world::WorldConfig::resolve` sets it off the legacy history.
+    pub keep_uplift: bool,
 }
 
 impl BroadParams {
@@ -172,6 +179,7 @@ impl BroadParams {
             bytes,
             seas: SeaParams::default(),
             seas_bytes: Vec::new(),
+            keep_uplift: false,
         })
     }
 }
@@ -199,6 +207,9 @@ pub struct Broad {
     pub band_widths_m: Vec<f64>,
     /// Smoothing width of each belt's oldest land cell in metres, by event id.
     pub oldest_widths_m: Vec<f64>,
+    /// The uplift stage's rate, erodibility and fabric over the whole broad
+    /// grid, when `BroadParams::keep_uplift` asks for them.
+    pub uplift: Option<UpliftEpochs>,
 }
 
 /// Runs the broad pass of `world` from its history `h` and crop.
@@ -376,7 +387,8 @@ pub fn broad_pass_tiled(
         mpc,
         p,
     };
-    let height = run_tiles(&ctx, tile_cells);
+    let (height, kept) = run_tiles(&ctx, tile_cells);
+    let uplift = kept.map(|planes| UpliftEpochs::active(&spec, planes));
     Ok(Broad {
         spec,
         elevation,
@@ -387,6 +399,7 @@ pub fn broad_pass_tiled(
         plateau,
         band_widths_m,
         oldest_widths_m,
+        uplift,
     })
 }
 
@@ -784,8 +797,9 @@ const TILE_WORKERS: usize = 4;
 
 /// Broad height over the whole grid, uplift and relief computed on tiles of
 /// `tile_cells` (each with `TILE_MARGIN_CELLS` of margin, cut short at the
-/// grid's edge) and cropped to their cores, up to `TILE_WORKERS` at once.
-fn run_tiles(ctx: &TileCtx, tile_cells: usize) -> Vec<f32> {
+/// grid's edge) and cropped to their cores, up to `TILE_WORKERS` at once;
+/// with `keep_uplift`, also the uplift rate, erodibility and fabric.
+fn run_tiles(ctx: &TileCtx, tile_cells: usize) -> (Vec<f32>, Option<[Vec<f32>; 3]>) {
     let cells = ctx.cells;
     let side = cells.div_ceil(tile_cells.min(cells));
     let step = tile_cells.min(cells);
@@ -804,7 +818,7 @@ fn run_tiles(ctx: &TileCtx, tile_cells: usize) -> Vec<f32> {
         .clamp(1, TILE_WORKERS)
         .min(cores.len());
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let mut done: Vec<(usize, Vec<f32>)> = std::thread::scope(|scope| {
+    let mut done: Vec<(usize, TileOut)> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..workers)
             .map(|_| {
                 scope.spawn(|| {
@@ -825,18 +839,34 @@ fn run_tiles(ctx: &TileCtx, tile_cells: usize) -> Vec<f32> {
     });
     done.sort_by_key(|(t, _)| *t);
     let mut height = vec![0.0f32; cells * cells];
-    for (t, part) in done {
+    let mut kept = ctx
+        .p
+        .keep_uplift
+        .then(|| std::array::from_fn(|_| vec![0.0f32; cells * cells]));
+    for (t, (part, part_kept)) in done {
         let core = cores[t];
-        for (row, z) in (core.z0..core.z1).enumerate() {
-            height[z * cells + core.x0..z * cells + core.x1]
-                .copy_from_slice(&part[row * core.w()..(row + 1) * core.w()]);
+        let paste = |whole: &mut [f32], part: &[f32]| {
+            for (row, z) in (core.z0..core.z1).enumerate() {
+                whole[z * cells + core.x0..z * cells + core.x1]
+                    .copy_from_slice(&part[row * core.w()..(row + 1) * core.w()]);
+            }
+        };
+        paste(&mut height, &part);
+        if let (Some(kept), Some(part_kept)) = (kept.as_mut(), part_kept) {
+            for (whole, part) in kept.iter_mut().zip(&part_kept) {
+                paste(whole, part);
+            }
         }
     }
-    height
+    (height, kept)
 }
 
+/// A tile's height over its core and, with `keep_uplift`, its uplift rate,
+/// erodibility and fabric.
+type TileOut = (Vec<f32>, Option<[Vec<f32>; 3]>);
+
 /// Uplift then relief over `core` and its margin, cropped to `core`.
-fn tile_height(ctx: &TileCtx, core: Window) -> Vec<f32> {
+fn tile_height(ctx: &TileCtx, core: Window) -> TileOut {
     let cells = ctx.cells;
     let m = TILE_MARGIN_CELLS;
     let win = Window {
@@ -902,14 +932,21 @@ fn tile_height(ctx: &TileCtx, core: Window) -> Vec<f32> {
         ),
         sums: WindowSums::Exact,
     };
-    let (_, height) = uplift_relief(&layers, &frame, ctx.tables, ctx.p);
+    let (kept, _, height) = uplift_relief_kept(&layers, &frame, ctx.tables, ctx.p);
     let (ox, oz) = (core.x0 - win.x0, core.z0 - win.z0);
-    let mut out = Vec::with_capacity(core.w() * core.h());
-    for z in 0..core.h() {
-        let row = (oz + z) * win.w() + ox;
-        out.extend_from_slice(&height[row..row + core.w()]);
-    }
-    out
+    let crop = |field: &[f32]| {
+        let mut out = Vec::with_capacity(core.w() * core.h());
+        for z in 0..core.h() {
+            let row = (oz + z) * win.w() + ox;
+            out.extend_from_slice(&field[row..row + core.w()]);
+        }
+        out
+    };
+    let kept = ctx
+        .p
+        .keep_uplift
+        .then(|| [crop(&kept[0]), crop(&kept[1]), crop(&kept[2])]);
+    (crop(&height), kept)
 }
 
 /// The layers uplift and relief read over one window of the world, one value
@@ -973,6 +1010,19 @@ pub(crate) fn uplift_relief(
     tables: &Tables,
     p: &BroadParams,
 ) -> (Vec<f32>, Vec<f32>) {
+    let (_, fold_relief, height) = uplift_relief_kept(l, frame, tables, p);
+    (fold_relief, height)
+}
+
+/// [`uplift_relief`] that also returns the uplift stage's other layers:
+/// `uplift_rate`, `erodibility` and `fabric`, the fields the world path keeps
+/// (plan 02.7-01). The same arithmetic in the same order.
+fn uplift_relief_kept(
+    l: &WindowLayers,
+    frame: &CellFrame,
+    tables: &Tables,
+    p: &BroadParams,
+) -> ([Vec<f32>; 3], Vec<f32>, Vec<f32>) {
     let mpc = frame.mpc;
     let zones = Zones {
         depth: l.zone_depth_m.iter().map(|&d| f64::from(d) / mpc).collect(),
@@ -997,7 +1047,8 @@ pub(crate) fn uplift_relief(
         belt_fill: &l.belt_fill,
         orogeny: &l.orogeny,
     };
-    let [_, _, _, mut fold_relief] = uplift::uplift_layers(&inputs, frame, Some(zones), &p.uplift);
+    let [rate, erodibility, fabric, mut fold_relief] =
+        uplift::uplift_layers(&inputs, frame, Some(zones), &p.uplift);
     for ((fold, &code), &depth) in fold_relief.iter_mut().zip(&l.orogeny).zip(&l.zone_depth_m) {
         *fold *= retro_arc_fold_taper(code, depth);
     }
@@ -1016,7 +1067,7 @@ pub(crate) fn uplift_relief(
         Some(tables.oldest_widths_m),
         &p.relief,
     );
-    (fold_relief, height)
+    ([rate, erodibility, fabric], fold_relief, height)
 }
 
 /// The world key of a world whose tectonics ran with parameter bytes
@@ -1171,6 +1222,13 @@ pub fn write_broad(
         let path = dirs.sidecar_path(&sidecar.name, key);
         let file_hash = write_sidecar(&path, &sidecar)?;
         sidecars.push((sidecar.name, path, file_hash));
+    }
+    // Kept out of `sidecars`, which the region keys hash (`uplift_epochs`).
+    if let Some(uplift) = &broad.uplift {
+        write_sidecar(
+            &dirs.sidecar_path(UPLIFT_SIDECAR, key),
+            &uplift.sidecar(*key),
+        )?;
     }
     let spec = &broad.spec;
     let layers = vec![
