@@ -1,8 +1,10 @@
 //! The cut rules (phase 02.6 plan 08, the world-only `cut` section): where
 //! the playable square goes on the wrapped domain and how its border meets
 //! the land. `legacy` is today's cut (`cut::choose_window`, the least
-//! continental crust in the border band), bit for bit; the others are
-//! options for the user, none a default.
+//! continental crust in the border band), bit for bit, and the cut of every
+//! legacy and kinematic world; `coast` is the default under the proportional
+//! history (plan 02.6-11, DEC-P25-16, [`section_in_force`]); the others are
+//! options for the user.
 //!
 //! A continent is a 4-connected piece of land above sea level of at least
 //! `report::world::CONTINENT_KM2` (DEC-P25-07; the coarse structural
@@ -130,7 +132,9 @@ impl CoastRank {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct CutParams {
-    /// `legacy` (default), `no_slice`, `coast` or `spread` ([`CutRule`]).
+    /// `legacy` (the section's default), `no_slice`, `coast` or `spread`
+    /// ([`CutRule`]). Under `history.contact = proportional` a section not
+    /// naming it takes `coast` ([`section_in_force`], plan 02.6-11).
     pub rule: CutRule,
     /// The coast rule's window ranking: `breakup` (default), `land` or
     /// `fused` ([`CoastRank`]). Read only under `rule = coast`.
@@ -159,6 +163,40 @@ impl CutParams {
         }
         Ok(())
     }
+}
+
+/// The `cut` overrides in force for a world whose history section is
+/// `history` (plan 02.6-11, DEC-P25-16): under `history.contact =
+/// proportional`, a section that does not name `rule` takes `rule = coast`
+/// (ranked by `coast_rank`, `breakup` by default), the coast-following cut
+/// the survey and plan 02.6-10's baseline ran; a section naming `rule` keeps
+/// it (`cut.rule=legacy` restores today's cut). Legacy and kinematic worlds
+/// keep the section as given, so their cut stays today's. The default is
+/// written into the section rather than read later (as the late and weld
+/// defaults are), so the world key, which hashes the cut section only when
+/// it is not the default, moves with it: a proportional world with no cut
+/// rule set now has the key, and the bytes, of the same world with
+/// `cut.rule=coast` spelled out.
+pub fn section_in_force(
+    section: Option<&serde_json::Value>,
+    history: &crate::stages::tectonics::HistoryParams,
+) -> Option<serde_json::Value> {
+    use crate::stages::tectonics::Contact;
+    let mut section = section.cloned();
+    if history.contact == Contact::Proportional {
+        match &mut section {
+            None => {
+                section = Some(serde_json::json!({ "rule": "coast" }));
+            }
+            Some(serde_json::Value::Object(map)) if !map.contains_key("rule") => {
+                map.insert("rule".to_owned(), serde_json::json!("coast"));
+            }
+            // A section naming its rule, or not an object (refused when it
+            // is resolved), stays as given.
+            Some(_) => {}
+        }
+    }
+    section
 }
 
 /// Under `cut.drown_necks_m` (plan 02.6-10, option (e)): a drowned neck is

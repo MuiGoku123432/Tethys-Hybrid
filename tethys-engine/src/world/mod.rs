@@ -91,7 +91,10 @@ impl WorldConfig {
         let (history, history_bytes): (HistoryParams, _) =
             resolve_section(overrides.section("history"), "history")?;
         history.validate()?;
-        let (cut, cut_bytes): (CutParams, _) = resolve_section(overrides.section("cut"), "cut")?;
+        // Under the proportional history the coast cut is the default (plan
+        // 02.6-11, DEC-P25-16): `cut_rule::section_in_force`.
+        let cut_section = cut_rule::section_in_force(overrides.section("cut"), &history);
+        let (cut, cut_bytes): (CutParams, _) = resolve_section(cut_section.as_ref(), "cut")?;
         cut.validate()?;
         let broad = BroadParams::resolve(overrides)?;
         Ok(WorldConfig {
@@ -1198,6 +1201,63 @@ mod tests {
             assert!(!keys.contains(&c.key()), "{rule}");
             keys.push(c.key());
         }
+    }
+
+    /// Plan 02.6-11 (DEC-P25-16): under the proportional history the coast
+    /// cut, ranked breakup first, is the default; the world then has the key
+    /// of the same world with `cut.rule=coast` spelled out. A rule named
+    /// stays (`legacy` gives back today's cut and the key the proportional
+    /// world had before), and legacy worlds keep today's cut.
+    #[test]
+    fn the_coast_cut_is_the_default_under_the_proportional_history() {
+        use cut_rule::{CoastRank, CutRule};
+        let mut prop = Overrides::default();
+        prop.set("history.contact", "proportional").expect("valid");
+        let c = WorldConfig::resolve(5, &prop).expect("resolves");
+        assert_eq!(
+            (c.cut.rule, c.cut.coast_rank),
+            (CutRule::Coast, CoastRank::Breakup)
+        );
+        assert!(!c.cut.is_legacy());
+
+        let mut spelled = prop.clone();
+        spelled.set("cut.rule", "coast").expect("valid");
+        let s = WorldConfig::resolve(5, &spelled).expect("resolves");
+        assert_eq!(c.key(), s.key());
+        assert_eq!(c.cut_bytes, s.cut_bytes);
+
+        // A ranking set without a rule rides on the default rule.
+        let mut ranked = prop.clone();
+        ranked.set("cut.coast_rank", "land").expect("valid");
+        let r = WorldConfig::resolve(5, &ranked).expect("resolves");
+        assert_eq!(
+            (r.cut.rule, r.cut.coast_rank),
+            (CutRule::Coast, CoastRank::Land)
+        );
+
+        let mut back = prop.clone();
+        back.set("cut.rule", "legacy").expect("valid");
+        let b = WorldConfig::resolve(5, &back).expect("resolves");
+        assert!(b.cut.is_legacy());
+        assert_ne!(b.key(), c.key());
+        let before = crate::stages::broad::broad_world_key_with_cut(
+            &b.spec,
+            &b.map_bytes,
+            &b.tectonics_bytes,
+            &b.physical_bytes,
+            Some(&b.history_bytes[..]),
+            None,
+            &b.broad,
+        );
+        assert_eq!(b.key(), before);
+
+        // Legacy history: the cut section's own default, today's cut.
+        let legacy = WorldConfig::resolve(5, &Overrides::default()).expect("resolves");
+        assert!(legacy.cut.is_legacy());
+        let mut weld = Overrides::default();
+        weld.set("history.terrane_weld_km2", "0").expect("valid");
+        let w = WorldConfig::resolve(5, &weld).expect("resolves");
+        assert!(w.cut.is_legacy());
     }
 
     const SIDE: u32 = 4;
