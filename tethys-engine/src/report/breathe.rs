@@ -1766,10 +1766,21 @@ pub struct AfterCut {
 /// are cut, km.
 pub const NECK_KM: f64 = 50.0;
 /// Fused needs the largest landmass to hold at least this share of the land.
-pub const FUSED_LARGEST_SHARE: f64 = 0.60;
+///
+/// The three thresholds are calibrated in plan 02.6-10 on the user's verdict
+/// on the 18 survey worlds (seeds 7001-7018, DEC-P25-15) at the 4.8 km cells:
+/// DEC-P25-15's proposed bar (60 %, 25 points, 50 km) gets 17 of 18 right
+/// (7009, largest 55 %, reads not fused). Each threshold sits in the middle
+/// of the gap between the two groups on its measure: no approved world with
+/// a short gap or long necks holds more than 39 % (7004, 7006, 7008, 7015),
+/// and the rejected 7009 holds 55 %; approved necks hold at most 32 points
+/// (7017) and the one rejected world only the necks mark holds 45 (7012);
+/// approved gaps among the large-landmass worlds are at least 54 km (7001,
+/// 7017) and the rejected 7013 has 46. This gets 18 of 18.
+pub const FUSED_LARGEST_SHARE: f64 = 0.50;
 /// ... and either the necks to hold more than this many points of its share
 /// (largest share less the largest piece's share after the necks are cut)
-pub const FUSED_NECK_POINTS: f64 = 25.0;
+pub const FUSED_NECK_POINTS: f64 = 38.0;
 /// ... or the median of each continent's smallest sea gap to be under this,
 /// km.
 pub const FUSED_GAP_KM: f64 = 50.0;
@@ -1949,27 +1960,27 @@ mod tests {
     // 10 km cells: a continent needs 400 cells, a 20 x 20 square.
     const CELL_KM: f64 = 10.0;
 
-    /// Plan 02.6-10: two blobs (62 % and 38 % of the land) joined by a 20
-    /// km neck read as fused (the neck holds the largest landmass's share
-    /// above `FUSED_LARGEST_SHARE`); the same blobs 80 km apart do not, though
-    /// the larger still holds over 60 % of the land.
+    /// Plan 02.6-10: two blobs (56 % and 44 % of the land) joined by a 20
+    /// km neck read as fused (the neck holds over `FUSED_NECK_POINTS` of the
+    /// largest landmass's share); the same blobs 80 km apart do not, though
+    /// the larger still holds over `FUSED_LARGEST_SHARE` of the land.
     #[test]
     fn a_narrow_neck_fuses_and_a_strait_does_not() {
         const CELL: f64 = 5.0;
         let m = 300;
-        // 64 x 64 and 50 x 50 cells (320 and 250 km); the neck is 4 cells (20
+        // 64 x 64 and 50 x 64 cells (320 and 250 km); the neck is 4 cells (20
         // km) wide and 16 long, so the blobs stand 80 km apart either way.
         let joined = mask(
             m,
-            &[(20, 20, 84, 84), (84, 40, 100, 44), (100, 20, 150, 70)],
+            &[(20, 20, 84, 84), (84, 40, 100, 44), (100, 20, 150, 84)],
         );
-        let apart = mask(m, &[(20, 20, 84, 84), (100, 20, 150, 70)]);
+        let apart = mask(m, &[(20, 20, 84, 84), (100, 20, 150, 84)]);
         let read = |land: &[bool]| fusing(land, m, CELL, &Landscape::of(land, m, CELL, None));
 
         let f = read(&joined);
         assert!((f.largest_share - 1.0).abs() < 1e-9, "{f:?}");
         // The neck is cut and the corners rounded; the larger blob is left.
-        assert!((0.60..0.65).contains(&f.opened_share), "{f:?}");
+        assert!((0.53..0.58).contains(&f.opened_share), "{f:?}");
         assert!(f.neck_points() > FUSED_NECK_POINTS, "{f:?}");
         assert!(f.is_fused(), "{f:?}");
 
@@ -1983,12 +1994,12 @@ mod tests {
         // just narrower (9 cells, 45 km) is.
         let wide = mask(
             m,
-            &[(20, 20, 84, 84), (84, 40, 100, 51), (100, 20, 150, 70)],
+            &[(20, 20, 84, 84), (84, 40, 100, 51), (100, 20, 150, 84)],
         );
         assert!(read(&wide).neck_points() < 1.0);
         let narrow = mask(
             m,
-            &[(20, 20, 84, 84), (84, 40, 100, 49), (100, 20, 150, 70)],
+            &[(20, 20, 84, 84), (84, 40, 100, 49), (100, 20, 150, 84)],
         );
         assert!(read(&narrow).neck_points() > FUSED_NECK_POINTS);
     }
