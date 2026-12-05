@@ -662,11 +662,11 @@ fn print_cut(c: &tethys_engine::report::world::CutReport, cell_km: f64) {
             CutRule::Spread => "spread",
         }
     );
-    print_fusing("not fused (playable square)", &a.fusing, cell_km, "");
+    print_fusing("fusing (playable square)", &a.fusing, cell_km, "");
     for (rank, after) in &c.coast_after {
         let l = &after.landscape;
         print_fusing(
-            &format!("not fused (cut rule ({}))", rank.letter()),
+            &format!("fusing (cut rule ({}))", rank.letter()),
             &after.fusing,
             cell_km,
             &format!(
@@ -681,7 +681,7 @@ fn print_cut(c: &tethys_engine::report::world::CutReport, cell_km: f64) {
     }
     for (below, (necks, cells), after) in &c.necks_after {
         print_fusing(
-            &format!("not fused (cut rule (e), necks under {below:.0} m drowned)"),
+            &format!("fusing (cut rule (e), necks under {below:.0} m drowned)"),
             &after.fusing,
             cell_km,
             &format!(
@@ -697,8 +697,9 @@ fn print_cut(c: &tethys_engine::report::world::CutReport, cell_km: f64) {
     }
 }
 
-/// Plan 02.6-10's "not fused" line for `f`, labelled `label`, with `extra`
-/// appended to its filter.
+/// The fusing line (plans 02.6-10 and 02.6-11) for `f`, labelled `label`,
+/// with `extra` appended to its filter: a reported number with an outlier
+/// flag, not a bar (DEC-P25-16).
 pub(crate) fn print_fusing(
     label: &str,
     f: &tethys_engine::report::breathe::Fusing,
@@ -706,29 +707,41 @@ pub(crate) fn print_fusing(
     extra: &str,
 ) {
     use tethys_engine::report::breathe::{
-        FUSED_GAP_KM, FUSED_LARGEST_SHARE, FUSED_NECK_POINTS, NECK_KM,
+        NECK_KM, OUTLIER_GAP_KM, OUTLIER_LARGEST_SHARE, OUTLIER_NECK_POINTS, SEPARATING_KM,
     };
     println!(
-        "{label}: largest {:.0} % of the land; after cutting necks under {NECK_KM:.0} km {:.0} % \
-         ({:.0} % of the land left); necks hold {:.0} points; sea gap median {} km; {} [land \
-         above sea level of the history on the {cell_km:.1} km coarse cells of the playable \
-         square after the world's border taper, as on the after-the-cut line; largest: the \
-         largest continent's share of all land; necks cut by a morphological opening with a disc \
-         of radius {:.0} km plus half a cell (erosion keeps a land cell whose centre lies further \
-         than that from every sea cell's centre, dilation by the same disc), then the largest \
-         4-connected piece of what is left as a share of what is left; necks hold: the \
+        "{label}: largest landmass {:.0} % of the land with water under {SEPARATING_KM:.0} km \
+         filled ({} continents; {:.0} % as it stands; the filled water adds {:.1} % to the land); \
+         after cutting necks under {NECK_KM:.0} km {:.0} % ({:.0} % of the land left); necks \
+         hold {:.0} points; sea gap median {} km; {} [land above sea level of the history on the \
+         {cell_km:.1} km coarse cells of the playable square after the world's border taper, as \
+         on the after-the-cut line; water narrower than {SEPARATING_KM:.0} km does not separate: \
+         it is filled first by a morphological closing with a disc of radius {:.0} km plus half \
+         a cell (the sea opened as the necks are), and every measure but \"as it stands\" reads \
+         the filled land; largest: the largest continent's share of that land; necks cut by a \
+         morphological opening with the same disc (erosion keeps a land cell whose centre lies \
+         further than that from every sea cell's centre, dilation by the same disc), then the \
+         largest 4-connected piece of what is left as a share of what is left; necks hold: the \
          difference in points; sea gap: each continent's smallest, median, as on the sea-gap \
-         lines; fused: largest at least {:.0} % and (necks hold more than {FUSED_NECK_POINTS:.0} \
-         points or sea gap median under {FUSED_GAP_KM:.0} km, none with one continent) \
-         (DEC-P25-15, calibrated in plan 02.6-10){extra}]",
+         lines; outlier: largest at least {:.0} % and (necks hold more than \
+         {OUTLIER_NECK_POINTS:.0} points or sea gap median under {OUTLIER_GAP_KM:.0} km, none \
+         with one continent); a reported number and flag, not a bar or gate (DEC-P25-16), \
+         calibrated in plan 02.6-11 on the user's 54 verdicts so far (52 match){extra}]",
         100.0 * f.largest_share,
+        f.continents,
+        100.0 * f.raw_largest_share,
+        100.0 * f.filled_land,
         100.0 * f.opened_share,
         100.0 * f.opened_land,
         f.neck_points(),
         km(f.gap_median_km),
-        if f.is_fused() { "fused" } else { "not fused" },
-        0.5 * NECK_KM,
-        100.0 * FUSED_LARGEST_SHARE,
+        if f.is_outlier() {
+            "outlier: likely reads as one mass"
+        } else {
+            "in the approved range"
+        },
+        0.5 * SEPARATING_KM,
+        100.0 * OUTLIER_LARGEST_SHARE,
     );
 }
 

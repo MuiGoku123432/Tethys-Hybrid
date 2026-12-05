@@ -34,8 +34,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::noise::smoothstep;
 use crate::report::breathe::{
-    BREAKUP_LARGEST_SHARE, BREAKUP_MIN_CONTINENTS, Fusing, NECK_KM, median, open_coast,
-    playable_grid,
+    BREAKUP_LARGEST_SHARE, BREAKUP_MIN_CONTINENTS, NECK_KM, median, open_coast, playable_grid,
 };
 use crate::report::cut_options::{CutOption, Field, LAND_BAND, Place, SEARCH_STEP_CELLS};
 use crate::report::world::CONTINENT_KM2;
@@ -93,9 +92,10 @@ pub enum CoastRank {
     Land,
     /// Plan 02.6-10, option (d): "not fused" first. Only windows whose land
     /// kept lies in 20-35 % of the square (`FUSED_LAND_BAND`) take part (the
-    /// nearest when none does); of those, the windows the "not fused"
-    /// measure passes (`report::breathe::Fusing`, read per window from the
-    /// continents it keeps, [`coast`]) rank first; then `Breakup`'s ranking.
+    /// nearest when none does); of those, the windows plan 02.6-10's "not
+    /// fused" bar passes (`WINDOW_FUSED_LARGEST_SHARE` and its siblings,
+    /// read per window from the continents it keeps, [`coast`]) rank first;
+    /// then `Breakup`'s ranking.
     Fused,
 }
 
@@ -254,6 +254,30 @@ pub const COAST_EDGE_CELLS: usize = 12;
 pub const SPREAD_SHORTLIST: usize = 12;
 /// The spread bar (DEC-P25-07): middle/rim at most this.
 pub const SPREAD_BAR: f64 = 1.2;
+/// Under `coast_rank = fused` (plan 02.6-10, option (d)), a window is fused
+/// when its largest kept continent holds at least this share of the land
+/// kept, and either its necks hold more than `WINDOW_FUSED_NECK_POINTS`
+/// points or the kept continents' sea-gap median is under
+/// `WINDOW_FUSED_GAP_KM`. These are plan 02.6-10's thresholds for its "not
+/// fused" bar, kept here as they were so option (d) reproduces: plan
+/// 02.6-11 recalibrated the report's measure (`report::breathe::Fusing`) as
+/// a reported number with narrow water filled, which this per-window proxy
+/// does not read.
+pub const WINDOW_FUSED_LARGEST_SHARE: f64 = 0.50;
+/// ... (option (d)) necks holding more than this many points.
+pub const WINDOW_FUSED_NECK_POINTS: f64 = 38.0;
+/// ... (option (d)) or a sea-gap median under this, km (no gap reads as 0).
+pub const WINDOW_FUSED_GAP_KM: f64 = 50.0;
+
+/// Option (d)'s fused test of a window: `largest_share` of the land kept,
+/// the largest piece's share once the necks are cut (`opened_share`), and
+/// the kept continents' sea-gap median (`None` with fewer than two).
+fn window_fused(largest_share: f64, opened_share: f64, gap_median_km: Option<f64>) -> bool {
+    largest_share >= WINDOW_FUSED_LARGEST_SHARE
+        && (100.0 * (largest_share - opened_share) > WINDOW_FUSED_NECK_POINTS
+            || gap_median_km.unwrap_or(0.0) < WINDOW_FUSED_GAP_KM)
+}
+
 /// Under `coast_rank = fused` (plan 02.6-10), the land band a window's kept
 /// land must lie in: 20-35 % of the square (DEC-P25-15 makes land in the
 /// square a playability check of 20-35 %, not a bar).
@@ -619,13 +643,11 @@ fn coast(input: &CutInput<'_>) -> CutChoice {
                 } else {
                     0.0
                 };
-                Fusing {
+                window_fused(
                     largest_share,
                     opened_share,
-                    opened_land: 0.0,
-                    gap_median_km: (kept.len() >= 2).then_some(gap_median * input.cell_km),
-                }
-                .is_fused()
+                    (kept.len() >= 2).then_some(gap_median * input.cell_km),
+                )
             };
             Window {
                 option,
@@ -786,8 +808,8 @@ struct Window {
     continents: usize,
     largest_share: f64,
     gap_median: f64,
-    /// Under `CoastRank::Fused`: the "not fused" measure fails on the kept
-    /// continents (their largest share, the necks cut per continent by
+    /// Under `CoastRank::Fused`: plan 02.6-10's not-fused bar
+    /// ([`window_fused`]) fails on the kept continents (their largest share, the necks cut per continent by
     /// [`opened_pieces`], the gap proxy); false under the other rankings.
     fused: bool,
 }

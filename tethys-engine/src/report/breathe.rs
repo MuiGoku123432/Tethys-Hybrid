@@ -19,7 +19,9 @@ use crate::stages::tectonics::history::{
 };
 use crate::stages::tectonics::late::{LateDiag, PairClass, quarter};
 pub use crate::torus::open_land;
-use crate::torus::{components, distance_transform, feature_transform, wrap_offset, wrap_period};
+use crate::torus::{
+    close_water, components, distance_transform, feature_transform, wrap_offset, wrap_period,
+};
 use crate::world::cut::planned_centre;
 
 use super::world::CONTINENT_KM2;
@@ -1758,46 +1760,66 @@ pub struct AfterCut {
     pub spread: LandSpread,
     /// Share of the square that stays land.
     pub land_share: f64,
-    /// Plan 02.6-10's "not fused" measure on the same land.
+    /// Plans 02.6-10 and 02.6-11's not-fused measure on the same land.
     pub fusing: Fusing,
 }
 
 /// "Not fused" (plan 02.6-10, DEC-P25-15): land bridges narrower than this
 /// are cut, km.
 pub const NECK_KM: f64 = 50.0;
-/// Fused needs the largest landmass to hold at least this share of the land.
+/// Water narrower than this does not separate landmasses, km (plan 02.6-11,
+/// DEC-P25-16): the measure first fills it ([`close_water`]), so pieces a
+/// strait of 1-10 coarse cells apart read as one mass.
+pub const SEPARATING_KM: f64 = 50.0;
+/// The outlier flag (plan 02.6-11, DEC-P25-16: a reported number, not a bar
+/// or gate) needs the largest landmass, narrow water filled, to hold at
+/// least this share of the land.
 ///
-/// The three thresholds are calibrated in plan 02.6-10 on the user's verdict
-/// on the 18 survey worlds (seeds 7001-7018, DEC-P25-15) at the 4.8 km cells:
-/// DEC-P25-15's proposed bar (60 %, 25 points, 50 km) gets 17 of 18 right
-/// (7009, largest 55 %, reads not fused). Each threshold sits in the middle
-/// of the gap between the two groups on its measure: no approved world with
-/// a sea-gap median under 50 km holds more than 37 % (7004, 7006, 7008),
-/// and the rejected 7009 holds 55 %; approved necks hold at most 32 points
-/// (7017) and the one rejected world only the necks mark holds 45 (7012);
-/// approved gaps among the large-landmass worlds are at least 54 km (7001,
-/// 7017) and the rejected 7013 has 46. This gets 18 of 18.
-pub const FUSED_LARGEST_SHARE: f64 = 0.50;
-/// ... and either the necks to hold more than this many points of its share
+/// The three thresholds are calibrated on all 54 of the user's verdicts so
+/// far, at the 4.8 km cells: the 18 survey worlds 7001-7018 (DEC-P25-15:
+/// 7007, 7009 and 7011-7014 not approved), the 24 baseline worlds 7101-7112
+/// and 7201-7212 (all approved) and option (a) on 7101-7112 (7110 and 7111
+/// not approved; DEC-P25-16). Each threshold sits in the middle of the gap
+/// between the groups on its measure: every not-approved survey world holds
+/// at least 86 % once narrow water is filled (7009) and the approved
+/// world nearest under it with a gap under the gap threshold holds 77 %
+/// (option (a) 7112); necks hold at most 40 points on an approved world
+/// (baseline 7110) and 44 and 46 on 7011 and 7014, the two not-approved
+/// worlds only the necks mark; approved worlds of at least 82 % have sea-gap
+/// medians of at least 185 km (7010) and the not-approved 7012 has 111. This
+/// flags all 6 not-approved survey worlds and no approved world: 52 of 54.
+/// The two misses are option (a)'s 7110 and 7111, disliked as overbuilt, not
+/// fused (largest 60 % and 80 %, gaps 78 and 684 km).
+pub const OUTLIER_LARGEST_SHARE: f64 = 0.82;
+/// ... and either its necks to hold more than this many points of its share
 /// (largest share less the largest piece's share after the necks are cut)
-pub const FUSED_NECK_POINTS: f64 = 38.0;
+pub const OUTLIER_NECK_POINTS: f64 = 42.0;
 /// ... or the median of each continent's smallest sea gap to be under this,
-/// km.
-pub const FUSED_GAP_KM: f64 = 50.0;
+/// km (no gap, one continent, reads as 0).
+pub const OUTLIER_GAP_KM: f64 = 150.0;
 
-/// How fused the land of a square is (plan 02.6-10): one sprawling mass
-/// with thin cracks for seas, or separate pieces with water between them.
+/// How fused the land of a square is (plans 02.6-10 and 02.6-11): one
+/// sprawling mass with thin cracks for seas, or separate pieces with water
+/// between them. Every measure but `raw_largest_share` reads the land with
+/// water narrower than `SEPARATING_KM` filled.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fusing {
-    /// The largest continent's share of all land (as `Landscape`).
+    /// The largest continent's share of all land as it stands (as
+    /// `Landscape`, plan 02.6-10's largest).
+    pub raw_largest_share: f64,
+    /// The share of the land the filled water adds.
+    pub filled_land: f64,
+    /// Continents with narrow water filled.
+    pub continents: usize,
+    /// With narrow water filled: the largest continent's share of that land.
     pub largest_share: f64,
-    /// After the necks are cut ([`open_land`]): the largest piece's share of
-    /// the land left.
+    /// After the necks are then cut ([`open_land`]): the largest piece's
+    /// share of the land left.
     pub opened_share: f64,
-    /// The share of the land the cut necks leave.
+    /// The share of the (filled) land the cut necks leave.
     pub opened_land: f64,
-    /// Median of each continent's smallest sea gap (as `Landscape`), km;
-    /// `None` with fewer than two continents.
+    /// Median of each continent's smallest sea gap with narrow water filled
+    /// (as `Landscape`), km; `None` with fewer than two continents.
     pub gap_median_km: Option<f64>,
 }
 
@@ -1807,42 +1829,50 @@ impl Fusing {
         100.0 * (self.largest_share - self.opened_share)
     }
 
-    /// Fused: the largest landmass holds at least `FUSED_LARGEST_SHARE` of
-    /// the land, and its necks hold more than `FUSED_NECK_POINTS` points or
-    /// the sea-gap median is under `FUSED_GAP_KM` (no gap reads as 0).
-    pub fn is_fused(&self) -> bool {
-        self.largest_share >= FUSED_LARGEST_SHARE
-            && (self.neck_points() > FUSED_NECK_POINTS
-                || self.gap_median_km.unwrap_or(0.0) < FUSED_GAP_KM)
+    /// The outlier flag, "likely reads as one mass": the largest landmass
+    /// holds at least `OUTLIER_LARGEST_SHARE` of the land, and its necks
+    /// hold more than `OUTLIER_NECK_POINTS` points or the sea-gap median is
+    /// under `OUTLIER_GAP_KM` (no gap reads as 0). Reported, never a gate.
+    pub fn is_outlier(&self) -> bool {
+        self.largest_share >= OUTLIER_LARGEST_SHARE
+            && (self.neck_points() > OUTLIER_NECK_POINTS
+                || self.gap_median_km.unwrap_or(0.0) < OUTLIER_GAP_KM)
     }
 }
 
-/// [`Fusing`] of `land` (m x m torus of `cell_km` cells) whose continents
-/// `landscape` measured: the necks cut by [`open_land`] at `NECK_KM`, then
-/// the largest 4-connected piece of what is left (any size) as a share of
-/// what is left.
-pub fn fusing(land: &[bool], m: usize, cell_km: f64, landscape: &Landscape) -> Fusing {
-    let opened = open_land(land, m, cell_km, NECK_KM);
+/// [`Fusing`] of `land` (m x m torus of `cell_km` cells, gaps measured only
+/// between `inside` cells when given) whose continents `landscape` measured
+/// as they stand: water narrower than `SEPARATING_KM` filled
+/// ([`close_water`]) and the continents measured again, then the necks cut
+/// by [`open_land`] at `NECK_KM` and the largest 4-connected piece of what
+/// is left (any size) taken as a share of what is left.
+pub fn fusing(
+    land: &[bool],
+    m: usize,
+    cell_km: f64,
+    inside: Option<&[bool]>,
+    landscape: &Landscape,
+) -> Fusing {
+    let filled = close_water(land, m, cell_km, SEPARATING_KM);
+    let joined = Landscape::of(&filled, m, cell_km, inside);
+    let opened = open_land(&filled, m, cell_km, NECK_KM);
     let (label, count) = components(&opened, m);
     let mut size = vec![0usize; count as usize];
     for &l in label.iter().filter(|&&l| l != u32::MAX) {
         size[l as usize] += 1;
     }
     let left: usize = size.iter().sum();
-    let all = land.iter().filter(|&&l| l).count();
+    let before = land.iter().filter(|&&l| l).count();
+    let all = filled.iter().filter(|&&l| l).count();
+    let share = |a: usize, b: usize| if b > 0 { a as f64 / b as f64 } else { 0.0 };
     Fusing {
-        largest_share: landscape.largest_share,
-        opened_share: if left > 0 {
-            size.iter().copied().max().unwrap_or(0) as f64 / left as f64
-        } else {
-            0.0
-        },
-        opened_land: if all > 0 {
-            left as f64 / all as f64
-        } else {
-            0.0
-        },
-        gap_median_km: landscape.gap.median_km,
+        raw_largest_share: landscape.largest_share,
+        filled_land: share(all - before, before),
+        continents: joined.continents,
+        largest_share: joined.largest_share,
+        opened_share: share(size.iter().copied().max().unwrap_or(0), left),
+        opened_land: share(left, all),
+        gap_median_km: joined.gap.median_km,
     }
 }
 
@@ -1875,7 +1905,7 @@ pub fn after_cut(
     let half = 0.5 * side as f64;
     let landscape = Landscape::of(&land, m, cell_km, Some(&inside));
     AfterCut {
-        fusing: fusing(&land, m, cell_km, &landscape),
+        fusing: fusing(&land, m, cell_km, Some(&inside), &landscape),
         landscape,
         spread: land_spread(&land, m, (half, half), side as f64),
         land_share: kept as f64 / (side * side).max(1) as f64,
@@ -1961,9 +1991,9 @@ mod tests {
     const CELL_KM: f64 = 10.0;
 
     /// Plan 02.6-10: two blobs (56 % and 44 % of the land) joined by a 20
-    /// km neck read as fused (the neck holds over `FUSED_NECK_POINTS` of the
-    /// largest landmass's share); the same blobs 80 km apart do not, though
-    /// the larger still holds over `FUSED_LARGEST_SHARE` of the land.
+    /// km neck read as one mass held by its neck (the neck holds over
+    /// `OUTLIER_NECK_POINTS` of the largest landmass's share, an outlier);
+    /// the same blobs 80 km apart do not.
     #[test]
     fn a_narrow_neck_fuses_and_a_strait_does_not() {
         const CELL: f64 = 5.0;
@@ -1975,20 +2005,23 @@ mod tests {
             &[(20, 20, 84, 84), (84, 40, 100, 44), (100, 20, 150, 84)],
         );
         let apart = mask(m, &[(20, 20, 84, 84), (100, 20, 150, 84)]);
-        let read = |land: &[bool]| fusing(land, m, CELL, &Landscape::of(land, m, CELL, None));
+        let read = |land: &[bool]| fusing(land, m, CELL, None, &Landscape::of(land, m, CELL, None));
 
         let f = read(&joined);
         assert!((f.largest_share - 1.0).abs() < 1e-9, "{f:?}");
+        assert!((f.raw_largest_share - 1.0).abs() < 1e-9, "{f:?}");
         // The neck is cut and the corners rounded; the larger blob is left.
         assert!((0.53..0.58).contains(&f.opened_share), "{f:?}");
-        assert!(f.neck_points() > FUSED_NECK_POINTS, "{f:?}");
-        assert!(f.is_fused(), "{f:?}");
+        assert!(f.neck_points() > OUTLIER_NECK_POINTS, "{f:?}");
+        assert!(f.is_outlier(), "{f:?}");
 
         let g = read(&apart);
-        assert!(g.largest_share >= FUSED_LARGEST_SHARE, "{g:?}");
+        assert_eq!(g.continents, 2, "{g:?}");
+        assert!((0.55..0.57).contains(&g.largest_share), "{g:?}");
         assert!(g.neck_points().abs() < 3.0, "{g:?}");
         assert_eq!(g.gap_median_km, Some(80.0));
-        assert!(!g.is_fused(), "{g:?}");
+        assert!(g.filled_land < 0.01, "{g:?}");
+        assert!(!g.is_outlier(), "{g:?}");
 
         // A neck just wider than `NECK_KM` (11 cells, 55 km) is not cut; one
         // just narrower (9 cells, 45 km) is.
@@ -2001,7 +2034,42 @@ mod tests {
             m,
             &[(20, 20, 84, 84), (84, 40, 100, 49), (100, 20, 150, 84)],
         );
-        assert!(read(&narrow).neck_points() > FUSED_NECK_POINTS);
+        assert!(read(&narrow).neck_points() > 30.0);
+    }
+
+    /// Plan 02.6-11 (DEC-P25-16): water narrower than `SEPARATING_KM` does
+    /// not separate. Two blobs 30 km apart read as one landmass (the strait
+    /// is filled: one continent holding all the land, no sea gap, an
+    /// outlier); 80 km apart they read as two; a strait just wider than 50 km
+    /// (11 cells, 55 km) separates and one just narrower (9 cells, 45 km)
+    /// does not.
+    #[test]
+    fn narrow_water_does_not_separate() {
+        const CELL: f64 = 5.0;
+        let m = 300;
+        let read = |land: &[bool]| fusing(land, m, CELL, None, &Landscape::of(land, m, CELL, None));
+        // 64 x 64 and 50 x 64 cells; the second blob starts `gap` cells east.
+        let blobs = |gap: usize| mask(m, &[(20, 20, 84, 84), (84 + gap, 20, 134 + gap, 84)]);
+
+        let near = read(&blobs(6));
+        assert_eq!(near.continents, 1, "{near:?}");
+        assert!((near.largest_share - 1.0).abs() < 1e-9, "{near:?}");
+        assert!(near.raw_largest_share < 0.57, "{near:?}");
+        assert_eq!(near.gap_median_km, None);
+        // The strait filled is 6 x 64 cells, about 5 % of the land.
+        assert!((0.04..0.06).contains(&near.filled_land), "{near:?}");
+        // Filled whole, the strait is no neck.
+        assert!(near.neck_points().abs() < 1.0, "{near:?}");
+        assert!(near.is_outlier(), "{near:?}");
+
+        let far = read(&blobs(16));
+        assert_eq!(far.continents, 2, "{far:?}");
+        assert!((0.55..0.57).contains(&far.largest_share), "{far:?}");
+        assert_eq!(far.gap_median_km, Some(80.0));
+        assert!(!far.is_outlier(), "{far:?}");
+
+        assert_eq!(read(&blobs(11)).continents, 2);
+        assert_eq!(read(&blobs(9)).continents, 1);
     }
 
     #[test]

@@ -105,6 +105,21 @@ pub fn open_land(land: &[bool], m: usize, cell_km: f64, neck_km: f64) -> Vec<boo
         .collect()
 }
 
+/// `land` (m x m torus of `cell_km` cells) with its water narrower than
+/// `gap_km` filled: the morphological closing dual to [`open_land`], the
+/// complement of the sea opened by the same disc (radius `gap_km / 2` plus
+/// half a cell). A strait or channel of k sea cells is filled unless k x
+/// `cell_km` exceeds `gap_km`, and so is any patch of water with no cell
+/// further than the radius from land (a small lake); every land cell stays
+/// land.
+pub fn close_water(land: &[bool], m: usize, cell_km: f64, gap_km: f64) -> Vec<bool> {
+    let sea: Vec<bool> = land.iter().map(|&l| !l).collect();
+    open_land(&sea, m, cell_km, gap_km)
+        .iter()
+        .map(|&s| !s)
+        .collect()
+}
+
 /// Uniform cubic B-spline value of an n x n periodic field at world position
 /// (`x`, `z`), in blocks from the field's origin, with `cell_blocks` blocks per
 /// cell. Cell k's centre sits at (k + 0.5) `cell_blocks`. Taps wrap across the
