@@ -21,6 +21,7 @@ pub mod cut_rule;
 pub mod files;
 pub mod inputs;
 pub mod sample;
+pub mod seas;
 pub mod session;
 
 use std::collections::BTreeSet;
@@ -96,7 +97,17 @@ impl WorldConfig {
         let cut_section = cut_rule::section_in_force(overrides.section("cut"), &history);
         let (cut, cut_bytes): (CutParams, _) = resolve_section(cut_section.as_ref(), "cut")?;
         cut.validate()?;
-        let broad = BroadParams::resolve(overrides)?;
+        let mut broad = BroadParams::resolve(overrides)?;
+        // Under the proportional history inland seas take the open sea's
+        // margin by default (plan 02.6-11, DEC-P25-16): `seas::section_in_force`.
+        let seas_section = seas::section_in_force(overrides.section("seas"), &history);
+        let (sea_params, seas_bytes): (seas::SeaParams, _) =
+            resolve_section(seas_section.as_ref(), "seas")?;
+        sea_params.validate()?;
+        if !sea_params.is_legacy() {
+            broad.seas_bytes = seas_bytes;
+        }
+        broad.seas = sea_params;
         Ok(WorldConfig {
             spec: WorldSpec::new(seed, map.geometry()?),
             map_bytes,
@@ -1258,6 +1269,43 @@ mod tests {
         weld.set("history.terrane_weld_km2", "0").expect("valid");
         let w = WorldConfig::resolve(5, &weld).expect("resolves");
         assert!(w.cut.is_legacy());
+    }
+
+    /// Plan 02.6-11 (DEC-P25-16): under the proportional history inland seas
+    /// take the open sea's margin with the floor at 2,000 m by default, and
+    /// the world key moves with it; `seas.inland=legacy` gives back the
+    /// key without the `broad_seas` stage, and legacy worlds keep today's
+    /// drawing and key.
+    #[test]
+    fn the_inland_shelf_is_the_default_under_the_proportional_history() {
+        let mut prop = Overrides::default();
+        prop.set("history.contact", "proportional").expect("valid");
+        let c = WorldConfig::resolve(5, &prop).expect("resolves");
+        assert_eq!(c.broad.seas.inland_floor(), Some(seas::INLAND_FLOOR_M));
+        assert!(!c.broad.seas_bytes.is_empty());
+
+        let mut back = prop.clone();
+        back.set("seas.inland", "legacy").expect("valid");
+        let b = WorldConfig::resolve(5, &back).expect("resolves");
+        assert_eq!(b.broad.seas.inland_floor(), None);
+        assert!(b.broad.seas_bytes.is_empty());
+        assert_ne!(b.key(), c.key());
+        let without = crate::stages::broad::broad_world_key_with_cut(
+            &b.spec,
+            &b.map_bytes,
+            &b.tectonics_bytes,
+            &b.physical_bytes,
+            Some(&b.history_bytes[..]),
+            Some(&b.cut_bytes[..]),
+            &b.broad,
+        );
+        assert_eq!(b.key(), without);
+
+        let legacy = WorldConfig::resolve(5, &Overrides::default()).expect("resolves");
+        assert!(legacy.broad.seas.is_legacy() && legacy.broad.seas_bytes.is_empty());
+        let mut floor = Overrides::default();
+        floor.set("seas.inland_floor_m", "100").expect("valid");
+        assert!(WorldConfig::resolve(5, &floor).is_err());
     }
 
     const SIDE: u32 = 4;

@@ -1788,12 +1788,19 @@ pub(crate) fn structural_elevation_m(
 /// patches take a cause or are filled as on the per-tile path, except that one
 /// of at least `INLAND_SEA_MIN_KM2` stays an inland sea
 /// (`LOW_CAUSE_INLAND_SEA`). The open sea below each coast is filled to a
-/// shelf and slope, faded by the taper. Returns elevation, `low_cause` and
-/// the platform-plateau strength of each cell (`platform_plateau_weight`).
+/// shelf and slope, faded by the taper. With `inland_floor_m` (plan 02.6-11,
+/// the world-only `seas` section, `world::seas`) the inland seas take the same
+/// shelf and slope from their own coasts, and no inland-sea cell lies deeper
+/// than that many metres below sea level (faded by the taper like the
+/// margin): below the shelf the slope runs down at `slope_deg` until it meets
+/// the cap, flat beyond (sediment fill); `None` draws them as before, bit for
+/// bit. Returns elevation, `low_cause` and the platform-plateau strength of
+/// each cell (`platform_plateau_weight`).
 pub(crate) fn broad_crust(
     t: BroadCrustInputs<'_>,
     g: &WorldGrid,
     p: &CrustParams,
+    inland_floor_m: Option<f64>,
 ) -> (Vec<f32>, Vec<u8>, Vec<f32>) {
     let w = g.cells;
     let mpc = g.metres_per_cell;
@@ -1963,9 +1970,18 @@ pub(crate) fn broad_crust(
         let (x_m, z_m) = (g.centre_m(i % w), g.centre_m(i / w));
         world_shelf_width_at(g.salt, p, active_dist[i] * mpc, x_m, z_m)
     };
+    // Under `seas.inland = shelf` the inland seas take the open sea's margin.
+    let margin_sea: Vec<bool> = match inland_floor_m {
+        Some(_) => open_sea
+            .iter()
+            .zip(&low_cause)
+            .map(|(&open, &cause)| open || cause == LOW_CAUSE_INLAND_SEA)
+            .collect(),
+        None => open_sea,
+    };
     fill_margins(
         &mut elevation,
-        &open_sea,
+        &margin_sea,
         w,
         mpc,
         p,
@@ -1973,7 +1989,28 @@ pub(crate) fn broad_crust(
         |i| f64::from(t.taper[i]),
         shelf_width,
     );
+    if let Some(floor) = inland_floor_m {
+        cap_inland_floor(&mut elevation, &low_cause, floor, t.taper);
+    }
     (elevation, low_cause, plateau)
+}
+
+/// Raises every inland-sea cell (`LOW_CAUSE_INLAND_SEA`) of `elevation` to
+/// `floor_m` below sea level at least, the cap pulled toward the abyss by
+/// the border band's `taper` as the margins are (`fill_margins`): a remnant
+/// basin's sediment-filled floor (plan 02.6-11). Only raises, never to sea
+/// level, so coasts are unchanged.
+fn cap_inland_floor(elevation: &mut [f32], low_cause: &[u8], floor_m: f64, taper: &[f32]) {
+    for ((v, &cause), &fade) in elevation.iter_mut().zip(low_cause).zip(taper) {
+        if cause != LOW_CAUSE_INLAND_SEA {
+            continue;
+        }
+        let cap = -floor_m + (-ABYSS_DEPTH_M + floor_m) * f64::from(fade);
+        let cap = cap as f32;
+        if cap > *v {
+            *v = cap;
+        }
+    }
 }
 
 /// Summit of a young volcano above sea level is this plus `EDIFICE_SUMMIT_PER_KM_M`
@@ -2875,6 +2912,8 @@ mod tests {
         age: Vec<f32>,
         zeros: Vec<f32>,
         codes: Vec<u8>,
+        /// The inland seas' floor cap (`broad_crust`'s `inland_floor_m`).
+        inland_floor: Option<f64>,
     }
 
     impl Quiet {
@@ -2902,6 +2941,7 @@ mod tests {
                 age,
                 zeros: vec![0.0; cells * cells],
                 codes: vec![0; cells * cells],
+                inland_floor: None,
             }
         }
 
@@ -2919,8 +2959,12 @@ mod tests {
                 hotspot_sink: None,
                 taper: &self.zeros,
             };
-            let (elevation, low_cause, _) =
-                broad_crust(inputs, &grid(cells), &CrustParams::default());
+            let (elevation, low_cause, _) = broad_crust(
+                inputs,
+                &grid(cells),
+                &CrustParams::default(),
+                self.inland_floor,
+            );
             (elevation, low_cause)
         }
     }
@@ -3139,6 +3183,78 @@ mod tests {
         assert!(elevation[land] > 0.0, "{}", elevation[land]);
     }
 
+    /// Plan 02.6-11 (`seas.inland = shelf`): the same enclosed basin of old
+    /// oceanic crust, about -5,500 m deep, gets a shelf at its coast like the
+    /// open sea's and no cell deeper than the floor cap; its middle lies on
+    /// the cap, the slope between has no cliff, and the open sea, the land and
+    /// the labels are unchanged bit for bit.
+    #[test]
+    fn an_inland_sea_takes_the_open_sea_margin_and_a_capped_floor() {
+        let cells = 400;
+        let basin = |x: usize, z: usize| (90..370).contains(&x) && (60..340).contains(&z);
+        let mut quiet = Quiet::new(cells, |x, z| {
+            if x < 30 || basin(x, z) {
+                (1, 7000.0, 100.0)
+            } else {
+                (CONTINENTAL, 35_000.0, 1000.0)
+            }
+        });
+        let (before, low_before) = quiet.crust(cells);
+        let floor = 2000.0;
+        quiet.inland_floor = Some(floor);
+        let (after, low_after) = quiet.crust(cells);
+        assert_eq!(low_before, low_after);
+
+        let centre = 200 * cells + 230;
+        assert_eq!(low_after[centre], LOW_CAUSE_INLAND_SEA);
+        assert!(before[centre] < -5000.0, "basin {} m", before[centre]);
+        assert_eq!(f64::from(after[centre]), -floor);
+        // Along row 200 from the land into the basin: the first water cells
+        // lie on a shelf (within 2.4 km of the coast the margin is above the
+        // shelf depth), as the open sea's first cells do, and 25 cells (20 km)
+        // out the old abyssal floor is raised.
+        let row = 200 * cells;
+        let coast = (60..cells)
+            .find(|&x| after[row + x] < 0.0)
+            .expect("the basin has a coast");
+        for x in coast..coast + 3 {
+            assert!(
+                (-300.0..0.0).contains(&after[row + x]),
+                "x {x}: {} m",
+                after[row + x]
+            );
+        }
+        let ocean_coast = (0..60)
+            .rev()
+            .find(|&x| after[row + x] < 0.0)
+            .expect("open sea");
+        assert!((-300.0..0.0).contains(&after[row + ocean_coast]));
+        let sea = row + 115;
+        assert!(before[sea] < -4000.0, "{}", before[sea]);
+        assert!(f64::from(after[sea]) >= -floor && after[sea] > before[sea]);
+        for i in 0..cells * cells {
+            if low_after[i] == LOW_CAUSE_INLAND_SEA {
+                assert!(f64::from(after[i]) >= -floor, "cell {i}: {} m", after[i]);
+                assert!(after[i] < 0.0 && after[i] >= before[i], "cell {i}");
+            } else {
+                assert_eq!(after[i].to_bits(), before[i].to_bits(), "cell {i}");
+            }
+        }
+        // No cliff: along the row from the west shore into the basin, no step
+        // between neighbours is steeper than the margin's slope allows.
+        let p = CrustParams::default();
+        let tan = libm::tan(f64::from(p.slope_deg).to_radians());
+        for x in coast..230 {
+            let (a, b) = (f64::from(after[row + x]), f64::from(after[row + x + 1]));
+            if a < -300.0 && b < -300.0 {
+                assert!(
+                    (a - b).abs() <= tan * 800.0 * 1.5 + 1.0,
+                    "x {x}: {a} m to {b} m"
+                );
+            }
+        }
+    }
+
     /// A volcano's summit stands above sea level when young and below it
     /// after 30 Myr of subsidence, still standing above the seafloor.
     #[test]
@@ -3198,7 +3314,8 @@ mod tests {
             hotspot_sink: None,
             taper: &quiet.zeros,
         };
-        let (elevation, low_cause, _) = broad_crust(inputs, &grid(cells), &CrustParams::default());
+        let (elevation, low_cause, _) =
+            broad_crust(inputs, &grid(cells), &CrustParams::default(), None);
         let centre = 200 * cells + 230;
         assert_eq!(low_cause[centre], LOW_CAUSE_FORELAND);
         assert!(
@@ -3250,7 +3367,7 @@ mod tests {
             hotspot_sink: Some(sink),
             taper: &quiet.zeros,
         };
-        let (after, _, _) = broad_crust(inputs, &grid(cells), &CrustParams::default());
+        let (after, _, _) = broad_crust(inputs, &grid(cells), &CrustParams::default(), None);
         let (land, sea) = (mid + 3, mid + 20);
         let drop_at = |c: usize| f64::from(before[c]) - f64::from(after[c]);
         assert!(before[land] > 0.0 && before[sea] < 0.0);

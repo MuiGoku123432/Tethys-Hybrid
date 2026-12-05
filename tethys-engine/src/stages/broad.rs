@@ -45,6 +45,7 @@ use crate::stages::tectonics::{
 use crate::stages::uplift::{self, CellFrame, UpliftInputs, UpliftParams, Zones};
 use crate::torus;
 use crate::world::cut::{CUT_CODE_VERSION, Crop};
+use crate::world::seas::{SEAS_CODE_VERSION, SeaParams};
 use crate::{ENGINE_VERSION, grid::WindowSums};
 
 /// Code version of the broad pass, its stage entry in the world key. It
@@ -136,6 +137,14 @@ pub struct BroadParams {
     pub uplift: UpliftParams,
     pub relief: ReliefParams,
     pub bytes: Vec<u8>,
+    /// The world-only `seas` section (plan 02.6-11, `world::seas`): how the
+    /// broad pass draws inland seas. Not a per-tile section: `resolve` leaves
+    /// it legacy and `world::WorldConfig::resolve` sets it.
+    pub seas: SeaParams,
+    /// Its canonical bytes when it is not legacy, else empty: hashed into
+    /// the world key (the `broad_seas` stage) and the broad tiles' parameter
+    /// hash only then, so legacy keys and files stay.
+    pub seas_bytes: Vec<u8>,
 }
 
 impl BroadParams {
@@ -161,6 +170,8 @@ impl BroadParams {
             uplift: section(&uplift::Uplift, overrides, &mut bytes)?,
             relief: section(&relief::Relief, overrides, &mut bytes)?,
             bytes,
+            seas: SeaParams::default(),
+            seas_bytes: Vec::new(),
         })
     }
 }
@@ -308,7 +319,7 @@ pub fn broad_pass_tiled(
             hotspot_sink,
             taper: &taper,
         };
-        crust::broad_crust(inputs, &grid, &p.crust)
+        crust::broad_crust(inputs, &grid, &p.crust, p.seas.inland_floor())
     };
     let hi = spec.origin + i64::from(spec.cells) * spec.cell_blocks;
     let edifices = edifices(world, h, crop, (spec.origin as f64, hi as f64));
@@ -1097,6 +1108,15 @@ pub fn broad_world_key_with_cut(
             params: &[],
         },
     ]);
+    // Plan 02.6-11: a non-legacy `seas` section, after the region stage so
+    // every legacy key keeps its stage list.
+    if !p.seas_bytes.is_empty() {
+        stages.push(WorldStageKey {
+            name: "broad_seas",
+            code_version: SEAS_CODE_VERSION,
+            params: &p.seas_bytes,
+        });
+    }
     world_key(world.seed, &world.geometry, world_map_bytes, &stages)
 }
 
@@ -1179,7 +1199,13 @@ pub fn write_broad(
             data: LayerData::F32(broad.plateau.clone()),
         },
     ];
-    let param_hash = *blake3::hash(&p.bytes).as_bytes();
+    let param_hash = if p.seas_bytes.is_empty() {
+        *blake3::hash(&p.bytes).as_bytes()
+    } else {
+        let mut both = p.bytes.clone();
+        both.extend_from_slice(&p.seas_bytes);
+        *blake3::hash(&both).as_bytes()
+    };
     let mut tiles = Vec::new();
     let side = spec.tiles_per_side();
     for tz in 0..side {
