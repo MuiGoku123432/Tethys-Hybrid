@@ -458,6 +458,42 @@ fn the_history_section_is_keyed_only_when_it_is_not_legacy() {
 }
 
 #[test]
+fn the_breathe_preset_gives_the_key_of_its_four_settings_spelled_out() {
+    let mut spelled = Overrides::default();
+    for (path, raw) in [
+        ("history.contact", "proportional"),
+        ("history.overlap", "stiff"),
+        ("history.contact_measure", "length"),
+        ("history.dispersal.budget", "0.5"),
+    ] {
+        spelled.set(path, raw).unwrap();
+    }
+    let mut preset = Overrides::default();
+    preset.apply_preset("breathe").unwrap();
+    assert_eq!(preset, spelled);
+    let key = WorldConfig::resolve(1, &spelled).unwrap().key();
+    assert_eq!(WorldConfig::resolve(1, &preset).unwrap().key(), key);
+    // An explicit setting wins over the preset, before or after it.
+    let mut set_first = Overrides::default();
+    set_first.set("history.overlap", "cap").unwrap();
+    set_first.apply_preset("breathe").unwrap();
+    let mut cap = spelled.clone();
+    cap.set("history.overlap", "cap").unwrap();
+    assert_eq!(set_first, cap);
+    let config = WorldConfig::resolve(1, &set_first).unwrap();
+    assert_eq!(
+        config.history.overlap,
+        tethys_engine::stages::tectonics::OverlapRule::Cap
+    );
+    assert_ne!(config.key(), key);
+    // No preset leaves the defaults and the legacy key alone.
+    let none = WorldConfig::resolve(1, &Overrides::default()).unwrap();
+    assert!(none.history.is_legacy());
+    let err = Overrides::default().apply_preset("bogus").unwrap_err();
+    assert_eq!(err.field, "preset");
+}
+
+#[test]
 fn the_world_key_hashes_the_tectonics_parameters_the_world_runs_with() {
     let config = WorldConfig::resolve(1, &Overrides::default()).unwrap();
     let running = world_params(&config.tectonics);

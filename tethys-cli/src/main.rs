@@ -246,6 +246,12 @@ struct OverrideArgs {
     /// blocks need world.experimental_small_sizes=true (experimental/test-only).
     #[arg(long = "set", value_name = "SECTION.FIELD=VALUE")]
     set: Vec<String>,
+    /// A named set of world settings, laid under --params and --set: any field
+    /// they set wins over the preset's. `breathe` is the final 02.6 contact
+    /// rule (history.contact=proportional history.overlap=stiff
+    /// history.contact_measure=length history.dispersal.budget=0.5).
+    #[arg(long, value_name = "NAME")]
+    preset: Option<String>,
 }
 
 #[derive(Args)]
@@ -482,6 +488,9 @@ fn build_overrides(args: &OverrideArgs) -> Result<Overrides, String> {
             .split_once('=')
             .ok_or_else(|| format!("invalid --set {item:?}: expected SECTION.FIELD=VALUE"))?;
         overrides.set(path, raw).map_err(|e| e.to_string())?;
+    }
+    if let Some(name) = &args.preset {
+        overrides.apply_preset(name).map_err(|e| e.to_string())?;
     }
     Ok(overrides)
 }

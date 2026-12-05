@@ -334,6 +334,22 @@ fn world_map_error(field: &str, message: &str) -> ParamError {
     ParamError::new(format!("world_map.{field}"), message)
 }
 
+/// Named sets of world-only settings ([`Overrides::apply_preset`]), each a
+/// list of `SECTION.FIELD` paths and raw values as `--set` takes them.
+///
+/// `breathe`: the four settings of the final 02.6 contact rule (phase 02.6
+/// "room to breathe", DEC-P25-10/17); under it the coast cut, late centres,
+/// terrane weld and inland-sea shelf are defaults already.
+pub const PRESETS: &[(&str, &[(&str, &str)])] = &[(
+    "breathe",
+    &[
+        ("history.contact", "proportional"),
+        ("history.overlap", "stiff"),
+        ("history.contact_measure", "length"),
+        ("history.dispersal.budget", "0.5"),
+    ],
+)];
+
 /// Parameter overrides: a JSON object of section objects.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Overrides {
@@ -382,6 +398,35 @@ impl Overrides {
             return Err(ParamError::new(section, "section must be a JSON object"));
         };
         fields.insert(field.to_owned(), value);
+        Ok(())
+    }
+
+    /// Lays the named preset (`PRESETS`) under these overrides: each of its
+    /// settings is set unless the overrides already set that field, so an
+    /// explicit setting always wins whatever its place on the command line.
+    /// The preset's values go in through [`Overrides::set`], so a world made
+    /// with it has the same overrides, key and bytes as one with its settings
+    /// spelled out.
+    pub fn apply_preset(&mut self, name: &str) -> Result<(), ParamError> {
+        let Some((_, settings)) = PRESETS.iter().find(|(preset, _)| *preset == name) else {
+            let known: Vec<&str> = PRESETS.iter().map(|(preset, _)| *preset).collect();
+            return Err(ParamError::new(
+                "preset",
+                format!("unknown preset {name:?} (known: {})", known.join(", ")),
+            ));
+        };
+        for (path, raw) in *settings {
+            let (section, field) = path
+                .split_once('.')
+                .expect("preset paths are SECTION.FIELD");
+            let explicit = self
+                .section(section)
+                .and_then(Value::as_object)
+                .is_some_and(|fields| fields.contains_key(field));
+            if !explicit {
+                self.set(path, raw)?;
+            }
+        }
         Ok(())
     }
 
