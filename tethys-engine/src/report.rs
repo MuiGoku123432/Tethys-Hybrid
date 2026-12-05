@@ -5,6 +5,7 @@
 
 pub mod breathe;
 pub mod cut_options;
+pub mod uplift;
 pub mod world;
 
 use std::cmp::Reverse;

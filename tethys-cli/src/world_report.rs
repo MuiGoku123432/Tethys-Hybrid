@@ -16,6 +16,7 @@ use tethys_engine::report::breathe::{
     SEAM_RING_EDGES, SPEED_BAND_MM_YR, STALL_BAR_AT_MYR, SUTURE_NEAR_KM, SpeedWindow, TAIL_KM,
     TAIL_LIST, TERRANE_LARGE_KM2, stall_bars,
 };
+use tethys_engine::report::uplift;
 use tethys_engine::report::world::CONTINENT_KM2;
 use tethys_engine::report::world::{
     BeltHeights, CHAIN_MIN_KM, CHAIN_MIN_VOLCANOES, GRID_COAST_BAND_M, HEADROOM_BELT_MIN_M,
@@ -143,6 +144,12 @@ fn report(args: &ReportArgs) -> Result<bool, String> {
         memory()
     );
     print_report(&r);
+    if let Some(budget) = uplift::uplift_budget(&world) {
+        print_uplift(&budget, uplift::broad_cell_km(&world));
+    }
+    if let Some(dir) = &args.uplift_out {
+        crate::uplift_out::write(&world, dir)?;
+    }
     if let Some(dir) = &args.breathe_out {
         let sea_land = tethys_engine::stages::broad::domain_land_above_sea(
             &world.history,
@@ -152,6 +159,142 @@ fn report(args: &ReportArgs) -> Result<bool, String> {
         crate::breathe_out::write(&world, &sea_land, dir)?;
     }
     Ok(summary.failed.is_empty())
+}
+
+/// Plan 02.7-01's uplift budget lines: land at rate 0, then rate, erodibility
+/// and U/K by setting, then the creep at every present collision.
+fn print_uplift(b: &uplift::UpliftBudget, cell_km: f64) {
+    let land = b.land_cells.max(1) as f64;
+    let pct = |k: usize| 100.0 * k as f64 / land;
+    let over = format!(
+        "the active epoch of the kept uplift_rate (uplift_epochs sidecar), on land (broad height \
+         above 0 m) over the playable square at the {:.0} m broad cell",
+        cell_km * 1000.0
+    );
+    println!(
+        "uplift budget: land at rate 0: {:.1} %, under 5 m/Myr: {:.1} % (subsiding included) of \
+         {:.0} km2 [{over}]",
+        pct(b.at_zero),
+        pct(b.under_5),
+        b.land_cells as f64 * cell_km * cell_km
+    );
+    let setting_rule = format!(
+        "setting from the coarse history cell under the broad cell's centre: collision = \
+         collision or accreted-terrane code, arc = arc or retro-arc code, each a relict belt \
+         once its orogeny age exceeds {:.0} Myr; rift and strike-slip codes at any age; no code \
+         = craton or platform",
+        uplift::RELICT_AGE_MYR
+    );
+    let rows = std::iter::once(("all land", &b.all))
+        .chain(uplift::SETTINGS.iter().copied().zip(&b.settings));
+    for (name, s) in rows.clone() {
+        let n = s.cells.max(1) as f64;
+        let bins: Vec<String> = uplift::RATE_BINS
+            .iter()
+            .zip(s.bins)
+            .map(|(bin, k)| format!("{bin} {:.1} %", 100.0 * k as f64 / n))
+            .collect();
+        println!(
+            "uplift rate, {name}: {:.1} % of land; p10/p50/p90 {:.0}/{:.0}/{:.0} m/Myr; {} [{over}; \
+             bins in m/Myr, lower edge included, share of the setting's land; {setting_rule}]",
+            pct(s.cells),
+            s.rate[0],
+            s.rate[1],
+            s.rate[2],
+            bins.join(", ")
+        );
+    }
+    for (name, s) in rows.clone() {
+        println!(
+            "erodibility, {name}: p10/p50/p90 {:.2}/{:.2}/{:.2} [the kept erodibility (K \
+             multiplier, 0.1-10) of the same cells; {setting_rule}]",
+            s.erodibility[0], s.erodibility[1], s.erodibility[2]
+        );
+    }
+    for (name, s) in rows {
+        let relief = |uk: f32| f64::from(uk) / uplift::ACTIVE_CENTRE_M_MYR;
+        let decades = |uk: f32| {
+            let r = relief(uk);
+            if r > 0.0 {
+                format!("{:+.1}", r.log10())
+            } else {
+                "n/a".to_owned()
+            }
+        };
+        println!(
+            "U/K, {name}: p10/p50/p90 {:.0}/{:.0}/{:.0} m/Myr; river relief at n = 1 against the \
+             active class: p50 {:.3} ({} decades), p90 {:.3} ({} decades) [cell by cell rate over \
+             erodibility; relief at n = 1 goes as U/K, against an active belt of plain rock at the \
+             class centre, {:.0} m/Myr over K 1; {setting_rule}]",
+            s.u_over_k[0],
+            s.u_over_k[1],
+            s.u_over_k[2],
+            relief(s.u_over_k[1]),
+            decades(s.u_over_k[1]),
+            relief(s.u_over_k[2]),
+            decades(s.u_over_k[2]),
+            uplift::ACTIVE_CENTRE_M_MYR
+        );
+    }
+    let class = |rate: f64| uplift::RATE_BINS[uplift::rate_bin(rate as f32)];
+    for belt in &b.belts {
+        let proposed = belt.proposed_mm_yr();
+        println!(
+            "creep belt {} (plates {}-{}): in contact {:.0} Myr, {}; closing {:.1} mm/yr \
+             nominal x {:.3} realised = {:.2} mm/yr; belt {:.0} km wide, {} land cells; today's \
+             rule p50/p90 {:.0}/{:.0} m/Myr ({} at p50); creep-fed {:.0} m/Myr ({}); proposed \
+             residual {:.1} mm/yr -> {:.0} m/Myr ({}) [collision episode in contact on the \
+             history's last step; nominal = mean positive present closing_rate over the pair's \
+             boundary cells as drawn; realised = the mean of the two plates' realised over nominal \
+             speed in the last motion window; width = twice the uplift rules' band half-width of \
+             the episode (broad band_widths); rule = the kept rate on the belt's land (coarse \
+             cells with the collision code and the episode's id); fed = closing x {:.0} km crust / width (flux steady state); proposed = \
+             the larger of the realised closing and nominal x ({:.2} + {:.2} exp(-t / {:.0} Myr))]",
+            belt.event,
+            belt.plates.0,
+            belt.plates.1,
+            belt.contact_myr,
+            if belt.firm { "firm" } else { "not firm" },
+            belt.nominal_mm_yr,
+            belt.realised_share,
+            belt.closing_mm_yr(),
+            belt.width_km,
+            belt.land_cells,
+            belt.rule_m_myr[0],
+            belt.rule_m_myr[1],
+            class(f64::from(belt.rule_m_myr[0])),
+            belt.fed_m_myr(),
+            class(belt.fed_m_myr()),
+            proposed,
+            belt.fed_by(proposed),
+            class(belt.fed_by(proposed)),
+            uplift::FED_CRUST_KM,
+            uplift::RESIDUAL_OLD,
+            uplift::RESIDUAL_YOUNG - uplift::RESIDUAL_OLD,
+            uplift::RESIDUAL_FADE_MYR
+        );
+    }
+    let active = |rate: f64| rate >= 1000.0;
+    let on_land: Vec<_> = b.belts.iter().filter(|belt| belt.land_cells > 0).collect();
+    println!(
+        "creep at collisions: {} present collision belts ({} with land in the square); active \
+         at p50 by today's rule {}, by the creep-fed rate {}, by the proposed residual {} [belts \
+         with land in the square only; active = 1,000 m/Myr or more; see the creep belt lines]",
+        b.belts.len(),
+        on_land.len(),
+        on_land
+            .iter()
+            .filter(|belt| active(f64::from(belt.rule_m_myr[0])))
+            .count(),
+        on_land
+            .iter()
+            .filter(|belt| active(belt.fed_m_myr()))
+            .count(),
+        on_land
+            .iter()
+            .filter(|belt| active(belt.fed_by(belt.proposed_mm_yr())))
+            .count()
+    );
 }
 
 fn print_report(r: &WorldReport) {

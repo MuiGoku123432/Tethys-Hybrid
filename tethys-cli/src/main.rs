@@ -3,6 +3,7 @@
 mod breathe_out;
 mod serve;
 mod sheet;
+mod uplift_out;
 mod world_report;
 
 use std::io::Write;
@@ -340,6 +341,11 @@ struct ReportArgs {
     /// into this directory, and print the cuts' numbers. Changes no world.
     #[arg(long, requires = "world")]
     breathe_out: Option<PathBuf>,
+    /// With --world (diagnostic, plan 02.7-01): write maps of the playable
+    /// square's land by uplift rate class and by erodibility into this
+    /// directory (worlds off the legacy history only). Changes no world.
+    #[arg(long, requires = "world")]
+    uplift_out: Option<PathBuf>,
     #[command(flatten)]
     overrides: OverrideArgs,
 }
