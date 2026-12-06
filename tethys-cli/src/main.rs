@@ -1,6 +1,7 @@
 //! `tethys`: command-line front door to the Tethys engine.
 
 mod breathe_out;
+mod preview_out;
 mod serve;
 mod sheet;
 mod uplift_out;
@@ -346,6 +347,16 @@ struct ReportArgs {
     /// directory (worlds off the legacy history only). Changes no world.
     #[arg(long, requires = "world")]
     uplift_out: Option<PathBuf>,
+    /// With --world (diagnostic, plan 02.7-02): run the coarse erosion
+    /// preview with the `preview` section's settings, print its numbers and
+    /// write its height fields and renders into this directory (worlds off
+    /// the legacy history only). Changes no world.
+    #[arg(long, requires = "world")]
+    preview_out: Option<PathBuf>,
+    /// With --preview-out: run the preview four times, what-if switches off,
+    /// background on, relict floor on and both on.
+    #[arg(long, requires = "preview_out")]
+    preview_what_ifs: bool,
     #[command(flatten)]
     overrides: OverrideArgs,
 }

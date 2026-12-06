@@ -150,6 +150,9 @@ fn report(args: &ReportArgs) -> Result<bool, String> {
     if let Some(dir) = &args.uplift_out {
         crate::uplift_out::write(&world, dir)?;
     }
+    if let Some(dir) = &args.preview_out {
+        crate::preview_out::write(&world, &overrides, dir, args.preview_what_ifs, args.workers)?;
+    }
     if let Some(dir) = &args.breathe_out {
         let sea_land = tethys_engine::stages::broad::domain_land_above_sea(
             &world.history,

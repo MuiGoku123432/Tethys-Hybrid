@@ -1,0 +1,931 @@
+//! The coarse erosion preview (plan 02.7-02; KINEMATIC-REPLAN 7.2 plan 2, 7.4
+//! Q2/Q7, 7.5; DEC-P25-08, 09, 17, 18). A diagnostic, never part of creation:
+//! it reads a created world (the broad height and the kept uplift's active
+//! epoch) and moves no world bit, key or file. Its settings are the
+//! world-only `preview` section ([`PreviewParams`], never in
+//! `TectonicsParams` and never hashed); only `tethys report --world
+//! --preview-out` runs it.
+//!
+//! How it works (DEC-P25-09):
+//! - **Grid:** the playable square resampled to about 3.2 km (`grid_km`):
+//!   each preview cell is a whole block of broad cells (4 x 4 at the 800 m
+//!   broad cell), its height their mean, its rate the mean of their rates
+//!   clamped at 0 (rift floors' negative rates are not subsidence here;
+//!   subsidence and sediment fill are Phase 3, DEC-P25-18), its erodibility
+//!   their geometric mean, its setting plan 1's (`report::uplift::setting_of`)
+//!   from the coarse history cell under its centre.
+//! - **Boundary:** sea is base level. Cells whose mean height is at or below
+//!   0 m and the grid's edge ring are fixed outlets at 0 m (the world's
+//!   border band is ocean, so no wrap is needed).
+//! - **Solver:** `erosion::run` (implicit stream power, n = 1 and m = 0.5 by
+//!   default, pits routed over) with the relief limit from 1,500 m per 10 km
+//!   window, uplift and erosion together over `interval_myr` (10) in `steps`
+//!   (50) equal steps, from the tectonic height (the body).
+//! - **Base erodibility** is set to match T: the reference active-belt basin
+//!   ([`REF_BASIN_M`] long, Hack's law) reaches steady state in half of T
+//!   ([`k_base_per_myr`]).
+//! - **Pin-back:** the result smoothed over about 40 km is pinned back to the
+//!   tectonic height smoothed the same way, as a post-step on land
+//!   ([`pin_back`]); the report gives the correction and the pits and
+//!   reversed reaches it creates.
+//! - **What-if switches** (preview only, off by default): a uniform background
+//!   rate added on craton and platform land, and relict belts raised to a
+//!   floor rate.
+//!
+//! Output is the same for any thread count: the solver runs on one thread,
+//! and the resample and smoothing hand whole rows to threads (`par`).
+
+use serde::{Deserialize, Serialize};
+
+use crate::erosion::{self, Forcing, Grid, Schedule, StreamPower};
+use crate::par;
+use crate::params::{
+    COARSE_CELL_BLOCKS, Overrides, ParamError, WORLD_METRES_PER_BLOCK, resolve_section,
+};
+use crate::report::uplift::{SETTINGS, setting_of};
+use crate::world::World;
+
+/// The world-only override section of the preview.
+pub const PREVIEW_SECTION: &str = "preview";
+/// The background what-if's rate when switched on from the CLI, m/Myr: the
+/// geometric centre of 02.8's background class 5-30 (KINEMATIC-REPLAN 7.3).
+pub const BACKGROUND_ON_M_MYR: f64 = 12.25;
+/// The relict what-if's floor when switched on from the CLI, m/Myr: the
+/// moderate floor the old-orogen rule was meant to give (DEC-P25-18).
+pub const RELICT_FLOOR_ON_M_MYR: f64 = 50.0;
+/// The window local relief is limited over and measured on, metres.
+pub const RELIEF_WINDOW_M: f64 = 10_000.0;
+/// Length of the reference active-belt basin for the base erodibility,
+/// metres: half the median belt width of the plan 1 worlds (75 km).
+pub const REF_BASIN_M: f64 = 37_500.0;
+/// Hack's law `A = HACK_KA x^HACK_H` (A in m2, x in m), Whipple and Tucker
+/// (1999)'s values.
+pub const HACK_KA: f64 = 6.69;
+pub const HACK_H: f64 = 1.67;
+/// Correction passes of the pin-back (`pin_back`).
+pub const PIN_PASSES: usize = 4;
+/// Box passes of the smoothing (`smooth`).
+pub const SMOOTH_PASSES: usize = 3;
+/// A channel cell drains at least this many preview cells.
+pub const CHANNEL_MIN_CELLS: f64 = 10.0;
+/// A cell is at steady state when its last-step erosion is at least this
+/// share of its uplift.
+pub const STEADY_SHARE: f64 = 0.9;
+/// A cell is at the relief limit when its steepest downhill step is at least
+/// this share of the limit.
+pub const AT_LIMIT_SHARE: f64 = 0.99;
+/// The active class's floor, m/Myr.
+pub const ACTIVE_FLOOR_M_MYR: f32 = 1000.0;
+/// `SETTINGS` index of craton or platform land, and of relict belts.
+pub const CRATON: usize = 4;
+pub const RELICT: usize = 5;
+
+/// The `preview` section.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PreviewParams {
+    /// Uplift and erosion run together over this long, ending at the
+    /// present, Myr (DEC-P25-09's T).
+    pub interval_myr: f64,
+    /// Equal steps over the interval.
+    pub steps: u32,
+    /// Preview cell side, km (snapped to whole broad cells).
+    pub grid_km: f64,
+    /// Local relief per 10 km window, metres real.
+    pub relief_10km_m: f64,
+    /// Slope exponent n and area exponent m.
+    pub n: f64,
+    pub m: f64,
+    /// Width the pin-back smooths over, km.
+    pub smooth_km: f64,
+    /// What-if: uniform rate added on craton and platform land, m/Myr; 0 off.
+    pub background_m_per_myr: f64,
+    /// What-if: relict belts raised to at least this rate, m/Myr; 0 off.
+    pub relict_floor_m_per_myr: f64,
+}
+
+impl Default for PreviewParams {
+    fn default() -> Self {
+        Self {
+            interval_myr: 10.0,
+            steps: 50,
+            grid_km: 3.2,
+            relief_10km_m: 1500.0,
+            n: 1.0,
+            m: 0.5,
+            smooth_km: 40.0,
+            background_m_per_myr: 0.0,
+            relict_floor_m_per_myr: 0.0,
+        }
+    }
+}
+
+impl PreviewParams {
+    /// The `preview` section of `overrides` over the defaults, checked.
+    pub fn resolve(overrides: &Overrides) -> Result<PreviewParams, ParamError> {
+        let (p, _): (PreviewParams, _) =
+            resolve_section(overrides.section(PREVIEW_SECTION), PREVIEW_SECTION)?;
+        p.validate()?;
+        Ok(p)
+    }
+
+    /// Checks every field's range.
+    pub fn validate(&self) -> Result<(), ParamError> {
+        let check = |field: &str, ok: bool, range: &str| {
+            if ok {
+                Ok(())
+            } else {
+                Err(ParamError {
+                    field: format!("{PREVIEW_SECTION}.{field}"),
+                    message: format!("must be {range}"),
+                })
+            }
+        };
+        check(
+            "interval_myr",
+            self.interval_myr > 0.0 && self.interval_myr <= 100.0,
+            "in (0, 100]",
+        )?;
+        check("steps", (1..=10_000).contains(&self.steps), "in 1..=10000")?;
+        check(
+            "grid_km",
+            (0.8..=12.8).contains(&self.grid_km),
+            "in 0.8..=12.8",
+        )?;
+        check("relief_10km_m", self.relief_10km_m > 0.0, "positive")?;
+        check("n", (0.5..=4.0).contains(&self.n), "in 0.5..=4")?;
+        check("m", (0.1..=1.0).contains(&self.m), "in 0.1..=1")?;
+        check(
+            "smooth_km",
+            (5.0..=400.0).contains(&self.smooth_km),
+            "in 5..=400",
+        )?;
+        check(
+            "background_m_per_myr",
+            (0.0..=1000.0).contains(&self.background_m_per_myr),
+            "in 0..=1000",
+        )?;
+        check(
+            "relict_floor_m_per_myr",
+            (0.0..=5000.0).contains(&self.relict_floor_m_per_myr),
+            "in 0..=5000",
+        )
+    }
+}
+
+/// The what-if switches of one preview run.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WhatIf {
+    /// Added on craton and platform land, m/Myr; 0 off.
+    pub background_m_myr: f64,
+    /// Relict-belt floor, m/Myr; 0 off.
+    pub relict_floor_m_myr: f64,
+}
+
+impl WhatIf {
+    pub const OFF: WhatIf = WhatIf {
+        background_m_myr: 0.0,
+        relict_floor_m_myr: 0.0,
+    };
+
+    /// The switches the section sets.
+    pub fn of(p: &PreviewParams) -> WhatIf {
+        WhatIf {
+            background_m_myr: p.background_m_per_myr,
+            relict_floor_m_myr: p.relict_floor_m_per_myr,
+        }
+    }
+
+    /// `off`, `background`, `relict` or `both`.
+    pub fn name(&self) -> &'static str {
+        match (self.background_m_myr > 0.0, self.relict_floor_m_myr > 0.0) {
+            (false, false) => "off",
+            (true, false) => "background",
+            (false, true) => "relict",
+            (true, true) => "both",
+        }
+    }
+}
+
+/// The preview's inputs on its grid.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreviewInput {
+    pub grid: Grid,
+    /// Broad cells per preview cell along each side.
+    pub factor: usize,
+    /// Mean tectonic (broad) height, m.
+    pub height: Vec<f32>,
+    /// Mean height above 0 m.
+    pub land: Vec<bool>,
+    /// Base level: not land, or on the grid's edge ring.
+    pub fixed: Vec<bool>,
+    /// Mean of the kept rate clamped at 0, m/Myr.
+    pub rate: Vec<f32>,
+    /// Geometric mean of the kept erodibility.
+    pub erodibility: Vec<f32>,
+    /// `SETTINGS` index from the coarse history cell under the centre.
+    pub setting: Vec<u8>,
+}
+
+impl PreviewInput {
+    /// Resamples `world`'s playable square to the preview grid of `p`.
+    ///
+    /// # Errors
+    ///
+    /// When the world kept no uplift (a legacy history).
+    pub fn from_world(world: &World, p: &PreviewParams) -> Result<PreviewInput, String> {
+        let [rate, erodibility, _] = world
+            .broad
+            .uplift
+            .as_ref()
+            .and_then(|u| u.present())
+            .ok_or("this world kept no uplift (legacy history): no preview")?;
+        let broad = &world.broad;
+        let geometry = &world.config.spec.geometry;
+        let cells = broad.spec.cells as usize;
+        let cb = broad.spec.cell_blocks;
+        let apron = (-broad.spec.origin / cb) as usize;
+        let playable = geometry.broad_cells() as usize;
+        let cell_m = cb as f64 * WORLD_METRES_PER_BLOCK;
+        let factor = ((p.grid_km * 1000.0 / cell_m).round() as usize).max(1);
+        let side = playable / factor;
+        let domain = geometry.domain_blocks;
+        let (ox, oz) = world.crop.offset_blocks;
+        let present = &world.history.present;
+        let hn = world.history.n;
+        // note: plan 1's mapping (`report::uplift::uplift_budget`): the coarse
+        // history cell under a block's position in the playable square.
+        let coarse = |p: usize, offset: i64| {
+            let span = factor as i64 * cb;
+            let block = p as i64 * span + span / 2 + offset;
+            (block.rem_euclid(domain) / COARSE_CELL_BLOCKS) as usize
+        };
+        let per_cell = (factor * factor) as f64;
+        let rows = par::map_ranges(side, |range| {
+            let mut out = Vec::with_capacity(range.len() * side);
+            for pz in range {
+                let crow = coarse(pz, oz) * hn;
+                for px in 0..side {
+                    let (mut h, mut u, mut lnk) = (0.0f64, 0.0f64, 0.0f64);
+                    for bz in 0..factor {
+                        let row = (apron + pz * factor + bz) * cells + apron + px * factor;
+                        for i in row..row + factor {
+                            h += f64::from(broad.height[i]);
+                            u += f64::from(rate[i].max(0.0));
+                            lnk += libm::log(f64::from(erodibility[i]).max(1e-3));
+                        }
+                    }
+                    let c = crow + coarse(px, ox);
+                    let setting = setting_of(present.orogeny_type[c], present.orogeny_age[c]);
+                    out.push((
+                        (h / per_cell) as f32,
+                        (u / per_cell) as f32,
+                        libm::exp(lnk / per_cell) as f32,
+                        setting as u8,
+                    ));
+                }
+            }
+            out
+        });
+        let grid = Grid {
+            width: side,
+            height: side,
+            spacing_m: factor as f64 * cell_m,
+        };
+        let height: Vec<f32> = rows.iter().map(|r| r.0).collect();
+        let land: Vec<bool> = height.iter().map(|&h| h > 0.0).collect();
+        let fixed = (0..side * side)
+            .map(|i| {
+                let (x, z) = (i % side, i / side);
+                !land[i] || x == 0 || z == 0 || x + 1 == side || z + 1 == side
+            })
+            .collect();
+        Ok(PreviewInput {
+            grid,
+            factor,
+            height,
+            land,
+            fixed,
+            rate: rows.iter().map(|r| r.1).collect(),
+            erodibility: rows.iter().map(|r| r.2).collect(),
+            setting: rows.iter().map(|r| r.3).collect(),
+        })
+    }
+
+    /// The rock uplift rate of every cell under `what_if`: the kept rate
+    /// (clamped at 0 again, for inputs built by hand), plus the background on craton and platform land, and
+    /// at least the floor on relict belts. 0 on base-level cells.
+    pub fn uplift(&self, what_if: &WhatIf) -> Vec<f32> {
+        (0..self.grid.cells())
+            .map(|i| {
+                if self.fixed[i] {
+                    return 0.0;
+                }
+                let mut u = f64::from(self.rate[i].max(0.0));
+                match usize::from(self.setting[i]) {
+                    CRATON => u += what_if.background_m_myr,
+                    RELICT => u = u.max(what_if.relict_floor_m_myr),
+                    _ => {}
+                }
+                u as f32
+            })
+            .collect()
+    }
+}
+
+/// The base erodibility `K` (m^(1 - 2m) / Myr) at which the reference
+/// active-belt basin, [`REF_BASIN_M`] long from a channel head one cell of
+/// `spacing_m` below the divide, reaches steady state in half of
+/// `interval_myr`: its n = 1 response time `integral dx / (K A(x)^m)` with
+/// Hack's law `A = HACK_KA x^HACK_H` (KINEMATIC-REPLAN 7.5: "K is set to
+/// match T").
+pub fn k_base_per_myr(interval_myr: f64, spacing_m: f64, m: f64) -> f64 {
+    let p = 1.0 - HACK_H * m;
+    let head = spacing_m.min(REF_BASIN_M);
+    let integral = if p.abs() < 1e-9 {
+        libm::log(REF_BASIN_M / head)
+    } else {
+        (libm::pow(REF_BASIN_M, p) - libm::pow(head, p)) / p
+    } / libm::pow(HACK_KA, m);
+    integral / (0.5 * interval_myr)
+}
+
+/// The odd box width, in cells, whose `SMOOTH_PASSES` passes at `spacing_m`
+/// have the full width at half maximum nearest `width_m`.
+pub fn smooth_box_cells(width_m: f64, spacing_m: f64) -> usize {
+    let fwhm = |w: usize| {
+        let cells2 = (w * w - 1) as f64;
+        2.354_820_045 * (SMOOTH_PASSES as f64 * cells2 / 12.0).sqrt() * spacing_m
+    };
+    let mut best = 1;
+    let mut w = 3;
+    while fwhm(w) <= 2.0 * width_m {
+        if (fwhm(w) - width_m).abs() < (fwhm(best) - width_m).abs() {
+            best = w;
+        }
+        w += 2;
+    }
+    best
+}
+
+/// One box pass of `box_cells` along every row of `values` (rows of
+/// `width`): each value the mean of the in-grid values in its window.
+fn box_rows(values: &[f64], width: usize, box_cells: usize) -> Vec<f64> {
+    let half = box_cells / 2;
+    let mut out = vec![0.0f64; values.len()];
+    par::fill_runs(
+        &mut out,
+        width,
+        || vec![0.0f64; width + 1],
+        |prefix, k, run| {
+            let row = &values[k * width..(k + 1) * width];
+            for (x, v) in row.iter().enumerate() {
+                prefix[x + 1] = prefix[x] + v;
+            }
+            for (x, o) in run.iter_mut().enumerate() {
+                let (lo, hi) = (x.saturating_sub(half), (x + half).min(width - 1));
+                *o = (prefix[hi + 1] - prefix[lo]) / (hi - lo + 1) as f64;
+            }
+        },
+    );
+    out
+}
+
+fn transpose(values: &[f64], width: usize, height: usize) -> Vec<f64> {
+    let mut out = vec![0.0f64; values.len()];
+    for z in 0..height {
+        for x in 0..width {
+            out[x * height + z] = values[z * width + x];
+        }
+    }
+    out
+}
+
+/// `values` smoothed by `SMOOTH_PASSES` passes of a `box_cells` box along
+/// both axes, renormalised at the grid's edge.
+pub fn smooth(grid: &Grid, values: &[f64], box_cells: usize) -> Vec<f64> {
+    let (w, h) = (grid.width, grid.height);
+    let mut v = values.to_vec();
+    for _ in 0..SMOOTH_PASSES {
+        v = box_rows(&v, w, box_cells);
+    }
+    let mut t = transpose(&v, w, h);
+    for _ in 0..SMOOTH_PASSES {
+        t = box_rows(&t, h, box_cells);
+    }
+    transpose(&t, h, w)
+}
+
+/// The pin-back correction of `eroded` to `body` on `land`: added to the
+/// eroded height on land, it makes the result smoothed by `smooth` equal to
+/// the body smoothed the same way (sea, where both agree, is untouched).
+/// `PIN_PASSES` passes of `c += smooth(body - (eroded + c))`; the residual
+/// left falls with each pass, fastest at the longest wavelengths.
+pub fn pin_back(
+    grid: &Grid,
+    body: &[f64],
+    eroded: &[f64],
+    land: &[bool],
+    box_cells: usize,
+) -> Vec<f64> {
+    let n = grid.cells();
+    let mut c = vec![0.0f64; n];
+    for _ in 0..PIN_PASSES {
+        let residual: Vec<f64> = (0..n)
+            .map(|i| {
+                if land[i] {
+                    body[i] - eroded[i] - c[i]
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let s = smooth(grid, &residual, box_cells);
+        for (ci, si) in c.iter_mut().zip(s) {
+            *ci += si;
+        }
+    }
+    c
+}
+
+/// The preview's numbers over one setting's land (or all land).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SettingPreview {
+    pub cells: usize,
+    /// Cells whose rate the what-if switches change.
+    pub touched: usize,
+    /// p50 and p90 of the rate the preview applies, m/Myr.
+    pub rate: [f32; 2],
+    /// Cells at the relief limit (steepest downhill step at
+    /// `AT_LIMIT_SHARE` of it or more) at the end of the run.
+    pub at_limit: usize,
+    /// p50 and p90 of the local relief over the 10 km window, m: of the
+    /// tectonic height and of the preview (after the pin-back).
+    pub relief_tectonic: [f32; 2],
+    pub relief_preview: [f32; 2],
+    /// p50 and p90 of the erosion over the interval (start plus uplift minus
+    /// the end, before the pin-back), m.
+    pub erosion: [f32; 2],
+    /// Share of the setting's erosion the relief limit did.
+    pub limit_share: f64,
+    /// p10, p50 and p90 of the pin-back correction, m.
+    pub correction: [f32; 3],
+    /// Cells draining at least `CHANNEL_MIN_CELLS` cells.
+    pub channel: usize,
+    /// Closed depressions (land cells below all eight neighbours) before and
+    /// after the pin-back, those the pin-back created, and of them on
+    /// channel cells.
+    pub pits_before: usize,
+    pub pits_after: usize,
+    pub pits_created: usize,
+    pub pits_created_channel: usize,
+    /// Receivers higher than their donors: before the pin-back (routed over
+    /// pits), created by it, and of those on channel cells.
+    pub reversed_before: usize,
+    pub reversed_created: usize,
+    pub reversed_created_channel: usize,
+    /// Land the pin-back puts at or below 0 m (shown as sea).
+    pub drowned: usize,
+    /// Land in the active class and, of it, at steady state.
+    pub active: usize,
+    pub active_steady: usize,
+}
+
+/// One preview run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Preview {
+    pub what_if: WhatIf,
+    /// Relief limit as a tangent, and the window it is measured over.
+    pub limit_slope: f64,
+    pub window_cells: usize,
+    pub k_base_per_myr: f64,
+    pub smooth_box_cells: usize,
+    /// The preview height after the pin-back (land), the tectonic height
+    /// (sea), m.
+    pub height: Vec<f32>,
+    /// Land heights at the end of the solver, before the pin-back, m.
+    pub eroded: Vec<f32>,
+    /// p90 over land of |smoothed result - smoothed body|, m.
+    pub pin_residual_p90: f32,
+    /// 1 where the pin-back created a pit, 2 where it created a reversed
+    /// reach, 3 both.
+    pub pin_marks: Vec<u8>,
+    pub all: SettingPreview,
+    pub settings: [SettingPreview; 6],
+}
+
+/// Nearest-rank quantiles of `values` (reordered); zeros when empty.
+fn quantiles<const N: usize>(values: &mut [f32], qs: [f64; N]) -> [f32; N] {
+    if values.is_empty() {
+        return [0.0; N];
+    }
+    qs.map(|q| {
+        let k = ((values.len() - 1) as f64 * q).round() as usize;
+        *values.select_nth_unstable_by(k, f32::total_cmp).1
+    })
+}
+
+/// Local relief of every land cell over the `window` x `window` cells
+/// around it (sea at 0 m), m.
+fn relief(grid: &Grid, z: &[f64], land: &[bool], window: usize) -> Vec<f32> {
+    let (w, h) = (grid.width, grid.height);
+    let half = window / 2;
+    (0..grid.cells())
+        .map(|i| {
+            if !land[i] {
+                return 0.0;
+            }
+            let (x, zz) = (i % w, i / w);
+            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            for nz in zz.saturating_sub(half)..=(zz + half).min(h - 1) {
+                for nx in x.saturating_sub(half)..=(x + half).min(w - 1) {
+                    let v = z[nz * w + nx];
+                    lo = lo.min(v);
+                    hi = hi.max(v);
+                }
+            }
+            (hi - lo) as f32
+        })
+        .collect()
+}
+
+/// Whether land cell `i` is below all its neighbours.
+fn is_pit(grid: &Grid, z: &[f64], i: usize) -> bool {
+    grid.neighbours(i).all(|(nb, _)| z[nb] > z[i])
+}
+
+/// Runs the preview on `input` with the solver settings of `p` and the
+/// switches `what_if`.
+pub fn run_preview(input: &PreviewInput, p: &PreviewParams, what_if: &WhatIf) -> Preview {
+    let grid = input.grid;
+    let n = grid.cells();
+    let uplift = input.uplift(what_if);
+    let base_uplift = input.uplift(&WhatIf::OFF);
+    let law = StreamPower {
+        k_per_myr: k_base_per_myr(p.interval_myr, grid.spacing_m, p.m),
+        m: p.m,
+        n: p.n,
+    };
+    let slope = erosion::limit_slope(p.relief_10km_m, RELIEF_WINDOW_M, grid.spacing_m);
+    let window = erosion::window_cells(RELIEF_WINDOW_M, grid.spacing_m);
+    let body: Vec<f64> = (0..n)
+        .map(|i| {
+            if input.land[i] {
+                f64::from(input.height[i])
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let out = erosion::run(
+        &grid,
+        &law,
+        &Forcing {
+            uplift_m_myr: &uplift,
+            erodibility: &input.erodibility,
+            fixed: &input.fixed,
+        },
+        &Schedule {
+            interval_myr: p.interval_myr,
+            steps: p.steps,
+        },
+        slope,
+        &body,
+    );
+    let eroded = &out.height;
+    let box_cells = smooth_box_cells(p.smooth_km * 1000.0, grid.spacing_m);
+    let c = pin_back(&grid, &body, eroded, &input.land, box_cells);
+    let pinned: Vec<f64> = (0..n)
+        .map(|i| if input.land[i] { eroded[i] + c[i] } else { 0.0 })
+        .collect();
+    let residual = {
+        let sr = smooth(&grid, &pinned, box_cells);
+        let sb = smooth(&grid, &body, box_cells);
+        let mut r: Vec<f32> = (0..n)
+            .filter(|&i| input.land[i])
+            .map(|i| (sr[i] - sb[i]).abs() as f32)
+            .collect();
+        quantiles(&mut r, [0.9])[0]
+    };
+    let relief_t = relief(&grid, &body, &input.land, window);
+    let relief_p = relief(&grid, &pinned, &input.land, window);
+    let channel_m2 = CHANNEL_MIN_CELLS * grid.spacing_m * grid.spacing_m;
+
+    #[derive(Default)]
+    struct Acc {
+        s: SettingPreview,
+        rate: Vec<f32>,
+        relief_t: Vec<f32>,
+        relief_p: Vec<f32>,
+        erosion: Vec<f32>,
+        correction: Vec<f32>,
+        eroded_sum: f64,
+        limit_sum: f64,
+    }
+    let mut acc: [Acc; 7] = Default::default();
+    let mut marks = vec![0u8; n];
+    let interval = p.interval_myr;
+    for i in (0..n).filter(|&i| input.land[i]) {
+        let u = uplift[i];
+        let erosion_m = body[i] + f64::from(u) * interval - eroded[i];
+        let channel = out.area_m2[i] >= channel_m2;
+        let mut flags = SettingPreview {
+            touched: usize::from(u != base_uplift[i]),
+            ..SettingPreview::default()
+        };
+        let free = !input.fixed[i];
+        if free {
+            let steepest = grid
+                .neighbours(i)
+                .map(|(nb, d)| (eroded[i] - eroded[nb]) / d)
+                .fold(f64::NEG_INFINITY, f64::max);
+            flags.at_limit = usize::from(steepest >= AT_LIMIT_SHARE * slope);
+            let (before, after) = (is_pit(&grid, eroded, i), is_pit(&grid, &pinned, i));
+            flags.pits_before = usize::from(before);
+            flags.pits_after = usize::from(after);
+            flags.pits_created = usize::from(after && !before);
+            flags.pits_created_channel = usize::from(after && !before && channel);
+            let r = out.routing.receiver[i] as usize;
+            if r != i {
+                let up_before = eroded[r] > eroded[i];
+                let up_after = pinned[r] > pinned[i];
+                flags.reversed_before = usize::from(up_before);
+                flags.reversed_created = usize::from(up_after && !up_before);
+                flags.reversed_created_channel = usize::from(up_after && !up_before && channel);
+            }
+            if u >= ACTIVE_FLOOR_M_MYR {
+                flags.active = 1;
+                flags.active_steady =
+                    usize::from(out.last_erosion_m_myr[i] >= STEADY_SHARE * f64::from(u));
+            }
+        }
+        flags.channel = usize::from(channel);
+        flags.drowned = usize::from(pinned[i] <= 0.0);
+        marks[i] = u8::from(flags.pits_created == 1) | (u8::from(flags.reversed_created == 1) << 1);
+        for k in [0, 1 + usize::from(input.setting[i])] {
+            let a = &mut acc[k];
+            let s = &mut a.s;
+            s.cells += 1;
+            s.touched += flags.touched;
+            s.at_limit += flags.at_limit;
+            s.channel += flags.channel;
+            s.pits_before += flags.pits_before;
+            s.pits_after += flags.pits_after;
+            s.pits_created += flags.pits_created;
+            s.pits_created_channel += flags.pits_created_channel;
+            s.reversed_before += flags.reversed_before;
+            s.reversed_created += flags.reversed_created;
+            s.reversed_created_channel += flags.reversed_created_channel;
+            s.drowned += flags.drowned;
+            s.active += flags.active;
+            s.active_steady += flags.active_steady;
+            a.rate.push(u);
+            a.relief_t.push(relief_t[i]);
+            a.relief_p.push(relief_p[i]);
+            a.erosion.push(erosion_m as f32);
+            a.correction.push(c[i] as f32);
+            a.eroded_sum += erosion_m.max(0.0);
+            a.limit_sum += out.limit_removed_m[i];
+        }
+    }
+    let finish = |mut a: Acc| {
+        let mut s = a.s;
+        s.rate = quantiles(&mut a.rate, [0.5, 0.9]);
+        s.relief_tectonic = quantiles(&mut a.relief_t, [0.5, 0.9]);
+        s.relief_preview = quantiles(&mut a.relief_p, [0.5, 0.9]);
+        s.erosion = quantiles(&mut a.erosion, [0.5, 0.9]);
+        s.correction = quantiles(&mut a.correction, [0.1, 0.5, 0.9]);
+        s.limit_share = if a.eroded_sum > 0.0 {
+            (a.limit_sum / a.eroded_sum).min(1.0)
+        } else {
+            0.0
+        };
+        s
+    };
+    let mut it = acc.into_iter().map(finish);
+    let all = it.next().unwrap_or_default();
+    let settings: [SettingPreview; 6] = std::array::from_fn(|_| it.next().unwrap_or_default());
+    debug_assert_eq!(SETTINGS.len(), settings.len());
+    Preview {
+        what_if: *what_if,
+        limit_slope: slope,
+        window_cells: window,
+        k_base_per_myr: law.k_per_myr,
+        smooth_box_cells: box_cells,
+        height: (0..n)
+            .map(|i| {
+                if input.land[i] {
+                    pinned[i] as f32
+                } else {
+                    input.height[i]
+                }
+            })
+            .collect(),
+        eroded: eroded.iter().map(|&v| v as f32).collect(),
+        pin_residual_p90: residual,
+        pin_marks: marks,
+        all,
+        settings,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A synthetic island on a `side` grid at 3.2 km: a broad dome with a
+    /// short ridge, a belt of each setting in bands.
+    fn island(side: usize) -> PreviewInput {
+        let grid = Grid {
+            width: side,
+            height: side,
+            spacing_m: 3200.0,
+        };
+        let c = side as f64 / 2.0;
+        let height: Vec<f32> = (0..side * side)
+            .map(|i| {
+                let (x, z) = ((i % side) as f64, (i / side) as f64);
+                let (dx, dz) = (x - c, z - c);
+                let r = (dx * dx + dz * dz).sqrt();
+                let dome = 1800.0 - 60.0 * r;
+                let ridge = 900.0 * libm::cos(x * 0.9) * libm::cos(z * 0.4);
+                (dome + ridge.max(0.0)) as f32
+            })
+            .collect();
+        let land: Vec<bool> = height.iter().map(|&h| h > 0.0).collect();
+        let fixed = (0..side * side)
+            .map(|i| {
+                let (x, z) = (i % side, i / side);
+                !land[i] || x == 0 || z == 0 || x + 1 == side || z + 1 == side
+            })
+            .collect();
+        let setting: Vec<u8> = (0..side * side)
+            .map(|i| ((i % side) * 6 / side) as u8)
+            .collect();
+        let rate = setting
+            .iter()
+            .map(|&s| [1500.0, 300.0, 0.0, 20.0, 0.0, 15.0][usize::from(s)])
+            .collect();
+        PreviewInput {
+            grid,
+            factor: 4,
+            height,
+            land,
+            fixed,
+            rate,
+            erodibility: (0..side * side)
+                .map(|i| 0.5 + (i % 7) as f32 * 0.25)
+                .collect(),
+            setting,
+        }
+    }
+
+    #[test]
+    fn the_base_erodibility_matches_half_the_interval() {
+        // The reference basin's response time at that K is T / 2.
+        let k = k_base_per_myr(10.0, 3200.0, 0.5);
+        assert!((0.85..0.95).contains(&k), "K {k}");
+        assert!((k_base_per_myr(20.0, 3200.0, 0.5) - k / 2.0).abs() < 1e-12);
+        assert_eq!(smooth_box_cells(40_000.0, 3200.0), 11);
+    }
+
+    #[test]
+    fn the_pin_back_leaves_the_smoothed_height_equal_to_the_body() {
+        let input = island(96);
+        let grid = input.grid;
+        let n = grid.cells();
+        let body: Vec<f64> = (0..n)
+            .map(|i| {
+                if input.land[i] {
+                    f64::from(input.height[i])
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        // An eroded surface lower by a long-wavelength bowl (400 km) and a
+        // short ripple.
+        let eroded: Vec<f64> = (0..n)
+            .map(|i| {
+                if !input.land[i] {
+                    return 0.0;
+                }
+                let (x, z) = ((i % 96) as f64 * 3.2, (i / 96) as f64 * 3.2);
+                let long = 300.0 * (1.0 + libm::cos(x * std::f64::consts::TAU / 400.0));
+                let short = 80.0 * libm::sin(z * std::f64::consts::TAU / 9.6);
+                body[i] - long - short
+            })
+            .collect();
+        let all_land = vec![true; n];
+        let box_cells = smooth_box_cells(40_000.0, grid.spacing_m);
+        // Everything land: the pinned smoothed height equals the body's to
+        // well under 1 % of the long-wavelength difference (600 m).
+        let land_body: Vec<f64> = (0..n)
+            .map(|i| {
+                let (x, z) = ((i % 96) as f64 * 3.2, (i / 96) as f64 * 3.2);
+                1000.0 + 10.0 * x - 5.0 * z
+            })
+            .collect();
+        let land_eroded: Vec<f64> = (0..n)
+            .map(|i| {
+                let (x, z) = ((i % 96) as f64 * 3.2, (i / 96) as f64 * 3.2);
+                land_body[i]
+                    - 300.0 * (1.0 + libm::cos(x * std::f64::consts::TAU / 400.0))
+                    - 80.0 * libm::sin(z * std::f64::consts::TAU / 9.6)
+            })
+            .collect();
+        let c = pin_back(&grid, &land_body, &land_eroded, &all_land, box_cells);
+        let pinned: Vec<f64> = land_eroded.iter().zip(&c).map(|(e, c)| e + c).collect();
+        let (sp, sb) = (
+            smooth(&grid, &pinned, box_cells),
+            smooth(&grid, &land_body, box_cells),
+        );
+        let worst = sp
+            .iter()
+            .zip(&sb)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max);
+        assert!(worst < 6.0, "smoothed result off the body by {worst} m");
+        // The short ripple survives the pin-back.
+        let ripple = (0..n)
+            .map(|i| (pinned[i] - land_body[i]).abs())
+            .fold(0.0, f64::max);
+        assert!(ripple > 40.0);
+        // On the island the correction stays on land and narrows the gap.
+        let c = pin_back(&grid, &body, &eroded, &input.land, box_cells);
+        let pinned: Vec<f64> = (0..n)
+            .map(|i| if input.land[i] { eroded[i] + c[i] } else { 0.0 })
+            .collect();
+        let gap = |a: &[f64]| {
+            let s = smooth(&grid, a, box_cells);
+            let sb = smooth(&grid, &body, box_cells);
+            (0..n)
+                .filter(|&i| input.land[i])
+                .map(|i| (s[i] - sb[i]).abs())
+                .fold(0.0, f64::max)
+        };
+        assert!(gap(&pinned) < 0.1 * gap(&eroded));
+    }
+
+    #[test]
+    fn one_and_many_threads_give_identical_previews() {
+        let input = island(80);
+        let p = PreviewParams {
+            steps: 12,
+            ..PreviewParams::default()
+        };
+        let what_if = WhatIf {
+            background_m_myr: BACKGROUND_ON_M_MYR,
+            relict_floor_m_myr: RELICT_FLOOR_ON_M_MYR,
+        };
+        crate::par::set_threads(1);
+        let one = run_preview(&input, &p, &what_if);
+        crate::par::set_threads(4);
+        let many = run_preview(&input, &p, &what_if);
+        crate::par::set_threads(1);
+        let bytes = |v: &Preview| -> Vec<u8> {
+            v.height
+                .iter()
+                .chain(&v.eroded)
+                .flat_map(|h| h.to_le_bytes())
+                .collect()
+        };
+        assert_eq!(bytes(&one), bytes(&many));
+        assert_eq!(one, many);
+        assert_eq!(what_if.name(), "both");
+        // The switches touch craton and relict land only.
+        assert!(one.settings[CRATON].touched > 0);
+        assert_eq!(one.settings[0].touched, 0);
+        assert!(one.all.cells > 0 && one.all.at_limit > 0);
+    }
+
+    #[test]
+    fn negative_rates_clamp_and_the_switches_lift_only_their_settings() {
+        let mut input = island(24);
+        // Rift floors carry negative rates; the preview clamps them at 0.
+        input.rate.iter_mut().for_each(|r| *r -= 100.0);
+        let both = WhatIf {
+            background_m_myr: 12.25,
+            relict_floor_m_myr: 50.0,
+        };
+        let u = input.uplift(&both);
+        for i in (0..input.grid.cells()).filter(|&i| !input.fixed[i]) {
+            assert!(u[i] >= 0.0);
+            match usize::from(input.setting[i]) {
+                CRATON => assert!((u[i] - input.rate[i].max(0.0) - 12.25).abs() < 1e-4),
+                RELICT => assert!(u[i] >= 50.0),
+                _ => assert_eq!(u[i], input.rate[i].max(0.0)),
+            }
+        }
+        let p = PreviewParams::default();
+        assert_eq!(p.validate(), Ok(()));
+        assert!(
+            PreviewParams {
+                steps: 0,
+                ..p.clone()
+            }
+            .validate()
+            .is_err()
+        );
+    }
+}

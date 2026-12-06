@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub mod column;
 pub mod continent;
 pub mod determinism;
+pub mod erosion;
 pub mod grid;
 pub mod hash;
 pub mod mapfile;

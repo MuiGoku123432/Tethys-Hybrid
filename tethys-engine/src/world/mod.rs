@@ -20,6 +20,7 @@ pub mod cut;
 pub mod cut_rule;
 pub mod files;
 pub mod inputs;
+pub mod preview;
 pub mod sample;
 pub mod seas;
 pub mod session;
