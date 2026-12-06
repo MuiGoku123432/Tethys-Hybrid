@@ -18,6 +18,7 @@
 
 pub mod cut;
 pub mod cut_rule;
+pub mod erodibility;
 pub mod files;
 pub mod inputs;
 pub mod preview;

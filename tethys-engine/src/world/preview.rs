@@ -37,13 +37,15 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::erosion::{self, Forcing, Grid, Schedule, StreamPower};
+use crate::erosion::{self, Forcing, Grid, Outcome, Schedule, StreamPower};
 use crate::par;
 use crate::params::{
     COARSE_CELL_BLOCKS, Overrides, ParamError, WORLD_METRES_PER_BLOCK, resolve_section,
 };
 use crate::report::uplift::{SETTINGS, setting_of};
+use crate::stages::tectonics::history::EventKind;
 use crate::world::World;
+use crate::world::uplift_epochs::ACTIVE_EPOCH_MYR;
 
 /// The world-only override section of the preview.
 pub const PREVIEW_SECTION: &str = "preview";
@@ -76,7 +78,9 @@ pub const STEADY_SHARE: f64 = 0.9;
 pub const AT_LIMIT_SHARE: f64 = 0.99;
 /// The active class's floor, m/Myr.
 pub const ACTIVE_FLOOR_M_MYR: f32 = 1000.0;
-/// `SETTINGS` index of craton or platform land, and of relict belts.
+/// `SETTINGS` index of collision land (in contact), of craton or platform
+/// land, and of relict belts.
+pub const COLLISION: usize = 0;
 pub const CRATON: usize = 4;
 pub const RELICT: usize = 5;
 
@@ -102,6 +106,9 @@ pub struct PreviewParams {
     pub background_m_per_myr: f64,
     /// What-if: relict belts raised to at least this rate, m/Myr; 0 off.
     pub relict_floor_m_per_myr: f64,
+    /// Longer-interval what-if (`run_preview_long`): the step before the
+    /// last `interval_myr`, Myr.
+    pub long_step_myr: f64,
 }
 
 impl Default for PreviewParams {
@@ -116,6 +123,7 @@ impl Default for PreviewParams {
             smooth_km: 40.0,
             background_m_per_myr: 0.0,
             relict_floor_m_per_myr: 0.0,
+            long_step_myr: 1.0,
         }
     }
 }
@@ -169,6 +177,11 @@ impl PreviewParams {
             "relict_floor_m_per_myr",
             (0.0..=5000.0).contains(&self.relict_floor_m_per_myr),
             "in 0..=5000",
+        )?;
+        check(
+            "long_step_myr",
+            self.long_step_myr > 0.0 && self.long_step_myr <= 10.0,
+            "in (0, 10]",
         )
     }
 }
@@ -225,6 +238,13 @@ pub struct PreviewInput {
     pub erodibility: Vec<f32>,
     /// `SETTINGS` index from the coarse history cell under the centre.
     pub setting: Vec<u8>,
+    /// Time in contact of the collision episode still in contact that the
+    /// coarse history cell under the centre belongs to, Myr (plan 1's creep
+    /// lines); negative off such episodes.
+    pub contact_myr: Vec<f32>,
+    /// Cells on a suture (at least half of their broad cells weakened as
+    /// one, `world::erodibility`), for the valley count; none unless set.
+    pub suture: Vec<bool>,
 }
 
 impl PreviewInput {
@@ -234,12 +254,35 @@ impl PreviewInput {
     ///
     /// When the world kept no uplift (a legacy history).
     pub fn from_world(world: &World, p: &PreviewParams) -> Result<PreviewInput, String> {
-        let [rate, erodibility, _] = world
+        Self::from_world_with(world, p, None)
+    }
+
+    /// [`PreviewInput::from_world`] with the erodibility `k` over the whole
+    /// broad grid (the kept uplift's layout) in place of the kept one, when
+    /// given (`world::erodibility::classes`).
+    ///
+    /// # Errors
+    ///
+    /// When the world kept no uplift (a legacy history), or `k` is not over
+    /// the broad grid.
+    pub fn from_world_with(
+        world: &World,
+        p: &PreviewParams,
+        k: Option<&[f32]>,
+    ) -> Result<PreviewInput, String> {
+        let [rate, kept, _] = world
             .broad
             .uplift
             .as_ref()
             .and_then(|u| u.present())
             .ok_or("this world kept no uplift (legacy history): no preview")?;
+        let erodibility = match k {
+            Some(k) if k.len() != kept.len() => {
+                return Err("the erodibility is not over the broad grid".to_owned());
+            }
+            Some(k) => k,
+            None => kept.as_slice(),
+        };
         let broad = &world.broad;
         let geometry = &world.config.spec.geometry;
         let cells = broad.spec.cells as usize;
@@ -253,6 +296,19 @@ impl PreviewInput {
         let (ox, oz) = world.crop.offset_blocks;
         let present = &world.history.present;
         let hn = world.history.n;
+        // Time in contact of every collision episode still in contact on the
+        // history's last step, by event id (`report::uplift::uplift_budget`).
+        let h = &world.history;
+        let dt = h.t_end_myr / h.steps.max(1) as f64;
+        let mut contact = vec![-1.0f32; usize::from(u16::MAX) + 1];
+        for e in h
+            .events
+            .iter()
+            .filter(|e| e.kind == EventKind::Collision && e.t_end_myr >= h.t_end_myr - 0.5 * dt)
+        {
+            contact[usize::from(e.id)] = (h.t_end_myr - e.t_start_myr) as f32;
+        }
+        let collision = EventKind::Collision.code();
         // note: plan 1's mapping (`report::uplift::uplift_budget`): the coarse
         // history cell under a block's position in the playable square.
         let coarse = |p: usize, offset: i64| {
@@ -277,11 +333,17 @@ impl PreviewInput {
                     }
                     let c = crow + coarse(px, ox);
                     let setting = setting_of(present.orogeny_type[c], present.orogeny_age[c]);
+                    let contact_myr = if present.orogeny_type[c] == collision {
+                        contact[usize::from(present.event_id[c])]
+                    } else {
+                        -1.0
+                    };
                     out.push((
                         (h / per_cell) as f32,
                         (u / per_cell) as f32,
                         libm::exp(lnk / per_cell) as f32,
                         setting as u8,
+                        contact_myr,
                     ));
                 }
             }
@@ -309,6 +371,8 @@ impl PreviewInput {
             rate: rows.iter().map(|r| r.1).collect(),
             erodibility: rows.iter().map(|r| r.2).collect(),
             setting: rows.iter().map(|r| r.3).collect(),
+            contact_myr: rows.iter().map(|r| r.4).collect(),
+            suture: vec![false; side * side],
         })
     }
 
@@ -489,12 +553,34 @@ pub struct SettingPreview {
     /// Land in the active class and, of it, at steady state.
     pub active: usize,
     pub active_steady: usize,
+    /// p50 and p90 of the rate over the erodibility, m/Myr, and its mean.
+    pub u_over_k: [f32; 2],
+    pub u_over_k_mean: f64,
+    /// Spearman rank correlation of U/K and the preview's 10 km relief over
+    /// the setting's uplifted land (rate above 0, off base level); 0 with
+    /// fewer than 3 such cells.
+    pub uk_relief_rho: f64,
+    /// Cells in the lowest third of their 10 km window's range (after the
+    /// pin-back): valleys at the window's scale.
+    pub low_third: usize,
+    /// Suture cells (`PreviewInput::suture`) and, of them, in the lowest
+    /// third.
+    pub suture: usize,
+    pub suture_low_third: usize,
 }
 
 /// One preview run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Preview {
     pub what_if: WhatIf,
+    /// The interval run, Myr, its steps, and the solver calls they took (a
+    /// longer-interval run splits its steps where cells switch on).
+    pub interval_myr: f64,
+    pub steps: u32,
+    pub segments: usize,
+    /// p50 and p90 of the erosion rate (erosion over the interval) on craton
+    /// and platform land with no uplift, m/Myr: quiet rock.
+    pub quiet_m_myr: [f32; 2],
     /// Relief limit as a tangent, and the window it is measured over.
     pub limit_slope: f64,
     pub window_cells: usize,
@@ -515,6 +601,46 @@ pub struct Preview {
 }
 
 /// Nearest-rank quantiles of `values` (reordered); zeros when empty.
+/// Ranks of `values` from 1, ties given their mean rank.
+fn ranks(values: &[f32]) -> Vec<f64> {
+    let mut order: Vec<usize> = (0..values.len()).collect();
+    order.sort_by(|&a, &b| values[a].total_cmp(&values[b]).then(a.cmp(&b)));
+    let mut r = vec![0.0f64; values.len()];
+    let mut i = 0;
+    while i < order.len() {
+        let mut j = i;
+        while j + 1 < order.len() && values[order[j + 1]] == values[order[i]] {
+            j += 1;
+        }
+        for &k in &order[i..=j] {
+            r[k] = (i + j) as f64 / 2.0 + 1.0;
+        }
+        i = j + 1;
+    }
+    r
+}
+
+/// Spearman rank correlation of `x` and `y`; 0 with fewer than 3 pairs or
+/// a constant side.
+fn spearman(x: &[f32], y: &[f32]) -> f64 {
+    if x.len() < 3 {
+        return 0.0;
+    }
+    let (rx, ry) = (ranks(x), ranks(y));
+    let mean = (x.len() as f64 + 1.0) / 2.0;
+    let (mut sxy, mut sxx, mut syy) = (0.0, 0.0, 0.0);
+    for (a, b) in rx.iter().zip(&ry) {
+        sxy += (a - mean) * (b - mean);
+        sxx += (a - mean) * (a - mean);
+        syy += (b - mean) * (b - mean);
+    }
+    if sxx > 0.0 && syy > 0.0 {
+        sxy / (sxx * syy).sqrt()
+    } else {
+        0.0
+    }
+}
+
 fn quantiles<const N: usize>(values: &mut [f32], qs: [f64; N]) -> [f32; N] {
     if values.is_empty() {
         return [0.0; N];
@@ -558,25 +684,10 @@ fn is_pit(grid: &Grid, z: &[f64], i: usize) -> bool {
 /// switches `what_if`.
 pub fn run_preview(input: &PreviewInput, p: &PreviewParams, what_if: &WhatIf) -> Preview {
     let grid = input.grid;
-    let n = grid.cells();
     let uplift = input.uplift(what_if);
-    let base_uplift = input.uplift(&WhatIf::OFF);
-    let law = StreamPower {
-        k_per_myr: k_base_per_myr(p.interval_myr, grid.spacing_m, p.m),
-        m: p.m,
-        n: p.n,
-    };
+    let law = law_of(p, &grid);
     let slope = erosion::limit_slope(p.relief_10km_m, RELIEF_WINDOW_M, grid.spacing_m);
-    let window = erosion::window_cells(RELIEF_WINDOW_M, grid.spacing_m);
-    let body: Vec<f64> = (0..n)
-        .map(|i| {
-            if input.land[i] {
-                f64::from(input.height[i])
-            } else {
-                0.0
-            }
-        })
-        .collect();
+    let body = body_of(input);
     let out = erosion::run(
         &grid,
         &law,
@@ -592,23 +703,258 @@ pub fn run_preview(input: &PreviewInput, p: &PreviewParams, what_if: &WhatIf) ->
         slope,
         &body,
     );
+    let total_m = uplift
+        .iter()
+        .map(|&u| f64::from(u) * p.interval_myr)
+        .collect();
+    measure(
+        input,
+        p,
+        what_if,
+        Solved {
+            uplift,
+            total_m,
+            body,
+            out,
+            k_per_myr: law.k_per_myr,
+            slope,
+            interval_myr: p.interval_myr,
+            steps: p.steps,
+            segments: 1,
+        },
+    )
+}
+
+/// The incision law of `p` on `grid`, its base K matched to `p`'s interval
+/// (`k_base_per_myr`).
+fn law_of(p: &PreviewParams, grid: &Grid) -> StreamPower {
+    StreamPower {
+        k_per_myr: k_base_per_myr(p.interval_myr, grid.spacing_m, p.m),
+        m: p.m,
+        n: p.n,
+    }
+}
+
+/// The tectonic height on land, 0 m at sea: the body the solver starts from.
+fn body_of(input: &PreviewInput) -> Vec<f64> {
+    (0..input.grid.cells())
+        .map(|i| {
+            if input.land[i] {
+                f64::from(input.height[i])
+            } else {
+                0.0
+            }
+        })
+        .collect()
+}
+
+/// The time before the present from which each cell's rate applies in a
+/// run of `interval_myr` (the longer-interval what-if, DEC-P25-19), Myr.
+/// Land outside active belts takes its rate over the whole interval. An
+/// active belt (collision land still in contact, `setting` collision, or a
+/// cell whose rate is in the active class) takes it only over its own active
+/// time: the last min(interval, its episode's time in contact) when it lies
+/// in a collision episode still in contact (`contact_myr`), else the last
+/// `ACTIVE_EPOCH_MYR` (the kept epoch); no uplift before.
+pub fn on_time_myr(input: &PreviewInput, uplift: &[f32], interval_myr: f64) -> Vec<f64> {
+    (0..input.grid.cells())
+        .map(|i| {
+            let active =
+                usize::from(input.setting[i]) == COLLISION || uplift[i] >= ACTIVE_FLOOR_M_MYR;
+            if !active {
+                return interval_myr;
+            }
+            let own = if input.contact_myr[i] >= 0.0 {
+                f64::from(input.contact_myr[i])
+            } else {
+                f64::from(ACTIVE_EPOCH_MYR)
+            };
+            own.min(interval_myr)
+        })
+        .collect()
+}
+
+/// The longer-interval what-if (DEC-P25-19, preview only): uplift and
+/// erosion over `interval_myr` (longer than `p.interval_myr`), each cell's
+/// rate applied from its `on_time_myr`. Erodibility is held at the base
+/// run's: the base K stays matched to `p.interval_myr`, not to the longer
+/// interval (`k_base_per_myr` scales with the interval and would cancel the
+/// what-if). Steps: the last `p.interval_myr` in `p.steps` steps as the
+/// base run, the time before it in equal steps of at most
+/// `p.long_step_myr`. Each cell's switch-on time is snapped to the nearest
+/// step boundary, and the solver runs once per stretch of steps over which
+/// no cell switches on (`Preview::segments`), each from the last one's
+/// heights.
+pub fn run_preview_long(
+    input: &PreviewInput,
+    p: &PreviewParams,
+    what_if: &WhatIf,
+    interval_myr: f64,
+) -> Preview {
+    let grid = input.grid;
+    let n = grid.cells();
+    let uplift = input.uplift(what_if);
+    let law = law_of(p, &grid);
+    let slope = erosion::limit_slope(p.relief_10km_m, RELIEF_WINDOW_M, grid.spacing_m);
+    let body = body_of(input);
+    let fine = p.interval_myr.min(interval_myr);
+    let early = interval_myr - fine;
+    let early_steps = if early > 0.0 {
+        libm::ceil(early / p.long_step_myr - 1e-9).max(1.0) as usize
+    } else {
+        0
+    };
+    let fine_steps = p.steps.max(1) as usize;
+    // Step boundaries in Myr before the present, from the interval to 0.
+    let mut bounds: Vec<f64> = (0..early_steps)
+        .map(|k| interval_myr - early * k as f64 / early_steps as f64)
+        .collect();
+    bounds.extend((0..fine_steps).map(|k| fine - fine * k as f64 / fine_steps as f64));
+    bounds.push(0.0);
+    let total_steps = early_steps + fine_steps;
+    // The first step each cell is uplifted in: its switch-on time snapped to
+    // the nearest boundary.
+    let on = on_time_myr(input, &uplift, interval_myr);
+    let first: Vec<usize> = on
+        .iter()
+        .map(|&t| {
+            let mut best = 0;
+            for (k, &b) in bounds.iter().enumerate() {
+                if (b - t).abs() < (bounds[best] - t).abs() {
+                    best = k;
+                }
+            }
+            best
+        })
+        .collect();
+    let mut breaks: Vec<usize> = first.clone();
+    breaks.extend([0, early_steps, total_steps]);
+    breaks.sort_unstable();
+    breaks.dedup();
+    let mut z = body.clone();
+    let mut removed = vec![0.0f64; n];
+    let mut last: Option<Outcome> = None;
+    let mut segments = 0;
+    for pair in breaks.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if a >= b || b > total_steps {
+            continue;
+        }
+        let seg_uplift: Vec<f32> = (0..n)
+            .map(|i| if first[i] <= a { uplift[i] } else { 0.0 })
+            .collect();
+        let out = erosion::run(
+            &grid,
+            &law,
+            &Forcing {
+                uplift_m_myr: &seg_uplift,
+                erodibility: &input.erodibility,
+                fixed: &input.fixed,
+            },
+            &Schedule {
+                interval_myr: bounds[a] - bounds[b],
+                steps: (b - a) as u32,
+            },
+            slope,
+            &z,
+        );
+        for (r, o) in removed.iter_mut().zip(&out.limit_removed_m) {
+            *r += o;
+        }
+        z.clone_from(&out.height);
+        last = Some(out);
+        segments += 1;
+    }
+    let mut out = last.expect("a run has at least one step");
+    out.limit_removed_m = removed;
+    let total_m = (0..n)
+        .map(|i| f64::from(uplift[i]) * bounds[first[i].min(total_steps)])
+        .collect();
+    measure(
+        input,
+        p,
+        what_if,
+        Solved {
+            uplift,
+            total_m,
+            body,
+            out,
+            k_per_myr: law.k_per_myr,
+            slope,
+            interval_myr,
+            steps: total_steps as u32,
+            segments,
+        },
+    )
+}
+
+/// One solved run, for `measure`.
+struct Solved {
+    /// The rate applied (in the last step), m/Myr.
+    uplift: Vec<f32>,
+    /// Uplift over the run, m.
+    total_m: Vec<f64>,
+    body: Vec<f64>,
+    out: Outcome,
+    k_per_myr: f64,
+    slope: f64,
+    interval_myr: f64,
+    steps: u32,
+    segments: usize,
+}
+
+/// Whether each land cell lies in the lowest third of its `window` x
+/// `window` cells' range of `z`.
+fn low_third(grid: &Grid, z: &[f64], land: &[bool], window: usize) -> Vec<bool> {
+    let (w, h) = (grid.width, grid.height);
+    let half = window / 2;
+    (0..grid.cells())
+        .map(|i| {
+            if !land[i] {
+                return false;
+            }
+            let (x, zz) = (i % w, i / w);
+            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            for nz in zz.saturating_sub(half)..=(zz + half).min(h - 1) {
+                for nx in x.saturating_sub(half)..=(x + half).min(w - 1) {
+                    let v = z[nz * w + nx];
+                    lo = lo.min(v);
+                    hi = hi.max(v);
+                }
+            }
+            hi > lo && 3.0 * (z[i] - lo) < hi - lo
+        })
+        .collect()
+}
+
+/// The pin-back, relief and per-setting numbers of a solved run.
+fn measure(input: &PreviewInput, p: &PreviewParams, what_if: &WhatIf, s: Solved) -> Preview {
+    let grid = input.grid;
+    let n = grid.cells();
+    let uplift = &s.uplift;
+    let base_uplift = input.uplift(&WhatIf::OFF);
+    let slope = s.slope;
+    let window = erosion::window_cells(RELIEF_WINDOW_M, grid.spacing_m);
+    let body = &s.body;
+    let out = &s.out;
     let eroded = &out.height;
     let box_cells = smooth_box_cells(p.smooth_km * 1000.0, grid.spacing_m);
-    let c = pin_back(&grid, &body, eroded, &input.land, box_cells);
+    let c = pin_back(&grid, body, eroded, &input.land, box_cells);
     let pinned: Vec<f64> = (0..n)
         .map(|i| if input.land[i] { eroded[i] + c[i] } else { 0.0 })
         .collect();
     let residual = {
         let sr = smooth(&grid, &pinned, box_cells);
-        let sb = smooth(&grid, &body, box_cells);
+        let sb = smooth(&grid, body, box_cells);
         let mut r: Vec<f32> = (0..n)
             .filter(|&i| input.land[i])
             .map(|i| (sr[i] - sb[i]).abs() as f32)
             .collect();
         quantiles(&mut r, [0.9])[0]
     };
-    let relief_t = relief(&grid, &body, &input.land, window);
+    let relief_t = relief(&grid, body, &input.land, window);
     let relief_p = relief(&grid, &pinned, &input.land, window);
+    let low = low_third(&grid, &pinned, &input.land, window);
     let channel_m2 = CHANNEL_MIN_CELLS * grid.spacing_m * grid.spacing_m;
 
     #[derive(Default)]
@@ -619,15 +965,23 @@ pub fn run_preview(input: &PreviewInput, p: &PreviewParams, what_if: &WhatIf) ->
         relief_p: Vec<f32>,
         erosion: Vec<f32>,
         correction: Vec<f32>,
+        u_over_k: Vec<f32>,
+        u_over_k_sum: f64,
+        uplifted_uk: Vec<f32>,
+        uplifted_relief: Vec<f32>,
         eroded_sum: f64,
         limit_sum: f64,
     }
     let mut acc: [Acc; 7] = Default::default();
     let mut marks = vec![0u8; n];
-    let interval = p.interval_myr;
+    let mut quiet: Vec<f32> = Vec::new();
     for i in (0..n).filter(|&i| input.land[i]) {
         let u = uplift[i];
-        let erosion_m = body[i] + f64::from(u) * interval - eroded[i];
+        let erosion_m = body[i] + s.total_m[i] - eroded[i];
+        if usize::from(input.setting[i]) == CRATON && s.total_m[i] == 0.0 {
+            quiet.push((erosion_m / s.interval_myr) as f32);
+        }
+        let uk = u / input.erodibility[i].max(1e-3);
         let channel = out.area_m2[i] >= channel_m2;
         let mut flags = SettingPreview {
             touched: usize::from(u != base_uplift[i]),
@@ -679,6 +1033,15 @@ pub fn run_preview(input: &PreviewInput, p: &PreviewParams, what_if: &WhatIf) ->
             s.drowned += flags.drowned;
             s.active += flags.active;
             s.active_steady += flags.active_steady;
+            s.low_third += usize::from(low[i]);
+            s.suture += usize::from(input.suture[i]);
+            s.suture_low_third += usize::from(input.suture[i] && low[i]);
+            a.u_over_k.push(uk);
+            a.u_over_k_sum += f64::from(uk);
+            if u > 0.0 && free {
+                a.uplifted_uk.push(uk);
+                a.uplifted_relief.push(relief_p[i]);
+            }
             a.rate.push(u);
             a.relief_t.push(relief_t[i]);
             a.relief_p.push(relief_p[i]);
@@ -695,6 +1058,9 @@ pub fn run_preview(input: &PreviewInput, p: &PreviewParams, what_if: &WhatIf) ->
         s.relief_preview = quantiles(&mut a.relief_p, [0.5, 0.9]);
         s.erosion = quantiles(&mut a.erosion, [0.5, 0.9]);
         s.correction = quantiles(&mut a.correction, [0.1, 0.5, 0.9]);
+        s.u_over_k = quantiles(&mut a.u_over_k, [0.5, 0.9]);
+        s.u_over_k_mean = a.u_over_k_sum / s.cells.max(1) as f64;
+        s.uk_relief_rho = spearman(&a.uplifted_uk, &a.uplifted_relief);
         s.limit_share = if a.eroded_sum > 0.0 {
             (a.limit_sum / a.eroded_sum).min(1.0)
         } else {
@@ -708,9 +1074,13 @@ pub fn run_preview(input: &PreviewInput, p: &PreviewParams, what_if: &WhatIf) ->
     debug_assert_eq!(SETTINGS.len(), settings.len());
     Preview {
         what_if: *what_if,
+        interval_myr: s.interval_myr,
+        steps: s.steps,
+        segments: s.segments,
+        quiet_m_myr: quantiles(&mut quiet, [0.5, 0.9]),
         limit_slope: slope,
         window_cells: window,
-        k_base_per_myr: law.k_per_myr,
+        k_base_per_myr: s.k_per_myr,
         smooth_box_cells: box_cells,
         height: (0..n)
             .map(|i| {
@@ -777,7 +1147,75 @@ mod tests {
                 .map(|i| 0.5 + (i % 7) as f32 * 0.25)
                 .collect(),
             setting,
+            contact_myr: vec![-1.0; side * side],
+            suture: (0..side * side).map(|i| i % 11 == 0).collect(),
         }
+    }
+
+    #[test]
+    fn the_rank_correlation_reads_order_and_ties() {
+        let x = [1.0f32, 2.0, 3.0, 4.0, 5.0];
+        assert!((spearman(&x, &[10.0, 20.0, 30.0, 40.0, 50.0]) - 1.0).abs() < 1e-12);
+        assert!((spearman(&x, &[5.0, 4.0, 3.0, 2.0, 1.0]) + 1.0).abs() < 1e-12);
+        assert_eq!(ranks(&[3.0, 1.0, 3.0, 2.0]), vec![3.5, 1.0, 3.5, 2.0]);
+        assert_eq!(spearman(&x, &[1.0; 5]), 0.0);
+        assert_eq!(spearman(&x[..2], &x[..2]), 0.0);
+    }
+
+    #[test]
+    fn the_long_run_at_the_base_interval_is_the_base_run() {
+        let mut input = island(48);
+        // Every active cell in contact longer than the interval: all cells
+        // are uplifted from the start, one solver call, the same bytes.
+        input.contact_myr.iter_mut().for_each(|c| *c = 40.0);
+        let p = PreviewParams {
+            steps: 10,
+            ..PreviewParams::default()
+        };
+        let base = run_preview(&input, &p, &WhatIf::OFF);
+        let long = run_preview_long(&input, &p, &WhatIf::OFF, p.interval_myr);
+        assert_eq!(long.segments, 1);
+        assert_eq!(base, long);
+        assert!(base.all.suture > 0);
+    }
+
+    #[test]
+    fn a_longer_interval_holds_k_and_limits_active_belts_to_their_own_time() {
+        let mut input = island(48);
+        let side = 48;
+        // Collision land (setting 0, the first sixth of columns): half of it
+        // in contact for 20 Myr, half in no episode still in contact.
+        for i in 0..side * side {
+            if input.setting[i] == 0 && (i / side) % 2 == 0 {
+                input.contact_myr[i] = 20.0;
+            }
+        }
+        let p = PreviewParams {
+            steps: 10,
+            long_step_myr: 5.0,
+            ..PreviewParams::default()
+        };
+        let uplift = input.uplift(&WhatIf::OFF);
+        let on = on_time_myr(&input, &uplift, 100.0);
+        for i in 0..side * side {
+            let want = match (input.setting[i], input.contact_myr[i] >= 0.0) {
+                (0, true) => 20.0,
+                (0, false) => 10.0,
+                _ if uplift[i] >= ACTIVE_FLOOR_M_MYR => 10.0,
+                _ => 100.0,
+            };
+            assert_eq!(on[i], want, "cell {i}");
+        }
+        let base = run_preview(&input, &p, &WhatIf::OFF);
+        let long = run_preview_long(&input, &p, &WhatIf::OFF, 100.0);
+        // K held at the base interval's, 90 Myr in 18 steps then the base 10.
+        assert_eq!(long.k_base_per_myr, base.k_base_per_myr);
+        assert_eq!(long.steps, 18 + 10);
+        assert!(long.segments >= 3);
+        // Quiet land erodes longer; active belts reach the same steady state.
+        let quiet = |r: &Preview| r.settings[CRATON].erosion[0];
+        assert!(quiet(&long) > quiet(&base));
+        assert!(long.quiet_m_myr[0] >= 0.0 && long.quiet_m_myr[0] <= base.quiet_m_myr[0]);
     }
 
     #[test]
