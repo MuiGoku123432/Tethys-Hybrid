@@ -25,9 +25,14 @@
 //!   ([`REF_BASIN_M`] long, Hack's law) reaches steady state in half of T
 //!   ([`k_base_per_myr`]).
 //! - **Pin-back:** the result smoothed over about 40 km is pinned back to the
-//!   tectonic height smoothed the same way, as a post-step on land
-//!   ([`pin_back`]); the report gives the correction and the pits and
-//!   reversed reaches it creates.
+//!   tectonic height smoothed the same way, on land. `preview.pin` picks
+//!   where: `loop` (plan 02.7-04, DEC-P25-09 point 3) adds the
+//!   post-step's correction of each step's surface as an uplift adjustment
+//!   after the step, so the next step routes and incises the corrected
+//!   surface ([`pin_step`]);
+//!   `post` (the default until the user picks a scheme) corrects once after
+//!   the run, as plans 2 and 3 did ([`pin_back`]). The report gives the
+//!   correction and the pits and reversed reaches left on the final surface.
 //! - **What-if switches** (preview only, off by default): a uniform background
 //!   rate added on craton and platform land, and relict belts raised to a
 //!   floor rate.
@@ -37,7 +42,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::erosion::{self, Forcing, Grid, Outcome, Schedule, StreamPower};
+use crate::erosion::{self, Forcing, Grid, Outcome, Routing, Schedule, StreamPower};
 use crate::par;
 use crate::params::{
     COARSE_CELL_BLOCKS, Overrides, ParamError, WORLD_METRES_PER_BLOCK, resolve_section,
@@ -84,6 +89,32 @@ pub const COLLISION: usize = 0;
 pub const CRATON: usize = 4;
 pub const RELICT: usize = 5;
 
+/// Where the pin-back runs (plan 02.7-04).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pin {
+    /// Once after the run (plans 02.7-02 and 03): breaks drainage where
+    /// the correction's gradient beats the river's. The default until the
+    /// user picks the in-loop scheme (plan 02.7-04).
+    #[default]
+    Post,
+    /// Inside the erosion loop, as an uplift adjustment after every step
+    /// (DEC-P25-09 point 3): rivers route on the corrected surface, but the
+    /// correction acts as an uplift equal to the mean erosion and pumps
+    /// relief toward the limit (plan 02.7-04).
+    Loop,
+}
+
+impl Pin {
+    /// `post` or `loop`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Pin::Post => "post",
+            Pin::Loop => "loop",
+        }
+    }
+}
+
 /// The `preview` section.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -109,6 +140,8 @@ pub struct PreviewParams {
     /// Longer-interval what-if (`run_preview_long`): the step before the
     /// last `interval_myr`, Myr.
     pub long_step_myr: f64,
+    /// Where the pin-back runs: `post` (default) or `loop`.
+    pub pin: Pin,
 }
 
 impl Default for PreviewParams {
@@ -124,6 +157,7 @@ impl Default for PreviewParams {
             background_m_per_myr: 0.0,
             relict_floor_m_per_myr: 0.0,
             long_step_myr: 1.0,
+            pin: Pin::Post,
         }
     }
 }
@@ -512,6 +546,56 @@ pub fn pin_back(
     c
 }
 
+/// The in-loop pin-back (plan 02.7-04, DEC-P25-09 point 3), the solver's
+/// per-step correction (`erosion::run_corrected`): after each step's relief
+/// limit, the adjustment on land is the post-step's own correction of that
+/// step's surface to the body, [`pin_back`] (`PIN_PASSES` passes of
+/// `c += smooth(body - (z + c))`, each `SMOOTH_PASSES` box passes a side),
+/// applied in full, not relaxed. Each step corrects only what that step
+/// moved, so the next step routes and incises the corrected surface; the
+/// last step's correction leaves the run's end pinned to the body. One
+/// pass per step would leave up to a step's erosion in the smoothed
+/// difference at the middle wavelengths; four leave a sixteenth of it.
+pub fn pin_step<'a>(
+    grid: &'a Grid,
+    body: &'a [f64],
+    land: &'a [bool],
+    box_cells: usize,
+) -> impl FnMut(&[f64], &mut [f64]) + 'a {
+    move |z, adjust| {
+        let s = pin_back(grid, body, z, land, box_cells);
+        for ((a, si), &l) in adjust.iter_mut().zip(s).zip(land) {
+            if l {
+                *a = si;
+            }
+        }
+    }
+}
+
+/// The solver run of one preview stretch: plain (`Pin::Post`, corrected
+/// after the run by `measure`) or with the in-loop pin-back (`pin_step`).
+#[allow(clippy::too_many_arguments)]
+fn solve(
+    input: &PreviewInput,
+    p: &PreviewParams,
+    law: &StreamPower,
+    forcing: &Forcing,
+    schedule: &Schedule,
+    slope: f64,
+    body: &[f64],
+    z0: &[f64],
+) -> Outcome {
+    let grid = input.grid;
+    match p.pin {
+        Pin::Post => erosion::run(&grid, law, forcing, schedule, slope, z0),
+        Pin::Loop => {
+            let box_cells = smooth_box_cells(p.smooth_km * 1000.0, grid.spacing_m);
+            let mut step = pin_step(&grid, body, &input.land, box_cells);
+            erosion::run_corrected(&grid, law, forcing, schedule, slope, z0, Some(&mut step))
+        }
+    }
+}
+
 /// The preview's numbers over one setting's land (or all land).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SettingPreview {
@@ -548,6 +632,23 @@ pub struct SettingPreview {
     pub reversed_before: usize,
     pub reversed_created: usize,
     pub reversed_created_channel: usize,
+    /// Pits on channel cells before and after the correction (the
+    /// post-step, or the loop's last step).
+    pub pits_before_channel: usize,
+    pub pits_after_channel: usize,
+    /// Receivers (of the solver's end surface) higher than their donors on
+    /// the final surface: every reversed reach left, routed over or
+    /// created, and of them on channel cells.
+    pub reversed_after: usize,
+    pub reversed_after_channel: usize,
+    /// Sums over the setting, m: the height the relief limit removed over
+    /// the run, and the positive parts of the in-loop correction (0 under
+    /// `post`).
+    pub limit_removed_sum: f64,
+    pub correction_up_sum: f64,
+    /// p50 and p99 of |smoothed final surface - smoothed body| (the
+    /// pin-back's smoothing), m.
+    pub smoothed_diff: [f32; 2],
     /// Land the pin-back puts at or below 0 m (shown as sea).
     pub drowned: usize,
     /// Land in the active class and, of it, at steady state.
@@ -586,15 +687,23 @@ pub struct Preview {
     pub window_cells: usize,
     pub k_base_per_myr: f64,
     pub smooth_box_cells: usize,
+    /// Where the pin-back ran.
+    pub pin: Pin,
     /// The preview height after the pin-back (land), the tectonic height
     /// (sea), m.
     pub height: Vec<f32>,
-    /// Land heights at the end of the solver, before the pin-back, m.
+    /// Land heights at the end of the solver before the pin-back (`post`)
+    /// or before the last step's correction (`loop`), m.
     pub eroded: Vec<f32>,
     /// p90 over land of |smoothed result - smoothed body|, m.
     pub pin_residual_p90: f32,
-    /// 1 where the pin-back created a pit, 2 where it created a reversed
-    /// reach, 3 both.
+    /// The largest local relief over the 10 km window on land, m: of the
+    /// solver's surface (`eroded`) and of the final surface.
+    pub window_relief_max_solver: f32,
+    pub window_relief_max: f32,
+    /// Bit 1 where a pit is left on the final surface, bit 2 a reversed
+    /// reach (`SettingPreview::pits_after`, `reversed_after`); bit 4 where
+    /// the correction created either.
     pub pin_marks: Vec<u8>,
     pub all: SettingPreview,
     pub settings: [SettingPreview; 6],
@@ -688,8 +797,9 @@ pub fn run_preview(input: &PreviewInput, p: &PreviewParams, what_if: &WhatIf) ->
     let law = law_of(p, &grid);
     let slope = erosion::limit_slope(p.relief_10km_m, RELIEF_WINDOW_M, grid.spacing_m);
     let body = body_of(input);
-    let out = erosion::run(
-        &grid,
+    let out = solve(
+        input,
+        p,
         &law,
         &Forcing {
             uplift_m_myr: &uplift,
@@ -701,6 +811,7 @@ pub fn run_preview(input: &PreviewInput, p: &PreviewParams, what_if: &WhatIf) ->
             steps: p.steps,
         },
         slope,
+        &body,
         &body,
     );
     let total_m = uplift
@@ -833,6 +944,8 @@ pub fn run_preview_long(
     breaks.dedup();
     let mut z = body.clone();
     let mut removed = vec![0.0f64; n];
+    let mut correction = vec![0.0f64; n];
+    let mut correction_up = vec![0.0f64; n];
     let mut last: Option<Outcome> = None;
     let mut segments = 0;
     for pair in breaks.windows(2) {
@@ -843,8 +956,9 @@ pub fn run_preview_long(
         let seg_uplift: Vec<f32> = (0..n)
             .map(|i| if first[i] <= a { uplift[i] } else { 0.0 })
             .collect();
-        let out = erosion::run(
-            &grid,
+        let out = solve(
+            input,
+            p,
             &law,
             &Forcing {
                 uplift_m_myr: &seg_uplift,
@@ -856,10 +970,15 @@ pub fn run_preview_long(
                 steps: (b - a) as u32,
             },
             slope,
+            &body,
             &z,
         );
         for (r, o) in removed.iter_mut().zip(&out.limit_removed_m) {
             *r += o;
+        }
+        for i in 0..n {
+            correction[i] += out.correction_m[i];
+            correction_up[i] += out.correction_up_m[i];
         }
         z.clone_from(&out.height);
         last = Some(out);
@@ -867,6 +986,8 @@ pub fn run_preview_long(
     }
     let mut out = last.expect("a run has at least one step");
     out.limit_removed_m = removed;
+    out.correction_m = correction;
+    out.correction_up_m = correction_up;
     let total_m = (0..n)
         .map(|i| f64::from(uplift[i]) * bounds[first[i].min(total_steps)])
         .collect();
@@ -937,23 +1058,60 @@ fn measure(input: &PreviewInput, p: &PreviewParams, what_if: &WhatIf, s: Solved)
     let window = erosion::window_cells(RELIEF_WINDOW_M, grid.spacing_m);
     let body = &s.body;
     let out = &s.out;
-    let eroded = &out.height;
     let box_cells = smooth_box_cells(p.smooth_km * 1000.0, grid.spacing_m);
-    let c = pin_back(&grid, body, eroded, &input.land, box_cells);
-    let pinned: Vec<f64> = (0..n)
-        .map(|i| if input.land[i] { eroded[i] + c[i] } else { 0.0 })
-        .collect();
-    let residual = {
+    // The solver's surface, the correction the pin-back made and the final
+    // surface: under `post` the run's end and the post-step's correction;
+    // under `loop` the surface before the last step's correction and the
+    // in-loop correction summed over the run.
+    let (eroded, c, pinned): (&[f64], Vec<f64>, Vec<f64>) = match p.pin {
+        Pin::Post => {
+            let c = pin_back(&grid, body, &out.height, &input.land, box_cells);
+            let pinned = (0..n)
+                .map(|i| {
+                    if input.land[i] {
+                        out.height[i] + c[i]
+                    } else {
+                        0.0
+                    }
+                })
+                .collect();
+            (out.height.as_slice(), c, pinned)
+        }
+        Pin::Loop => {
+            let pinned = (0..n)
+                .map(|i| if input.land[i] { out.height[i] } else { 0.0 })
+                .collect();
+            (out.uncorrected.as_slice(), out.correction_m.clone(), pinned)
+        }
+    };
+    // The drainage of the solver's surface: the run's own under `post`;
+    // under `loop` the run routed its corrected end, so it is routed here.
+    let rerouted = (p.pin == Pin::Loop).then(|| {
+        let r = erosion::route(&grid, eroded, &input.fixed);
+        let a = erosion::accumulate(&grid, &r);
+        (r, a)
+    });
+    let (routing, area_m2): (&Routing, &[f64]) = match &rerouted {
+        Some((r, a)) => (r, a),
+        None => (&out.routing, &out.area_m2),
+    };
+    let smoothed_diff: Vec<f32> = {
         let sr = smooth(&grid, &pinned, box_cells);
         let sb = smooth(&grid, body, box_cells);
+        (0..n).map(|i| (sr[i] - sb[i]).abs() as f32).collect()
+    };
+    let residual = {
         let mut r: Vec<f32> = (0..n)
             .filter(|&i| input.land[i])
-            .map(|i| (sr[i] - sb[i]).abs() as f32)
+            .map(|i| smoothed_diff[i])
             .collect();
         quantiles(&mut r, [0.9])[0]
     };
     let relief_t = relief(&grid, body, &input.land, window);
     let relief_p = relief(&grid, &pinned, &input.land, window);
+    let relief_max = |r: &[f32]| r.iter().copied().fold(0.0f32, f32::max);
+    let window_relief_max_solver = relief_max(&relief(&grid, eroded, &input.land, window));
+    let window_relief_max = relief_max(&relief_p);
     let low = low_third(&grid, &pinned, &input.land, window);
     let channel_m2 = CHANNEL_MIN_CELLS * grid.spacing_m * grid.spacing_m;
 
@@ -969,20 +1127,27 @@ fn measure(input: &PreviewInput, p: &PreviewParams, what_if: &WhatIf, s: Solved)
         u_over_k_sum: f64,
         uplifted_uk: Vec<f32>,
         uplifted_relief: Vec<f32>,
+        smoothed_diff: Vec<f32>,
         eroded_sum: f64,
         limit_sum: f64,
+        correction_up_sum: f64,
     }
     let mut acc: [Acc; 7] = Default::default();
     let mut marks = vec![0u8; n];
     let mut quiet: Vec<f32> = Vec::new();
     for i in (0..n).filter(|&i| input.land[i]) {
         let u = uplift[i];
-        let erosion_m = body[i] + s.total_m[i] - eroded[i];
+        // Erosion is what incision and the relief limit removed: start plus
+        // uplift (and the in-loop correction) minus the end.
+        let erosion_m = match p.pin {
+            Pin::Post => body[i] + s.total_m[i] - eroded[i],
+            Pin::Loop => body[i] + s.total_m[i] + out.correction_m[i] - out.height[i],
+        };
         if usize::from(input.setting[i]) == CRATON && s.total_m[i] == 0.0 {
             quiet.push((erosion_m / s.interval_myr) as f32);
         }
         let uk = u / input.erodibility[i].max(1e-3);
-        let channel = out.area_m2[i] >= channel_m2;
+        let channel = area_m2[i] >= channel_m2;
         let mut flags = SettingPreview {
             touched: usize::from(u != base_uplift[i]),
             ..SettingPreview::default()
@@ -999,13 +1164,17 @@ fn measure(input: &PreviewInput, p: &PreviewParams, what_if: &WhatIf, s: Solved)
             flags.pits_after = usize::from(after);
             flags.pits_created = usize::from(after && !before);
             flags.pits_created_channel = usize::from(after && !before && channel);
-            let r = out.routing.receiver[i] as usize;
+            flags.pits_before_channel = usize::from(before && channel);
+            flags.pits_after_channel = usize::from(after && channel);
+            let r = routing.receiver[i] as usize;
             if r != i {
                 let up_before = eroded[r] > eroded[i];
                 let up_after = pinned[r] > pinned[i];
                 flags.reversed_before = usize::from(up_before);
                 flags.reversed_created = usize::from(up_after && !up_before);
                 flags.reversed_created_channel = usize::from(up_after && !up_before && channel);
+                flags.reversed_after = usize::from(up_after);
+                flags.reversed_after_channel = usize::from(up_after && channel);
             }
             if u >= ACTIVE_FLOOR_M_MYR {
                 flags.active = 1;
@@ -1015,7 +1184,9 @@ fn measure(input: &PreviewInput, p: &PreviewParams, what_if: &WhatIf, s: Solved)
         }
         flags.channel = usize::from(channel);
         flags.drowned = usize::from(pinned[i] <= 0.0);
-        marks[i] = u8::from(flags.pits_created == 1) | (u8::from(flags.reversed_created == 1) << 1);
+        marks[i] = u8::from(flags.pits_after == 1)
+            | (u8::from(flags.reversed_after == 1) << 1)
+            | (u8::from(flags.pits_created + flags.reversed_created > 0) << 2);
         for k in [0, 1 + usize::from(input.setting[i])] {
             let a = &mut acc[k];
             let s = &mut a.s;
@@ -1030,6 +1201,10 @@ fn measure(input: &PreviewInput, p: &PreviewParams, what_if: &WhatIf, s: Solved)
             s.reversed_before += flags.reversed_before;
             s.reversed_created += flags.reversed_created;
             s.reversed_created_channel += flags.reversed_created_channel;
+            s.pits_before_channel += flags.pits_before_channel;
+            s.pits_after_channel += flags.pits_after_channel;
+            s.reversed_after += flags.reversed_after;
+            s.reversed_after_channel += flags.reversed_after_channel;
             s.drowned += flags.drowned;
             s.active += flags.active;
             s.active_steady += flags.active_steady;
@@ -1047,8 +1222,10 @@ fn measure(input: &PreviewInput, p: &PreviewParams, what_if: &WhatIf, s: Solved)
             a.relief_p.push(relief_p[i]);
             a.erosion.push(erosion_m as f32);
             a.correction.push(c[i] as f32);
+            a.smoothed_diff.push(smoothed_diff[i]);
             a.eroded_sum += erosion_m.max(0.0);
             a.limit_sum += out.limit_removed_m[i];
+            a.correction_up_sum += out.correction_up_m[i];
         }
     }
     let finish = |mut a: Acc| {
@@ -1061,6 +1238,9 @@ fn measure(input: &PreviewInput, p: &PreviewParams, what_if: &WhatIf, s: Solved)
         s.u_over_k = quantiles(&mut a.u_over_k, [0.5, 0.9]);
         s.u_over_k_mean = a.u_over_k_sum / s.cells.max(1) as f64;
         s.uk_relief_rho = spearman(&a.uplifted_uk, &a.uplifted_relief);
+        s.smoothed_diff = quantiles(&mut a.smoothed_diff, [0.5, 0.99]);
+        s.limit_removed_sum = a.limit_sum;
+        s.correction_up_sum = a.correction_up_sum;
         s.limit_share = if a.eroded_sum > 0.0 {
             (a.limit_sum / a.eroded_sum).min(1.0)
         } else {
@@ -1082,6 +1262,7 @@ fn measure(input: &PreviewInput, p: &PreviewParams, what_if: &WhatIf, s: Solved)
         window_cells: window,
         k_base_per_myr: s.k_per_myr,
         smooth_box_cells: box_cells,
+        pin: p.pin,
         height: (0..n)
             .map(|i| {
                 if input.land[i] {
@@ -1093,6 +1274,8 @@ fn measure(input: &PreviewInput, p: &PreviewParams, what_if: &WhatIf, s: Solved)
             .collect(),
         eroded: eroded.iter().map(|&v| v as f32).collect(),
         pin_residual_p90: residual,
+        window_relief_max_solver,
+        window_relief_max,
         pin_marks: marks,
         all,
         settings,
@@ -1335,33 +1518,157 @@ mod tests {
     #[test]
     fn one_and_many_threads_give_identical_previews() {
         let input = island(80);
-        let p = PreviewParams {
-            steps: 12,
-            ..PreviewParams::default()
-        };
         let what_if = WhatIf {
             background_m_myr: BACKGROUND_ON_M_MYR,
             relict_floor_m_myr: RELICT_FLOOR_ON_M_MYR,
         };
-        crate::par::set_threads(1);
-        let one = run_preview(&input, &p, &what_if);
-        crate::par::set_threads(4);
-        let many = run_preview(&input, &p, &what_if);
-        crate::par::set_threads(1);
-        let bytes = |v: &Preview| -> Vec<u8> {
-            v.height
-                .iter()
-                .chain(&v.eroded)
-                .flat_map(|h| h.to_le_bytes())
-                .collect()
-        };
-        assert_eq!(bytes(&one), bytes(&many));
-        assert_eq!(one, many);
+        for pin in [Pin::Post, Pin::Loop] {
+            let p = PreviewParams {
+                steps: 12,
+                pin,
+                ..PreviewParams::default()
+            };
+            crate::par::set_threads(1);
+            let one = run_preview(&input, &p, &what_if);
+            crate::par::set_threads(4);
+            let many = run_preview(&input, &p, &what_if);
+            crate::par::set_threads(1);
+            let bytes = |v: &Preview| -> Vec<u8> {
+                v.height
+                    .iter()
+                    .chain(&v.eroded)
+                    .flat_map(|h| h.to_le_bytes())
+                    .collect()
+            };
+            assert_eq!(bytes(&one), bytes(&many), "pin {}", pin.name());
+            assert_eq!(one, many);
+            assert_eq!(one.pin, pin);
+            // The switches touch craton and relict land only.
+            assert!(one.settings[CRATON].touched > 0);
+            assert_eq!(one.settings[0].touched, 0);
+            assert!(one.all.cells > 0 && one.all.at_limit > 0);
+            // The solver's surface meets the relief limit under either pin.
+            assert!(
+                one.window_relief_max_solver <= p.relief_10km_m as f32 + 0.01,
+                "pin {}: {} m",
+                pin.name(),
+                one.window_relief_max_solver
+            );
+        }
         assert_eq!(what_if.name(), "both");
-        // The switches touch craton and relict land only.
-        assert!(one.settings[CRATON].touched > 0);
-        assert_eq!(one.settings[0].touched, 0);
-        assert!(one.all.cells > 0 && one.all.at_limit > 0);
+        assert_eq!(PreviewParams::default().pin, Pin::Post);
+    }
+
+    /// A tilted plane rising 10 m/km from a sea row at z = 0, with a
+    /// long-wavelength body bump gentler than the tilt (no closed
+    /// depression), every cell craton land with a small uplift.
+    fn tilted_plane(side: usize) -> PreviewInput {
+        let grid = Grid {
+            width: side,
+            height: side,
+            spacing_m: 3200.0,
+        };
+        let height: Vec<f32> = (0..side * side)
+            .map(|i| {
+                let (x, z) = ((i % side) as f64 * 3.2, (i / side) as f64 * 3.2);
+                if i / side == 0 {
+                    return -100.0;
+                }
+                let tau = std::f64::consts::TAU;
+                let bump = 150.0 * libm::cos(x * tau / 200.0) * libm::cos(z * tau / 300.0);
+                (10.0 * z + 200.0 + bump) as f32
+            })
+            .collect();
+        let land: Vec<bool> = height.iter().map(|&h| h > 0.0).collect();
+        let fixed = (0..side * side)
+            .map(|i| {
+                let (x, z) = (i % side, i / side);
+                !land[i] || x == 0 || z == 0 || x + 1 == side || z + 1 == side
+            })
+            .collect();
+        PreviewInput {
+            grid,
+            factor: 4,
+            height,
+            land,
+            fixed,
+            rate: vec![20.0; side * side],
+            erodibility: vec![1.0; side * side],
+            setting: vec![CRATON as u8; side * side],
+            contact_myr: vec![-1.0; side * side],
+            suture: vec![false; side * side],
+        }
+    }
+
+    #[test]
+    fn a_tilted_plane_with_a_long_body_bump_keeps_no_reversed_reach_in_the_loop() {
+        let input = tilted_plane(96);
+        let p = PreviewParams {
+            steps: 25,
+            pin: Pin::Loop,
+            ..PreviewParams::default()
+        };
+        let looped = run_preview(&input, &p, &WhatIf::OFF);
+        assert_eq!(looped.pin, Pin::Loop);
+        let a = &looped.all;
+        assert!(a.channel > 0 && a.correction[1] > 0.0);
+        assert_eq!(a.reversed_after, 0, "reversed reaches left");
+        assert_eq!(a.pits_after, 0, "pits left");
+        assert_eq!(a.drowned, 0);
+        // The same run with the post-step corrects the same land once.
+        let post = run_preview(
+            &input,
+            &PreviewParams {
+                pin: Pin::Post,
+                ..p.clone()
+            },
+            &WhatIf::OFF,
+        );
+        assert_eq!(post.all.cells, a.cells);
+        assert!(post.all.correction[1] > 0.0);
+    }
+
+    #[test]
+    fn the_loop_leaves_the_smoothed_height_equal_to_the_body() {
+        let input = island(96);
+        let p = PreviewParams {
+            steps: 50,
+            pin: Pin::Loop,
+            ..PreviewParams::default()
+        };
+        let looped = run_preview(&input, &p, &WhatIf::OFF);
+        let post = run_preview(
+            &input,
+            &PreviewParams {
+                pin: Pin::Post,
+                ..p.clone()
+            },
+            &WhatIf::OFF,
+        );
+        // The 40 km smoothed height is the body's to within a few metres
+        // under the loop, against kilometres of correction, and no worse
+        // than after the post-step. (The p99 is set by a few specks of
+        // fast collision land among the sea at the island's west edge.)
+        let (l, q) = (&looped.all, &post.all);
+        assert!(
+            l.smoothed_diff[0] < 3.0,
+            "loop p50 {} m",
+            l.smoothed_diff[0]
+        );
+        assert!(
+            l.smoothed_diff[1] < 15.0,
+            "loop p99 {} m",
+            l.smoothed_diff[1]
+        );
+        assert!(
+            l.correction[2] > 1000.0,
+            "loop correction p90 {}",
+            l.correction[2]
+        );
+        assert!(l.smoothed_diff[1] <= q.smoothed_diff[1]);
+        for s in &looped.settings[1..] {
+            assert!(s.smoothed_diff[1] < 10.0, "p99 {} m", s.smoothed_diff[1]);
+        }
     }
 
     #[test]

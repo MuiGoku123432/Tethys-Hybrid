@@ -6,7 +6,9 @@
 //! the classes by default under the proportional history).
 //! `--preview-what-ifs` runs it four times: off, background on, relict
 //! floor on, both on (each switch at its section value, or its default when
-//! the section leaves it at 0). `--preview-intervals` adds the
+//! the section leaves it at 0). `--preview-compare-pins` first runs the off
+//! run with the other pin-back (`preview.pin`: `loop` beside the default
+//! `post`), as the baseline. `--preview-intervals` adds the
 //! longer-interval what-if (switches off, the world's erodibility).
 //!
 //! Under `erodibility.rule=legacy` it prints the erodibility audit (legacy
@@ -14,18 +16,20 @@
 //! `classes` the kept field is the classes already and only the weakened
 //! sutures are read back. Prints one header line per run (grid, solver,
 //! relief limit, pin-back, timing against the 2-minute budget), one line
-//! per setting, the quiet-rock erosion, and the what-if changes against
-//! off. Writes into DIR, per seed:
+//! per setting, the quiet-rock erosion, the what-if changes against off,
+//! and the pin-backs side by side. Writes into DIR, per seed:
 //! - `s<seed>_tectonic.f32` and `s<seed>_preview_<run>.f32` for the runs
 //!   shown: `TPRV`, layout u32 (1), side u32, cell metres f32, then side x
 //!   side f32 heights, row-major, little-endian;
 //! - `s<seed>_side_by_side.png`: the uneroded tectonic height on the preview
-//!   grid, then the runs shown (legacy beside classes under the classes
-//!   rule), each the playable square at `MAP_PX` pixels;
+//!   grid, then the runs shown (the other pin-back's baseline with
+//!   `--preview-compare-pins`, then the off and both runs), each the
+//!   playable square at `MAP_PX` pixels;
 //! - `s<seed>_crop_belt.png` and `s<seed>_crop_rift.png`: the same panels,
-//!   the erodibility classes (legacy rule), and the pits (red) and reversed
-//!   reaches (orange) the pin-back created on the last run shown, over the
-//!   window of `CROP_CELLS` cells holding the most land of the setting;
+//!   the erodibility classes (legacy rule), and for each off run shown the
+//!   pits (red) and reversed reaches (orange) left on its final surface,
+//!   over the window of `CROP_CELLS` cells holding the most land of the
+//!   setting;
 //! - `s<seed>_classes.png` (legacy rule): the erodibility classes over the
 //!   square;
 //! - `s<seed>_intervals.png` with `--preview-intervals`: the base run and
@@ -44,7 +48,7 @@ use tethys_engine::world::erodibility::{
     ErodibilityParams, LEGACY, MIXED, Rule, SOFT, WEAK_FAULT, WEAK_SUTURE,
 };
 use tethys_engine::world::preview::{
-    BACKGROUND_ON_M_MYR, CHANNEL_MIN_CELLS, CRATON, PIN_PASSES, Preview, PreviewInput,
+    BACKGROUND_ON_M_MYR, CHANNEL_MIN_CELLS, CRATON, PIN_PASSES, Pin, Preview, PreviewInput,
     PreviewParams, RELICT, RELICT_FLOOR_ON_M_MYR, SMOOTH_PASSES, SettingPreview, WhatIf,
     run_preview, run_preview_long,
 };
@@ -86,15 +90,30 @@ struct Run {
     solve_s: f64,
 }
 
+/// Which runs the report makes beyond the base one.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Runs<'a> {
+    /// Off, background, relict floor and both.
+    pub what_ifs: bool,
+    /// The longer intervals, Myr.
+    pub intervals: &'a [f64],
+    /// The off run with the other pin-back first, as the baseline.
+    pub compare_pins: bool,
+}
+
 /// Runs the preview of `world` and writes its files into `dir`.
 pub fn write(
     world: &World,
     overrides: &Overrides,
     dir: &Path,
-    what_ifs: bool,
-    intervals: &[f64],
+    asked: Runs,
     workers: usize,
 ) -> Result<(), String> {
+    let Runs {
+        what_ifs,
+        intervals,
+        compare_pins,
+    } = asked;
     let p = PreviewParams::resolve(overrides).map_err(|e| e.to_string())?;
     // The erodibility the world kept (plan 02.7-04): its rule was applied in
     // the broad pass.
@@ -137,6 +156,15 @@ pub fn write(
         Rule::Legacy => "legacy",
         Rule::Classes => "classes",
     };
+    let other_pin = match p.pin {
+        Pin::Post => Pin::Loop,
+        Pin::Loop => Pin::Post,
+    };
+    let p_other = PreviewParams {
+        pin: other_pin,
+        ..p.clone()
+    };
+    let compare_label = format!("{rule} off pin={}", other_pin.name());
 
     let variants = if what_ifs {
         let on = |v: f64, default: f64| if v > 0.0 { v } else { default };
@@ -174,6 +202,11 @@ pub fn write(
             solve_s,
         });
     };
+    if compare_pins {
+        run(compare_label.clone(), active, &|i| {
+            run_preview(i, &p_other, &WhatIf::OFF)
+        });
+    }
     for what_if in &variants {
         run(format!("{rule} {}", what_if.name()), active, &|i| {
             run_preview(i, &p, what_if)
@@ -208,6 +241,14 @@ pub fn write(
             print_delta(&off.preview, &r.preview, &r.label);
         }
     }
+    // The two pin-backs side by side, post before loop.
+    if let (Some(a), Some(b)) = (base(&compare_label), base(&format!("{rule} off"))) {
+        let (post, looped) = match other_pin {
+            Pin::Post => (a, b),
+            Pin::Loop => (b, a),
+        };
+        print_pins(&post.preview, &looped.preview, &format!("{rule} off"));
+    }
     let total: f64 = resample_s + classes_s + runs.iter().map(|r| r.solve_s).sum::<f64>();
     println!(
         "preview timing: {total:.1} s for {} runs ({resample_s:.1} s resample, {classes_s:.1} s \
@@ -231,9 +272,11 @@ pub fn write(
         grid.width,
         grid.spacing_m,
     )?;
-    // The square and crops show the rule's off and both runs; the intervals
-    // render shows the rule's off run and the longer intervals.
+    // The square and crops show the other pin-back's baseline (with
+    // --preview-compare-pins), then the rule's off and both runs; the
+    // intervals render shows the rule's off run and the longer intervals.
     let mut shown: Vec<&Run> = Vec::new();
+    shown.extend(base(&compare_label));
     for name in ["off", "both"] {
         shown.extend(base(&format!("{rule} {name}")));
     }
@@ -265,11 +308,16 @@ pub fn write(
         &beside(&panels),
     )?;
     println!(
-        "preview side by side: panels tectonic, {} [the false lakes and reversed reaches the \
-         40 km pin-back post-step makes are still there; its fix opens the belt work]",
+        "preview side by side: panels tectonic, {} [pin-back per run: {}; the post-step makes \
+         false lakes and reversed reaches, the loop corrects inside the steps]",
         shown
             .iter()
             .map(|r| r.label.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+        shown
+            .iter()
+            .map(|r| r.preview.pin.name())
             .collect::<Vec<_>>()
             .join(", ")
     );
@@ -309,20 +357,26 @@ pub fn write(
         if drawn {
             crops.push(crop_of(side, (x0, z0), class_colour));
         }
-        let last = shown.len() - 1;
-        crops.push(crop(
-            &shown[last].preview.height,
-            &shades[last],
-            side,
-            (x0, z0),
-            Some(&shown[last].preview.pin_marks),
-        ));
+        // The pits and reversed reaches left on each off run's final
+        // surface (the pin-backs' comparison).
+        let marked: Vec<usize> = (0..shown.len())
+            .filter(|&k| shown[k].preview.what_if == WhatIf::OFF)
+            .collect();
+        for &k in &marked {
+            crops.push(crop(
+                &shown[k].preview.height,
+                &shades[k],
+                side,
+                (x0, z0),
+                Some(&shown[k].preview.pin_marks),
+            ));
+        }
         let path = dir.join(format!("s{seed}_crop_{name}.png"));
         save(&path, &beside(&crops))?;
         println!(
             "preview crop {name}: preview cells x {x0}-{} z {z0}-{} ({:.0} km a side, the window \
-             holding the most {} land); panels: tectonic, {}{}, then {} with the pin-back's pits \
-             (red) and reversed reaches (orange) [{}]",
+             holding the most {} land); panels: tectonic, {}{}, then {} with the pits (red) and \
+             reversed reaches (orange) left on the final surface [{}]",
             x0 + CROP_CELLS - 1,
             z0 + CROP_CELLS - 1,
             CROP_CELLS as f64 * grid.spacing_m / 1000.0,
@@ -337,7 +391,11 @@ pub fn write(
             } else {
                 ""
             },
-            shown[last].label,
+            marked
+                .iter()
+                .map(|&k| shown[k].label.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
             path.display()
         );
     }
@@ -363,13 +421,14 @@ pub fn write(
         println!(
             "preview {file}: panels {} [quiet land eroded (and lifted by any background) over the \
              whole interval, active belts uplifted over their own active time only; erodibility \
-             held at the {} Myr run's; pin-back artefacts still present]",
+             held at the {} Myr run's; pin-back {}]",
             intervals
                 .iter()
                 .map(|r| r.label.as_str())
                 .collect::<Vec<_>>()
                 .join(", "),
-            p.interval_myr
+            p.interval_myr,
+            p.pin.name()
         );
     }
     Ok(())
@@ -521,6 +580,23 @@ fn print_run(
             / 1000.0,
     );
     println!(
+        "preview {label}, pin-back {}: largest 10 km window relief {:.0} m in the solver, {:.0} m \
+         at the end; smoothed difference p50/p99 {:.1}/{:.1} m on land [{}]",
+        run.pin.name(),
+        run.window_relief_max_solver,
+        run.window_relief_max,
+        run.all.smoothed_diff[0],
+        run.all.smoothed_diff[1],
+        match run.pin {
+            Pin::Post => "post: the correction once after the run",
+            Pin::Loop => {
+                "loop: the post-step's correction of each step's surface added after the step's \
+                 relief limit, before the next step's routing and incision; the solver's surface \
+                 is the end before the last step's correction"
+            }
+        }
+    );
+    println!(
         "preview {label}, quiet rock: craton and platform land with no uplift erodes p50/p90 \
          {:.1}/{:.1} m/Myr over the {} Myr [erosion over the interval / interval; the real range \
          is 5-50 m/Myr]",
@@ -545,10 +621,15 @@ fn print_setting(label: &str, setting: &str, s: &SettingPreview, land: usize) {
          channels, {:.2} % of channel cells); reversed reaches {} routed over before, {} created \
          ({} on channels, {:.2} % of channel cells); put at or below sea level by the pin-back \
          {:.2} %; active land at steady state {} of {}; in the lowest third of local relief {:.1} \
-         %; suture cells {}, of them in the lowest third {} ({:.1} %) [shares of the setting's \
-         land; channel = drains {CHANNEL_MIN_CELLS:.0} or more preview cells; pit = land below \
-         all 8 neighbours; reversed = receiver higher than its donor; steady = last-step erosion \
-         at least 0.9 of the rate; lowest third = below a third of the 10 km window's range]",
+         %; suture cells {}, of them in the lowest third {} ({:.1} %); pits left on channels {} \
+         ({:.2} % of channel cells; {} before the correction); reversed reaches left {} ({} on \
+         channels, {:.2} % of channel cells); smoothed difference p50/p99 {:.1}/{:.1} m; relief \
+         limit removed {:.0} m and the in-loop correction added {:.0} m per cell over the run \
+         [shares of the setting's land; channel = drains {CHANNEL_MIN_CELLS:.0} or more preview \
+         cells; pit = land below all 8 neighbours; reversed = receiver (of the solver's surface) \
+         higher than its donor; created = by the correction (post-step, or the loop's last \
+         step); left = on the final surface; steady = last-step erosion at least 0.9 of the \
+         rate; lowest third = below a third of the 10 km window's range]",
         pct(s.cells, land),
         pct(s.touched, s.cells),
         s.rate[0],
@@ -585,7 +666,81 @@ fn print_setting(label: &str, setting: &str, s: &SettingPreview, land: usize) {
         s.suture,
         s.suture_low_third,
         pct(s.suture_low_third, s.suture),
+        s.pits_after_channel,
+        pct(s.pits_after_channel, s.channel),
+        s.pits_before_channel,
+        s.reversed_after,
+        s.reversed_after_channel,
+        pct(s.reversed_after_channel, s.channel),
+        s.smoothed_diff[0],
+        s.smoothed_diff[1],
+        s.limit_removed_sum / s.cells.max(1) as f64,
+        s.correction_up_sum / s.cells.max(1) as f64,
     );
+}
+
+/// The post-step and the in-loop pin-back of the same run side by side
+/// (plan 02.7-04), by setting.
+fn print_pins(post: &Preview, looped: &Preview, label: &str) {
+    let rows = std::iter::once(("all land", &post.all, &looped.all)).chain(
+        SETTINGS
+            .iter()
+            .copied()
+            .zip(post.settings.iter().zip(&looped.settings))
+            .map(|(n, (a, b))| (n, a, b)),
+    );
+    for (setting, a, b) in rows {
+        // The relief limit's extra removal under the loop, against the
+        // height the in-loop correction added: the correction the limit
+        // took back.
+        let fought = if b.correction_up_sum > 0.0 {
+            100.0 * (b.limit_removed_sum - a.limit_removed_sum) / b.correction_up_sum
+        } else {
+            0.0
+        };
+        println!(
+            "preview {label} pins post | loop, {setting}: channel cells {} | {}; pits on channels \
+             {:.2} % created, {:.2} % left | {:.2} % left ({:+} beyond the post run's solver's own); \
+             reversed reaches on channels {:.2} % created, {:.2} % left | {:.2} % left; drowned \
+             {:.2} | {:.2} %; smoothed difference p50/p99 {:.1}/{:.1} | {:.1}/{:.1} m; 10 km relief \
+             p50/p90 {:.0}/{:.0} | {:.0}/{:.0} m; at the relief limit {:.1} | {:.1} %; erosion over \
+             T p50/p90 {:.0}/{:.0} | {:.0}/{:.0} m; correction p50/p90 {:.0}/{:.0} | {:.0}/{:.0} m; \
+             relief limit removed {:.0} | {:.0} m per cell; the limit took back {fought:.1} % of the \
+             in-loop correction [shares of channel cells; left = on the final surface; the loop's \
+             correction is summed over its steps]",
+            a.channel,
+            b.channel,
+            pct(a.pits_created_channel, a.channel),
+            pct(a.pits_after_channel, a.channel),
+            pct(b.pits_after_channel, b.channel),
+            b.pits_after_channel as i64 - a.pits_before_channel as i64,
+            pct(a.reversed_created_channel, a.channel),
+            pct(a.reversed_after_channel, a.channel),
+            pct(b.reversed_after_channel, b.channel),
+            pct(a.drowned, a.cells),
+            pct(b.drowned, b.cells),
+            a.smoothed_diff[0],
+            a.smoothed_diff[1],
+            b.smoothed_diff[0],
+            b.smoothed_diff[1],
+            a.relief_preview[0],
+            a.relief_preview[1],
+            b.relief_preview[0],
+            b.relief_preview[1],
+            pct(a.at_limit, a.cells),
+            pct(b.at_limit, b.cells),
+            a.erosion[0],
+            a.erosion[1],
+            b.erosion[0],
+            b.erosion[1],
+            a.correction[1],
+            a.correction[2],
+            b.correction[1],
+            b.correction[2],
+            a.limit_removed_sum / a.cells.max(1) as f64,
+            b.limit_removed_sum / b.cells.max(1) as f64,
+        );
+    }
 }
 
 /// The what-if run's change against off on all land, cratons and platforms,

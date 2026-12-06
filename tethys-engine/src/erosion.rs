@@ -27,6 +27,11 @@
 //!    more than the limit slope times their distance; a cell above that is
 //!    lowered to it (the surplus is erosion, not height), by an exact two-pass
 //!    chamfer sweep. Base-level cells are never lowered.
+//! 5. **Correction** ([`run_corrected`] only, plan 02.7-04): a caller's hook
+//!    gives a height adjustment for every cell from the step's result, and
+//!    it is added on the cells that are not base level, so the next step
+//!    routes and incises the corrected surface (DEC-P25-09 point 3: the
+//!    preview's pin-back as an uplift adjustment inside the loop).
 //!
 //! Every loop runs in a fixed order on one thread and every tie goes to the
 //! lower cell index, so the result never depends on the thread count;
@@ -137,7 +142,22 @@ pub struct Outcome {
     /// Erosion rate of the last step (river incision and the relief limit),
     /// m/Myr; 0 on base-level cells.
     pub last_erosion_m_myr: Vec<f64>,
+    /// Height the correction added over the run (signed) and the sum of its
+    /// positive parts, m; zeros without a correction.
+    pub correction_m: Vec<f64>,
+    pub correction_up_m: Vec<f64>,
+    /// Heights at the end before the last step's correction, m: the solver's
+    /// own surface, whose steps meet the relief limit. Equal to `height`
+    /// without a correction.
+    pub uncorrected: Vec<f64>,
 }
+
+/// The per-step correction of [`run_corrected`]: called after each step's
+/// relief limit with the heights, it writes every cell's height adjustment
+/// (m) into its second argument, zeroed before each call. The run adds it on
+/// the cells that are not base level. The adjustment is uplift, not erosion:
+/// it is counted in `Outcome::correction_m`.
+pub type Correction<'c> = dyn FnMut(&[f64], &mut [f64]) + 'c;
 
 /// Total-order key of a finite height: ascending keys are ascending heights.
 fn key(v: f64) -> u64 {
@@ -380,10 +400,32 @@ pub fn run(
     limit: f64,
     z0: &[f64],
 ) -> Outcome {
+    run_corrected(grid, law, forcing, schedule, limit, z0, None)
+}
+
+/// [`run`] with a per-step correction: after each step's relief limit,
+/// `correct` gives every cell's height adjustment and it is added on the
+/// cells that are not base level, so the next step routes and incises the
+/// corrected surface. The last step's correction is the run's closing one:
+/// `Outcome::uncorrected` is the surface before it. Without `correct` the
+/// run is [`run`]'s, bit for bit.
+pub fn run_corrected(
+    grid: &Grid,
+    law: &StreamPower,
+    forcing: &Forcing,
+    schedule: &Schedule,
+    limit: f64,
+    z0: &[f64],
+    mut correct: Option<&mut Correction<'_>>,
+) -> Outcome {
     let n = grid.cells();
     let mut z = z0.to_vec();
     let mut removed = vec![0.0f64; n];
     let mut last = vec![0.0f64; n];
+    let mut correction = vec![0.0f64; n];
+    let mut correction_up = vec![0.0f64; n];
+    let mut adjust = vec![0.0f64; if correct.is_some() { n } else { 0 }];
+    let mut uncorrected: Option<Vec<f64>> = None;
     let steps = schedule.steps.max(1);
     let dt = schedule.interval_myr / f64::from(steps);
     for step in 0..steps {
@@ -398,15 +440,32 @@ pub fn run(
                 last[i] = (uplifted - z[i]) / dt;
             }
         }
+        if let Some(correct) = correct.as_mut() {
+            if step + 1 == steps {
+                uncorrected = Some(z.clone());
+            }
+            adjust.fill(0.0);
+            correct(&z, &mut adjust);
+            for i in (0..n).filter(|&i| !forcing.fixed[i]) {
+                let a = adjust[i];
+                z[i] += a;
+                correction[i] += a;
+                correction_up[i] += a.max(0.0);
+            }
+        }
     }
     let routing = route(grid, &z, forcing.fixed);
     let area_m2 = accumulate(grid, &routing);
+    let uncorrected = uncorrected.unwrap_or_else(|| z.clone());
     Outcome {
         height: z,
         routing,
         area_m2,
         limit_removed_m: removed,
         last_erosion_m_myr: last,
+        correction_m: correction,
+        correction_up_m: correction_up,
+        uncorrected,
     }
 }
 
@@ -555,6 +614,93 @@ mod tests {
         }
         assert!(at_limit > 0, "the limit never binds");
         assert!(out.limit_removed_m.iter().sum::<f64>() > 0.0);
+    }
+
+    #[test]
+    fn a_correction_keeps_the_relief_limit_on_the_fast_cone() {
+        // The fast cone with a correction pulling every cell half-way
+        // toward a target 800 m above its start each step: the solver's own
+        // surface still meets the limit, the correction is counted, and the
+        // run without one is `run`'s.
+        let side = 41;
+        let grid = Grid {
+            width: side,
+            height: side,
+            spacing_m: 3200.0,
+        };
+        let centre = (side / 2) as f64;
+        let fixed: Vec<bool> = (0..side * side)
+            .map(|i| {
+                let (x, z) = (i % side, i / side);
+                x == 0 || z == 0 || x == side - 1 || z == side - 1
+            })
+            .collect();
+        let z0: Vec<f64> = (0..side * side)
+            .map(|i| {
+                let (x, z) = ((i % side) as f64, (i / side) as f64);
+                let (dx, dz) = (x - centre, z - centre);
+                let r = (dx * dx + dz * dz).sqrt();
+                if fixed[i] {
+                    0.0
+                } else {
+                    (3000.0 - 120.0 * r).max(50.0)
+                }
+            })
+            .collect();
+        let uplift = vec![5000.0f32; side * side];
+        let k = vec![1.0f32; side * side];
+        let slope = limit_slope(1500.0, 10_000.0, grid.spacing_m);
+        let law = StreamPower {
+            k_per_myr: 0.9,
+            m: 0.5,
+            n: 1.0,
+        };
+        let forcing = Forcing {
+            uplift_m_myr: &uplift,
+            erodibility: &k,
+            fixed: &fixed,
+        };
+        let schedule = Schedule {
+            interval_myr: 10.0,
+            steps: 50,
+        };
+        let target: Vec<f64> = z0.iter().map(|v| v + 800.0).collect();
+        let mut pull = |z: &[f64], adj: &mut [f64]| {
+            for (a, (t, v)) in adj.iter_mut().zip(target.iter().zip(z)) {
+                *a = 0.5 * (t - v);
+            }
+        };
+        let out = run_corrected(
+            &grid,
+            &law,
+            &forcing,
+            &schedule,
+            slope,
+            &z0,
+            Some(&mut pull),
+        );
+        for i in (0..side * side).filter(|&i| !fixed[i]) {
+            for (nb, d) in grid.neighbours(i) {
+                let step = out.uncorrected[i] - out.uncorrected[nb];
+                assert!(step <= slope * d + 1e-6, "step {step} over {d} m");
+            }
+            assert_eq!(
+                out.height[i],
+                out.uncorrected[i] + 0.5 * (target[i] - out.uncorrected[i])
+            );
+        }
+        assert!(out.correction_up_m.iter().sum::<f64>() > 0.0);
+        assert!(out.limit_removed_m.iter().sum::<f64>() > 0.0);
+        assert!(
+            fixed
+                .iter()
+                .zip(&out.correction_m)
+                .all(|(&f, &c)| !f || c == 0.0)
+        );
+        let plain = run(&grid, &law, &forcing, &schedule, slope, &z0);
+        let none = run_corrected(&grid, &law, &forcing, &schedule, slope, &z0, None);
+        assert_eq!(plain, none);
+        assert_eq!(plain.uncorrected, plain.height);
     }
 
     #[test]

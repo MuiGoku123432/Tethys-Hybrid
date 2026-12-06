@@ -155,8 +155,11 @@ fn report(args: &ReportArgs) -> Result<bool, String> {
             &world,
             &overrides,
             dir,
-            args.preview_what_ifs,
-            &args.preview_intervals,
+            crate::preview_out::Runs {
+                what_ifs: args.preview_what_ifs,
+                intervals: &args.preview_intervals,
+                compare_pins: args.preview_compare_pins,
+            },
             args.workers,
         )?;
     }

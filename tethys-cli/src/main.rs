@@ -364,6 +364,11 @@ struct ReportArgs {
     /// --preview-what-ifs, also with the background on (DEC-P25-20).
     #[arg(long, value_delimiter = ',', requires = "preview_out")]
     preview_intervals: Vec<f64>,
+    /// With --preview-out (plan 02.7-04): first run the preview (switches
+    /// off) with the other pin-back (`preview.pin`: `loop` beside the
+    /// default `post`), as the baseline, and print the two side by side.
+    #[arg(long, requires = "preview_out")]
+    preview_compare_pins: bool,
     #[command(flatten)]
     overrides: OverrideArgs,
 }
