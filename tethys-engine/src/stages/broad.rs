@@ -45,6 +45,7 @@ use crate::stages::tectonics::{
 use crate::stages::uplift::{self, CellFrame, UpliftInputs, UpliftParams, Zones};
 use crate::torus;
 use crate::world::cut::{CUT_CODE_VERSION, Crop};
+use crate::world::erodibility::{self, ClassSource, ErodibilityParams, Rule};
 use crate::world::seas::{SEAS_CODE_VERSION, SeaParams};
 use crate::world::uplift_epochs::{UPLIFT_SIDECAR, UpliftEpochs};
 use crate::{ENGINE_VERSION, grid::WindowSums};
@@ -152,6 +153,12 @@ pub struct BroadParams {
     /// byte of the others. `resolve` leaves it off and
     /// `world::WorldConfig::resolve` sets it off the legacy history.
     pub keep_uplift: bool,
+    /// The world-only `erodibility` section (plan 02.7-04,
+    /// `world::erodibility`): which erodibility the kept uplift carries,
+    /// the uplift stage's own (legacy) or the classes. Not hashed: it changes
+    /// only the `uplift_epochs` sidecar, which no key covers. `resolve`
+    /// leaves it legacy and `world::WorldConfig::resolve` sets it.
+    pub erodibility: ErodibilityParams,
 }
 
 impl BroadParams {
@@ -180,6 +187,7 @@ impl BroadParams {
             seas: SeaParams::default(),
             seas_bytes: Vec::new(),
             keep_uplift: false,
+            erodibility: ErodibilityParams::default(),
         })
     }
 }
@@ -388,7 +396,31 @@ pub fn broad_pass_tiled(
         p,
     };
     let (height, kept) = run_tiles(&ctx, tile_cells);
-    let uplift = kept.map(|planes| UpliftEpochs::active(&spec, planes));
+    // Plan 02.7-04: under `erodibility.rule=classes` the kept erodibility is
+    // the classes, computed from the stage's own (legacy) field, rate and
+    // fabric; under `legacy` it is the stage's field, untouched.
+    let uplift = kept.map(|mut planes| {
+        if p.erodibility.rule == Rule::Classes {
+            let src = ClassSource {
+                present,
+                hn: h.n,
+                spec: &spec,
+                domain_blocks: world.geometry.domain_blocks,
+                offset_blocks: crop.offset_blocks,
+                band_widths_m: &band_widths_m,
+                zone_depth_m: &zone_depth_m,
+                low_cause: &low_cause,
+                uplift: &p.uplift,
+            };
+            let classes = erodibility::classes_over(
+                &src,
+                [&planes[0], &planes[1], &planes[2]],
+                &p.erodibility,
+            );
+            planes[1] = classes.k;
+        }
+        UpliftEpochs::active(&spec, planes)
+    });
     Ok(Broad {
         spec,
         elevation,

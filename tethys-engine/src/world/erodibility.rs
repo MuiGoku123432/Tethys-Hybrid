@@ -1,18 +1,27 @@
-//! Erodibility classes by setting (plan 02.7-03; KINEMATIC-REPLAN 7.2 plan 3,
-//! 7.4 Q4; DEC-P25-08, 17, 19). A diagnostic beside the coarse erosion
-//! preview, never part of creation: it reads a created world (the kept
-//! uplift's active epoch and the coarse history) and moves no world bit, key
-//! or file. Its settings are the world-only `erodibility` section
-//! ([`ErodibilityParams`], never in `TectonicsParams` and never hashed); only
-//! `tethys report --world --preview-out` reads it.
+//! Erodibility classes by setting (plans 02.7-03 and 02.7-04; KINEMATIC-REPLAN
+//! 7.2 plan 3, 7.4 Q4; DEC-P25-08, 17, 19, 20). Its settings are the
+//! world-only `erodibility` section ([`ErodibilityParams`], never in
+//! `TectonicsParams` and never hashed).
 //!
-//! `erodibility.rule` picks the erodibility the preview runs with:
-//! - `legacy` (the default): the uplift stage's own field, kept in the
-//!   `uplift_epochs` sidecar, bit for bit (hard 0.5 on cratons and arc
-//!   plutons, soft 2 on rift floors, foreland basins and passive-margin
-//!   sediment, orogens banded by +/-30 % along their grain, 1 elsewhere);
+//! `erodibility.rule` picks the erodibility the world keeps (plan 02.7-04,
+//! DEC-P25-20): the broad pass applies it to the uplift stage's fields it
+//! keeps in the `uplift_epochs` sidecar ([`classes_over`], called from
+//! `stages::broad`), so the preview and every later reader of the sidecar
+//! run with it. The sidecar is outside the world key, the region keys and
+//! the broad files, so no key or file but the sidecar moves; the stage's
+//! own per-tile `erodibility` layer is untouched. Only worlds that keep
+//! their uplift (off the legacy history) have the sidecar.
+//! - `legacy`: the uplift stage's own field, bit for bit (hard 0.5 on
+//!   cratons and arc plutons, soft 2 on rift floors, foreland basins and
+//!   passive-margin sediment, orogens banded by +/-30 % along their grain, 1
+//!   elsewhere);
 //! - `classes`: the classes below, one value per class within 0.1-10, with
-//!   sutures and fault zones weakened by a bounded multiplier.
+//!   sutures and fault zones weakened.
+//!
+//! The default is `classes` under the proportional history and `legacy`
+//! otherwise ([`section_in_force`]); a section naming its rule keeps it.
+//! Note: the rule is not in the world key, so two worlds differing only in
+//! it share a cache directory, and the sidecar is the last creation's.
 //!
 //! The classes (each broad cell, from the coarse history cell under its
 //! centre, the mapping of plan 1's `report::uplift::setting_of`):
@@ -28,7 +37,12 @@
 //!   passive-margin sediment and foreland fill);
 //! - **weakened**: sutures (collision code, within `weak_half_width_m` of the
 //!   suture) and fault zones (strike-slip code, within `weak_half_width_m` of
-//!   the zone's axis) are `weak_factor` (2-3) times softer than their class.
+//!   the zone's axis) soften from the host belt's flank value (plan 02.7-04,
+//!   DEC-P25-20): `weak_factor` (2-3) times the flank, held to `WEAK_RANGE`
+//!   (1-3) and never harder than the cell's own class. A suture's flank is
+//!   the alternating flank's geometric centre (`band_hard` x `band_soft`,
+//!   about 0.95, so about 2.4), not the hard core it runs through; a fault
+//!   zone's flank is its own class, the rock beside the axis.
 //!
 //! Output is the same for any thread count: every cell is computed on its own.
 
@@ -38,8 +52,10 @@ use crate::par;
 use crate::params::{
     COARSE_CELL_BLOCKS, Overrides, ParamError, WORLD_METRES_PER_BLOCK, resolve_section,
 };
+use crate::pipeline::BroadSpec;
 use crate::report::uplift::setting_of;
-use crate::stages::tectonics::history::RETRO_ARC_CODE;
+use crate::stages::tectonics::history::{PresentFields, RETRO_ARC_CODE};
+use crate::stages::tectonics::{Contact, HistoryParams};
 use crate::stages::uplift::UpliftParams;
 use crate::world::World;
 
@@ -47,6 +63,8 @@ use crate::world::World;
 pub const ERODIBILITY_SECTION: &str = "erodibility";
 /// Valid range of an erodibility (the uplift stage's `erodibility` layer).
 pub const K_RANGE: (f32, f32) = (0.1, 10.0);
+/// A weakened suture or fault zone is held to this range (DEC-P25-20).
+pub const WEAK_RANGE: (f32, f32) = (1.0, 3.0);
 
 /// `tectonics/orogeny_type` codes the classes read.
 const COLLISION_CODE: u8 = 1;
@@ -130,9 +148,10 @@ pub struct ErodibilityParams {
     /// Soft: basin and rift fill and young sediment, weakly lithified. 4:
     /// about five times plain rock and 27 times hard.
     pub soft: f32,
-    /// Sutures and fault zones are this many times softer than their class
-    /// (sheared, fractured rock; DEC-P25-08 asks 2-3 times), clamped to
-    /// `K_RANGE`. Bounded to 1..=3; 1 switches the weakening off.
+    /// Sutures and fault zones are this many times softer than their host
+    /// belt's flank (sheared, fractured rock; DEC-P25-08 asks 2-3 times),
+    /// held to `WEAK_RANGE` and never harder than their own class
+    /// (DEC-P25-20). Bounded to 1..=3; 1 switches the weakening off.
     pub weak_factor: f32,
     /// Half-width of a weakened suture or fault zone, metres: cells within
     /// this of the suture (belt position times the belt's band half-width)
@@ -157,13 +176,57 @@ impl Default for ErodibilityParams {
     }
 }
 
+/// The `erodibility` section in force on a world of `history`: under the
+/// proportional history a section that names no rule takes `classes`
+/// (plan 02.7-04, DEC-P25-20); otherwise the section as given (legacy by
+/// default, so legacy and kinematic worlds keep today's field).
+pub fn section_in_force(
+    section: Option<&serde_json::Value>,
+    history: &HistoryParams,
+) -> Option<serde_json::Value> {
+    let mut section = section.cloned();
+    if history.contact == Contact::Proportional {
+        match &mut section {
+            None => section = Some(serde_json::json!({ "rule": "classes" })),
+            Some(serde_json::Value::Object(map)) if !map.contains_key("rule") => {
+                map.insert("rule".to_owned(), serde_json::json!("classes"));
+            }
+            // A section naming its rule, or not an object (refused when it
+            // is resolved), stays as given.
+            Some(_) => {}
+        }
+    }
+    section
+}
+
 impl ErodibilityParams {
     /// The `erodibility` section of `overrides` over the defaults, checked.
     pub fn resolve(overrides: &Overrides) -> Result<ErodibilityParams, ParamError> {
-        let (p, _): (ErodibilityParams, _) =
-            resolve_section(overrides.section(ERODIBILITY_SECTION), ERODIBILITY_SECTION)?;
+        Self::resolve_section(overrides.section(ERODIBILITY_SECTION))
+    }
+
+    /// The section in force on a world of `history` (`section_in_force`),
+    /// over the defaults, checked.
+    pub fn resolve_in_force(
+        overrides: &Overrides,
+        history: &HistoryParams,
+    ) -> Result<ErodibilityParams, ParamError> {
+        let section = section_in_force(overrides.section(ERODIBILITY_SECTION), history);
+        Self::resolve_section(section.as_ref())
+    }
+
+    fn resolve_section(
+        section: Option<&serde_json::Value>,
+    ) -> Result<ErodibilityParams, ParamError> {
+        let (p, _): (ErodibilityParams, _) = resolve_section(section, ERODIBILITY_SECTION)?;
         p.validate()?;
         Ok(p)
+    }
+
+    /// The flank value a weakened suture softens from: the alternating
+    /// flank's geometric centre, its mean along the grain at any fabric.
+    pub fn flank(&self) -> f32 {
+        (f64::from(self.band_hard) * f64::from(self.band_soft)).sqrt() as f32
     }
 
     /// Checks every field's range.
@@ -296,8 +359,17 @@ pub fn classify(c: &CellInputs, p: &ErodibilityParams, up: &UpliftParams) -> (u8
     if c.code == STRIKE_SLIP_CODE && c.axis_m <= p.weak_half_width_m {
         flags |= WEAK_FAULT;
     }
-    if flags & (WEAK_SUTURE | WEAK_FAULT) != 0 {
-        k *= p.weak_factor;
+    // Weakening softens from the host belt's flank (DEC-P25-20): a suture
+    // from the alternating flank's centre, not the hard core it runs
+    // through; a fault zone from its own class. Held to `WEAK_RANGE`, never
+    // harder than the cell's class.
+    if flags & (WEAK_SUTURE | WEAK_FAULT) != 0 && p.weak_factor > 1.0 {
+        let flank = if flags & WEAK_SUTURE != 0 {
+            p.flank()
+        } else {
+            k
+        };
+        k = k.max((flank * p.weak_factor).clamp(WEAK_RANGE.0, WEAK_RANGE.1));
     }
     (flags, k.clamp(K_RANGE.0, K_RANGE.1))
 }
@@ -311,30 +383,77 @@ pub struct Classes {
     pub flags: Vec<u8>,
 }
 
-/// The coarse history cell under broad cell `c` (whole-grid index) of
-/// `world` along one axis: plan 1's mapping (`report::uplift::uplift_budget`).
-fn coarse_of(world: &World, c: usize, offset: i64) -> usize {
-    let spec = &world.broad.spec;
-    let cb = spec.cell_blocks;
-    let apron = -spec.origin / cb;
-    let domain = world.config.spec.geometry.domain_blocks;
-    let block = (c as i64 - apron) * cb + cb / 2 + offset;
-    (block.rem_euclid(domain) / COARSE_CELL_BLOCKS) as usize
+/// What the classes read of a world besides the kept uplift: the coarse
+/// history's present fields and the broad pass's grid, zones and basins.
+#[derive(Clone, Copy)]
+pub struct ClassSource<'a> {
+    pub present: &'a PresentFields,
+    /// Coarse cells along each side of the history's domain.
+    pub hn: usize,
+    pub spec: &'a BroadSpec,
+    pub domain_blocks: i64,
+    /// The crop's offset on the domain, blocks.
+    pub offset_blocks: (i64, i64),
+    /// Half-width of each uplift band, m, by zone slot.
+    pub band_widths_m: &'a [f64],
+    pub zone_depth_m: &'a [f32],
+    pub low_cause: &'a [u8],
+    pub uplift: &'a UpliftParams,
 }
 
-/// The classes of `world` with the values of `p`; `None` when it kept no
-/// uplift (a legacy history).
+impl<'a> ClassSource<'a> {
+    /// The source of a created `world`.
+    pub fn of_world(world: &'a World) -> ClassSource<'a> {
+        ClassSource {
+            present: &world.history.present,
+            hn: world.history.n,
+            spec: &world.broad.spec,
+            domain_blocks: world.config.spec.geometry.domain_blocks,
+            offset_blocks: world.crop.offset_blocks,
+            band_widths_m: &world.broad.band_widths_m,
+            zone_depth_m: &world.broad.zone_depth_m,
+            low_cause: &world.broad.low_cause,
+            uplift: &world.config.broad.uplift,
+        }
+    }
+
+    /// The coarse history cell under broad cell `c` (whole-grid index) along
+    /// one axis: plan 1's mapping (`report::uplift::uplift_budget`).
+    fn coarse_of(&self, c: usize, offset: i64) -> usize {
+        let cb = self.spec.cell_blocks;
+        let apron = -self.spec.origin / cb;
+        let block = (c as i64 - apron) * cb + cb / 2 + offset;
+        (block.rem_euclid(self.domain_blocks) / COARSE_CELL_BLOCKS) as usize
+    }
+}
+
+/// The classes of `world` with the values of `p`, read from its kept uplift
+/// as the legacy field; `None` when it kept no uplift (a legacy history).
+/// Only meaningful on a world whose kept field is legacy
+/// (`erodibility.rule=legacy`); the weakening flags hold on any world.
 pub fn classes(world: &World, p: &ErodibilityParams) -> Option<Classes> {
     let [rate, legacy, fabric] = world.broad.uplift.as_ref()?.present()?;
-    let broad = &world.broad;
-    let cells = broad.spec.cells as usize;
-    let (ox, oz) = world.crop.offset_blocks;
-    let present = &world.history.present;
-    let hn = world.history.n;
-    let up = &world.config.broad.uplift;
+    Some(classes_over(
+        &ClassSource::of_world(world),
+        [rate, legacy, fabric],
+        p,
+    ))
+}
+
+/// The classes over the whole broad grid of `src` from the uplift stage's
+/// `uplift_rate`, legacy `erodibility` and `fabric` there, with the values
+/// of `p`. Each broad cell is classed from the coarse history cell under its
+/// centre; every cell is computed on its own, so the result is the same for
+/// any thread count.
+pub fn classes_over(src: &ClassSource, kept: [&[f32]; 3], p: &ErodibilityParams) -> Classes {
+    let [rate, legacy, fabric] = kept;
+    let cells = src.spec.cells as usize;
+    let (ox, oz) = src.offset_blocks;
+    let present = src.present;
+    let hn = src.hn;
+    let up = src.uplift;
     let half = |event: u16| {
-        broad
-            .band_widths_m
+        src.band_widths_m
             .get(usize::from(event))
             .copied()
             .filter(|&w| w > 0.0)
@@ -342,10 +461,10 @@ pub fn classes(world: &World, p: &ErodibilityParams) -> Option<Classes> {
     let rows = par::map_ranges(cells, |range| {
         let mut out = Vec::with_capacity(range.len() * cells);
         for z in range {
-            let crow = coarse_of(world, z, oz) * hn;
+            let crow = src.coarse_of(z, oz) * hn;
             for x in 0..cells {
                 let i = z * cells + x;
-                let c = crow + coarse_of(world, x, ox);
+                let c = crow + src.coarse_of(x, ox);
                 let code = present.orogeny_type[c];
                 let event = present.event_id[c];
                 let belt_pos = present.belt_pos[c];
@@ -354,7 +473,7 @@ pub fn classes(world: &World, p: &ErodibilityParams) -> Option<Classes> {
                     _ => f64::INFINITY,
                 };
                 let axis_m = match (code, half(event)) {
-                    (STRIKE_SLIP_CODE, Some(w)) => (w - f64::from(broad.zone_depth_m[i])).max(0.0),
+                    (STRIKE_SLIP_CODE, Some(w)) => (w - f64::from(src.zone_depth_m[i])).max(0.0),
                     _ => f64::INFINITY,
                 };
                 out.push(classify(
@@ -365,7 +484,7 @@ pub fn classes(world: &World, p: &ErodibilityParams) -> Option<Classes> {
                         axis_m,
                         legacy_k: legacy[i],
                         rate: rate[i],
-                        low_cause: broad.low_cause[i],
+                        low_cause: src.low_cause[i],
                         fabric: fabric[i],
                     },
                     p,
@@ -375,10 +494,10 @@ pub fn classes(world: &World, p: &ErodibilityParams) -> Option<Classes> {
         }
         out
     });
-    Some(Classes {
+    Classes {
         flags: rows.iter().map(|r| r.0).collect(),
         k: rows.iter().map(|r| r.1).collect(),
-    })
+    }
 }
 
 /// Legacy rock types and classes over one setting's land (or all land).
@@ -421,6 +540,7 @@ fn deciles(values: &mut [f32]) -> [f32; 3] {
 /// it kept no uplift.
 pub fn audit(world: &World, classes: &Classes) -> Option<Audit> {
     let [_, legacy, _] = world.broad.uplift.as_ref()?.present()?;
+    let src = ClassSource::of_world(world);
     let broad = &world.broad;
     let cells = broad.spec.cells as usize;
     let apron = (-broad.spec.origin / broad.spec.cell_blocks) as usize;
@@ -437,13 +557,13 @@ pub fn audit(world: &World, classes: &Classes) -> Option<Audit> {
     }
     let mut acc: [Acc; 7] = Default::default();
     for z in apron..apron + n {
-        let crow = coarse_of(world, z, oz) * hn;
+        let crow = src.coarse_of(z, oz) * hn;
         for x in apron..apron + n {
             let i = z * cells + x;
             if broad.height[i] <= 0.0 {
                 continue;
             }
-            let c = crow + coarse_of(world, x, ox);
+            let c = crow + src.coarse_of(x, ox);
             let setting = setting_of(present.orogeny_type[c], present.orogeny_age[c]);
             let rock = legacy_rock(legacy[i], up);
             let flags = classes.flags[i];
@@ -620,11 +740,11 @@ mod tests {
     }
 
     #[test]
-    fn the_weakening_multiplier_is_bounded() {
+    fn the_weakening_softens_from_the_flank_and_is_held_to_one_to_three() {
         let p = ErodibilityParams::default();
         let up = UpliftParams::default();
-        // A suture in a collision core and a fault zone's axis are
-        // weak_factor times softer than their class.
+        // A suture through a collision core softens from the alternating
+        // flank's centre (0.95 x 2.5, about 2.4), not from the hard core.
         let suture = CellInputs {
             belt_pos: 0.0,
             suture_m: 0.0,
@@ -632,7 +752,9 @@ mod tests {
         };
         let (f, k) = classify(&suture, &p, &up);
         assert_eq!(f, CORE | WEAK_SUTURE);
-        assert!((k - p.hard * p.weak_factor).abs() < 1e-6);
+        assert!((p.flank() - 0.949).abs() < 1e-3);
+        assert!((k - p.flank() * p.weak_factor).abs() < 1e-6, "suture {k}");
+        // A fault zone's axis softens from its own class (mixed).
         let fault = CellInputs {
             axis_m: 2000.0,
             ..cell(STRIKE_SLIP_CODE)
@@ -646,7 +768,7 @@ mod tests {
             ..fault
         };
         assert_eq!(classify(&far, &p, &up), (MIXED, p.mixed));
-        // The factor is held to 1..=3, and the result to 0.1-10.
+        // The factor is held to 1..=3, and 1 switches the weakening off.
         for bad in [0.5, 3.5] {
             let q = ErodibilityParams {
                 weak_factor: bad,
@@ -654,8 +776,14 @@ mod tests {
             };
             assert!(q.validate().is_err(), "weak_factor {bad}");
         }
+        let off = ErodibilityParams {
+            weak_factor: 1.0,
+            ..p.clone()
+        };
+        assert_eq!(classify(&suture, &off, &up), (CORE | WEAK_SUTURE, p.hard));
+        // The weakened value is held to 1-3 and never harder than its class:
+        // a fault zone on soft fill stays soft.
         let q = ErodibilityParams {
-            soft: 5.0,
             weak_factor: 3.0,
             ..p.clone()
         };
@@ -663,22 +791,84 @@ mod tests {
             low_cause: 3,
             ..fault
         };
-        let (f, k) = classify(&soft_fault, &q, &up);
-        assert_eq!(f, SOFT | WEAK_FAULT);
-        assert_eq!(k, K_RANGE.1);
-        for c in [suture, fault, soft_fault] {
-            let host = classify(
-                &CellInputs {
-                    suture_m: f64::INFINITY,
-                    axis_m: f64::INFINITY,
-                    ..c
-                },
-                &q,
-                &up,
-            )
-            .1;
-            let ratio = classify(&c, &q, &up).1 / host;
-            assert!((1.0..=3.0 + 1e-6).contains(&ratio), "ratio {ratio}");
+        assert_eq!(classify(&soft_fault, &q, &up), (SOFT | WEAK_FAULT, p.soft));
+        for c in [suture, fault] {
+            let k = classify(&c, &q, &up).1;
+            assert!((WEAK_RANGE.0..=WEAK_RANGE.1).contains(&k), "weakened {k}");
         }
+    }
+
+    #[test]
+    fn a_suture_through_a_hard_core_is_softer_than_the_flanks_beside_it() {
+        let p = ErodibilityParams::default();
+        let up = UpliftParams::default();
+        let suture = CellInputs {
+            belt_pos: 0.0,
+            suture_m: 0.0,
+            ..cell(COLLISION_CODE)
+        };
+        let core = CellInputs {
+            belt_pos: 0.3,
+            ..cell(COLLISION_CODE)
+        };
+        let ks = classify(&suture, &p, &up).1;
+        let kc = classify(&core, &p, &up).1;
+        assert!(ks > kc, "suture {ks} against core {kc}");
+        // The flanks beside it along the grain at any fabric: softer than
+        // their crests and middles and than their mean (the crest and
+        // syncline's geometric centre). Only a full-fabric syncline band
+        // (up to 3) is softer than the suture (about 2.4).
+        let c = up.band_contrast;
+        for fabric in [0.0, 0.5, 1.0] {
+            let band = |legacy_k: f32| {
+                classify(
+                    &CellInputs {
+                        legacy_k,
+                        fabric,
+                        ..cell(COLLISION_CODE)
+                    },
+                    &p,
+                    &up,
+                )
+                .1
+            };
+            let (crest, middle, syncline) = (band(1.0 - c), band(1.0), band(1.0 + c));
+            let mean = (crest * syncline).sqrt();
+            for kf in [crest, middle, mean] {
+                assert!(ks > kf, "suture {ks} against flank {kf} at fabric {fabric}");
+            }
+        }
+        // Plan 3's rule left it at the core times 2.5, harder than the
+        // flank's centre.
+        assert!(kc * p.weak_factor < p.flank());
+    }
+
+    #[test]
+    fn the_rule_defaults_to_classes_under_the_proportional_history_only() {
+        let o = Overrides::default();
+        let legacy = HistoryParams::default();
+        let proportional = HistoryParams {
+            contact: Contact::Proportional,
+            ..HistoryParams::default()
+        };
+        let rule = |o: &Overrides, h: &HistoryParams| {
+            ErodibilityParams::resolve_in_force(o, h)
+                .expect("resolves")
+                .rule
+        };
+        assert_eq!(rule(&o, &legacy), Rule::Legacy);
+        assert_eq!(rule(&o, &proportional), Rule::Classes);
+        // A section naming its rule keeps it; one setting another field
+        // still takes the default rule.
+        let mut named = Overrides::default();
+        named
+            .set("erodibility.rule", "legacy")
+            .expect("a rule sets");
+        assert_eq!(rule(&named, &proportional), Rule::Legacy);
+        let mut other = Overrides::default();
+        other.set("erodibility.soft", "3").expect("a value sets");
+        let p = ErodibilityParams::resolve_in_force(&other, &proportional).expect("resolves");
+        assert_eq!((p.rule, p.soft), (Rule::Classes, 3.0));
+        assert_eq!(rule(&other, &legacy), Rule::Legacy);
     }
 }

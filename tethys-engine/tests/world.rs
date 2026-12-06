@@ -956,6 +956,62 @@ fn kept_uplift_matches_the_whole_grid_and_moves_no_broad_byte() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Plan 02.7-04: under `erodibility.rule = classes` the broad pass keeps the
+/// classes in place of the uplift stage's erodibility, computed from that
+/// field (`classes_over`); the rate, fabric and broad height do not move, and
+/// under the legacy rule the kept field is the stage's own, bit for bit.
+#[test]
+#[ignore = "a 98,304-block world history and two broad passes; run with --ignored"]
+fn the_classes_rule_changes_only_the_kept_erodibility() {
+    use tethys_engine::world::erodibility::{
+        ClassSource, ErodibilityParams, K_RANGE, Rule, classes_over,
+    };
+    use tethys_engine::world::uplift_epochs::UpliftEpochs;
+    let (spec, h, crop) = small_world();
+    let legacy = BroadParams {
+        keep_uplift: true,
+        ..BroadParams::default()
+    };
+    assert_eq!(legacy.erodibility.rule, Rule::Legacy);
+    let classes = BroadParams {
+        erodibility: ErodibilityParams {
+            rule: Rule::Classes,
+            ..ErodibilityParams::default()
+        },
+        ..legacy.clone()
+    };
+    let a = broad_pass(spec, h, crop, &legacy).expect("broad pass runs");
+    let b = broad_pass(spec, h, crop, &classes).expect("broad pass runs");
+    assert!(same_bits(&a.height, &b.height));
+    let pa = a
+        .uplift
+        .as_ref()
+        .and_then(UpliftEpochs::present)
+        .expect("kept");
+    let pb = b
+        .uplift
+        .as_ref()
+        .and_then(UpliftEpochs::present)
+        .expect("kept");
+    assert!(same_bits(&pa[0], &pb[0]) && same_bits(&pa[2], &pb[2]));
+    let src = ClassSource {
+        present: &h.present,
+        hn: h.n,
+        spec: &a.spec,
+        domain_blocks: spec.geometry.domain_blocks,
+        offset_blocks: crop.offset_blocks,
+        band_widths_m: &a.band_widths_m,
+        zone_depth_m: &a.zone_depth_m,
+        low_cause: &a.low_cause,
+        uplift: &legacy.uplift,
+    };
+    let want = classes_over(&src, [&pa[0], &pa[1], &pa[2]], &classes.erodibility);
+    assert!(same_bits(&pb[1], &want.k), "kept classes differ");
+    assert!(!same_bits(&pa[1], &pb[1]), "the classes changed nothing");
+    assert!(pb[1].iter().all(|k| (K_RANGE.0..=K_RANGE.1).contains(k)));
+    assert!(pb[1].contains(&classes.erodibility.hard));
+}
+
 /// blake3 of every coarse field of a world history, little-endian, as hex.
 // note: deliberately duplicates the private `world_bits` of the history's unit
 // tests, field for field in the same order (two uses, one per test tree).

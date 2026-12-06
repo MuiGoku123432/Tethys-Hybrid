@@ -114,6 +114,9 @@ impl WorldConfig {
         // Plan 02.7-01: worlds off the legacy history keep their uplift
         // (`uplift_epochs`); legacy and kinematic worlds write nothing new.
         broad.keep_uplift = !history.is_legacy();
+        // Plan 02.7-04: the erodibility the kept uplift carries, the classes
+        // by default under the proportional history (`erodibility`).
+        broad.erodibility = erodibility::ErodibilityParams::resolve_in_force(overrides, &history)?;
         Ok(WorldConfig {
             spec: WorldSpec::new(seed, map.geometry()?),
             map_bytes,

@@ -1,18 +1,21 @@
-//! `tethys report --world --preview-out DIR` (plans 02.7-02 and 02.7-03,
+//! `tethys report --world --preview-out DIR` (plans 02.7-02 to 02.7-04,
 //! diagnostic only): the coarse erosion preview
 //! (`tethys_engine::world::preview`) of the created world, with the
-//! `preview` section's settings and the erodibility the `erodibility`
-//! section's rule picks (`tethys_engine::world::erodibility`).
+//! `preview` section's settings and the erodibility the world kept: the
+//! `erodibility` section's rule, applied in the broad pass (plan 02.7-04;
+//! the classes by default under the proportional history).
 //! `--preview-what-ifs` runs it four times: off, background on, relict
 //! floor on, both on (each switch at its section value, or its default when
-//! the section leaves it at 0). Under `erodibility.rule=classes` the legacy
-//! run (switches off) runs first, as the baseline. `--preview-intervals`
-//! adds the longer-interval what-if (switches off, the rule's erodibility).
+//! the section leaves it at 0). `--preview-intervals` adds the
+//! longer-interval what-if (switches off, the world's erodibility).
 //!
-//! Prints the erodibility audit (legacy rock types and classes by setting),
-//! one header line per run (grid, solver, relief limit, pin-back, timing
-//! against the 2-minute budget), one line per setting, the quiet-rock
-//! erosion, and the what-if changes against off. Writes into DIR, per seed:
+//! Under `erodibility.rule=legacy` it prints the erodibility audit (legacy
+//! rock types beside the classes by setting) and draws the classes; under
+//! `classes` the kept field is the classes already and only the weakened
+//! sutures are read back. Prints one header line per run (grid, solver,
+//! relief limit, pin-back, timing against the 2-minute budget), one line
+//! per setting, the quiet-rock erosion, and the what-if changes against
+//! off. Writes into DIR, per seed:
 //! - `s<seed>_tectonic.f32` and `s<seed>_preview_<run>.f32` for the runs
 //!   shown: `TPRV`, layout u32 (1), side u32, cell metres f32, then side x
 //!   side f32 heights, row-major, little-endian;
@@ -20,10 +23,11 @@
 //!   grid, then the runs shown (legacy beside classes under the classes
 //!   rule), each the playable square at `MAP_PX` pixels;
 //! - `s<seed>_crop_belt.png` and `s<seed>_crop_rift.png`: the same panels,
-//!   the erodibility classes, and the pits (red) and reversed reaches
-//!   (orange) the pin-back created on the last run shown, over the window of
-//!   `CROP_CELLS` cells holding the most land of the setting;
-//! - `s<seed>_classes.png`: the erodibility classes over the square;
+//!   the erodibility classes (legacy rule), and the pits (red) and reversed
+//!   reaches (orange) the pin-back created on the last run shown, over the
+//!   window of `CROP_CELLS` cells holding the most land of the setting;
+//! - `s<seed>_classes.png` (legacy rule): the erodibility classes over the
+//!   square;
 //! - `s<seed>_intervals.png` with `--preview-intervals`: the base run and
 //!   each longer interval.
 //!
@@ -92,7 +96,9 @@ pub fn write(
     workers: usize,
 ) -> Result<(), String> {
     let p = PreviewParams::resolve(overrides).map_err(|e| e.to_string())?;
-    let e = ErodibilityParams::resolve(overrides).map_err(|e| e.to_string())?;
+    // The erodibility the world kept (plan 02.7-04): its rule was applied in
+    // the broad pass.
+    let e = world.config.broad.erodibility.clone();
     if let Some(t) = intervals
         .iter()
         .find(|&&t| !(t > p.interval_myr && t <= 1000.0))
@@ -108,25 +114,25 @@ pub fn write(
     let mut input = PreviewInput::from_world(world, &p)?;
     let resample_s = started.elapsed().as_secs_f64();
 
-    // The classes are measured whatever the rule (the audit); the rule picks
-    // the erodibility the preview runs with.
+    // The preview runs with the kept field, the rule's. Under the legacy rule
+    // the classes are measured beside it (the audit) and drawn; under the
+    // classes rule the kept field is the classes, and only the weakening
+    // flags (which read no legacy value) are read back, for the sutures.
     let started = Instant::now();
     let classes =
         erodibility::classes(world, &e).ok_or("this world kept no uplift: no erodibility")?;
     let flags = erodibility::preview_flags(world, &classes, input.factor, input.grid.width);
     input.suture = flags.iter().map(|f| f & WEAK_SUTURE != 0).collect();
-    let classed = if e.rule == Rule::Classes {
-        let mut c = PreviewInput::from_world_with(world, &p, Some(&classes.k))?;
-        c.suture.clone_from(&input.suture);
-        Some(c)
-    } else {
-        None
-    };
     let classes_s = started.elapsed().as_secs_f64();
-    if let Some(audit) = erodibility::audit(world, &classes) {
-        print_audit(&audit, &e, classes_s);
+    let drawn = e.rule == Rule::Legacy;
+    if drawn {
+        if let Some(audit) = erodibility::audit(world, &classes) {
+            print_audit(&audit, &e, classes_s);
+        }
+    } else {
+        print_kept_classes(&e);
     }
-    let active = classed.as_ref().unwrap_or(&input);
+    let active = &input;
     let rule = match e.rule {
         Rule::Legacy => "legacy",
         Rule::Classes => "classes",
@@ -168,11 +174,6 @@ pub fn write(
             solve_s,
         });
     };
-    if classed.is_some() {
-        run("legacy off".to_owned(), &input, &|i| {
-            run_preview(i, &p, &WhatIf::OFF)
-        });
-    }
     for what_if in &variants {
         run(format!("{rule} {}", what_if.name()), active, &|i| {
             run_preview(i, &p, what_if)
@@ -230,13 +231,9 @@ pub fn write(
         grid.width,
         grid.spacing_m,
     )?;
-    // The square and crops show the legacy baseline (classes rule), then
-    // the rule's off and both runs; the intervals render shows the rule's
-    // off run and the longer intervals.
+    // The square and crops show the rule's off and both runs; the intervals
+    // render shows the rule's off run and the longer intervals.
     let mut shown: Vec<&Run> = Vec::new();
-    if classed.is_some() {
-        shown.extend(base("legacy off"));
-    }
     for name in ["off", "both"] {
         shown.extend(base(&format!("{rule} {name}")));
     }
@@ -291,10 +288,12 @@ pub fn write(
         let s = 0.55 + 0.45 * tectonic_shade[i];
         c.map(|v| (f32::from(v) * s).round().min(255.0) as u8)
     };
-    save(
-        &dir.join(format!("s{seed}_classes.png")),
-        &panel_of(side, MAP_PX, class_colour),
-    )?;
+    if drawn {
+        save(
+            &dir.join(format!("s{seed}_classes.png")),
+            &panel_of(side, MAP_PX, class_colour),
+        )?;
+    }
     for (setting, name) in [(COLLISION, "belt"), (RIFT, "rift")] {
         let Some((x0, z0)) = densest(&input, setting) else {
             println!("preview crop {name}: none (no {} land)", SETTINGS[setting]);
@@ -307,7 +306,9 @@ pub fn write(
                 .zip(&shades)
                 .map(|(r, s)| crop(&r.preview.height, s, side, (x0, z0), None)),
         );
-        crops.push(crop_of(side, (x0, z0), class_colour));
+        if drawn {
+            crops.push(crop_of(side, (x0, z0), class_colour));
+        }
         let last = shown.len() - 1;
         crops.push(crop(
             &shown[last].preview.height,
@@ -320,8 +321,8 @@ pub fn write(
         save(&path, &beside(&crops))?;
         println!(
             "preview crop {name}: preview cells x {x0}-{} z {z0}-{} ({:.0} km a side, the window \
-             holding the most {} land); panels: tectonic, {}, the erodibility classes, then {} \
-             with the pin-back's pits (red) and reversed reaches (orange) [{}]",
+             holding the most {} land); panels: tectonic, {}{}, then {} with the pin-back's pits \
+             (red) and reversed reaches (orange) [{}]",
             x0 + CROP_CELLS - 1,
             z0 + CROP_CELLS - 1,
             CROP_CELLS as f64 * grid.spacing_m / 1000.0,
@@ -331,6 +332,11 @@ pub fn write(
                 .map(|r| r.label.as_str())
                 .collect::<Vec<_>>()
                 .join(", "),
+            if drawn {
+                ", the erodibility classes"
+            } else {
+                ""
+            },
             shown[last].label,
             path.display()
         );
@@ -402,6 +408,28 @@ fn print_audit(a: &Audit, e: &ErodibilityParams, seconds: f64) {
     for (setting, s) in rows {
         print_shares(setting, s, a.all.cells);
     }
+}
+
+/// The kept erodibility under `erodibility.rule=classes`.
+fn print_kept_classes(e: &ErodibilityParams) {
+    println!(
+        "erodibility: rule {:?}, applied in the broad pass (the kept uplift carries the classes): \
+         hard {} (cratons, platforms, collision cores), mixed {} (arcs, terranes, rift \
+         shoulders, strike-slip zones), alternating {}-{} along the grain (collision flanks, \
+         retro-arc belts), soft {} (basin and rift fill, margin and foreland sediment); sutures \
+         and fault zones within {:.0} km soften from the host belt's flank ({:.2} for a suture) \
+         times {}, held to 1-3 and never harder than their class [no audit: the legacy field is \
+         not kept under this rule]",
+        e.rule,
+        e.hard,
+        e.mixed,
+        e.band_hard,
+        e.band_soft,
+        e.soft,
+        e.weak_half_width_m / 1000.0,
+        e.flank(),
+        e.weak_factor,
+    );
 }
 
 fn print_shares(setting: &str, s: &ClassShares, land: usize) {
