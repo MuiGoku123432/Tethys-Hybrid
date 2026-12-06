@@ -360,7 +360,8 @@ struct ReportArgs {
     /// With --preview-out (plan 02.7-03, DEC-P25-19): also run the preview
     /// over each of these longer intervals, Myr (comma-separated, e.g.
     /// 30,100), switches off, with the erodibility held at the base run's
-    /// and active belts uplifted only over their own active time.
+    /// and active belts uplifted only over their own active time. With
+    /// --preview-what-ifs, also with the background on (DEC-P25-20).
     #[arg(long, value_delimiter = ',', requires = "preview_out")]
     preview_intervals: Vec<f64>,
     #[command(flatten)]

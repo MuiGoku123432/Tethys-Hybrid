@@ -1180,6 +1180,33 @@ mod tests {
     }
 
     #[test]
+    fn the_background_lifts_quiet_land_over_the_whole_longer_interval() {
+        let input = island(48);
+        let p = PreviewParams {
+            steps: 10,
+            long_step_myr: 5.0,
+            ..PreviewParams::default()
+        };
+        let bg = WhatIf {
+            background_m_myr: BACKGROUND_ON_M_MYR,
+            relict_floor_m_myr: 0.0,
+        };
+        // Below the active class: craton and platform land is switched on
+        // for the whole interval.
+        let on = on_time_myr(&input, &input.uplift(&bg), 100.0);
+        for i in (0..48 * 48).filter(|&i| usize::from(input.setting[i]) == CRATON) {
+            assert_eq!(on[i], 100.0, "cell {i}");
+        }
+        let off = run_preview_long(&input, &p, &WhatIf::OFF, 100.0);
+        let long = run_preview_long(&input, &p, &bg, 100.0);
+        // No new switch-on time: the same steps and solver calls.
+        assert_eq!((long.steps, long.segments), (off.steps, off.segments));
+        assert_eq!(long.what_if, bg);
+        let erosion = |r: &Preview| r.settings[CRATON].erosion[0];
+        assert!(erosion(&long) > erosion(&off));
+    }
+
+    #[test]
     fn a_longer_interval_holds_k_and_limits_active_belts_to_their_own_time() {
         let mut input = island(48);
         let side = 48;

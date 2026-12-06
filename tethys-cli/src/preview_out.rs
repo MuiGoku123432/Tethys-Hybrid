@@ -178,17 +178,32 @@ pub fn write(
             run_preview(i, &p, what_if)
         });
     }
-    for &t in intervals {
-        run(format!("{rule} off {t} Myr"), active, &|i| {
-            run_preview_long(i, &p, &WhatIf::OFF, t)
-        });
+    // With the what-ifs the background is also run over each longer
+    // interval (DEC-P25-20): it is below the active class, so quiet craton
+    // and platform land is uplifted at it over the whole interval.
+    let mut interval_ifs = vec![WhatIf::OFF];
+    if what_ifs {
+        interval_ifs.extend(
+            variants
+                .iter()
+                .copied()
+                .filter(|w| w.name() == "background"),
+        );
+    }
+    for what_if in &interval_ifs {
+        for &t in intervals {
+            run(format!("{rule} {} {t} Myr", what_if.name()), active, &|i| {
+                run_preview_long(i, &p, what_if, t)
+            });
+        }
     }
     let base = |label: &str| runs.iter().find(|r| r.label == label);
-    if let Some(off) = base(&format!("{rule} off")) {
-        for r in runs
-            .iter()
-            .filter(|r| r.label.starts_with(rule) && r.preview.what_if != WhatIf::OFF)
-        {
+    // Each what-if run against the rule's off run over the same interval.
+    for r in runs
+        .iter()
+        .filter(|r| r.label.starts_with(rule) && r.preview.what_if != WhatIf::OFF)
+    {
+        if let Some(off) = base(&off_label(&r.label, &r.preview.what_if)) {
             print_delta(&off.preview, &r.preview, &r.label);
         }
     }
@@ -320,21 +335,29 @@ pub fn write(
             path.display()
         );
     }
-    if !long.is_empty() {
-        let mut intervals: Vec<&Run> = base(&format!("{rule} off")).into_iter().collect();
-        intervals.extend(&long);
+    // One intervals render per switch set run over the longer intervals:
+    // off, and the background with the what-ifs (DEC-P25-20).
+    for (name, file) in [("off", "intervals"), ("background", "intervals_background")] {
+        let prefix = format!("{rule} {name} ");
+        let longer: Vec<&Run> = long
+            .iter()
+            .copied()
+            .filter(|r| r.label.starts_with(&prefix))
+            .collect();
+        if longer.is_empty() {
+            continue;
+        }
+        let mut intervals: Vec<&Run> = base(&format!("{rule} {name}")).into_iter().collect();
+        intervals.extend(longer);
         let panels: Vec<render::Rgba> = intervals
             .iter()
             .map(|r| panel(&r.preview.height, &shade(&r.preview.height), side))
             .collect();
-        save(
-            &dir.join(format!("s{seed}_intervals.png")),
-            &beside(&panels),
-        )?;
+        save(&dir.join(format!("s{seed}_{file}.png")), &beside(&panels))?;
         println!(
-            "preview intervals: panels {} [quiet land eroded over the whole interval, active \
-             belts uplifted over their own active time only; erodibility held at the {} Myr \
-             run's; pin-back artefacts still present]",
+            "preview {file}: panels {} [quiet land eroded (and lifted by any background) over the \
+             whole interval, active belts uplifted over their own active time only; erodibility \
+             held at the {} Myr run's; pin-back artefacts still present]",
             intervals
                 .iter()
                 .map(|r| r.label.as_str())
@@ -344,6 +367,13 @@ pub fn write(
         );
     }
     Ok(())
+}
+
+/// The label of the off run `label`'s what-if run is measured against: the
+/// same rule and interval with the switches off (`classes background 30 Myr`
+/// against `classes off 30 Myr`).
+fn off_label(label: &str, what_if: &WhatIf) -> String {
+    label.replacen(what_if.name(), "off", 1)
 }
 
 fn pct(k: usize, of: usize) -> f64 {
@@ -712,4 +742,26 @@ fn densest(input: &PreviewInput, setting: usize) -> Option<(usize, usize)> {
         }
     }
     best.map(|(xz, _)| xz)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_what_if_run_is_measured_against_off_over_its_own_interval() {
+        let bg = WhatIf {
+            background_m_myr: BACKGROUND_ON_M_MYR,
+            relict_floor_m_myr: 0.0,
+        };
+        assert_eq!(
+            off_label("classes background 30 Myr", &bg),
+            "classes off 30 Myr"
+        );
+        assert_eq!(off_label("legacy background", &bg), "legacy off");
+        assert_eq!(
+            off_label("classes off 100 Myr", &WhatIf::OFF),
+            "classes off 100 Myr"
+        );
+    }
 }
