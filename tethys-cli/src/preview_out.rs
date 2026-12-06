@@ -1,22 +1,31 @@
-//! `tethys report --world --preview-out DIR` (plan 02.7-02, diagnostic only):
-//! the coarse erosion preview (`tethys_engine::world::preview`) of the created
-//! world, with the `preview` section's settings. `--preview-what-ifs` runs it
-//! four times: off, background on, relict floor on, both on (each switch at
-//! its section value, or its default when the section leaves it at 0).
+//! `tethys report --world --preview-out DIR` (plans 02.7-02 and 02.7-03,
+//! diagnostic only): the coarse erosion preview
+//! (`tethys_engine::world::preview`) of the created world, with the
+//! `preview` section's settings and the erodibility the `erodibility`
+//! section's rule picks (`tethys_engine::world::erodibility`).
+//! `--preview-what-ifs` runs it four times: off, background on, relict
+//! floor on, both on (each switch at its section value, or its default when
+//! the section leaves it at 0). Under `erodibility.rule=classes` the legacy
+//! run (switches off) runs first, as the baseline. `--preview-intervals`
+//! adds the longer-interval what-if (switches off, the rule's erodibility).
 //!
-//! Prints one header line per run (grid, solver, relief limit, pin-back,
-//! timing against the 2-minute budget), one line per setting, and the what-if
-//! changes against off. Writes into DIR, per seed:
-//! - `s<seed>_tectonic.f32` and `s<seed>_preview_<run>.f32` for the off and
-//!   both runs: `TPRV`, layout u32 (1), side u32, cell metres f32, then
-//!   side x side f32 heights, row-major, little-endian;
+//! Prints the erodibility audit (legacy rock types and classes by setting),
+//! one header line per run (grid, solver, relief limit, pin-back, timing
+//! against the 2-minute budget), one line per setting, the quiet-rock
+//! erosion, and the what-if changes against off. Writes into DIR, per seed:
+//! - `s<seed>_tectonic.f32` and `s<seed>_preview_<run>.f32` for the runs
+//!   shown: `TPRV`, layout u32 (1), side u32, cell metres f32, then side x
+//!   side f32 heights, row-major, little-endian;
 //! - `s<seed>_side_by_side.png`: the uneroded tectonic height on the preview
-//!   grid, the preview, and the preview with both switches on, each the
-//!   playable square at `MAP_PX` pixels;
-//! - `s<seed>_crop_belt.png` and `s<seed>_crop_rift.png`: the same three, and
-//!   the pits (red) and reversed reaches (orange) the pin-back created on the
-//!   preview, over the window of `CROP_CELLS` cells holding the most land of
-//!   the setting.
+//!   grid, then the runs shown (legacy beside classes under the classes
+//!   rule), each the playable square at `MAP_PX` pixels;
+//! - `s<seed>_crop_belt.png` and `s<seed>_crop_rift.png`: the same panels,
+//!   the erodibility classes, and the pits (red) and reversed reaches
+//!   (orange) the pin-back created on the last run shown, over the window of
+//!   `CROP_CELLS` cells holding the most land of the setting;
+//! - `s<seed>_classes.png`: the erodibility classes over the square;
+//! - `s<seed>_intervals.png` with `--preview-intervals`: the base run and
+//!   each longer interval.
 //!
 //! Nothing here changes a world.
 
@@ -26,10 +35,14 @@ use std::time::Instant;
 use tethys_engine::params::Overrides;
 use tethys_engine::report::uplift::SETTINGS;
 use tethys_engine::world::World;
+use tethys_engine::world::erodibility::{
+    self, ALTERNATING, Audit, CLASS_BITS, CLASSES, CORE, CRATON as CRATON_CLASS, ClassShares,
+    ErodibilityParams, LEGACY, MIXED, Rule, SOFT, WEAK_FAULT, WEAK_SUTURE,
+};
 use tethys_engine::world::preview::{
     BACKGROUND_ON_M_MYR, CHANNEL_MIN_CELLS, CRATON, PIN_PASSES, Preview, PreviewInput,
     PreviewParams, RELICT, RELICT_FLOOR_ON_M_MYR, SMOOTH_PASSES, SettingPreview, WhatIf,
-    run_preview,
+    run_preview, run_preview_long,
 };
 use tethys_render as render;
 
@@ -45,9 +58,29 @@ const BUDGET_S: f64 = 120.0;
 const GAP: [u8; 3] = [255, 255, 255];
 const PIT: [u8; 3] = [230, 20, 20];
 const REVERSED: [u8; 3] = [255, 150, 0];
+/// Colours of the erodibility classes (`CLASSES` order) and of the weakened
+/// sutures and fault zones.
+const CLASS_COLOURS: [[u8; 3]; 6] = [
+    [200, 200, 200],
+    [96, 112, 160],
+    [120, 60, 150],
+    [190, 170, 110],
+    [110, 170, 90],
+    [225, 150, 70],
+];
+const SUTURE: [u8; 3] = [220, 30, 30];
+const FAULT: [u8; 3] = [230, 60, 210];
+const SEA: [u8; 3] = [24, 44, 96];
 /// `SETTINGS` index of collision and rift land, for the crops.
 const COLLISION: usize = 0;
 const RIFT: usize = 2;
+
+/// One preview run and what it took.
+struct Run {
+    label: String,
+    preview: Preview,
+    solve_s: f64,
+}
 
 /// Runs the preview of `world` and writes its files into `dir`.
 pub fn write(
@@ -55,13 +88,50 @@ pub fn write(
     overrides: &Overrides,
     dir: &Path,
     what_ifs: bool,
+    intervals: &[f64],
     workers: usize,
 ) -> Result<(), String> {
     let p = PreviewParams::resolve(overrides).map_err(|e| e.to_string())?;
+    let e = ErodibilityParams::resolve(overrides).map_err(|e| e.to_string())?;
+    if let Some(t) = intervals
+        .iter()
+        .find(|&&t| !(t > p.interval_myr && t <= 1000.0))
+    {
+        return Err(format!(
+            "--preview-intervals: {t} Myr must be above preview.interval_myr ({}) and at most \
+             1000",
+            p.interval_myr
+        ));
+    }
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let started = Instant::now();
-    let input = PreviewInput::from_world(world, &p)?;
+    let mut input = PreviewInput::from_world(world, &p)?;
     let resample_s = started.elapsed().as_secs_f64();
+
+    // The classes are measured whatever the rule (the audit); the rule picks
+    // the erodibility the preview runs with.
+    let started = Instant::now();
+    let classes =
+        erodibility::classes(world, &e).ok_or("this world kept no uplift: no erodibility")?;
+    let flags = erodibility::preview_flags(world, &classes, input.factor, input.grid.width);
+    input.suture = flags.iter().map(|f| f & WEAK_SUTURE != 0).collect();
+    let classed = if e.rule == Rule::Classes {
+        let mut c = PreviewInput::from_world_with(world, &p, Some(&classes.k))?;
+        c.suture.clone_from(&input.suture);
+        Some(c)
+    } else {
+        None
+    };
+    let classes_s = started.elapsed().as_secs_f64();
+    if let Some(audit) = erodibility::audit(world, &classes) {
+        print_audit(&audit, &e, classes_s);
+    }
+    let active = classed.as_ref().unwrap_or(&input);
+    let rule = match e.rule {
+        Rule::Legacy => "legacy",
+        Rule::Classes => "classes",
+    };
+
     let variants = if what_ifs {
         let on = |v: f64, default: f64| if v > 0.0 { v } else { default };
         let (bg, floor) = (
@@ -86,19 +156,56 @@ pub fn write(
     } else {
         vec![WhatIf::of(&p)]
     };
-    let mut runs: Vec<Preview> = Vec::new();
-    for what_if in &variants {
+    let mut runs: Vec<Run> = Vec::new();
+    let mut run = |label: String, input: &PreviewInput, f: &dyn Fn(&PreviewInput) -> Preview| {
         let t = Instant::now();
-        let run = run_preview(&input, &p, what_if);
+        let preview = f(input);
         let solve_s = t.elapsed().as_secs_f64();
-        print_run(&input, &p, &run, resample_s, solve_s, workers);
-        runs.push(run);
+        print_run(&label, input, &p, &preview, resample_s, solve_s, workers);
+        runs.push(Run {
+            label,
+            preview,
+            solve_s,
+        });
+    };
+    if classed.is_some() {
+        run("legacy off".to_owned(), &input, &|i| {
+            run_preview(i, &p, &WhatIf::OFF)
+        });
     }
-    if let Some(off) = runs.iter().find(|r| r.what_if == WhatIf::OFF) {
-        for run in runs.iter().filter(|r| r.what_if != WhatIf::OFF) {
-            print_delta(off, run);
+    for what_if in &variants {
+        run(format!("{rule} {}", what_if.name()), active, &|i| {
+            run_preview(i, &p, what_if)
+        });
+    }
+    for &t in intervals {
+        run(format!("{rule} off {t} Myr"), active, &|i| {
+            run_preview_long(i, &p, &WhatIf::OFF, t)
+        });
+    }
+    let base = |label: &str| runs.iter().find(|r| r.label == label);
+    if let Some(off) = base(&format!("{rule} off")) {
+        for r in runs
+            .iter()
+            .filter(|r| r.label.starts_with(rule) && r.preview.what_if != WhatIf::OFF)
+        {
+            print_delta(&off.preview, &r.preview, &r.label);
         }
     }
+    let total: f64 = resample_s + classes_s + runs.iter().map(|r| r.solve_s).sum::<f64>();
+    println!(
+        "preview timing: {total:.1} s for {} runs ({resample_s:.1} s resample, {classes_s:.1} s \
+         erodibility classes and audit, solver {}) on {workers} workers [the 2-minute budget is \
+         per run; this is all of them]",
+        runs.len(),
+        runs.iter()
+            .map(|r| format!(
+                "{} {:.1} s in {} steps",
+                r.label, r.solve_s, r.preview.steps
+            ))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
 
     let seed = world.config.spec.seed;
     let grid = input.grid;
@@ -108,19 +215,24 @@ pub fn write(
         grid.width,
         grid.spacing_m,
     )?;
-    let shown: Vec<&Preview> = ["off", "both"]
-        .iter()
-        .filter_map(|name| runs.iter().find(|r| r.what_if.name() == *name))
-        .collect();
-    let shown = if shown.is_empty() {
-        runs.iter().take(1).collect()
-    } else {
-        shown
-    };
-    for run in &shown {
+    // The square and crops show the legacy baseline (classes rule), then
+    // the rule's off and both runs; the intervals render shows the rule's
+    // off run and the longer intervals.
+    let mut shown: Vec<&Run> = Vec::new();
+    if classed.is_some() {
+        shown.extend(base("legacy off"));
+    }
+    for name in ["off", "both"] {
+        shown.extend(base(&format!("{rule} {name}")));
+    }
+    if shown.is_empty() {
+        shown.extend(runs.first());
+    }
+    let long: Vec<&Run> = runs.iter().filter(|r| r.label.ends_with("Myr")).collect();
+    for r in shown.iter().chain(&long) {
         write_field(
-            &dir.join(format!("s{seed}_preview_{}.f32", run.what_if.name())),
-            &run.height,
+            &dir.join(format!("s{seed}_preview_{}.f32", r.label.replace(' ', "_"))),
+            &r.preview.height,
             grid.width,
             grid.spacing_m,
         )?;
@@ -128,17 +240,45 @@ pub fn write(
     let side = grid.width;
     let shade = |h: &[f32]| render::hillshade(h, side as u32, side as u32, grid.spacing_m);
     let tectonic_shade = shade(&input.height);
-    let shades: Vec<Vec<f32>> = shown.iter().map(|r| shade(&r.height)).collect();
+    let shades: Vec<Vec<f32>> = shown.iter().map(|r| shade(&r.preview.height)).collect();
     let mut panels = vec![panel(&input.height, &tectonic_shade, side)];
     panels.extend(
         shown
             .iter()
             .zip(&shades)
-            .map(|(r, s)| panel(&r.height, s, side)),
+            .map(|(r, s)| panel(&r.preview.height, s, side)),
     );
     save(
         &dir.join(format!("s{seed}_side_by_side.png")),
         &beside(&panels),
+    )?;
+    println!(
+        "preview side by side: panels tectonic, {} [the false lakes and reversed reaches the \
+         40 km pin-back post-step makes are still there; its fix opens the belt work]",
+        shown
+            .iter()
+            .map(|r| r.label.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let class_colour = |i: usize| -> [u8; 3] {
+        if !input.land[i] {
+            return SEA;
+        }
+        let f = flags[i];
+        let c = if f & WEAK_SUTURE != 0 {
+            SUTURE
+        } else if f & WEAK_FAULT != 0 {
+            FAULT
+        } else {
+            CLASS_COLOURS[usize::from(f & CLASS_BITS).min(5)]
+        };
+        let s = 0.55 + 0.45 * tectonic_shade[i];
+        c.map(|v| (f32::from(v) * s).round().min(255.0) as u8)
+    };
+    save(
+        &dir.join(format!("s{seed}_classes.png")),
+        &panel_of(side, MAP_PX, class_colour),
     )?;
     for (setting, name) in [(COLLISION, "belt"), (RIFT, "rift")] {
         let Some((x0, z0)) = densest(&input, setting) else {
@@ -150,32 +290,57 @@ pub fn write(
             shown
                 .iter()
                 .zip(&shades)
-                .map(|(r, s)| crop(&r.height, s, side, (x0, z0), None)),
+                .map(|(r, s)| crop(&r.preview.height, s, side, (x0, z0), None)),
         );
+        crops.push(crop_of(side, (x0, z0), class_colour));
+        let last = shown.len() - 1;
         crops.push(crop(
-            &shown[0].height,
-            &shades[0],
+            &shown[last].preview.height,
+            &shades[last],
             side,
             (x0, z0),
-            Some(&shown[0].pin_marks),
+            Some(&shown[last].preview.pin_marks),
         ));
         let path = dir.join(format!("s{seed}_crop_{name}.png"));
         save(&path, &beside(&crops))?;
         println!(
             "preview crop {name}: preview cells x {x0}-{} z {z0}-{} ({:.0} km a side, the window \
-             holding the most {} land); panels: tectonic, {}, then {} with the pin-back's pits \
-             (red) and reversed reaches (orange) [{}]",
+             holding the most {} land); panels: tectonic, {}, the erodibility classes, then {} \
+             with the pin-back's pits (red) and reversed reaches (orange) [{}]",
             x0 + CROP_CELLS - 1,
             z0 + CROP_CELLS - 1,
             CROP_CELLS as f64 * grid.spacing_m / 1000.0,
             SETTINGS[setting],
             shown
                 .iter()
-                .map(|r| r.what_if.name())
+                .map(|r| r.label.as_str())
                 .collect::<Vec<_>>()
                 .join(", "),
-            shown[0].what_if.name(),
+            shown[last].label,
             path.display()
+        );
+    }
+    if !long.is_empty() {
+        let mut intervals: Vec<&Run> = base(&format!("{rule} off")).into_iter().collect();
+        intervals.extend(&long);
+        let panels: Vec<render::Rgba> = intervals
+            .iter()
+            .map(|r| panel(&r.preview.height, &shade(&r.preview.height), side))
+            .collect();
+        save(
+            &dir.join(format!("s{seed}_intervals.png")),
+            &beside(&panels),
+        )?;
+        println!(
+            "preview intervals: panels {} [quiet land eroded over the whole interval, active \
+             belts uplifted over their own active time only; erodibility held at the {} Myr \
+             run's; pin-back artefacts still present]",
+            intervals
+                .iter()
+                .map(|r| r.label.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            p.interval_myr
         );
     }
     Ok(())
@@ -185,7 +350,67 @@ fn pct(k: usize, of: usize) -> f64 {
     100.0 * k as f64 / of.max(1) as f64
 }
 
+fn print_audit(a: &Audit, e: &ErodibilityParams, seconds: f64) {
+    println!(
+        "erodibility: rule {:?}; classes hard {} (cratons, platforms, collision cores), mixed {} \
+         (arcs, terranes, rift shoulders, strike-slip zones), alternating {}-{} along the grain \
+         (collision flanks, retro-arc belts; the fold ridge's phase, contrast by fabric), soft {} \
+         (basin and rift fill, margin and foreland sediment); sutures and fault zones {}x softer \
+         within {:.0} km; measured in {seconds:.1} s [land at the broad cell over the playable \
+         square; the legacy rock type read back from the kept value]",
+        e.rule,
+        e.hard,
+        e.mixed,
+        e.band_hard,
+        e.band_soft,
+        e.soft,
+        e.weak_factor,
+        e.weak_half_width_m / 1000.0,
+    );
+    let rows =
+        std::iter::once(("all land", &a.all)).chain(SETTINGS.iter().copied().zip(&a.settings));
+    for (setting, s) in rows {
+        print_shares(setting, s, a.all.cells);
+    }
+}
+
+fn print_shares(setting: &str, s: &ClassShares, land: usize) {
+    let legacy = LEGACY
+        .iter()
+        .zip(&s.legacy)
+        .map(|(n, &c)| format!("{n} {:.1}", pct(c, s.cells)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let classes = [CRATON_CLASS, CORE, MIXED, ALTERNATING, SOFT]
+        .iter()
+        .map(|&k| {
+            format!(
+                "{} {:.1}",
+                CLASSES[usize::from(k)],
+                pct(s.classes[usize::from(k)], s.cells)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    println!(
+        "erodibility {setting}: {:.1} % of land; legacy {legacy} %, K p10/p50/p90 \
+         {:.2}/{:.2}/{:.2}; classes {classes} %, weakened suture {:.1} %, fault {:.1} %, K \
+         p10/p50/p90 {:.2}/{:.2}/{:.2}; legacy disagrees with the class list on {:.1} %",
+        pct(s.cells, land),
+        s.legacy_k[0],
+        s.legacy_k[1],
+        s.legacy_k[2],
+        pct(s.suture, s.cells),
+        pct(s.fault, s.cells),
+        s.classes_k[0],
+        s.classes_k[1],
+        s.classes_k[2],
+        pct(s.disagree, s.cells),
+    );
+}
+
 fn print_run(
+    label: &str,
     input: &PreviewInput,
     p: &PreviewParams,
     run: &Preview,
@@ -195,26 +420,26 @@ fn print_run(
 ) {
     let g = input.grid;
     let total = resample_s + solve_s;
-    let name = run.what_if.name();
     let step_m = run.limit_slope * g.spacing_m;
     println!(
-        "preview {name}: {total:.1} s ({resample_s:.1} s resample, {solve_s:.1} s solver) on \
+        "preview {label}: {total:.1} s ({resample_s:.1} s resample, {solve_s:.1} s solver) on \
          {workers} workers, budget {BUDGET_S:.0} s: {}; grid {} x {} at {:.0} m ({} broad cells); \
-         T {} Myr in {} steps; n {}, m {}, K {:.3} /Myr x erodibility; relief limit {:.0} m per \
-         {} x {} window ({:.1} km): {:.1} deg, {:.0} m per step; background {} m/Myr on craton \
-         and platform land, relict floor {} m/Myr; pin-back residual p90 {:.1} m [rate = the kept \
-         active-epoch rate clamped at 0 (rift floors do not subside here), mean over the broad \
-         cells; erodibility their geometric mean; sea and the grid edge are base level at 0 m; \
-         pits routed over (priority flood), not filled; K so the reference active basin ({:.1} \
-         km, Hack's law) reaches steady state in T / 2; pin-back: {} passes of correction by \
-         {} passes of a {}-cell box ({:.0} km at half maximum), on land]",
+         T {} Myr in {} steps ({} solver calls); n {}, m {}, K {:.3} /Myr x erodibility; relief \
+         limit {:.0} m per {} x {} window ({:.1} km): {:.1} deg, {:.0} m per step; background {} \
+         m/Myr on craton and platform land, relict floor {} m/Myr; pin-back residual p90 {:.1} m \
+         [rate = the kept active-epoch rate clamped at 0 (rift floors do not subside here), mean \
+         over the broad cells; erodibility their geometric mean; sea and the grid edge are base \
+         level at 0 m; pits routed over (priority flood), not filled; K so the reference active \
+         basin ({:.1} km, Hack's law) reaches steady state in {} Myr / 2; pin-back: {} passes of \
+         correction by {} passes of a {}-cell box ({:.0} km at half maximum), on land]",
         if total <= BUDGET_S { "within" } else { "OVER" },
         g.width,
         g.height,
         g.spacing_m,
         input.factor,
-        p.interval_myr,
-        p.steps,
+        run.interval_myr,
+        run.steps,
+        run.segments,
         p.n,
         p.m,
         run.k_base_per_myr,
@@ -228,6 +453,7 @@ fn print_run(
         run.what_if.relict_floor_m_myr,
         run.pin_residual_p90,
         tethys_engine::world::preview::REF_BASIN_M / 1000.0,
+        p.interval_myr,
         PIN_PASSES,
         SMOOTH_PASSES,
         run.smooth_box_cells,
@@ -236,30 +462,43 @@ fn print_run(
             * g.spacing_m
             / 1000.0,
     );
+    println!(
+        "preview {label}, quiet rock: craton and platform land with no uplift erodes p50/p90 \
+         {:.1}/{:.1} m/Myr over the {} Myr [erosion over the interval / interval; the real range \
+         is 5-50 m/Myr]",
+        run.quiet_m_myr[0], run.quiet_m_myr[1], run.interval_myr
+    );
     let land = run.all.cells;
     let rows =
         std::iter::once(("all land", &run.all)).chain(SETTINGS.iter().copied().zip(&run.settings));
     for (setting, s) in rows {
-        print_setting(name, setting, s, land);
+        print_setting(label, setting, s, land);
     }
 }
 
-fn print_setting(name: &str, setting: &str, s: &SettingPreview, land: usize) {
+fn print_setting(label: &str, setting: &str, s: &SettingPreview, land: usize) {
     println!(
-        "preview {name}, {setting}: {:.1} % of land; touched by the switches {:.1} %; rate p50/p90 \
-         {:.0}/{:.0} m/Myr; at the relief limit {:.1} %; 10 km relief p50/p90 tectonic {:.0}/{:.0} \
-         m, preview {:.0}/{:.0} m; erosion over T p50/p90 {:.0}/{:.0} m ({:.0} % by the relief \
-         limit); pin-back correction p10/p50/p90 {:.0}/{:.0}/{:.0} m; channel cells {}; pits \
-         {} before, {} after, {} created ({} on channels, {:.2} % of channel cells); reversed \
-         reaches {} routed over before, {} created ({} on channels, {:.2} % of channel cells); \
-         put at or below sea level by the pin-back {:.2} %; active land at steady state {} of {} [shares of the setting's land; channel = drains \
-         {CHANNEL_MIN_CELLS:.0} or more preview cells; pit = land below all 8 neighbours; \
-         reversed = receiver higher than its donor; steady = last-step erosion at least 0.9 of \
-         the rate]",
+        "preview {label}, {setting}: {:.1} % of land; touched by the switches {:.1} %; rate \
+         p50/p90 {:.0}/{:.0} m/Myr; U/K p50/p90 {:.0}/{:.0} m/Myr, mean {:.1}; U/K-relief rank correlation on uplifted land \
+         {:.2}; at the relief limit \
+         {:.1} %; 10 km relief p50/p90 tectonic {:.0}/{:.0} m, preview {:.0}/{:.0} m; erosion over \
+         T p50/p90 {:.0}/{:.0} m ({:.0} % by the relief limit); pin-back correction p10/p50/p90 \
+         {:.0}/{:.0}/{:.0} m; channel cells {}; pits {} before, {} after, {} created ({} on \
+         channels, {:.2} % of channel cells); reversed reaches {} routed over before, {} created \
+         ({} on channels, {:.2} % of channel cells); put at or below sea level by the pin-back \
+         {:.2} %; active land at steady state {} of {}; in the lowest third of local relief {:.1} \
+         %; suture cells {}, of them in the lowest third {} ({:.1} %) [shares of the setting's \
+         land; channel = drains {CHANNEL_MIN_CELLS:.0} or more preview cells; pit = land below \
+         all 8 neighbours; reversed = receiver higher than its donor; steady = last-step erosion \
+         at least 0.9 of the rate; lowest third = below a third of the 10 km window's range]",
         pct(s.cells, land),
         pct(s.touched, s.cells),
         s.rate[0],
         s.rate[1],
+        s.u_over_k[0],
+        s.u_over_k[1],
+        s.u_over_k_mean,
+        s.uk_relief_rho,
         pct(s.at_limit, s.cells),
         s.relief_tectonic[0],
         s.relief_tectonic[1],
@@ -284,12 +523,16 @@ fn print_setting(name: &str, setting: &str, s: &SettingPreview, land: usize) {
         pct(s.drowned, s.cells),
         s.active_steady,
         s.active,
+        pct(s.low_third, s.cells),
+        s.suture,
+        s.suture_low_third,
+        pct(s.suture_low_third, s.suture),
     );
 }
 
 /// The what-if run's change against off on all land, cratons and platforms,
 /// and relict belts.
-fn print_delta(off: &Preview, run: &Preview) {
+fn print_delta(off: &Preview, run: &Preview, label: &str) {
     for (setting, a, b) in [
         ("all land", &off.all, &run.all),
         (
@@ -304,10 +547,9 @@ fn print_delta(off: &Preview, run: &Preview) {
         ),
     ] {
         println!(
-            "preview {} - off, {setting}: touched {:.1} % of the setting ({:.1} % of land); \
+            "preview {label} - off, {setting}: touched {:.1} % of the setting ({:.1} % of land); \
              erosion p50/p90 {:+.0}/{:+.0} m; 10 km relief p50/p90 {:+.0}/{:+.0} m; at the relief \
              limit {:+.1} points [differences of the two runs' quantiles]",
-            run.what_if.name(),
             pct(b.touched, b.cells),
             pct(b.touched, run.all.cells),
             b.erosion[0] - a.erosion[0],
@@ -336,50 +578,42 @@ fn shaded(height: f32, shade: f32) -> [u8; 3] {
     c.map(|v| (f32::from(v) * shade).round() as u8)
 }
 
-/// The whole square at `MAP_PX` pixels, each the cell under its centre.
-fn panel(height: &[f32], shade: &[f32], side: usize) -> render::Rgba {
-    let mut pixels = Vec::with_capacity(MAP_PX * MAP_PX * 4);
-    for pz in 0..MAP_PX {
-        let z = (2 * pz + 1) * side / (2 * MAP_PX);
-        for px in 0..MAP_PX {
-            let i = z * side + (2 * px + 1) * side / (2 * MAP_PX);
-            let c = shaded(height[i], shade[i]);
+/// The whole square at `px` pixels, each the colour of the cell under its
+/// centre.
+fn panel_of(side: usize, px: usize, colour: impl Fn(usize) -> [u8; 3]) -> render::Rgba {
+    let mut pixels = Vec::with_capacity(px * px * 4);
+    for pz in 0..px {
+        let z = (2 * pz + 1) * side / (2 * px);
+        for pxi in 0..px {
+            let c = colour(z * side + (2 * pxi + 1) * side / (2 * px));
             pixels.extend_from_slice(&[c[0], c[1], c[2], 255]);
         }
     }
     render::Rgba {
-        width: MAP_PX as u32,
-        height: MAP_PX as u32,
+        width: px as u32,
+        height: px as u32,
         pixels,
     }
 }
 
-/// The `CROP_CELLS` window at `(x0, z0)`, each cell `CROP_SCALE` pixels; with
-/// `marks`, land in grey and the pin-back's pits and reversed reaches in
-/// colour.
-fn crop(
-    height: &[f32],
-    shade: &[f32],
+/// The whole square at `MAP_PX` pixels in the elevation colours.
+fn panel(height: &[f32], shade: &[f32], side: usize) -> render::Rgba {
+    panel_of(side, MAP_PX, |i| shaded(height[i], shade[i]))
+}
+
+/// The `CROP_CELLS` window at `(x0, z0)`, each cell `CROP_SCALE` pixels of
+/// its colour.
+fn crop_of(
     side: usize,
     (x0, z0): (usize, usize),
-    marks: Option<&[u8]>,
+    colour: impl Fn(usize) -> [u8; 3],
 ) -> render::Rgba {
     let px_side = CROP_CELLS * CROP_SCALE;
     let mut pixels = Vec::with_capacity(px_side * px_side * 4);
     for pz in 0..px_side {
         let z = z0 + pz / CROP_SCALE;
         for px in 0..px_side {
-            let i = z * side + x0 + px / CROP_SCALE;
-            let c = match marks {
-                None => shaded(height[i], shade[i]),
-                Some(m) if m[i] & 1 == 1 => PIT,
-                Some(m) if m[i] & 2 == 2 => REVERSED,
-                Some(_) if height[i] > 0.0 => {
-                    let g = (180.0 * shade[i]).round() as u8;
-                    [g, g, g]
-                }
-                Some(_) => shaded(height[i], shade[i]),
-            };
+            let c = colour(z * side + x0 + px / CROP_SCALE);
             pixels.extend_from_slice(&[c[0], c[1], c[2], 255]);
         }
     }
@@ -388,6 +622,28 @@ fn crop(
         height: px_side as u32,
         pixels,
     }
+}
+
+/// The `CROP_CELLS` window at `(x0, z0)` in the elevation colours; with
+/// `marks`, land in grey and the pin-back's pits and reversed reaches in
+/// colour.
+fn crop(
+    height: &[f32],
+    shade: &[f32],
+    side: usize,
+    at: (usize, usize),
+    marks: Option<&[u8]>,
+) -> render::Rgba {
+    crop_of(side, at, |i| match marks {
+        None => shaded(height[i], shade[i]),
+        Some(m) if m[i] & 1 == 1 => PIT,
+        Some(m) if m[i] & 2 == 2 => REVERSED,
+        Some(_) if height[i] > 0.0 => {
+            let g = (180.0 * shade[i]).round() as u8;
+            [g, g, g]
+        }
+        Some(_) => shaded(height[i], shade[i]),
+    })
 }
 
 /// Panels of equal height side by side, `GAP_PX` apart.
