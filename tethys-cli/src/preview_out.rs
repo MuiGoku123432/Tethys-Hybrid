@@ -56,7 +56,7 @@ use tethys_engine::world::erodibility::{
 use tethys_engine::world::preview::{
     BACKGROUND_ON_M_MYR, CHANNEL_MIN_CELLS, CRATON, PIN_PASSES, Pin, Preview, PreviewInput,
     PreviewParams, RELICT, RELICT_FLOOR_ON_M_MYR, SMOOTH_PASSES, SettingPreview, WhatIf,
-    run_preview, run_preview_long,
+    lowpass_bands, run_preview, run_preview_long,
 };
 use tethys_engine::world::residual;
 use tethys_render as render;
@@ -144,20 +144,47 @@ pub fn write(
         ));
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let started = Instant::now();
-    let mut input = PreviewInput::from_world(world, &p)?;
-    let resample_s = started.elapsed().as_secs_f64();
-
     // The preview runs with the kept field, the rule's. Under the legacy rule
     // the classes are measured beside it (the audit) and drawn; under the
     // classes rule the kept field is the classes, and only the weakening
-    // flags (which read no legacy value) are read back, for the sutures.
+    // flags and the class codes (which read no legacy value) are read back,
+    // for the sutures and the fold bands.
     let started = Instant::now();
     let classes =
         erodibility::classes(world, &e).ok_or("this world kept no uplift: no erodibility")?;
+    let classes_s = started.elapsed().as_secs_f64();
+    // Plan 02.7-06: the fold bands low-passed before the preview cell's
+    // geometric mean, so the 5 km bands do not alias into a hatch.
+    let started = Instant::now();
+    let [_, kept_k, _] = world
+        .broad
+        .uplift
+        .as_ref()
+        .and_then(|u| u.present())
+        .ok_or("this world kept no uplift (legacy history): no preview")?;
+    let bands: Vec<bool> = classes
+        .flags
+        .iter()
+        .map(|f| f & CLASS_BITS == ALTERNATING)
+        .collect();
+    let sigma_cells = p.band_lowpass_km * 1000.0 / erodibility::broad_cell_m(world);
+    let low_k = lowpass_bands(kept_k, &bands, world.broad.spec.cells as usize, sigma_cells);
+    let mut input = PreviewInput::from_world_with(world, &p, Some(&low_k))?;
+    let resample_s = started.elapsed().as_secs_f64();
+    println!(
+        "preview fold bands: log erodibility low-passed by a Gaussian of sigma {:.1} km ({:.1} \
+         broad cells, truncated at 3 sigma) over the {} alternating broad cells ({:.1} % of the \
+         broad grid) before the {} x {} geometric mean; 0 is off [plan 02.7-06: the 5 km fold \
+         bands keep 13 % of their contrast, the 37 km stripes 96 %]",
+        p.band_lowpass_km,
+        sigma_cells,
+        bands.iter().filter(|&&b| b).count(),
+        100.0 * bands.iter().filter(|&&b| b).count() as f64 / bands.len().max(1) as f64,
+        input.factor,
+        input.factor
+    );
     let flags = erodibility::preview_flags(world, &classes, input.factor, input.grid.width);
     input.suture = flags.iter().map(|f| f & WEAK_SUTURE != 0).collect();
-    let classes_s = started.elapsed().as_secs_f64();
     let drawn = e.rule == Rule::Legacy;
     if drawn {
         if let Some(audit) = erodibility::audit(world, &classes) {

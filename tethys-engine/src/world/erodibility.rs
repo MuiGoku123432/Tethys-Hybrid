@@ -26,7 +26,15 @@
 //! The classes (each broad cell, from the coarse history cell under its
 //! centre, the mapping of plan 1's `report::uplift::setting_of`):
 //! - **hard**: craton and platform land (no orogeny code) and collision
-//!   cores (collision code, belt position up to `uplift.collision_fold_core`);
+//!   cores (collision code, belt position up to `uplift.collision_fold_core`).
+//!   The core-to-flank edge is blended (plan 02.7-06, DEC-P25-24): the belt
+//!   position is read as a continuous field (bilinear over the four coarse
+//!   cells around the broad cell's centre that carry the same collision
+//!   episode), and across `core_blend_m` (4.8 km, one history cell) centred on
+//!   the core's edge the erodibility goes from the core's to the flank's
+//!   geometrically, by a smoothstep ([`classify_blended`]); the class byte is
+//!   the side of the edge the position falls on. `core_blend_m = 0` is the
+//!   old step at the coarse cell under the centre, bit for bit;
 //! - **mixed**: arcs, accreted terranes, rift shoulders and strike-slip zones;
 //! - **alternating**: folded sedimentary belts (collision flanks beyond the
 //!   core and retro-arc fold-thrust belts, of any age): hard and soft bands
@@ -159,6 +167,11 @@ pub struct ErodibilityParams {
     /// zone depth). 5 km either side, a 10 km zone; on the 4.8 km coarse
     /// grid a suture is one to three coarse cells wide.
     pub weak_half_width_m: f64,
+    /// Width of the blend across the collision core's edge, metres of belt
+    /// position (belt position times the belt's band half-width), centred on
+    /// the edge (plan 02.7-06). 4,800 m: one history cell, so the class no
+    /// longer steps at the history's 4.8 km cells. 0 is the old step.
+    pub core_blend_m: f64,
 }
 
 impl Default for ErodibilityParams {
@@ -172,6 +185,7 @@ impl Default for ErodibilityParams {
             soft: 4.0,
             weak_factor: 2.5,
             weak_half_width_m: 5000.0,
+            core_blend_m: 4800.0,
         }
     }
 }
@@ -264,6 +278,11 @@ impl ErodibilityParams {
         check(
             "weak_half_width_m",
             (0.0..=50_000.0).contains(&self.weak_half_width_m),
+            "in 0..=50000",
+        )?;
+        check(
+            "core_blend_m",
+            (0.0..=50_000.0).contains(&self.core_blend_m),
             "in 0..=50000",
         )
     }
@@ -374,6 +393,59 @@ pub fn classify(c: &CellInputs, p: &ErodibilityParams, up: &UpliftParams) -> (u8
     (flags, k.clamp(K_RANGE.0, K_RANGE.1))
 }
 
+/// The flank's share of the blend at belt position `pos` across a collision
+/// core's edge at `core`, over `ramp` (belt-position units) centred on it: 0
+/// in the core, 1 in the flank, a smoothstep between; a step at the edge for
+/// a ramp of 0.
+pub fn core_blend_share(pos: f64, core: f64, ramp: f64) -> f64 {
+    if ramp <= 0.0 {
+        return if pos <= core { 0.0 } else { 1.0 };
+    }
+    let t = ((pos - core) / ramp + 0.5).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// [`classify`] with the collision core's edge blended over `ramp` (belt
+/// position units, centred on `uplift.collision_fold_core`): inside the ramp
+/// a collision cell's erodibility is the core's and the flank's (each with
+/// its weakening) mixed geometrically by [`core_blend_share`], and its class
+/// byte is the side of the edge it falls on. Off the ramp, for other codes
+/// and for a ramp of 0, it is [`classify`].
+pub fn classify_blended(
+    c: &CellInputs,
+    ramp: f64,
+    p: &ErodibilityParams,
+    up: &UpliftParams,
+) -> (u8, f32) {
+    let own = classify(c, p, up);
+    if c.code != COLLISION_CODE || ramp <= 0.0 {
+        return own;
+    }
+    let core = f64::from(up.collision_fold_core);
+    let s = core_blend_share(c.belt_pos, core, ramp);
+    if s <= 0.0 || s >= 1.0 {
+        return own;
+    }
+    let side = |belt_pos: f64| classify(&CellInputs { belt_pos, ..*c }, p, up).1;
+    let (k_core, k_flank) = (f64::from(side(core)), f64::from(side(core + ramp)));
+    let k = libm::exp((1.0 - s) * libm::log(k_core) + s * libm::log(k_flank)) as f32;
+    (own.0, k.clamp(K_RANGE.0, K_RANGE.1))
+}
+
+/// The bilinear mean of the belt positions of the four coarse cells around a
+/// point, each `(weight, same episode, position)`, over those of the same
+/// collision episode; `None` when none is.
+pub fn blend_belt_pos(corners: [(f64, bool, f64); 4]) -> Option<f64> {
+    let (mut sum, mut weight) = (0.0, 0.0);
+    for (w, same, pos) in corners {
+        if same {
+            sum += w * pos;
+            weight += w;
+        }
+    }
+    (weight > 0.0).then(|| sum / weight)
+}
+
 /// The classes over a world's whole broad grid (apron included), in the
 /// layout of the kept uplift's planes.
 #[derive(Debug, Clone, PartialEq)]
@@ -425,6 +497,43 @@ impl<'a> ClassSource<'a> {
         let block = (c as i64 - apron) * cb + cb / 2 + offset;
         (block.rem_euclid(self.domain_blocks) / COARSE_CELL_BLOCKS) as usize
     }
+
+    /// The continuous coarse coordinate (coarse cell `i`'s centre at `i`) of
+    /// broad cell `c`'s centre along one axis, on the same mapping.
+    fn coarse_pos(&self, c: usize, offset: i64) -> f64 {
+        let cb = self.spec.cell_blocks;
+        let apron = -self.spec.origin / cb;
+        let block = (c as i64 - apron) * cb + cb / 2 + offset;
+        block.rem_euclid(self.domain_blocks) as f64 / COARSE_CELL_BLOCKS as f64 - 0.5
+    }
+
+    /// The belt position of collision episode `event` at broad cell (`x`,
+    /// `z`)'s centre: bilinear over the four coarse cells around it that
+    /// carry the collision code and the episode ([`blend_belt_pos`]), on the
+    /// wrapped domain.
+    fn belt_pos_at(&self, x: usize, z: usize, event: u16) -> Option<f64> {
+        let hn = self.hn as i64;
+        let (u, v) = (
+            self.coarse_pos(x, self.offset_blocks.0),
+            self.coarse_pos(z, self.offset_blocks.1),
+        );
+        let (u0, v0) = (u.floor(), v.floor());
+        let (tu, tv) = (u - u0, v - v0);
+        let corner = |dx: i64, dz: i64, w: f64| {
+            let cx = (u0 as i64 + dx).rem_euclid(hn) as usize;
+            let cz = (v0 as i64 + dz).rem_euclid(hn) as usize;
+            let c = cz * self.hn + cx;
+            let same =
+                self.present.orogeny_type[c] == COLLISION_CODE && self.present.event_id[c] == event;
+            (w, same, self.present.belt_pos[c])
+        };
+        blend_belt_pos([
+            corner(0, 0, (1.0 - tu) * (1.0 - tv)),
+            corner(1, 0, tu * (1.0 - tv)),
+            corner(0, 1, (1.0 - tu) * tv),
+            corner(1, 1, tu * tv),
+        ])
+    }
 }
 
 /// The classes of `world` with the values of `p`, read from its kept uplift
@@ -443,8 +552,9 @@ pub fn classes(world: &World, p: &ErodibilityParams) -> Option<Classes> {
 /// The classes over the whole broad grid of `src` from the uplift stage's
 /// `uplift_rate`, legacy `erodibility` and `fabric` there, with the values
 /// of `p`. Each broad cell is classed from the coarse history cell under its
-/// centre; every cell is computed on its own, so the result is the same for
-/// any thread count.
+/// centre, with the collision core's edge blended over `p.core_blend_m` on
+/// the continuous belt position ([`classify_blended`]); every cell is
+/// computed on its own, so the result is the same for any thread count.
 pub fn classes_over(src: &ClassSource, kept: [&[f32]; 3], p: &ErodibilityParams) -> Classes {
     let [rate, legacy, fabric] = kept;
     let cells = src.spec.cells as usize;
@@ -467,16 +577,23 @@ pub fn classes_over(src: &ClassSource, kept: [&[f32]; 3], p: &ErodibilityParams)
                 let c = crow + src.coarse_of(x, ox);
                 let code = present.orogeny_type[c];
                 let event = present.event_id[c];
-                let belt_pos = present.belt_pos[c];
                 let suture_m = match (code, half(event)) {
-                    (COLLISION_CODE, Some(w)) => belt_pos * w,
+                    (COLLISION_CODE, Some(w)) => present.belt_pos[c] * w,
                     _ => f64::INFINITY,
+                };
+                // Plan 02.7-06: the core's edge on the continuous position.
+                let (belt_pos, ramp) = match (code, half(event)) {
+                    (COLLISION_CODE, Some(w)) if p.core_blend_m > 0.0 => (
+                        src.belt_pos_at(x, z, event).unwrap_or(present.belt_pos[c]),
+                        p.core_blend_m / w,
+                    ),
+                    _ => (present.belt_pos[c], 0.0),
                 };
                 let axis_m = match (code, half(event)) {
                     (STRIKE_SLIP_CODE, Some(w)) => (w - f64::from(src.zone_depth_m[i])).max(0.0),
                     _ => f64::INFINITY,
                 };
-                out.push(classify(
+                out.push(classify_blended(
                     &CellInputs {
                         code,
                         belt_pos,
@@ -487,6 +604,7 @@ pub fn classes_over(src: &ClassSource, kept: [&[f32]; 3], p: &ErodibilityParams)
                         low_cause: src.low_cause[i],
                         fabric: fabric[i],
                     },
+                    ramp,
                     p,
                     up,
                 ));
@@ -841,6 +959,80 @@ mod tests {
         // Plan 3's rule left it at the core times 2.5, harder than the
         // flank's centre.
         assert!(kc * p.weak_factor < p.flank());
+    }
+
+    #[test]
+    fn the_core_to_flank_edge_blends_over_the_ramp_and_zero_is_the_step() {
+        let p = ErodibilityParams::default();
+        let up = UpliftParams::default();
+        let core = f64::from(up.collision_fold_core);
+        let ramp = 0.2;
+        let at = |belt_pos: f64, ramp: f64| {
+            classify_blended(
+                &CellInputs {
+                    belt_pos,
+                    ..cell(COLLISION_CODE)
+                },
+                ramp,
+                &p,
+                &up,
+            )
+        };
+        // Off the ramp: the plain classes.
+        let (fc, kc) = at(core - ramp, ramp);
+        let (fa, ka) = at(core + ramp, ramp);
+        assert_eq!((fc, kc), (CORE, p.hard));
+        assert_eq!(fa, ALTERNATING);
+        // Across it: monotone, continuous, the class the side of the edge.
+        let mut last = kc;
+        let steps = 200;
+        for i in 0..=steps {
+            let pos = core - ramp / 2.0 + ramp * f64::from(i) / f64::from(steps);
+            let (f, k) = at(pos, ramp);
+            assert!(k >= last - 1e-6, "monotone at {pos}");
+            assert!(
+                k - last <= 0.05 * (ka - kc),
+                "no step at {pos}: {last} -> {k}"
+            );
+            assert_eq!(f, if pos <= core { CORE } else { ALTERNATING });
+            last = k;
+        }
+        assert!((last - ka).abs() < 1e-3);
+        // At the edge: the geometric mean of the two.
+        let mid = at(core, ramp).1;
+        assert!((f64::from(mid) - (f64::from(kc) * f64::from(ka)).sqrt()).abs() < 1e-3);
+        // A ramp of 0 is the old step, bit for bit, for every code.
+        for code in [0, COLLISION_CODE, ARC_CODE, RETRO_ARC_CODE] {
+            for pos in [0.0, core - 0.01, core, core + 0.01, 1.0] {
+                let c = CellInputs {
+                    belt_pos: pos,
+                    ..cell(code)
+                };
+                assert_eq!(classify_blended(&c, 0.0, &p, &up), classify(&c, &p, &up));
+            }
+        }
+        // Other codes ignore the ramp.
+        assert_eq!(
+            classify_blended(&cell(ARC_CODE), ramp, &p, &up),
+            classify(&cell(ARC_CODE), &p, &up)
+        );
+        assert_eq!(core_blend_share(core, core, 0.0), 0.0);
+        assert_eq!(core_blend_share(core + 1e-9, core, 0.0), 1.0);
+    }
+
+    #[test]
+    fn the_belt_position_blends_over_its_own_episode_only() {
+        // Halfway between a core cell (0.1) and a flank cell (0.9) of the
+        // same episode: 0.5; a corner of another episode is left out.
+        let pos = blend_belt_pos([
+            (0.25, true, 0.1),
+            (0.25, true, 0.9),
+            (0.25, true, 0.1),
+            (0.25, false, 0.0),
+        ])
+        .expect("three corners");
+        assert!((pos - (0.1 + 0.9 + 0.1) / 3.0).abs() < 1e-12);
+        assert_eq!(blend_belt_pos([(0.25, false, 0.5); 4]), None);
     }
 
     #[test]

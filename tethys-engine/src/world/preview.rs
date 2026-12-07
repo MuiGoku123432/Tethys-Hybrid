@@ -148,6 +148,14 @@ pub struct PreviewParams {
     pub long_step_myr: f64,
     /// Where the pin-back runs: `post` (default) or `loop`.
     pub pin: Pin,
+    /// Standard deviation of the Gaussian low-pass laid on the alternating
+    /// fold bands' log erodibility before the preview cell's geometric mean
+    /// (plan 02.7-06, DEC-P25-24), km; 0 off. 1.6 km (half the 3.2 km
+    /// preview cell): the 5 km bands (2.5 km half-wavelength at the 800 m
+    /// broad cell), which the 3.2 km cell cannot hold, keep 13 % of their
+    /// contrast (6 % after the cell's own 4 x 4 mean) instead of aliasing into
+    /// a hatch 2-3 cells across; the 37 km stripes keep 96 % ([`lowpass_bands`]).
+    pub band_lowpass_km: f64,
 }
 
 impl Default for PreviewParams {
@@ -164,6 +172,7 @@ impl Default for PreviewParams {
             relict_floor_m_per_myr: 0.0,
             long_step_myr: 1.0,
             pin: Pin::Post,
+            band_lowpass_km: 1.6,
         }
     }
 }
@@ -222,6 +231,11 @@ impl PreviewParams {
             "long_step_myr",
             self.long_step_myr > 0.0 && self.long_step_myr <= 10.0,
             "in (0, 10]",
+        )?;
+        check(
+            "band_lowpass_km",
+            (0.0..=10.0).contains(&self.band_lowpass_km),
+            "in 0..=10",
         )
     }
 }
@@ -464,6 +478,79 @@ impl PreviewInput {
             })
             .collect()
     }
+}
+
+/// The erodibility `k` (`cells` x `cells`, the kept uplift's layout) with
+/// the log erodibility of the `bands` cells (the alternating fold bands)
+/// low-passed by a Gaussian of `sigma_cells` (truncated at 3 sigma), over the
+/// bands cells only (normalised convolution, so no other class leaks in);
+/// every other cell as given, and `k` itself for a sigma of 0. The 4 x 4
+/// mean of the preview cell cannot hold bands under 2 preview cells long, so
+/// without it the 5 km fold bands alias into a hatch (plan 02.7-05 checks,
+/// section B). It belongs to the preview's resample, not to the kept
+/// erodibility: Phase 3's 800 m grid resolves the bands. Row-parallel, the
+/// same for any thread count.
+pub fn lowpass_bands(k: &[f32], bands: &[bool], cells: usize, sigma_cells: f64) -> Vec<f32> {
+    if sigma_cells <= 0.0 {
+        return k.to_vec();
+    }
+    let radius = (3.0 * sigma_cells).ceil() as usize;
+    let taps: Vec<f64> = (0..=2 * radius)
+        .map(|j| {
+            let d = j as f64 - radius as f64;
+            libm::exp(-0.5 * d * d / (sigma_cells * sigma_cells))
+        })
+        .collect();
+    // Numerator (weighted log erodibility) and weight of the bands cells.
+    let num: Vec<f64> = k
+        .iter()
+        .zip(bands)
+        .map(|(&v, &b)| {
+            if b {
+                libm::log(f64::from(v).max(1e-3))
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let den: Vec<f64> = bands.iter().map(|&b| f64::from(u8::from(b))).collect();
+    let pass = |field: &[f64], along_rows: bool| -> Vec<f64> {
+        par::map_ranges(cells, |range| {
+            let mut out = Vec::with_capacity(range.len() * cells);
+            for z in range {
+                for x in 0..cells {
+                    let mut acc = 0.0;
+                    for (j, &w) in taps.iter().enumerate() {
+                        let o = (if along_rows { x } else { z } + j).checked_sub(radius);
+                        let Some(o) = o.filter(|&o| o < cells) else {
+                            continue;
+                        };
+                        acc += w * if along_rows {
+                            field[z * cells + o]
+                        } else {
+                            field[o * cells + x]
+                        };
+                    }
+                    out.push(acc);
+                }
+            }
+            out
+        })
+    };
+    let (num, den) = (
+        pass(&pass(&num, true), false),
+        pass(&pass(&den, true), false),
+    );
+    k.iter()
+        .enumerate()
+        .map(|(i, &v)| {
+            if bands[i] && den[i] > 0.0 {
+                libm::exp(num[i] / den[i]) as f32
+            } else {
+                v
+            }
+        })
+        .collect()
 }
 
 /// The base erodibility `K` (m^(1 - 2m) / Myr) at which the reference
@@ -1390,6 +1477,60 @@ fn measure(input: &PreviewInput, p: &PreviewParams, what_if: &WhatIf, s: Solved)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fold bands 3 broad cells wide (2.4 km at 800 m, the 5 km fold train's
+    /// half-wavelength) alternating 0.3 and 3 inside a strip, hard rock (0.15)
+    /// beside it: the low-pass leaves the strip's geometric mean and no hatch
+    /// in the 4 x 4 preview mean, and does not touch the hard rock.
+    #[test]
+    fn the_fold_bands_are_low_passed_before_the_preview_mean() {
+        let cells = 96;
+        let bands: Vec<bool> = (0..cells * cells).map(|i| i % cells < 64).collect();
+        let k: Vec<f32> = (0..cells * cells)
+            .map(|i| {
+                let x = i % cells;
+                if x >= 64 {
+                    0.15
+                } else if (x / 3) % 2 == 0 {
+                    0.3
+                } else {
+                    3.0
+                }
+            })
+            .collect();
+        let mean4 = |k: &[f32], px: usize, pz: usize| {
+            let mut s = 0.0f64;
+            for z in 4 * pz..4 * pz + 4 {
+                for x in 4 * px..4 * px + 4 {
+                    s += libm::log(f64::from(k[z * cells + x]));
+                }
+            }
+            libm::exp(s / 16.0)
+        };
+        // Preview cells wholly inside the strip, away from its edges.
+        let spread = |k: &[f32]| {
+            let v: Vec<f64> = (3..13).map(|px| mean4(k, px, 12)).collect();
+            let (lo, hi) = v
+                .iter()
+                .fold((f64::INFINITY, 0.0f64), |(a, b), &x| (a.min(x), b.max(x)));
+            hi / lo
+        };
+        let before = spread(&k);
+        assert!(before > 1.5, "the hatch before: {before}");
+        let low = lowpass_bands(&k, &bands, cells, 2.0);
+        let after = spread(&low);
+        // The hatch's log contrast falls to under a fifth.
+        assert!(
+            libm::log(after) < 0.2 * libm::log(before),
+            "the hatch after: {after} (before {before})"
+        );
+        let centre = (0.3f64 * 3.0).sqrt();
+        assert!((mean4(&low, 8, 12) / centre - 1.0).abs() < 0.1);
+        for i in (0..cells * cells).filter(|&i| !bands[i]) {
+            assert_eq!(low[i].to_bits(), k[i].to_bits());
+        }
+        assert_eq!(lowpass_bands(&k, &bands, cells, 0.0), k);
+    }
 
     /// A synthetic island on a `side` grid at 3.2 km: a broad dome with a
     /// short ridge, a belt of each setting in bands.
