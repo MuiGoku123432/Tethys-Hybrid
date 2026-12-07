@@ -46,7 +46,8 @@
 use std::path::Path;
 use std::time::Instant;
 
-use tethys_engine::params::Overrides;
+use tethys_engine::column::ColumnSettings;
+use tethys_engine::params::{Overrides, WORLD_METRES_PER_BLOCK};
 use tethys_engine::report::uplift::SETTINGS;
 use tethys_engine::world::World;
 use tethys_engine::world::erodibility::{
@@ -58,6 +59,7 @@ use tethys_engine::world::preview::{
     PreviewParams, RELICT, RELICT_FLOOR_ON_M_MYR, SMOOTH_PASSES, SettingPreview, WhatIf,
     lowpass_bands, run_preview, run_preview_long,
 };
+use tethys_engine::world::relief_cap;
 use tethys_engine::world::residual;
 use tethys_render as render;
 
@@ -318,6 +320,19 @@ pub fn write(
             });
         }
     }
+    // Plan 02.7-06: with the relief cap on, what it removed, and the off
+    // run once more from the uncapped tectonic height (the capped height
+    // plus what the cap removed), so one world gives both.
+    let uncapped = relief_cap_report(world, &input);
+    if let Some(u) = &uncapped {
+        run(format!("{rule} uncapped"), u, &|i| {
+            run_preview(i, &p, &WhatIf::OFF)
+        });
+    }
+    print_summits(world, &input, "capped");
+    if let Some(u) = &uncapped {
+        print_summits(world, u, "uncapped");
+    }
     let base = |label: &str| runs.iter().find(|r| r.label == label);
     // Each what-if run against the rule's off run over the same interval.
     for r in runs
@@ -383,6 +398,14 @@ pub fn write(
         grid.width,
         grid.spacing_m,
     )?;
+    if let Some(u) = &uncapped {
+        write_field(
+            &dir.join(format!("s{seed}_tectonic_uncapped.f32")),
+            &u.height,
+            grid.width,
+            grid.spacing_m,
+        )?;
+    }
     // The square and crops show the other pin-back's baseline (with
     // --preview-compare-pins), then the rule's off and both runs; the
     // intervals render shows the rule's off run and the longer intervals.
@@ -591,6 +614,162 @@ pub fn write(
 /// against `classes off 30 Myr`).
 fn off_label(label: &str, what_if: &WhatIf) -> String {
     label.replacen(what_if.name(), "off", 1)
+}
+
+/// Block y of the surface at `metres` above sea on the default column
+/// mapping (`tethys_engine::column`, about 5 m a block, sea surface y 64).
+fn block_y(metres: f64) -> f64 {
+    let c = ColumnSettings::default();
+    f64::from(c.sea_level_y - 1) + (metres / c.vertical_m_per_block).floor()
+}
+
+/// Plan 02.7-06: with `relief.cap = on`, prints what the cap removed (over
+/// the playable square at the broad cell, and by setting on the preview
+/// grid) and returns `input` with the uncapped tectonic height (the capped
+/// height plus the mean removed over each preview cell); `None` when the cap
+/// is off.
+fn relief_cap_report(world: &World, input: &PreviewInput) -> Option<PreviewInput> {
+    let cap = &world.config.broad.relief_cap;
+    let removed = &world.broad.relief_cap_removed;
+    if cap.is_legacy() || removed.is_empty() {
+        println!("relief cap: legacy (off) [relief.cap]");
+        return None;
+    }
+    let broad = &world.broad;
+    let cells = broad.spec.cells as usize;
+    let apron = (-broad.spec.origin / broad.spec.cell_blocks) as usize;
+    let n = world.config.spec.geometry.broad_cells() as usize;
+    let mpc = erodibility::broad_cell_m(world);
+    let s = relief_cap::summary(removed, &broad.height, cells, (apron, n), mpc);
+    println!(
+        "relief cap: on, {:.0} m per {:.0} km window above the body ({:.0} km), knee {:.0} m: \
+         lowered {} of {} land broad cells ({:.2} %), removed p50/p90/max {:.0}/{:.0}/{:.0} m, \
+         {:.1} km3; the cap in blocks: {:.0} blocks of height per {:.0} blocks across (about \
+         {:.0} m a block up, {:.0} m a block across) [playable square, 800 m broad cells; \
+         removed = height the cap took, never moved]",
+        cap.cap_relief_m,
+        cap.cap_window_m / 1000.0,
+        cap.cap_body_m / 1000.0,
+        cap.cap_knee_m,
+        s.capped,
+        s.land,
+        pct(s.capped, s.land),
+        s.removed[0],
+        s.removed[1],
+        s.removed[2],
+        s.volume_km3,
+        cap.cap_relief_m / ColumnSettings::default().vertical_m_per_block,
+        cap.cap_window_m / WORLD_METRES_PER_BLOCK,
+        ColumnSettings::default().vertical_m_per_block,
+        WORLD_METRES_PER_BLOCK,
+    );
+    let side = input.grid.width;
+    let f = input.factor;
+    let mut out = input.clone();
+    let mut by_setting = vec![(0usize, 0usize, Vec::new()); SETTINGS.len()];
+    for pz in 0..side {
+        for px in 0..side {
+            let mut sum = 0.0f64;
+            for bz in 0..f {
+                let row = (apron + pz * f + bz) * cells + apron + px * f;
+                sum += removed[row..row + f]
+                    .iter()
+                    .map(|&v| f64::from(v))
+                    .sum::<f64>();
+            }
+            let i = pz * side + px;
+            let mean = sum / (f * f) as f64;
+            out.height[i] = (f64::from(out.height[i]) + mean) as f32;
+            if input.land[i] {
+                let e = &mut by_setting[usize::from(input.setting[i])];
+                e.0 += 1;
+                if mean > 0.0 {
+                    e.1 += 1;
+                    e.2.push(mean as f32);
+                }
+            }
+        }
+    }
+    for (setting, (land, touched, mut m)) in SETTINGS.iter().zip(by_setting) {
+        m.sort_by(f32::total_cmp);
+        let q = |p: f64| {
+            m.get(((m.len().max(1) - 1) as f64 * p).round() as usize)
+                .copied()
+                .unwrap_or(0.0)
+        };
+        println!(
+            "relief cap, {setting}: {:.2} % of the setting's land preview cells lowered, mean \
+             removed over them p50/p90/max {:.0}/{:.0}/{:.0} m [3.2 km preview cells]",
+            pct(touched, land),
+            q(0.5),
+            q(0.9),
+            m.last().copied().unwrap_or(0.0)
+        );
+    }
+    Some(out)
+}
+
+/// Plan 02.7-06: summit heights of the tectonic height `input` (labelled
+/// `which`) in metres and block y: the highest land on the 3.2 km preview
+/// grid by setting (p99 and max) and at the 800 m broad cell (capped only).
+fn print_summits(world: &World, input: &PreviewInput, which: &str) {
+    let mut by: Vec<Vec<f32>> = vec![Vec::new(); SETTINGS.len() + 1];
+    for (i, &h) in input.height.iter().enumerate() {
+        if input.land[i] {
+            by[0].push(h);
+            by[1 + usize::from(input.setting[i])].push(h);
+        }
+    }
+    let names = std::iter::once("all land").chain(SETTINGS.iter().copied());
+    let parts: Vec<String> = names
+        .zip(by.iter_mut())
+        .map(|(name, v)| {
+            v.sort_by(f32::total_cmp);
+            let p99 = v
+                .get(((v.len().max(1) - 1) as f64 * 0.99).round() as usize)
+                .copied()
+                .unwrap_or(0.0);
+            let max = v.last().copied().unwrap_or(0.0);
+            format!(
+                "{name} p99 {p99:.0} m (y {:.0}), max {max:.0} m (y {:.0})",
+                block_y(f64::from(p99)),
+                block_y(f64::from(max))
+            )
+        })
+        .collect();
+    let mut broad_line = String::new();
+    if which == "capped" {
+        let b = &world.broad;
+        let cells = b.spec.cells as usize;
+        let apron = (-b.spec.origin / b.spec.cell_blocks) as usize;
+        let n = world.config.spec.geometry.broad_cells() as usize;
+        let mut land: Vec<f32> = (apron..apron + n)
+            .flat_map(|z| (apron..apron + n).map(move |x| z * cells + x))
+            .map(|i| b.height[i])
+            .filter(|&h| h > 0.0)
+            .collect();
+        land.sort_by(f32::total_cmp);
+        let q = |p: f64| {
+            land.get(((land.len().max(1) - 1) as f64 * p).round() as usize)
+                .copied()
+                .unwrap_or(0.0)
+        };
+        let max = land.last().copied().unwrap_or(0.0);
+        broad_line = format!(
+            "; 800 m broad cells: p99 {:.0} m (y {:.0}), p99.9 {:.0} m (y {:.0}), max {max:.0} m \
+             (y {:.0})",
+            q(0.99),
+            block_y(f64::from(q(0.99))),
+            q(0.999),
+            block_y(f64::from(q(0.999))),
+            block_y(f64::from(max))
+        );
+    }
+    println!(
+        "summits, tectonic {which}: {}{broad_line} [3.2 km preview cells on land; y = sea surface y \
+         63 + metres / 5, the default column mapping, build top y 2031]",
+        parts.join("; ")
+    );
 }
 
 fn pct(k: usize, of: usize) -> f64 {
