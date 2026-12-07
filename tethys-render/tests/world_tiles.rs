@@ -225,6 +225,8 @@ fn synthetic_world(out: &Path) -> (WorldSpec, [u8; 32], BroadHeights) {
         uplift: None,
         body_widths_km: Vec::new(),
         body_thickness_m: Vec::new(),
+        relief_cap_floor: None,
+        relief_cap_removed: Vec::new(),
     };
     let p = BroadParams::default();
     let dirs = WorldDirs::new(out, spec.seed, &key);

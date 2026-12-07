@@ -23,6 +23,7 @@ pub mod erodibility;
 pub mod files;
 pub mod inputs;
 pub mod preview;
+pub mod relief_cap;
 pub mod residual;
 pub mod sample;
 pub mod seas;
@@ -102,7 +103,17 @@ impl WorldConfig {
         let cut_section = cut_rule::section_in_force(overrides.section("cut"), &history);
         let (cut, cut_bytes): (CutParams, _) = resolve_section(cut_section.as_ref(), "cut")?;
         cut.validate()?;
-        let mut broad = BroadParams::resolve(overrides)?;
+        // Plan 02.7-06: the relief cap's world-only fields of the `relief`
+        // section come out before the broad stages resolve the rest; hashed
+        // only when the cap is on.
+        let (stage_overrides, cap_fields) =
+            overrides.split_fields(relief_cap::RELIEF_SECTION, &relief_cap::CAP_FIELDS);
+        let mut broad = BroadParams::resolve(&stage_overrides)?;
+        let (cap_params, cap_bytes) = relief_cap::ReliefCapParams::resolve(cap_fields.as_ref())?;
+        if !cap_params.is_legacy() {
+            broad.relief_cap_bytes = cap_bytes;
+        }
+        broad.relief_cap = cap_params;
         // Under the proportional history inland seas take the open sea's
         // margin by default (plan 02.6-11, DEC-P25-16): `seas::section_in_force`.
         let seas_section = seas::section_in_force(overrides.section("seas"), &history);
@@ -1417,6 +1428,53 @@ mod tests {
         let k = WorldConfig::resolve(5, &kinematic).expect("resolves");
         assert!(k.broad.belts.is_legacy() && k.broad.belts_bytes.is_empty());
         assert_eq!(k.broad.residual.collision, Switch::Off);
+    }
+
+    /// Plan 02.7-06: `relief.cap` is world-only and legacy by default; only
+    /// `relief.cap = on` moves the world key (the `broad_relief_cap` stage)
+    /// and the rest of the `relief` section still reaches the stage; the
+    /// per-tile relief stage refuses the field.
+    #[test]
+    fn only_the_relief_cap_on_moves_the_world_key() {
+        use crate::pipeline::Stage;
+        let mut prop = Overrides::default();
+        prop.set("history.contact", "proportional").expect("valid");
+        let base = WorldConfig::resolve(5, &prop).expect("resolves");
+        assert!(base.broad.relief_cap.is_legacy() && base.broad.relief_cap_bytes.is_empty());
+
+        let mut legacy = prop.clone();
+        legacy.set("relief.cap", "legacy").expect("valid");
+        legacy.set("relief.cap_knee_m", "900").expect("valid");
+        let l = WorldConfig::resolve(5, &legacy).expect("resolves");
+        assert!(l.broad.relief_cap_bytes.is_empty());
+        assert_eq!(l.key(), base.key());
+
+        let mut on = prop.clone();
+        on.set("relief.cap", "on").expect("valid");
+        let c = WorldConfig::resolve(5, &on).expect("resolves");
+        assert_eq!(c.broad.relief_cap.cap, relief_cap::Cap::On);
+        assert!(!c.broad.relief_cap_bytes.is_empty());
+        assert_ne!(c.key(), base.key());
+        // Only the cap's own bytes: the relief stage's section is unchanged.
+        assert_eq!(c.broad.bytes, base.broad.bytes);
+
+        // Another relief field beside the cap still reaches the stage.
+        let mut both = on.clone();
+        both.set("relief.noise_amplitude_m", "100").expect("valid");
+        let b = WorldConfig::resolve(5, &both).expect("resolves");
+        assert_eq!(b.broad.relief.noise_amplitude_m, 100.0);
+        assert_eq!(b.broad.relief_cap_bytes, c.broad.relief_cap_bytes);
+
+        let mut bad = on.clone();
+        bad.set("relief.cap_knee_m", "2000").expect("valid");
+        assert!(WorldConfig::resolve(5, &bad).is_err());
+        // The per-tile stage refuses the world-only field.
+        let section = serde_json::json!({ "cap": "on" });
+        assert!(
+            crate::stages::relief::Relief
+                .resolve_params(Some(&section))
+                .is_err()
+        );
     }
 
     const SIDE: u32 = 4;

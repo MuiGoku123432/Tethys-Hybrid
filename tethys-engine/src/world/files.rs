@@ -13,6 +13,7 @@ use crate::stages::broad::{
 use crate::stages::region::region_key_of;
 use crate::world::World;
 use crate::world::cut::CROP_SIDECAR;
+use crate::world::relief_cap::{Floor, RELIEF_CAP_SIDECAR};
 use crate::world::sample::{BroadHeights, WorldLayout};
 use crate::world::uplift_epochs::{UPLIFT_SIDECAR, UpliftEpochs};
 
@@ -76,6 +77,12 @@ impl WorldFiles {
                 return Ok(None);
             };
             sidecars.push((name.to_owned(), path, file_hash));
+        }
+        // Plan 02.7-06: written last, and only by a world with the relief cap
+        // on (whose key no other world shares).
+        let cap_path = dirs.sidecar_path(RELIEF_CAP_SIDECAR, &key);
+        if let Some(file_hash) = hash_file(&cap_path)? {
+            sidecars.push((RELIEF_CAP_SIDECAR.to_owned(), cap_path, file_hash));
         }
         let side = spec.broad().tiles_per_side();
         let mut tiles = Vec::new();
@@ -157,7 +164,20 @@ impl WorldFiles {
             uplift: None,
             body_widths_km: Vec::new(),
             body_thickness_m: Vec::new(),
+            relief_cap_floor: None,
+            relief_cap_removed: Vec::new(),
         };
+        let cap_path = self.dirs.sidecar_path(RELIEF_CAP_SIDECAR, &self.key);
+        if cap_path.exists() {
+            let sidecar = read_sidecar(&cap_path)?;
+            broad.relief_cap_floor =
+                Some(
+                    Floor::from_sidecar(&sidecar).map_err(|message| EngineError::Stage {
+                        stage: BROAD_STAGE,
+                        message,
+                    })?,
+                );
+        }
         // Only worlds off the legacy history keep their uplift (plan 02.7-01).
         let uplift_path = self.dirs.sidecar_path(UPLIFT_SIDECAR, &self.key);
         if uplift_path.exists() {

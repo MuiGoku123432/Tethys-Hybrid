@@ -430,6 +430,29 @@ impl Overrides {
         Ok(())
     }
 
+    /// These overrides without `fields` of section `name`, and those fields
+    /// as an object (`None` when the section names none of them). A section
+    /// that is not an object stays as given. Lets a stage section carry
+    /// world-only fields (plan 02.7-06: `relief.cap`) that its per-tile
+    /// stage refuses.
+    pub fn split_fields(&self, name: &str, fields: &[&str]) -> (Overrides, Option<Value>) {
+        let mut rest = self.clone();
+        let Some(Value::Object(section)) = rest.sections.get_mut(name) else {
+            return (rest, None);
+        };
+        let mut taken = Map::new();
+        for field in fields {
+            if let Some(v) = section.remove(*field) {
+                taken.insert((*field).to_owned(), v);
+            }
+        }
+        if section.is_empty() {
+            rest.sections.remove(name);
+        }
+        let taken = (!taken.is_empty()).then_some(Value::Object(taken));
+        (rest, taken)
+    }
+
     /// Rejects any section not in `allowed`, naming it.
     pub fn check_sections(&self, allowed: &[&str]) -> Result<(), ParamError> {
         match self

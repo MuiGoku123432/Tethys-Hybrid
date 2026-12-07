@@ -40,6 +40,7 @@ use crate::stages::tectonics::{WorldSampler, axial_components, code_keys};
 use crate::stages::uplift::CellFrame;
 use crate::world::cut::Crop;
 use crate::world::inputs::RegionInputs;
+use crate::world::relief_cap;
 use crate::{ENGINE_VERSION, grid::WindowSums};
 use std::borrow::Cow;
 
@@ -338,12 +339,28 @@ impl<'a> RegionWorld<'a> {
         };
         let (fold_relief, height) = uplift_relief(&layers, &frame, &tables, self.p);
         let crop = |field: &[f32]| -> Vec<f32> { crop_core(field, ww, margin, (w, h)) };
+        let mut height = crop(&height);
+        // Plan 02.7-06: the relief cap against the broad pass's floor level,
+        // sampled at the detail cell, as the broad tiles were capped.
+        if let (false, Some(floor)) = (
+            self.p.relief_cap.is_legacy(),
+            self.broad.relief_cap_floor.as_ref(),
+        ) {
+            for (i, v) in height.iter_mut().enumerate() {
+                let (x, z) = (margin + i % w, margin + i / w);
+                let level = floor.at(
+                    broad_coordinate(spec, at.x(x)),
+                    broad_coordinate(spec, at.z(z)),
+                );
+                *v = relief_cap::capped(*v, level, 0.0, &self.p.relief_cap);
+            }
+        }
         CoreLayers {
             x0: x0.0,
             z0: x0.1,
             w,
             h,
-            height: crop(&height),
+            height,
             orogeny: crop_core(&layers.orogeny, ww, margin, (w, h)),
             orogeny_age: crop(&layers.orogeny_age),
             fold_relief: crop(&fold_relief),

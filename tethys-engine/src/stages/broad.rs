@@ -47,6 +47,7 @@ use crate::torus;
 use crate::world::belts::{self, BELTS_CODE_VERSION, BeltParams, Body};
 use crate::world::cut::{CUT_CODE_VERSION, Crop};
 use crate::world::erodibility::{self, ClassSource, ErodibilityParams, Rule};
+use crate::world::relief_cap::{self, Floor, RELIEF_CAP_CODE_VERSION, ReliefCapParams};
 use crate::world::residual::{self, ResidualParams, Switch};
 use crate::world::seas::{SEAS_CODE_VERSION, SeaParams};
 use crate::world::uplift_epochs::{UPLIFT_SIDECAR, UpliftEpochs};
@@ -175,6 +176,14 @@ pub struct BroadParams {
     /// world key (the `broad_belts` stage) and the broad tiles' parameter
     /// hash only then, so legacy keys and files stay.
     pub belts_bytes: Vec<u8>,
+    /// The world-only relief cap (plan 02.7-06, `world::relief_cap`): the
+    /// `relief.cap*` fields. `resolve` leaves it legacy and
+    /// `world::WorldConfig::resolve` sets it.
+    pub relief_cap: ReliefCapParams,
+    /// Its canonical bytes when the cap is on, else empty: hashed into the
+    /// world key (the `broad_relief_cap` stage) and the broad tiles'
+    /// parameter hash only then.
+    pub relief_cap_bytes: Vec<u8>,
 }
 
 impl BroadParams {
@@ -207,6 +216,8 @@ impl BroadParams {
             residual: ResidualParams::default(),
             belts: BeltParams::default(),
             belts_bytes: Vec::new(),
+            relief_cap: ReliefCapParams::default(),
+            relief_cap_bytes: Vec::new(),
         })
     }
 }
@@ -246,6 +257,14 @@ pub struct Broad {
     /// body (the history's present thickness) and on a world read back from
     /// its files (not persisted).
     pub body_thickness_m: Vec<f64>,
+    /// The relief cap's floor level (plan 02.7-06), when `relief.cap` is on:
+    /// written and read back as the `relief_cap_floor` sidecar; the regions
+    /// cap against it.
+    pub relief_cap_floor: Option<Floor>,
+    /// The height the cap removed from each broad cell, m, when it ran in
+    /// this creation; empty otherwise and on a world read back (not
+    /// persisted).
+    pub relief_cap_removed: Vec<f32>,
 }
 
 /// Runs the broad pass of `world` from its history `h` and crop.
@@ -451,8 +470,20 @@ pub fn broad_pass_tiled(
     };
     crate::timing::lap("broad: zones and belt widths", started);
     let started = crate::timing::now();
-    let (height, kept) = run_tiles(&ctx, tile_cells);
+    let (mut height, kept) = run_tiles(&ctx, tile_cells);
     crate::timing::lap("broad: uplift and relief tiles", started);
+    // Plan 02.7-06: local relief above the body capped on the whole grid
+    // (the body's reach is past the tiles' margin), against the floor level
+    // the regions read back.
+    let started = crate::timing::now();
+    let (relief_cap_floor, relief_cap_removed) = if p.relief_cap.is_legacy() {
+        (None, Vec::new())
+    } else {
+        let floor = relief_cap::floor_of(&height, cells, mpc, 0.0, &p.relief_cap);
+        let removed = relief_cap::cap_broad(&mut height, cells, &floor, 0.0, &p.relief_cap);
+        (Some(floor), removed)
+    };
+    crate::timing::lap("broad: relief cap", started);
     let started = crate::timing::now();
     // Plan 02.7-04: under `erodibility.rule=classes` the kept erodibility is
     // the classes, computed from the stage's own (legacy) field, rate and
@@ -501,6 +532,8 @@ pub fn broad_pass_tiled(
         uplift,
         body_widths_km,
         body_thickness_m,
+        relief_cap_floor,
+        relief_cap_removed,
     })
 }
 
@@ -1351,6 +1384,14 @@ pub fn broad_world_key_with_cut(
             params: &p.belts_bytes,
         });
     }
+    // Plan 02.7-06: the relief cap when on, last, for the same reason.
+    if !p.relief_cap_bytes.is_empty() {
+        stages.push(WorldStageKey {
+            name: "broad_relief_cap",
+            code_version: RELIEF_CAP_CODE_VERSION,
+            params: &p.relief_cap_bytes,
+        });
+    }
     world_key(world.seed, &world.geometry, world_map_bytes, &stages)
 }
 
@@ -1397,11 +1438,17 @@ pub fn write_broad(
 ) -> Result<BroadFiles, EngineError> {
     dirs.create()?;
     let mut sidecars = Vec::new();
+    // Plan 02.7-06: the relief cap's floor level last, only when the cap is
+    // on, so legacy worlds keep their sidecars and region keys.
+    let cap_floor = broad.relief_cap_floor.as_ref().map(|f| f.sidecar(*key));
     for sidecar in [
         crop.sidecar(*key),
         table_sidecar(BAND_WIDTHS_SIDECAR, *key, &broad.band_widths_m),
         table_sidecar(OLDEST_WIDTHS_SIDECAR, *key, &broad.oldest_widths_m),
-    ] {
+    ]
+    .into_iter()
+    .chain(cap_floor)
+    {
         let path = dirs.sidecar_path(&sidecar.name, key);
         let file_hash = write_sidecar(&path, &sidecar)?;
         sidecars.push((sidecar.name, path, file_hash));
@@ -1440,14 +1487,16 @@ pub fn write_broad(
             data: LayerData::F32(broad.plateau.clone()),
         },
     ];
-    let param_hash = if p.seas_bytes.is_empty() && p.belts_bytes.is_empty() {
-        *blake3::hash(&p.bytes).as_bytes()
-    } else {
-        let mut all = p.bytes.clone();
-        all.extend_from_slice(&p.seas_bytes);
-        all.extend_from_slice(&p.belts_bytes);
-        *blake3::hash(&all).as_bytes()
-    };
+    let param_hash =
+        if p.seas_bytes.is_empty() && p.belts_bytes.is_empty() && p.relief_cap_bytes.is_empty() {
+            *blake3::hash(&p.bytes).as_bytes()
+        } else {
+            let mut all = p.bytes.clone();
+            all.extend_from_slice(&p.seas_bytes);
+            all.extend_from_slice(&p.belts_bytes);
+            all.extend_from_slice(&p.relief_cap_bytes);
+            *blake3::hash(&all).as_bytes()
+        };
     let mut tiles = Vec::new();
     let side = spec.tiles_per_side();
     for tz in 0..side {
