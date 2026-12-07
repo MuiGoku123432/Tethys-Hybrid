@@ -165,6 +165,7 @@ Needs 02.6 (moving plates), because convergence is the source of belt uplift.
    - The 02.4 open rows (uplift rate, slab basins, slow-plate swell width) are re-measured here on moving plates, now with the rate kept (plan 1).
 
 ### 7.3 Phase 02.8 additions
+- **Interiors (DEC-P25-22, 2026-12-06):** a background rate alone cannot give rough interiors (cratons settle near 180 m per 10 km on hard rock even at 100 Myr). No higher blanket rate: roughness comes from localized uplift from the intraplate findings (domes over plumes with life cycles, rift inversion, reactivated old belts). Plain and gentle hill country is the normal state of cratons.
 - **A background uplift rate on all land.** Never zero above sea level: 5-30 m/Myr on cratons, platforms and old rifted margins.
 - **Relict-belt residual uplift with age.**
   - Every belt records when convergence stopped and carries a decaying residual rate (the root's rebound) and resistant rock bands, so Appalachian-type ranges survive.
