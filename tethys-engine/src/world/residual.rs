@@ -1,7 +1,9 @@
 //! The young-collision closing-rate residual (plan 02.7-05; DEC-P25-13,
 //! DEC-P25-18; proposed in 02.7-UPLIFT.md). Its settings are the world-only
 //! `uplift_residual` section ([`ResidualParams`], never in `TectonicsParams`
-//! and never hashed); off by default.
+//! and never hashed); off by default, on by default under
+//! `history.contact = proportional` ([`ResidualParams::resolve_in_force`],
+//! DEC-P25-23).
 //!
 //! Today's collision rate (`stages::uplift`) reads no closing rate, and the
 //! frozen contact rule leaves collisions creeping at a few mm/yr (DEC-P25-10's
@@ -81,6 +83,34 @@ impl ResidualParams {
     pub fn resolve(overrides: &Overrides) -> Result<ResidualParams, ParamError> {
         let (p, _): (ResidualParams, _) =
             resolve_section(overrides.section(RESIDUAL_SECTION), RESIDUAL_SECTION)?;
+        p.validate()?;
+        Ok(p)
+    }
+
+    /// The section in force on a world of `history` (DEC-P25-23): under
+    /// `history.contact = proportional` a section that does not name
+    /// `collision` takes `collision = on`; a named value stays
+    /// (`uplift_residual.collision=off` turns it off). Legacy and kinematic
+    /// worlds keep the section as given (off by default). Never hashed, so no
+    /// key moves with it.
+    pub fn resolve_in_force(
+        overrides: &Overrides,
+        history: &crate::stages::tectonics::HistoryParams,
+    ) -> Result<ResidualParams, ParamError> {
+        use crate::stages::tectonics::Contact;
+        let mut section = overrides.section(RESIDUAL_SECTION).cloned();
+        if history.contact == Contact::Proportional {
+            match &mut section {
+                None => section = Some(serde_json::json!({ "collision": "on" })),
+                Some(serde_json::Value::Object(map)) if !map.contains_key("collision") => {
+                    map.insert("collision".to_owned(), serde_json::json!("on"));
+                }
+                // A section naming its switch, or not an object (refused
+                // when it is resolved), stays as given.
+                Some(_) => {}
+            }
+        }
+        let (p, _): (ResidualParams, _) = resolve_section(section.as_ref(), RESIDUAL_SECTION)?;
         p.validate()?;
         Ok(p)
     }

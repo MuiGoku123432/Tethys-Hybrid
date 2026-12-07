@@ -120,13 +120,16 @@ impl WorldConfig {
         // Plan 02.7-04: the erodibility the kept uplift carries, the classes
         // by default under the proportional history (`erodibility`).
         broad.erodibility = erodibility::ErodibilityParams::resolve_in_force(overrides, &history)?;
-        // Plan 02.7-05: the young-collision residual on the kept rate, off
-        // by default (`residual`).
-        broad.residual = residual::ResidualParams::resolve(overrides)?;
-        // Plan 02.7-05: the belt bodies, legacy by default; hashed only when
-        // not legacy (`belts`).
-        let (belt_params, belts_bytes) =
-            belts::BeltParams::resolve(overrides.section(belts::BELTS_SECTION))?;
+        // Plan 02.7-05: the young-collision residual on the kept rate, on by
+        // default under the proportional history only (DEC-P25-23; never
+        // hashed): `residual::ResidualParams::resolve_in_force`.
+        broad.residual = residual::ResidualParams::resolve_in_force(overrides, &history)?;
+        // Plan 02.7-05: the belt bodies, the thin sheet by default under the
+        // proportional history (DEC-P25-23), legacy otherwise; hashed only
+        // when not legacy: `belts::section_in_force`.
+        let belts_section =
+            belts::section_in_force(overrides.section(belts::BELTS_SECTION), &history);
+        let (belt_params, belts_bytes) = belts::BeltParams::resolve(belts_section.as_ref())?;
         if !belt_params.is_legacy() {
             broad.belts_bytes = belts_bytes;
         }
@@ -1339,35 +1342,73 @@ mod tests {
         assert!(WorldConfig::resolve(5, &floor).is_err());
     }
 
-    /// Plan 02.7-05: the belt bodies are legacy by default and move no key;
-    /// `belts.body=sheet` moves the world key (the `broad_belts` stage); the
-    /// residual and the kept uplift are never hashed.
+    /// Plan 02.7-05: only a sheet body moves the world key (the
+    /// `broad_belts` stage); the residual and the kept uplift are never
+    /// hashed. DEC-P25-23: under the proportional history the sheet body and
+    /// the residual are the defaults, so the key is the one of
+    /// `belts.body=sheet` spelled out; `belts.body=legacy` gives back the key
+    /// without the stage. Legacy worlds keep the legacy body, the residual off
+    /// and their key.
     #[test]
     fn only_a_sheet_body_moves_the_world_key() {
+        use residual::Switch;
         let mut prop = Overrides::default();
         prop.set("history.contact", "proportional").expect("valid");
         let c = WorldConfig::resolve(5, &prop).expect("resolves");
-        assert!(c.broad.belts.is_legacy() && c.broad.belts_bytes.is_empty());
+        assert_eq!(c.broad.belts.body, belts::Body::Sheet);
+        assert!(!c.broad.belts_bytes.is_empty());
+        assert_eq!(c.broad.residual.collision, Switch::On);
         assert!(!c.broad.keep_uplift);
 
         let mut sheet = prop.clone();
         sheet.set("belts.body", "sheet").expect("valid");
         let s = WorldConfig::resolve(5, &sheet).expect("resolves");
-        assert!(!s.broad.belts_bytes.is_empty());
-        assert_ne!(s.key(), c.key());
+        assert_eq!(s.broad.belts_bytes, c.broad.belts_bytes);
+        assert_eq!(s.key(), c.key());
 
-        let mut residual = prop.clone();
-        residual
-            .set("uplift_residual.collision", "on")
-            .expect("valid");
-        let mut r = WorldConfig::resolve(5, &residual).expect("resolves");
+        let mut back = prop.clone();
+        back.set("belts.body", "legacy").expect("valid");
+        let b = WorldConfig::resolve(5, &back).expect("resolves");
+        assert!(b.broad.belts.is_legacy() && b.broad.belts_bytes.is_empty());
+        assert_ne!(b.key(), c.key());
+        let without = crate::stages::broad::broad_world_key_with_cut(
+            &b.spec,
+            &b.map_bytes,
+            &b.tectonics_bytes,
+            &b.physical_bytes,
+            Some(&b.history_bytes[..]),
+            Some(&b.cut_bytes[..]),
+            &b.broad,
+        );
+        assert_eq!(b.key(), without);
+        // Another `belts` field set leaves the default body in force.
+        let mut strength = prop.clone();
+        strength.set("belts.strength", "0.25").expect("valid");
+        let st = WorldConfig::resolve(5, &strength).expect("resolves");
+        assert_eq!(st.key(), c.key());
+
+        let mut off = prop.clone();
+        off.set("uplift_residual.collision", "off").expect("valid");
+        let mut r = WorldConfig::resolve(5, &off).expect("resolves");
+        assert_eq!(r.broad.residual.collision, Switch::Off);
         r.keep_uplift(true);
         assert!(r.broad.keep_uplift);
         assert_eq!(r.key(), c.key());
+        let mut fade = prop.clone();
+        fade.set("uplift_residual.fade_myr", "15").expect("valid");
+        let f = WorldConfig::resolve(5, &fade).expect("resolves");
+        assert_eq!(f.broad.residual.collision, Switch::On);
 
         let mut legacy = WorldConfig::resolve(5, &Overrides::default()).expect("resolves");
+        assert!(legacy.broad.belts.is_legacy() && legacy.broad.belts_bytes.is_empty());
+        assert_eq!(legacy.broad.residual.collision, Switch::Off);
         legacy.keep_uplift(true);
         assert!(!legacy.broad.keep_uplift);
+        let mut kinematic = Overrides::default();
+        kinematic.set("physical.rules", "kinematic").expect("valid");
+        let k = WorldConfig::resolve(5, &kinematic).expect("resolves");
+        assert!(k.broad.belts.is_legacy() && k.broad.belts_bytes.is_empty());
+        assert_eq!(k.broad.residual.collision, Switch::Off);
     }
 
     const SIDE: u32 = 4;

@@ -6,8 +6,12 @@
 //!
 //! `belts.body` picks how the broad pass turns the history's crust into belt
 //! bodies:
-//! - `legacy` (default): the history's present thickness, as before, bit for
-//!   bit.
+//! - `legacy` (the section's default, in force on legacy and kinematic
+//!   worlds): the history's present thickness, as before, bit for bit.
+//! - Under `history.contact = proportional` a section that does not name
+//!   `body` takes `body = sheet` ([`section_in_force`], DEC-P25-23), so those
+//!   worlds' keys carry the `broad_belts` stage; `belts.body=legacy` gives
+//!   back today's body and key.
 //! - `sheet`: the plate-free thin sheet carried over from the 02.5 spike
 //!   (`stages::sheet`) spreads the history's present crust under its own
 //!   gravitational potential energy before isostasy and flexure. The
@@ -70,7 +74,8 @@ pub enum Body {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct BeltParams {
-    /// `legacy` (default) or `sheet`.
+    /// `legacy` (default) or `sheet` (in force by default under the
+    /// proportional history: [`section_in_force`]).
     pub body: Body,
     /// Sheet cells a side over the wrapped domain; must divide the domain's
     /// coarse cells. 0 (default) is the domain's own coarse grid, halved
@@ -98,6 +103,34 @@ impl Default for BeltParams {
             strength: 0.25,
         }
     }
+}
+
+/// The `belts` overrides in force for a world whose history section is
+/// `history` (DEC-P25-23): under `history.contact = proportional` a section
+/// that does not name `body` takes `body = sheet`; a named value stays
+/// (`belts.body=legacy` gives back today's body). Legacy and kinematic worlds
+/// keep the section as given, so their body and key stay today's. As for the
+/// cut and the inland seas, the default is written into the section before it
+/// is resolved, so the world key moves with it (to the key of
+/// `belts.body=sheet` spelled out).
+pub fn section_in_force(
+    section: Option<&serde_json::Value>,
+    history: &crate::stages::tectonics::HistoryParams,
+) -> Option<serde_json::Value> {
+    use crate::stages::tectonics::Contact;
+    let mut section = section.cloned();
+    if history.contact == Contact::Proportional {
+        match &mut section {
+            None => section = Some(serde_json::json!({ "body": "sheet" })),
+            Some(serde_json::Value::Object(map)) if !map.contains_key("body") => {
+                map.insert("body".to_owned(), serde_json::json!("sheet"));
+            }
+            // A section naming its body, or not an object (refused when it
+            // is resolved), stays as given.
+            Some(_) => {}
+        }
+    }
+    section
 }
 
 impl BeltParams {
