@@ -1007,28 +1007,32 @@ fn the_classes_rule_changes_only_the_kept_erodibility() {
     };
     let want = classes_over(&src, [&pa[0], &pa[1], &pa[2]], &classes.erodibility);
     // Plan 02.7-05: the kept planes are quantised (`uplift_epochs`), so the
-    // classes recomputed from the kept fields agree with the kept classes to
-    // one erodibility step, but for the few cells a quantised rate or fabric
-    // moves across a class threshold.
+    // classes recomputed from the kept fields only approach the kept ones:
+    // the alternating bands read their fold phase back from the legacy
+    // banded value, which a 2.2 % step blurs by up to about a tenth of the
+    // band's range, and a quantised rate or fabric can cross a threshold.
+    let close_within = |factor: f32| {
+        pb[1]
+            .iter()
+            .zip(&want.k)
+            .filter(|&(a, b)| {
+                let ratio = a / b.clamp(K_RANGE.0, K_RANGE.1);
+                ratio <= factor && ratio * factor >= 1.0
+            })
+            .count() as f64
+            / pb[1].len() as f64
+    };
     // One step is a factor of 2^(1/32), 1.0219.
-    let step = 1.022f32;
-    let close = pb[1]
-        .iter()
-        .zip(&want.k)
-        .filter(|&(a, b)| {
-            let ratio = a / b.clamp(K_RANGE.0, K_RANGE.1);
-            ratio <= step && ratio * step >= 1.0
-        })
-        .count();
+    let (one_step, within_fifth) = (close_within(1.022), close_within(1.2));
     assert!(
-        close as f64 >= 0.999 * pb[1].len() as f64,
-        "kept classes differ on {} of {} cells",
-        pb[1].len() - close,
-        pb[1].len()
+        one_step >= 0.95 && within_fifth >= 0.995,
+        "kept classes agree to one step on {one_step:.4}, to 20 % on {within_fifth:.4} of cells"
     );
     assert!(!same_bits(&pa[1], &pb[1]), "the classes changed nothing");
     assert!(pb[1].iter().all(|k| (K_RANGE.0..=K_RANGE.1).contains(k)));
-    assert!(pb[1].contains(&classes.erodibility.hard));
+    // The hard class, to one 2.2 % step.
+    let hard = classes.erodibility.hard;
+    assert!(pb[1].iter().any(|&k| (k / hard - 1.0).abs() <= 0.011));
 }
 
 /// Plan 02.7-05: `belts.body = sheet` spreads the crust before isostasy: it
