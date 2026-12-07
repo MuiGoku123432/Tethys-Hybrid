@@ -372,9 +372,17 @@ struct ReportArgs {
     preview_compare_pins: bool,
     /// With --preview-out (plan 02.7-05): also run the preview (switches
     /// off) with the young-collision residual (`uplift_residual`) on the
-    /// belts still in contact, and print it beside the off run.
+    /// belts still in contact, and print it beside the off run. Under the
+    /// proportional history the residual is on by default (DEC-P25-23), so
+    /// the off run's kept rate already carries it.
     #[arg(long, requires = "preview_out")]
     preview_residual: bool,
+    /// With --preview-out (plan 02.7-05 checks): also write the off run's
+    /// solver surface before the pin-back (`s<seed>_eroded_<run>.f32`, m)
+    /// and its drainage area routed as the solver routes
+    /// (`s<seed>_area_<run>.f32`, km2), for the drainage overlays.
+    #[arg(long, requires = "preview_out")]
+    preview_drainage: bool,
     /// With --world (diagnostic, plan 02.7-05): print every collision belt's
     /// body (peak, median and width from the history's thickness to the
     /// broad height) and the convergence it absorbed, and write them as

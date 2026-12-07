@@ -33,7 +33,13 @@
 //! - `s<seed>_classes.png` (legacy rule): the erodibility classes over the
 //!   square;
 //! - `s<seed>_intervals.png` with `--preview-intervals`: the base run and
-//!   each longer interval.
+//!   each longer interval;
+//! - with `--preview-drainage`, for the off run: `s<seed>_eroded_<run>.f32`
+//!   (the solver's surface before the pin-back, m) and
+//!   `s<seed>_area_<run>.f32` (its drainage area, km2, routed by
+//!   `erosion::route` from the same base level), and the inputs
+//!   `s<seed>_rate.f32` (m/Myr) and `s<seed>_erodibility.f32`, in the same
+//!   layout.
 //!
 //! Nothing here changes a world.
 
@@ -103,6 +109,9 @@ pub struct Runs<'a> {
     /// Also the off run with the young-collision residual on the kept rate
     /// (plan 02.7-05).
     pub residual: bool,
+    /// Also the off run's solver surface and drainage area (plan 02.7-05
+    /// checks).
+    pub drainage: bool,
 }
 
 /// Runs the preview of `world` and writes its files into `dir`.
@@ -118,6 +127,7 @@ pub fn write(
         intervals,
         compare_pins,
         residual: with_residual,
+        drainage,
     } = asked;
     let p = PreviewParams::resolve(overrides).map_err(|e| e.to_string())?;
     // The erodibility the world kept (plan 02.7-04): its rule was applied in
@@ -366,6 +376,43 @@ pub fn write(
         write_field(
             &dir.join(format!("s{seed}_preview_{}.f32", r.label.replace(' ', "_"))),
             &r.preview.height,
+            grid.width,
+            grid.spacing_m,
+        )?;
+    }
+    // The off run's solver surface and its drainage, routed from the same
+    // base level as the solver routes (`erosion::route`).
+    if drainage && let Some(r) = base(&format!("{rule} off")) {
+        let label = r.label.replace(' ', "_");
+        let z: Vec<f64> = r.preview.eroded.iter().map(|&v| f64::from(v)).collect();
+        let routing = tethys_engine::erosion::route(&grid, &z, &input.fixed);
+        let area: Vec<f32> = tethys_engine::erosion::accumulate(&grid, &routing)
+            .iter()
+            .map(|&a| (a / 1e6) as f32)
+            .collect();
+        write_field(
+            &dir.join(format!("s{seed}_eroded_{label}.f32")),
+            &r.preview.eroded,
+            grid.width,
+            grid.spacing_m,
+        )?;
+        write_field(
+            &dir.join(format!("s{seed}_area_{label}.f32")),
+            &area,
+            grid.width,
+            grid.spacing_m,
+        )?;
+        // The run's inputs on the preview grid: the rate (m/Myr) and the
+        // erodibility multiplier.
+        write_field(
+            &dir.join(format!("s{seed}_rate.f32")),
+            &input.rate,
+            grid.width,
+            grid.spacing_m,
+        )?;
+        write_field(
+            &dir.join(format!("s{seed}_erodibility.f32")),
+            &input.erodibility,
             grid.width,
             grid.spacing_m,
         )?;

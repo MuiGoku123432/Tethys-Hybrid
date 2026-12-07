@@ -199,6 +199,60 @@ pub fn write(world: &World, seed: u64, dir: &Path) -> Result<(), String> {
     ] {
         std::fs::write(dir.join(name), bytes).map_err(|e| format!("{name}: {e}"))?;
     }
+    // Land above sea on the whole wrapped domain with the history's crust
+    // and with the thin sheet's (the world's body when it built one, else
+    // the sheet run here with the world's `belts` settings): the playable
+    // square's land share is on the report's `land share` line.
+    let sheet_crust = if world.broad.body_thickness_m.is_empty() {
+        let p = tethys_engine::world::belts::BeltParams {
+            body: tethys_engine::world::belts::Body::Sheet,
+            ..world.config.broad.belts.clone()
+        };
+        tethys_engine::world::belts::spread(h, &p)?
+    } else {
+        world.broad.body_thickness_m.clone()
+    };
+    let cell_km = h.cell_m / 1000.0;
+    let domain_km2 = (h.n * h.n) as f64 * cell_km * cell_km;
+    let mut lines = Vec::new();
+    for (name, t) in [
+        ("history crust (legacy body)", &h.present.thickness),
+        ("sheet body crust", &sheet_crust),
+    ] {
+        let elevation = tethys_engine::stages::broad::domain_structural_elevation_with(
+            h,
+            &world.config.broad.crust,
+            t,
+        )
+        .ok_or("the world domain is not 2-3-5 smooth")?;
+        let land: Vec<bool> = elevation.iter().map(|&m| m > 0.0).collect();
+        let l = tethys_engine::report::breathe::Landscape::of(&land, h.n, cell_km, None);
+        lines.push(format!(
+            "{name}: land {:.2} % ({:.0} km2), {} continents, largest {:.1} % of the land",
+            100.0 * l.land_km2 / domain_km2,
+            l.land_km2,
+            l.continents,
+            100.0 * l.largest_share
+        ));
+    }
+    let continental_km2 = h
+        .crust_type
+        .iter()
+        .filter(|&&t| t == tethys_engine::stages::tectonics::history::CONTINENTAL)
+        .count() as f64
+        * cell_km
+        * cell_km;
+    println!(
+        "body land (whole domain): {}; continental crust {:.0} km2 ({:.2} % of the domain) \
+         [coarse structural elevation above 0 m (isostasy, flexure, dynamic topography, as on \
+         the far-seam line) on the {cell_km:.1} km cells of the whole wrapped domain, with the \
+         history's crust and with the thin sheet's; continents at least 40000 km2, \
+         4-connected across the wrap; the sheet holds the coast, so continental crust is the \
+         same]",
+        lines.join("; "),
+        continental_km2,
+        100.0 * continental_km2 / domain_km2
+    );
     println!(
         "body fields: {} x {} coarse domain cells of {:.1} km written to {}",
         h.n,

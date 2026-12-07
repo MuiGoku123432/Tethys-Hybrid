@@ -289,6 +289,7 @@ pub fn broad_pass_tiled(
     let present = &h.present;
     // Plan 02.7-05: the belt bodies (`world::belts`). Under the legacy body
     // the crust is the history's present thickness, bit for bit.
+    let started = crate::timing::now();
     let body_thickness_m = match p.belts.body {
         Body::Legacy => Vec::new(),
         Body::Sheet => belts::spread(h, &p.belts).map_err(|message| EngineError::Stage {
@@ -306,8 +307,10 @@ pub fn broad_pass_tiled(
     } else {
         belts::body_widths_km(h, thickness, f64::from(p.crust.reference_thickness_m))
     };
+    crate::timing::lap("broad: belt bodies (sheet)", started);
 
     // The coarse flexure, solved over the wrapped domain.
+    let started = crate::timing::now();
     let correction = crust::world_flexural_correction(
         &WorldFlexureInputs {
             continental: &h.continental_fraction,
@@ -326,7 +329,9 @@ pub fn broad_pass_tiled(
         stage: BROAD_STAGE,
         message: format!("world domain of {} coarse cells is not 2-3-5 smooth", h.n),
     })?;
+    crate::timing::lap("broad: world flexure", started);
 
+    let started = crate::timing::now();
     let whole = Window::whole(cells);
     let keys = code_keys(&h.crust_type, &present.orogeny_type, &present.event_id);
     let code = sample_codes(&sampler, &keys, &at, whole);
@@ -392,7 +397,9 @@ pub fn broad_pass_tiled(
     let base_elevation = elevation.clone();
     crust::draw_edifices(&mut elevation, &grid, &edifices, &taper);
     drop(taper);
+    crate::timing::lap("broad: sampling, crust and edifices", started);
 
+    let started = crate::timing::now();
     let wedge = sample(&sampler, &at, whole, &present.wedge_position);
     let (zone_depth_m, band_widths_m) =
         uplift::world_zones(&orogeny, &orogeny_age, &wedge, &event, cells, mpc);
@@ -442,7 +449,11 @@ pub fn broad_pass_tiled(
         mpc,
         p,
     };
+    crate::timing::lap("broad: zones and belt widths", started);
+    let started = crate::timing::now();
     let (height, kept) = run_tiles(&ctx, tile_cells);
+    crate::timing::lap("broad: uplift and relief tiles", started);
+    let started = crate::timing::now();
     // Plan 02.7-04: under `erodibility.rule=classes` the kept erodibility is
     // the classes, computed from the stage's own (legacy) field, rate and
     // fabric; under `legacy` it is the stage's field, untouched.
@@ -476,6 +487,7 @@ pub fn broad_pass_tiled(
         }
         UpliftEpochs::active(&spec, planes)
     });
+    crate::timing::lap("broad: kept uplift (classes, residual)", started);
     Ok(Broad {
         spec,
         elevation,

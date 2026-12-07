@@ -392,6 +392,7 @@ pub fn create_world_reporting(
     sweep_tmp(&dirs.world)?;
     sweep_tmp(&dirs.broad)?;
     report(Stage::Tectonics, 0, 1);
+    let started = crate::timing::now();
     let history = world_history_reporting(
         &config.spec,
         &config.tectonics,
@@ -401,14 +402,21 @@ pub fn create_world_reporting(
             report(Stage::Tectonics, done as u64, total as u64);
         },
     )?;
+    crate::timing::lap("world history", started);
     report(Stage::Cut, 0, 1);
+    let started = crate::timing::now();
     let crop = crop_of(&history, &config);
+    crate::timing::lap("cut", started);
     report(Stage::Cut, 1, 1);
     report(Stage::Broad, 0, 1);
+    let started = crate::timing::now();
     let broad = broad_pass(&config.spec, &history, &crop, &config.broad)?;
+    crate::timing::lap("broad pass (all)", started);
     report(Stage::Broad, 1, 1);
     report(Stage::BroadFiles, 0, 1);
+    let started = crate::timing::now();
     let files = write_broad(&dirs, &key, &config.spec, &crop, &broad, &config.broad)?;
+    crate::timing::lap("broad files (write)", started);
     report(Stage::BroadFiles, 1, 1);
     Ok(World {
         config,

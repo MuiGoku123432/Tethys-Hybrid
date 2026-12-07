@@ -17,6 +17,7 @@ pub mod params;
 pub mod pipeline;
 pub mod report;
 pub mod stages;
+pub mod timing;
 pub mod torus;
 pub mod world;
 

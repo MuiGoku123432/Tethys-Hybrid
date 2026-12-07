@@ -166,6 +166,7 @@ fn report(args: &ReportArgs) -> Result<bool, String> {
                 intervals: &args.preview_intervals,
                 compare_pins: args.preview_compare_pins,
                 residual: args.preview_residual,
+                drainage: args.preview_drainage,
             },
             args.workers,
         )?;
