@@ -1006,10 +1006,68 @@ fn the_classes_rule_changes_only_the_kept_erodibility() {
         uplift: &legacy.uplift,
     };
     let want = classes_over(&src, [&pa[0], &pa[1], &pa[2]], &classes.erodibility);
-    assert!(same_bits(&pb[1], &want.k), "kept classes differ");
+    // Plan 02.7-05: the kept planes are quantised (`uplift_epochs`), so the
+    // classes recomputed from the kept fields agree with the kept classes to
+    // one erodibility step, but for the few cells a quantised rate or fabric
+    // moves across a class threshold.
+    // One step is a factor of 10^(2/255), 1.0182.
+    let step = 1.0183f32;
+    let close = pb[1]
+        .iter()
+        .zip(&want.k)
+        .filter(|&(a, b)| {
+            let ratio = a / b.clamp(K_RANGE.0, K_RANGE.1);
+            ratio <= step && ratio * step >= 1.0
+        })
+        .count();
+    assert!(
+        close as f64 >= 0.999 * pb[1].len() as f64,
+        "kept classes differ on {} of {} cells",
+        pb[1].len() - close,
+        pb[1].len()
+    );
     assert!(!same_bits(&pa[1], &pb[1]), "the classes changed nothing");
     assert!(pb[1].iter().all(|k| (K_RANGE.0..=K_RANGE.1).contains(k)));
     assert!(pb[1].contains(&classes.erodibility.hard));
+}
+
+/// Plan 02.7-05: `belts.body = sheet` spreads the crust before isostasy: it
+/// keeps the crust's volume, lowers the thickest crust and moves the broad
+/// height; under the legacy body the broad pass floats the history's own
+/// thickness (no body field).
+#[test]
+#[ignore = "a 98,304-block world history and two broad passes; run with --ignored"]
+fn a_sheet_body_keeps_the_crust_and_lowers_the_thickest_belts() {
+    use tethys_engine::stages::tectonics::history::CONTINENTAL;
+    use tethys_engine::world::belts::{BeltParams, Body};
+    let (spec, h, crop) = small_world();
+    assert!(h.n.is_multiple_of(48), "domain of {} cells", h.n);
+    let legacy = BroadParams::default();
+    let sheet = BroadParams {
+        belts: BeltParams {
+            body: Body::Sheet,
+            grid: h.n,
+            ..BeltParams::default()
+        },
+        ..BroadParams::default()
+    };
+    let a = broad_pass(spec, h, crop, &legacy).expect("broad pass runs");
+    assert!(a.body_thickness_m.is_empty() && a.body_widths_km.is_empty());
+    let b = broad_pass(spec, h, crop, &sheet).expect("broad pass runs");
+    let body = &b.body_thickness_m;
+    assert_eq!(body.len(), h.n * h.n);
+    let continental: Vec<usize> = (0..h.n * h.n)
+        .filter(|&c| h.crust_type[c] == CONTINENTAL)
+        .collect();
+    let volume = |t: &[f64]| continental.iter().map(|&c| t[c]).sum::<f64>();
+    let (before, after) = (volume(&h.present.thickness), volume(body));
+    assert!(
+        (after - before).abs() <= 1e-9 * before,
+        "{before} -> {after}"
+    );
+    let thickest = |t: &[f64]| continental.iter().map(|&c| t[c]).fold(0.0f64, f64::max);
+    assert!(thickest(body) < thickest(&h.present.thickness));
+    assert!(!same_bits(&a.height, &b.height), "the body moved no height");
 }
 
 /// blake3 of every coarse field of a world history, little-endian, as hex.
