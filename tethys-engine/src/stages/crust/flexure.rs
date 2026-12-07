@@ -560,8 +560,8 @@ mod tests {
         assert_eq!(bits(&first.0.0), bits(&second.0.0));
         assert_eq!(bits(&first.0.1), bits(&second.0.1));
         let max = field.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-        for i in 0..n * n {
-            assert!((first.1[i] - field[i]).abs() <= 1e-9 * max, "cell {i}");
+        for (i, &f) in field.iter().enumerate().take(n * n) {
+            assert!((first.1[i] - f).abs() <= 1e-9 * max, "cell {i}");
             assert!(first.2[i].abs() <= 1e-9 * max, "cell {i}: imaginary");
         }
     }

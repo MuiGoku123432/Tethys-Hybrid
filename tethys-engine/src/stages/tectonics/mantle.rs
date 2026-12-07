@@ -167,15 +167,18 @@ impl Lu {
         let mut x: Vec<f64> = self.perm.iter().map(|&p| b[p]).collect();
         for row in 1..n {
             let mut sum = x[row];
-            for c in 0..row {
-                sum -= self.a[row * n + c] * x[c];
+            for (a, xc) in self.a[row * n..row * n + row].iter().zip(&x[..row]) {
+                sum -= a * xc;
             }
             x[row] = sum;
         }
         for row in (0..n).rev() {
             let mut sum = x[row];
-            for c in row + 1..n {
-                sum -= self.a[row * n + c] * x[c];
+            for (a, xc) in self.a[row * n + row + 1..(row + 1) * n]
+                .iter()
+                .zip(&x[row + 1..n])
+            {
+                sum -= a * xc;
             }
             x[row] = sum / self.a[row * n + row];
         }
@@ -850,12 +853,11 @@ mod tests {
             .collect();
         let whole = mantle.solve(&sum);
         let diag = mantle.solve_split(&slab, &plume);
-        for c in 0..m * m {
+        for (c, &total) in whole.iter().enumerate().take(m * m) {
             let parts = f64::from(diag.slab_m[c]) + f64::from(diag.plume_m[c]);
             assert!(
-                (parts - whole[c]).abs() < 1e-5 * whole[c].abs().max(1.0),
-                "cell {c}: {parts} vs {}",
-                whole[c]
+                (parts - total).abs() < 1e-5 * total.abs().max(1.0),
+                "cell {c}: {parts} vs {total}"
             );
         }
         assert_eq!(diag.m, m);

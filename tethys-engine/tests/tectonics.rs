@@ -2341,8 +2341,7 @@ fn wedge_segments(h: &History) -> Vec<(f64, f64)> {
     let trench = trench_cells(h);
     let near = nearest_site(n, &trench);
     let (mut sum, mut count, mut width) = (vec![0.0; n * n], vec![0usize; n * n], vec![0.0; n * n]);
-    for c in 0..n * n {
-        let (d, t) = near[c];
+    for (c, &(d, t)) in near.iter().enumerate().take(n * n) {
         if t == usize::MAX
             || h.upper_plate_regime[t] != REGIME_SHORTENING
             || h.crust_type[c] != CONTINENTAL

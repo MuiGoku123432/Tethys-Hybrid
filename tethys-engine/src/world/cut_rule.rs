@@ -888,7 +888,7 @@ fn opened_pieces(field: &Field, input: &CutInput<'_>) -> Vec<(usize, usize)> {
 fn continent_gaps(field: &Field, n: usize) -> Vec<Vec<f64>> {
     let count = field.cells.len();
     let mut gaps = vec![vec![f64::INFINITY; count]; count];
-    for k in 0..count {
+    for (k, row) in gaps.iter_mut().enumerate() {
         let mut mask = vec![false; n * n];
         for &c in &field.cells[k] {
             mask[c] = true;
@@ -899,7 +899,7 @@ fn continent_gaps(field: &Field, n: usize) -> Vec<Vec<f64>> {
                 .iter()
                 .map(|&c| d[c])
                 .fold(f64::INFINITY, f64::min);
-            gaps[k][j] = (least - 1.0).max(0.0);
+            row[j] = (least - 1.0).max(0.0);
         }
     }
     gaps

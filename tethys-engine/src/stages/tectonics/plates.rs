@@ -696,8 +696,8 @@ impl Plate {
     pub(super) fn split_off(&mut self, rank: u8, take: &[bool], n: usize) -> Plate {
         let mut local = Local::empty(self.local.w, self.local.h, self.local.ox, self.local.oz);
         let mut continental = false;
-        for l in 0..self.local.owned.len() {
-            if self.local.owned[l] && take[l] {
+        for (l, &taken) in take.iter().enumerate().take(self.local.owned.len()) {
+            if self.local.owned[l] && taken {
                 local.copy_cell(l, &self.local, l);
                 continental |= self.local.crust_type[l] == CONTINENTAL;
                 self.local.owned[l] = false;
@@ -1744,8 +1744,8 @@ fn heal_wrapped(plates: &mut [Plate], comp: &mut Composite, n: usize, rule: &Gap
     let water: Vec<bool> = comp.crust_type.iter().map(|&t| t == OCEANIC).collect();
     let (label, count) = torus::components(&water, n);
     let (mut size, mut open) = (vec![0usize; count as usize], vec![false; count as usize]);
-    for c in 0..n * n {
-        if let Some(k) = (label[c] != u32::MAX).then(|| label[c] as usize) {
+    for (c, &lab) in label.iter().enumerate().take(n * n) {
+        if let Some(k) = (lab != u32::MAX).then_some(lab as usize) {
             size[k] += 1;
             open[k] |= comp.local[c] == NO_CELL;
         }

@@ -2523,7 +2523,7 @@ fn back_arc(
     // (front, plate, local cell, stretch, global strike), row-major.
     let mut cuts: Vec<(usize, usize, usize, f64, f64)> = Vec::new();
     let mut rates = vec![(0.0, 0usize); tf.fr.list.len()];
-    for c in 0..n * n {
+    for (c, &hit) in collided.iter().enumerate().take(n * n) {
         let s = tf.site[c];
         // The band starts as far beyond the massif as its front cell's arc is
         // beyond the scalar arc distance.
@@ -2535,7 +2535,7 @@ fn back_arc(
         let f = tf.fr.front_at[s];
         let over = tf.fr.list[f].plates.1;
         let rate = ext[s];
-        if comp.plate_id[c] != over || rate <= 0.0 || collided[c] {
+        if comp.plate_id[c] != over || rate <= 0.0 || hit {
             continue;
         }
         let plate = usize::from(over);

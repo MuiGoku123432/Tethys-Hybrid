@@ -1689,9 +1689,9 @@ fn interiors(r: &Rasters, reach: &InteriorReach) -> Interiors {
     let to_margin = distance_transform(&margin, r.w);
     let clear = reach.margin_m / r.metres_per_cell;
     let (mut thickness, mut surface) = (Vec::new(), Vec::new());
-    for i in 0..r.w * r.h {
+    for (i, &reach) in to_margin.iter().enumerate().take(r.w * r.h) {
         if r.crust_type[i] == CONTINENTAL
-            && to_margin[i] >= clear
+            && reach >= clear
             && r.regime[i] == REGIME_SHORTENING
             && r.wedge_position[i] > 0.0
             && r.wedge_position[i] <= INTERIOR_WEDGE_MAX

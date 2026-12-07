@@ -238,9 +238,9 @@ impl System<'_> {
             .collect();
         let b_norm = dot(m, &b, &b).sqrt();
         if b_norm == 0.0 {
-            for i in 0..n {
-                if !self.fixed[i] {
-                    w[i] = 0.0;
+            for (wi, &fixed) in w.iter_mut().zip(self.fixed.iter()).take(n) {
+                if !fixed {
+                    *wi = 0.0;
                 }
             }
             return Ok(CgStats {
@@ -267,9 +267,9 @@ impl System<'_> {
                 return Err(stats);
             }
             self.apply(&p, &mut q);
-            for i in 0..n {
-                if self.fixed[i] {
-                    q[i] = 0.0;
+            for (qi, &fixed) in q.iter_mut().zip(self.fixed.iter()).take(n) {
+                if fixed {
+                    *qi = 0.0;
                 }
             }
             let curvature = dot(m, &p, &q);

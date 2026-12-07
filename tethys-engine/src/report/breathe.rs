@@ -1211,8 +1211,8 @@ pub fn open_coast_cells(land: &[bool], m: usize, cell_km: f64) -> Vec<bool> {
     let found = continents(land, m, cell_km);
     let count = found.area_km2.len() as u32;
     let mut open = vec![false; m * m];
-    for c in 0..m * m {
-        open[c] =
+    for (c, is_open) in open.iter_mut().enumerate() {
+        *is_open =
             found.id[c] != u32::MAX && crate::torus::neighbours4(c, m).iter().any(|&o| !land[o]);
     }
     if count < 2 {
