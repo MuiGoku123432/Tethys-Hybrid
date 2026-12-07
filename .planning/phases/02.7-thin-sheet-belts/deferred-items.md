@@ -12,3 +12,6 @@
   which passes; earlier "clippy clean" lines were that clippy.
 - Not fixed here (outside the checks' scope; touches tectonics and sheet code). Fix with iterator forms or
   a scoped `#[allow]`, then run clippy with the pinned bin first on PATH.
+- **Resolved 2026-12-07** (6187b93, 1407fbe): the 12 lints and a thirteenth in `tests/tectonics.rs` fixed;
+  `scripts/gate.sh` now runs every gate step on the pinned toolchain and fails on any other. Full gate passed
+  on 1.98.1 (`02.7-05-CHECKS.md`, addendum).
