@@ -44,8 +44,10 @@ use crate::stages::tectonics::{
 };
 use crate::stages::uplift::{self, CellFrame, UpliftInputs, UpliftParams, Zones};
 use crate::torus;
+use crate::world::belts::{self, BELTS_CODE_VERSION, BeltParams, Body};
 use crate::world::cut::{CUT_CODE_VERSION, Crop};
 use crate::world::erodibility::{self, ClassSource, ErodibilityParams, Rule};
+use crate::world::residual::{self, ResidualParams, Switch};
 use crate::world::seas::{SEAS_CODE_VERSION, SeaParams};
 use crate::world::uplift_epochs::{UPLIFT_SIDECAR, UpliftEpochs};
 use crate::{ENGINE_VERSION, grid::WindowSums};
@@ -159,6 +161,20 @@ pub struct BroadParams {
     /// only the `uplift_epochs` sidecar, which no key covers. `resolve`
     /// leaves it legacy and `world::WorldConfig::resolve` sets it.
     pub erodibility: ErodibilityParams,
+    /// The world-only `uplift_residual` section (plan 02.7-05,
+    /// `world::residual`): the young-collision closing-rate residual on the
+    /// kept rate, off by default. Not hashed: it changes only the
+    /// `uplift_epochs` sidecar. `resolve` leaves it off and
+    /// `world::WorldConfig::resolve` sets it.
+    pub residual: ResidualParams,
+    /// The world-only `belts` section (plan 02.7-05, `world::belts`): how the
+    /// belt bodies are made. `resolve` leaves it legacy and
+    /// `world::WorldConfig::resolve` sets it.
+    pub belts: BeltParams,
+    /// Its canonical bytes when it is not legacy, else empty: hashed into the
+    /// world key (the `broad_belts` stage) and the broad tiles' parameter
+    /// hash only then, so legacy keys and files stay.
+    pub belts_bytes: Vec<u8>,
 }
 
 impl BroadParams {
@@ -188,6 +204,9 @@ impl BroadParams {
             seas_bytes: Vec::new(),
             keep_uplift: false,
             erodibility: ErodibilityParams::default(),
+            residual: ResidualParams::default(),
+            belts: BeltParams::default(),
+            belts_bytes: Vec::new(),
         })
     }
 }
@@ -218,6 +237,15 @@ pub struct Broad {
     /// The uplift stage's rate, erodibility and fabric over the whole broad
     /// grid, when `BroadParams::keep_uplift` asks for them.
     pub uplift: Option<UpliftEpochs>,
+    /// Width of each collision belt's body in km, by event id, when
+    /// `belts.body` built one (plan 02.7-05); empty under the legacy body
+    /// and on a world read back from its files (not persisted).
+    pub body_widths_km: Vec<f64>,
+    /// The coarse crust thickness the broad crust floated, m (n x n on the
+    /// wrapped domain), when `belts.body` spread it; empty under the legacy
+    /// body (the history's present thickness) and on a world read back from
+    /// its files (not persisted).
+    pub body_thickness_m: Vec<f64>,
 }
 
 /// Runs the broad pass of `world` from its history `h` and crop.
@@ -259,12 +287,31 @@ pub fn broad_pass_tiled(
     );
     let at = Positions::new(&spec);
     let present = &h.present;
+    // Plan 02.7-05: the belt bodies (`world::belts`). Under the legacy body
+    // the crust is the history's present thickness, bit for bit.
+    let body_thickness_m = match p.belts.body {
+        Body::Legacy => Vec::new(),
+        Body::Sheet => belts::spread(h, &p.belts).map_err(|message| EngineError::Stage {
+            stage: BROAD_STAGE,
+            message,
+        })?,
+    };
+    let thickness: &[f64] = if body_thickness_m.is_empty() {
+        &present.thickness
+    } else {
+        &body_thickness_m
+    };
+    let body_widths_km = if body_thickness_m.is_empty() {
+        Vec::new()
+    } else {
+        belts::body_widths_km(h, thickness, f64::from(p.crust.reference_thickness_m))
+    };
 
     // The coarse flexure, solved over the wrapped domain.
     let correction = crust::world_flexural_correction(
         &WorldFlexureInputs {
             continental: &h.continental_fraction,
-            thickness: &present.thickness,
+            thickness,
             crust_age: &h.age,
             orogeny_type: &present.orogeny_type,
             orogeny_age: &present.orogeny_age,
@@ -298,7 +345,7 @@ pub fn broad_pass_tiled(
         drop(code);
         // The continental share, thickness and seafloor age come from smoothed
         // world fields, not the codes: one pass keeps only what the crust reads.
-        let crust = world_crust(&h.crust_type, &present.thickness, &h.age, h.n);
+        let crust = world_crust(&h.crust_type, thickness, &h.age, h.n);
         let [share, thickness, crust_age] = map_layers(&at, whole, |x, z| {
             let [sdf, continental, oceanic, age] = sampler.continuous_fields(
                 [
@@ -419,6 +466,14 @@ pub fn broad_pass_tiled(
             );
             planes[1] = classes.k;
         }
+        // Plan 02.7-05: the young-collision residual raises the kept rate on
+        // the belts still in contact, each spread over its own width.
+        if p.residual.collision == Switch::On {
+            let belts = residual::belt_residuals(h, &p.residual, &|id| {
+                residual::width_km(&body_widths_km, &band_widths_m, id)
+            });
+            residual::apply(&mut planes[0], &orogeny, &event, &belts);
+        }
         UpliftEpochs::active(&spec, planes)
     });
     Ok(Broad {
@@ -432,6 +487,8 @@ pub fn broad_pass_tiled(
         band_widths_m,
         oldest_widths_m,
         uplift,
+        body_widths_km,
+        body_thickness_m,
     })
 }
 
@@ -615,11 +672,21 @@ pub fn domain_land_above_sea(h: &WorldHistory, p: &CrustParams) -> Option<Vec<bo
 /// [`domain_land_above_sea`] (land is above 0 m): analysis only, for the
 /// plateau line. `None` when the domain is not 2-3-5 smooth.
 pub fn domain_structural_elevation_m(h: &WorldHistory, p: &CrustParams) -> Option<Vec<f64>> {
+    domain_structural_elevation_with(h, p, &h.present.thickness)
+}
+
+/// [`domain_structural_elevation_m`] on the crust `thickness` (m, n x n) in
+/// place of the history's present thickness (plan 02.7-05: the belt bodies).
+pub fn domain_structural_elevation_with(
+    h: &WorldHistory,
+    p: &CrustParams,
+    thickness: &[f64],
+) -> Option<Vec<f64>> {
     let present = &h.present;
     let correction = crust::world_flexural_correction(
         &WorldFlexureInputs {
             continental: &h.continental_fraction,
-            thickness: &present.thickness,
+            thickness,
             crust_age: &h.age,
             orogeny_type: &present.orogeny_type,
             orogeny_age: &present.orogeny_age,
@@ -630,7 +697,7 @@ pub fn domain_structural_elevation_m(h: &WorldHistory, p: &CrustParams) -> Optio
         h.cell_m,
         p,
     )?;
-    let crust = world_crust(&h.crust_type, &present.thickness, &h.age, h.n);
+    let crust = world_crust(&h.crust_type, thickness, &h.age, h.n);
     Some(
         (0..h.n * h.n)
             .map(|c| {
@@ -650,6 +717,70 @@ pub fn domain_structural_elevation_m(h: &WorldHistory, p: &CrustParams) -> Optio
             })
             .collect(),
     )
+}
+
+/// The steps from the history's crust thickness to the broad crust's
+/// structural elevation on the coarse domain (plan 02.7-05's body audit,
+/// analysis only), each in metres: `raw`, Airy isostasy on the history's own
+/// thickness and continental fraction cell by cell, before any smoothing;
+/// `smoothed`, the same rule on the smoothed world crust fields the broad
+/// pass samples ([`WORLD_CRUST_SMOOTH_PASSES`] binomial passes, the type
+/// ramp), still without flexure; `flexed`, with the world flexure added
+/// ([`domain_structural_elevation_m`]). Dynamic topography, the hotspot sink
+/// and trenches enter all three alike, so the differences are the smoothing
+/// and the flexure. `None` when the domain is not 2-3-5 smooth.
+pub struct DomainBodySteps {
+    pub raw: Vec<f64>,
+    pub smoothed: Vec<f64>,
+    pub flexed: Vec<f64>,
+}
+
+/// The [`DomainBodySteps`] of history `h` under `p` on the crust `thickness`
+/// (m, n x n: the history's present thickness, or the belt bodies'
+/// `Broad::body_thickness_m`).
+pub fn domain_body_steps(
+    h: &WorldHistory,
+    p: &CrustParams,
+    thickness: &[f64],
+) -> Option<DomainBodySteps> {
+    let present = &h.present;
+    let flexed = domain_structural_elevation_with(h, p, thickness)?;
+    let crust = world_crust(&h.crust_type, thickness, &h.age, h.n);
+    let column = |c: usize, share: f64, thickness: f64, age: f64| {
+        crust::structural_elevation_m(
+            share,
+            thickness,
+            age,
+            0.0,
+            present.dynamic_topography_m.as_ref().map(|d| d[c]),
+            present.hotspot_sink_m.as_ref().map(|s| s[c]),
+            present.trench_depth[c],
+            p,
+        )
+    };
+    let raw = (0..h.n * h.n)
+        .map(|c| {
+            column(
+                c,
+                h.continental_fraction[c],
+                thickness[c],
+                crust.age_ocean[c],
+            )
+        })
+        .collect();
+    let smoothed = (0..h.n * h.n)
+        .map(|c| {
+            let share = (0.5 - crust.sdf[c] * h.cell_m / WORLD_TYPE_RAMP_M).clamp(0.0, 1.0);
+            let thickness =
+                share * crust.thickness_cont[c] + (1.0 - share) * crust.thickness_ocean[c];
+            column(c, share, thickness, crust.age_ocean[c])
+        })
+        .collect();
+    Some(DomainBodySteps {
+        raw,
+        smoothed,
+        flexed,
+    })
 }
 
 /// The `WorldCrust` of a history's crust type, thickness and seafloor age,
@@ -1200,6 +1331,14 @@ pub fn broad_world_key_with_cut(
             params: &p.seas_bytes,
         });
     }
+    // Plan 02.7-05: a non-legacy `belts` section, last, for the same reason.
+    if !p.belts_bytes.is_empty() {
+        stages.push(WorldStageKey {
+            name: "broad_belts",
+            code_version: BELTS_CODE_VERSION,
+            params: &p.belts_bytes,
+        });
+    }
     world_key(world.seed, &world.geometry, world_map_bytes, &stages)
 }
 
@@ -1289,12 +1428,13 @@ pub fn write_broad(
             data: LayerData::F32(broad.plateau.clone()),
         },
     ];
-    let param_hash = if p.seas_bytes.is_empty() {
+    let param_hash = if p.seas_bytes.is_empty() && p.belts_bytes.is_empty() {
         *blake3::hash(&p.bytes).as_bytes()
     } else {
-        let mut both = p.bytes.clone();
-        both.extend_from_slice(&p.seas_bytes);
-        *blake3::hash(&both).as_bytes()
+        let mut all = p.bytes.clone();
+        all.extend_from_slice(&p.seas_bytes);
+        all.extend_from_slice(&p.belts_bytes);
+        *blake3::hash(&all).as_bytes()
     };
     let mut tiles = Vec::new();
     let side = spec.tiles_per_side();

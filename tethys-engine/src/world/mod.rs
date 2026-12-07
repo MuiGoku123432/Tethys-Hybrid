@@ -16,12 +16,14 @@
 //! regions build. The game session ([`session::OpenWorld`]) instead stores the
 //! history fields regions read as a sidecar ([`inputs`]) and reopens from it.
 
+pub mod belts;
 pub mod cut;
 pub mod cut_rule;
 pub mod erodibility;
 pub mod files;
 pub mod inputs;
 pub mod preview;
+pub mod residual;
 pub mod sample;
 pub mod seas;
 pub mod session;
@@ -111,12 +113,24 @@ impl WorldConfig {
             broad.seas_bytes = seas_bytes;
         }
         broad.seas = sea_params;
-        // Plan 02.7-01: worlds off the legacy history keep their uplift
-        // (`uplift_epochs`); legacy and kinematic worlds write nothing new.
-        broad.keep_uplift = !history.is_legacy();
+        // Plan 02.7-05: the uplift is kept (`uplift_epochs`) only when asked
+        // (`WorldConfig::keep_uplift`); legacy and kinematic worlds never
+        // keep it.
+        broad.keep_uplift = false;
         // Plan 02.7-04: the erodibility the kept uplift carries, the classes
         // by default under the proportional history (`erodibility`).
         broad.erodibility = erodibility::ErodibilityParams::resolve_in_force(overrides, &history)?;
+        // Plan 02.7-05: the young-collision residual on the kept rate, off
+        // by default (`residual`).
+        broad.residual = residual::ResidualParams::resolve(overrides)?;
+        // Plan 02.7-05: the belt bodies, legacy by default; hashed only when
+        // not legacy (`belts`).
+        let (belt_params, belts_bytes) =
+            belts::BeltParams::resolve(overrides.section(belts::BELTS_SECTION))?;
+        if !belt_params.is_legacy() {
+            broad.belts_bytes = belts_bytes;
+        }
+        broad.belts = belt_params;
         Ok(WorldConfig {
             spec: WorldSpec::new(seed, map.geometry()?),
             map_bytes,
@@ -130,6 +144,14 @@ impl WorldConfig {
             cut_bytes,
             broad,
         })
+    }
+
+    /// Asks the broad pass to keep the uplift rate, erodibility and fabric
+    /// and write them as the `uplift_epochs` sidecar (plan 02.7-05: written
+    /// only when the preview, a report or Phase 3 asks), when `asked` and the
+    /// history is not legacy. Not hashed: no key moves.
+    pub fn keep_uplift(&mut self, asked: bool) {
+        self.broad.keep_uplift = asked && !self.history.is_legacy();
     }
 
     /// The world key: names the world's cache directory.
@@ -1315,6 +1337,37 @@ mod tests {
         let mut floor = Overrides::default();
         floor.set("seas.inland_floor_m", "100").expect("valid");
         assert!(WorldConfig::resolve(5, &floor).is_err());
+    }
+
+    /// Plan 02.7-05: the belt bodies are legacy by default and move no key;
+    /// `belts.body=sheet` moves the world key (the `broad_belts` stage); the
+    /// residual and the kept uplift are never hashed.
+    #[test]
+    fn only_a_sheet_body_moves_the_world_key() {
+        let mut prop = Overrides::default();
+        prop.set("history.contact", "proportional").expect("valid");
+        let c = WorldConfig::resolve(5, &prop).expect("resolves");
+        assert!(c.broad.belts.is_legacy() && c.broad.belts_bytes.is_empty());
+        assert!(!c.broad.keep_uplift);
+
+        let mut sheet = prop.clone();
+        sheet.set("belts.body", "sheet").expect("valid");
+        let s = WorldConfig::resolve(5, &sheet).expect("resolves");
+        assert!(!s.broad.belts_bytes.is_empty());
+        assert_ne!(s.key(), c.key());
+
+        let mut residual = prop.clone();
+        residual
+            .set("uplift_residual.collision", "on")
+            .expect("valid");
+        let mut r = WorldConfig::resolve(5, &residual).expect("resolves");
+        r.keep_uplift(true);
+        assert!(r.broad.keep_uplift);
+        assert_eq!(r.key(), c.key());
+
+        let mut legacy = WorldConfig::resolve(5, &Overrides::default()).expect("resolves");
+        legacy.keep_uplift(true);
+        assert!(!legacy.broad.keep_uplift);
     }
 
     const SIDE: u32 = 4;

@@ -11,18 +11,28 @@
 //! (DEC-P25-09). Unfilled slots carry their span and no data, so the format
 //! does not change when they are filled.
 //!
-//! The sidecar is written beside the broad tiles only for worlds whose
-//! `history` section is not legacy (`BroadParams::keep_uplift`), and it stays
-//! out of the broad files' sidecar list: the world key, the region keys, the
-//! world manifest and every legacy and kinematic world's files do not move.
+//! The planes are kept quantised (plan 02.7-05, the user 2026-12-05): the rate
+//! as an i16 in steps of [`RATE_STEP_M_MYR`], the erodibility as a u8 on a log
+//! scale over [`ERODIBILITY_RANGE`], the fabric as a u8 over 0-1. The world in
+//! memory carries the same quantised values the sidecar holds, so a world read
+//! back from its files previews exactly as the one just created.
+//!
+//! The sidecar is written beside the broad tiles only when something asks for
+//! it (`BroadParams::keep_uplift`: `tethys report --world` with
+//! `--keep-uplift`, `--uplift-out` or `--preview-out`, and Phase 3), and only
+//! for worlds whose `history` section is not legacy. It stays out of the broad
+//! files' sidecar list: the world key, the region keys, the world manifest and
+//! every legacy and kinematic world's files do not move.
 
 use crate::pipeline::{BroadSpec, Sidecar};
 
 /// Name of the world sidecar holding the kept uplift fields.
 pub const UPLIFT_SIDECAR: &str = "uplift_epochs";
 
-/// Layout of the payload; a different value is refused.
-const UPLIFT_LAYOUT_VERSION: u32 = 1;
+/// Layout of the payload: 2, quantised planes; 1, plan 02.7-01's f32 planes,
+/// still read. Any other value is refused.
+const UPLIFT_LAYOUT_VERSION: u32 = 2;
+const UPLIFT_LAYOUT_F32: u32 = 1;
 
 /// Epoch slots in every sidecar (KINEMATIC-REPLAN 7.4 Q6: 3-5 per world).
 pub const EPOCH_SLOTS: usize = 5;
@@ -34,11 +44,79 @@ pub const ACTIVE_EPOCH_MYR: f32 = 10.0;
 /// The fields of a filled epoch, in stored order.
 pub const PLANES: [&str; 3] = ["uplift_rate", "erodibility", "fabric"];
 
+/// Step of the stored rate, m/Myr: an i16 then spans -8,192 to 8,191.75
+/// m/Myr, past the top of the active class (5,000) and the young-collision
+/// residual's cap, and a quarter of a m/Myr is a fortieth of the background
+/// class's floor (5 m/Myr).
+pub const RATE_STEP_M_MYR: f32 = 0.25;
+/// The erodibility range the u8 spans on a log scale, the classes' 0.1-10
+/// (KINEMATIC-REPLAN 7.4 Q4): one step is a factor of 10^(2/255), 1.8 %.
+pub const ERODIBILITY_RANGE: (f32, f32) = (0.1, 10.0);
+
 /// Bytes before the slot table: layout version u32, cells u32, origin i64,
 /// cell blocks i64, slots u32, planes u32.
 const HEAD_BYTES: usize = 4 + 4 + 8 + 8 + 4 + 4;
 /// Bytes of one slot entry: start f32, end f32, filled u8.
 const SLOT_BYTES: usize = 4 + 4 + 1;
+/// Bytes per cell of a filled epoch: the rate i16, the erodibility and the
+/// fabric u8.
+const CELL_BYTES: usize = 2 + 1 + 1;
+
+/// The stored code of a rate, m/Myr (clamped to the i16 range).
+fn rate_code(rate: f32) -> i16 {
+    (rate / RATE_STEP_M_MYR)
+        .round()
+        .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
+}
+
+/// The rate of a stored code, m/Myr.
+fn rate_of(code: i16) -> f32 {
+    f32::from(code) * RATE_STEP_M_MYR
+}
+
+/// The stored code of an erodibility (clamped to `ERODIBILITY_RANGE`).
+fn erodibility_code(k: f32) -> u8 {
+    let (lo, hi) = (
+        f64::from(ERODIBILITY_RANGE.0),
+        f64::from(ERODIBILITY_RANGE.1),
+    );
+    let t = libm::log(f64::from(k).clamp(lo, hi) / lo) / libm::log(hi / lo);
+    (t * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+/// The erodibility of a stored code.
+fn erodibility_of(code: u8) -> f32 {
+    let (lo, hi) = (
+        f64::from(ERODIBILITY_RANGE.0),
+        f64::from(ERODIBILITY_RANGE.1),
+    );
+    (lo * libm::pow(hi / lo, f64::from(code) / 255.0)) as f32
+}
+
+/// The stored code of a fabric strength (clamped to 0-1).
+fn fabric_code(f: f32) -> u8 {
+    (f.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// The fabric strength of a stored code.
+fn fabric_of(code: u8) -> f32 {
+    f32::from(code) / 255.0
+}
+
+/// `planes` as the sidecar keeps them: each value through its stored code.
+pub fn quantised(planes: [Vec<f32>; 3]) -> [Vec<f32>; 3] {
+    let [rate, k, fabric] = planes;
+    [
+        rate.into_iter().map(|v| rate_of(rate_code(v))).collect(),
+        k.into_iter()
+            .map(|v| erodibility_of(erodibility_code(v)))
+            .collect(),
+        fabric
+            .into_iter()
+            .map(|v| fabric_of(fabric_code(v)))
+            .collect(),
+    ]
+}
 
 /// One epoch: its span in Myr before the present (`start_myr` older than
 /// `end_myr`), and its fields over the broad grid when filled.
@@ -63,8 +141,9 @@ pub struct UpliftEpochs {
 }
 
 impl UpliftEpochs {
-    /// The active epoch's fields over the broad grid of `spec`; the older
-    /// slots are empty, their spans the active one's successive multiples.
+    /// The active epoch's fields over the broad grid of `spec`, quantised as
+    /// the sidecar keeps them ([`quantised`]); the older slots are empty,
+    /// their spans the active one's successive multiples.
     pub fn active(spec: &BroadSpec, planes: [Vec<f32>; 3]) -> UpliftEpochs {
         let epochs = (0..EPOCH_SLOTS)
             .map(|slot| Epoch {
@@ -79,7 +158,7 @@ impl UpliftEpochs {
             cell_blocks: spec.cell_blocks,
             epochs,
         };
-        kept.epochs[0].planes = Some(planes);
+        kept.epochs[0].planes = Some(quantised(planes));
         kept
     }
 
@@ -89,15 +168,17 @@ impl UpliftEpochs {
     }
 
     /// The sidecar of the world keyed `key`. Payload, little-endian: the
-    /// layout version u32, cells u32, origin i64, cell blocks i64, slots u32
-    /// and planes u32; per slot its start and end f32 (Myr before the
+    /// layout version u32 (2), cells u32, origin i64, cell blocks i64, slots
+    /// u32 and planes u32; per slot its start and end f32 (Myr before the
     /// present) and a filled flag u8; then for each filled slot in slot
-    /// order its `PLANES`, each `cells * cells` f32.
+    /// order the rate (`cells * cells` i16 in steps of [`RATE_STEP_M_MYR`]),
+    /// the erodibility (u8, `code / 255` of the way from 0.1 to 10 on a log
+    /// scale) and the fabric (u8, `code / 255`).
     pub fn sidecar(&self, key: [u8; 32]) -> Sidecar {
         let grid = (self.cells as usize).pow(2);
         let filled = self.epochs.iter().filter(|e| e.planes.is_some()).count();
         let mut payload = Vec::with_capacity(
-            HEAD_BYTES + self.epochs.len() * SLOT_BYTES + filled * PLANES.len() * grid * 4,
+            HEAD_BYTES + self.epochs.len() * SLOT_BYTES + filled * CELL_BYTES * grid,
         );
         payload.extend_from_slice(&UPLIFT_LAYOUT_VERSION.to_le_bytes());
         payload.extend_from_slice(&self.cells.to_le_bytes());
@@ -110,10 +191,10 @@ impl UpliftEpochs {
             payload.extend_from_slice(&e.end_myr.to_le_bytes());
             payload.push(u8::from(e.planes.is_some()));
         }
-        for planes in self.epochs.iter().filter_map(|e| e.planes.as_ref()) {
-            for plane in planes {
-                payload.extend(plane.iter().flat_map(|v| v.to_le_bytes()));
-            }
+        for [rate, k, fabric] in self.epochs.iter().filter_map(|e| e.planes.as_ref()) {
+            payload.extend(rate.iter().flat_map(|&v| rate_code(v).to_le_bytes()));
+            payload.extend(k.iter().map(|&v| erodibility_code(v)));
+            payload.extend(fabric.iter().map(|&v| fabric_code(v)));
         }
         Sidecar {
             name: UPLIFT_SIDECAR.to_owned(),
@@ -123,7 +204,7 @@ impl UpliftEpochs {
     }
 
     /// Reads the kept uplift back from its sidecar, for the world keyed
-    /// `key`.
+    /// `key`. A layout 1 sidecar (f32 planes) is read and quantised.
     ///
     /// # Errors
     ///
@@ -146,11 +227,16 @@ impl UpliftEpochs {
         let i64_at =
             |at: usize| i64::from_le_bytes(head[at..at + 8].try_into().unwrap_or_default());
         let version = u32_at(0);
-        if version != UPLIFT_LAYOUT_VERSION {
-            return Err(format!(
-                "uplift sidecar has layout version {version}, this engine reads {UPLIFT_LAYOUT_VERSION}"
-            ));
-        }
+        let cell_bytes = match version {
+            UPLIFT_LAYOUT_VERSION => CELL_BYTES,
+            UPLIFT_LAYOUT_F32 => PLANES.len() * 4,
+            _ => {
+                return Err(format!(
+                    "uplift sidecar has layout version {version}, this engine reads \
+                     {UPLIFT_LAYOUT_F32} and {UPLIFT_LAYOUT_VERSION}"
+                ));
+            }
+        };
         let (cells, origin, cell_blocks) = (u32_at(4), i64_at(8), i64_at(16));
         let (slots, planes) = (u32_at(24) as usize, u32_at(28) as usize);
         if planes != PLANES.len() {
@@ -181,7 +267,7 @@ impl UpliftEpochs {
             .collect();
         let filled = slot_info.iter().filter(|s| s.2).count();
         let want = filled
-            .checked_mul(PLANES.len() * 4)
+            .checked_mul(cell_bytes)
             .and_then(|b| b.checked_mul(grid))
             .and_then(|b| b.checked_add(table_end))
             .ok_or("uplift sidecar grid size overflows")?;
@@ -192,21 +278,40 @@ impl UpliftEpochs {
             ));
         }
         let mut at = table_end;
-        let mut plane = || -> Vec<f32> {
-            let part = &p[at..at + grid * 4];
-            at += grid * 4;
-            part.as_chunks::<4>()
+        let mut take = |bytes: usize| {
+            let part = &p[at..at + grid * bytes];
+            at += grid * bytes;
+            part
+        };
+        let mut epoch_planes = || -> [Vec<f32>; 3] {
+            if version == UPLIFT_LAYOUT_F32 {
+                let mut f32s = || -> Vec<f32> {
+                    take(4)
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|b| f32::from_le_bytes(*b))
+                        .collect()
+                };
+                let planes = [f32s(), f32s(), f32s()];
+                return quantised(planes);
+            }
+            let rate = take(2)
+                .as_chunks::<2>()
                 .0
                 .iter()
-                .map(|b| f32::from_le_bytes(*b))
-                .collect()
+                .map(|b| rate_of(i16::from_le_bytes(*b)))
+                .collect();
+            let k = take(1).iter().map(|&c| erodibility_of(c)).collect();
+            let fabric = take(1).iter().map(|&c| fabric_of(c)).collect();
+            [rate, k, fabric]
         };
         let epochs = slot_info
             .into_iter()
             .map(|(start_myr, end_myr, is_filled)| Epoch {
                 start_myr,
                 end_myr,
-                planes: is_filled.then(|| [plane(), plane(), plane()]),
+                planes: is_filled.then(&mut epoch_planes),
             })
             .collect();
         Ok(UpliftEpochs {
@@ -222,16 +327,19 @@ impl UpliftEpochs {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_uplift_sidecar_round_trips_with_only_the_active_epoch_filled() {
-        let spec = BroadSpec {
+    fn spec() -> BroadSpec {
+        BroadSpec {
             salt: 7,
             cell_blocks: 32,
             origin: -64,
             cells: 3,
-        };
+        }
+    }
+
+    #[test]
+    fn the_uplift_sidecar_round_trips_with_only_the_active_epoch_filled() {
         let plane = |salt: f32| (0..9).map(|i| salt + i as f32 * 0.25).collect::<Vec<f32>>();
-        let kept = UpliftEpochs::active(&spec, [plane(-12.5), plane(0.5), plane(0.0)]);
+        let kept = UpliftEpochs::active(&spec(), [plane(-12.5), plane(0.5), plane(0.0)]);
         assert_eq!(kept.epochs.len(), EPOCH_SLOTS);
         assert_eq!(
             (kept.epochs[0].start_myr, kept.epochs[0].end_myr),
@@ -240,16 +348,78 @@ mod tests {
         assert!(kept.epochs[1..].iter().all(|e| e.planes.is_none()));
         let key = [3u8; 32];
         let sidecar = kept.sidecar(key);
-        // Header, slot table and one filled epoch of three 3 x 3 planes.
+        // Header, slot table and one filled epoch of 4 bytes a cell.
         assert_eq!(
             sidecar.payload.len(),
-            HEAD_BYTES + EPOCH_SLOTS * SLOT_BYTES + 3 * 9 * 4
+            HEAD_BYTES + EPOCH_SLOTS * SLOT_BYTES + CELL_BYTES * 9
         );
         assert_eq!(UpliftEpochs::from_sidecar(&sidecar, &key), Ok(kept.clone()));
         assert!(UpliftEpochs::from_sidecar(&sidecar, &[4u8; 32]).is_err());
         let mut short = sidecar.clone();
         short.payload.pop();
         assert!(UpliftEpochs::from_sidecar(&short, &key).is_err());
+        // Quarter-step rates are kept exactly.
         assert_eq!(kept.present().map(|p| p[0][1]), Some(-12.25));
+    }
+
+    #[test]
+    fn the_quantised_planes_stay_within_their_steps() {
+        let rates = [
+            -321.4f32, -0.1, 0.0, 4.9, 12.25, 884.13, 4999.9, 5000.0, 9000.0,
+        ];
+        let ks = [0.05f32, 0.1, 0.15, 0.3, 0.8, 0.949, 2.37, 4.0, 10.0, 30.0];
+        let fabrics = [0.0f32, 0.123, 0.5, 1.0, 1.5];
+        let [r, k, f] = quantised([rates.to_vec(), ks.to_vec(), fabrics.to_vec()]);
+        for (q, v) in r.iter().zip(rates) {
+            let v = v.min(8191.75);
+            assert!((q - v).abs() <= 0.5 * RATE_STEP_M_MYR, "{v} -> {q}");
+        }
+        let ratio = libm::powf(100.0, 0.5 / 255.0);
+        for (q, v) in k.iter().zip(ks) {
+            let v = v.clamp(0.1, 10.0);
+            assert!(
+                q / v <= ratio * 1.000_01 && v / q <= ratio * 1.000_01,
+                "{v} -> {q}"
+            );
+        }
+        for (q, v) in f.iter().zip(fabrics) {
+            assert!(
+                (q - v.clamp(0.0, 1.0)).abs() <= 0.5 / 255.0 + 1e-6,
+                "{v} -> {q}"
+            );
+        }
+        // Quantising twice changes nothing.
+        let again = quantised([r.clone(), k.clone(), f.clone()]);
+        assert_eq!(again, [r, k, f]);
+    }
+
+    #[test]
+    fn a_layout_1_sidecar_is_read_and_quantised() {
+        let planes = [
+            vec![1.1f32, -3.3, 2000.07, 0.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+            vec![0.15f32; 9],
+            vec![0.33f32; 9],
+        ];
+        let key = [5u8; 32];
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&UPLIFT_LAYOUT_F32.to_le_bytes());
+        payload.extend_from_slice(&3u32.to_le_bytes());
+        payload.extend_from_slice(&(-64i64).to_le_bytes());
+        payload.extend_from_slice(&32i64.to_le_bytes());
+        payload.extend_from_slice(&1u32.to_le_bytes());
+        payload.extend_from_slice(&3u32.to_le_bytes());
+        payload.extend_from_slice(&10f32.to_le_bytes());
+        payload.extend_from_slice(&0f32.to_le_bytes());
+        payload.push(1);
+        for plane in &planes {
+            payload.extend(plane.iter().flat_map(|v| v.to_le_bytes()));
+        }
+        let old = Sidecar {
+            name: UPLIFT_SIDECAR.to_owned(),
+            key,
+            payload,
+        };
+        let read = UpliftEpochs::from_sidecar(&old, &key).expect("layout 1 is read");
+        assert_eq!(read.present(), Some(&quantised(planes)));
     }
 }

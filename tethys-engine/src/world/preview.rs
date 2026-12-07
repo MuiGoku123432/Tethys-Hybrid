@@ -285,6 +285,9 @@ pub struct PreviewInput {
     /// Cells on a suture (at least half of their broad cells weakened as
     /// one, `world::erodibility`), for the valley count; none unless set.
     pub suture: Vec<bool>,
+    /// The collision episode of the coarse history cell under the centre
+    /// when it carries the collision code, else 0 (plan 02.7-05's residual).
+    pub event: Vec<u16>,
 }
 
 impl PreviewInput {
@@ -373,10 +376,13 @@ impl PreviewInput {
                     }
                     let c = crow + coarse(px, ox);
                     let setting = setting_of(present.orogeny_type[c], present.orogeny_age[c]);
-                    let contact_myr = if present.orogeny_type[c] == collision {
-                        contact[usize::from(present.event_id[c])]
+                    let (contact_myr, event) = if present.orogeny_type[c] == collision {
+                        (
+                            contact[usize::from(present.event_id[c])],
+                            present.event_id[c],
+                        )
                     } else {
-                        -1.0
+                        (-1.0, 0)
                     };
                     out.push((
                         (h / per_cell) as f32,
@@ -384,6 +390,7 @@ impl PreviewInput {
                         libm::exp(lnk / per_cell) as f32,
                         setting as u8,
                         contact_myr,
+                        event,
                     ));
                 }
             }
@@ -413,7 +420,29 @@ impl PreviewInput {
             setting: rows.iter().map(|r| r.3).collect(),
             contact_myr: rows.iter().map(|r| r.4).collect(),
             suture: vec![false; side * side],
+            event: rows.iter().map(|r| r.5).collect(),
         })
+    }
+
+    /// This input with the young-collision residual's fed rates (plan
+    /// 02.7-05, `world::residual`) on its collision cells: each takes the
+    /// larger of its mean rate and its belt's fed rate, as the broad pass
+    /// does per broad cell under `uplift_residual.collision = on`.
+    pub fn with_residual(&self, belts: &[crate::world::residual::BeltResidual]) -> PreviewInput {
+        let mut out = self.clone();
+        let code: Vec<u8> = self
+            .event
+            .iter()
+            .map(|&e| {
+                if e == 0 {
+                    0
+                } else {
+                    EventKind::Collision.code()
+                }
+            })
+            .collect();
+        crate::world::residual::apply(&mut out.rate, &code, &self.event, belts);
+        out
     }
 
     /// The rock uplift rate of every cell under `what_if`: the kept rate
@@ -1408,6 +1437,7 @@ mod tests {
             setting,
             contact_myr: vec![-1.0; side * side],
             suture: (0..side * side).map(|i| i % 11 == 0).collect(),
+            event: vec![0; side * side],
         }
     }
 
@@ -1673,6 +1703,7 @@ mod tests {
             setting: vec![CRATON as u8; side * side],
             contact_myr: vec![-1.0; side * side],
             suture: vec![false; side * side],
+            event: vec![0; side * side],
         }
     }
 

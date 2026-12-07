@@ -3,6 +3,7 @@
 //! images and river checks. Nothing is written into a continent directory beyond
 //! what `generate` itself writes.
 
+pub mod body;
 pub mod breathe;
 pub mod cut_options;
 pub mod uplift;

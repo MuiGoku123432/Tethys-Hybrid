@@ -155,6 +155,8 @@ impl WorldFiles {
             band_widths_m: table(BAND_WIDTHS_SIDECAR)?,
             oldest_widths_m: table(OLDEST_WIDTHS_SIDECAR)?,
             uplift: None,
+            body_widths_km: Vec::new(),
+            body_thickness_m: Vec::new(),
         };
         // Only worlds off the legacy history keep their uplift (plan 02.7-01).
         let uplift_path = self.dirs.sidecar_path(UPLIFT_SIDECAR, &self.key);

@@ -1,5 +1,6 @@
 //! `tethys`: command-line front door to the Tethys engine.
 
+mod body_out;
 mod breathe_out;
 mod preview_out;
 mod serve;
@@ -369,6 +370,23 @@ struct ReportArgs {
     /// `loop_rebound`), and print each in-loop one beside the post-step.
     #[arg(long, requires = "preview_out")]
     preview_compare_pins: bool,
+    /// With --preview-out (plan 02.7-05): also run the preview (switches
+    /// off) with the young-collision residual (`uplift_residual`) on the
+    /// belts still in contact, and print it beside the off run.
+    #[arg(long, requires = "preview_out")]
+    preview_residual: bool,
+    /// With --world (diagnostic, plan 02.7-05): print every collision belt's
+    /// body (peak, median and width from the history's thickness to the
+    /// broad height) and the convergence it absorbed, and write them as
+    /// `belts.csv` into this directory. Changes no world.
+    #[arg(long, requires = "world")]
+    body_out: Option<PathBuf>,
+    /// With --world (plan 02.7-05): keep the uplift rate, erodibility and
+    /// fabric and write them as the `uplift_epochs` sidecar (worlds off the
+    /// legacy history only), and print the uplift budget. --uplift-out and
+    /// --preview-out ask for it too.
+    #[arg(long, requires = "world")]
+    keep_uplift: bool,
     #[command(flatten)]
     overrides: OverrideArgs,
 }

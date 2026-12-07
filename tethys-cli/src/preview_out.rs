@@ -52,6 +52,7 @@ use tethys_engine::world::preview::{
     PreviewParams, RELICT, RELICT_FLOOR_ON_M_MYR, SMOOTH_PASSES, SettingPreview, WhatIf,
     run_preview, run_preview_long,
 };
+use tethys_engine::world::residual;
 use tethys_render as render;
 
 /// Pixels along each side of a whole-square panel.
@@ -99,6 +100,9 @@ pub struct Runs<'a> {
     pub intervals: &'a [f64],
     /// The off run with the other pin-back first, as the baseline.
     pub compare_pins: bool,
+    /// Also the off run with the young-collision residual on the kept rate
+    /// (plan 02.7-05).
+    pub residual: bool,
 }
 
 /// Runs the preview of `world` and writes its files into `dir`.
@@ -113,6 +117,7 @@ pub fn write(
         what_ifs,
         intervals,
         compare_pins,
+        residual: with_residual,
     } = asked;
     let p = PreviewParams::resolve(overrides).map_err(|e| e.to_string())?;
     // The erodibility the world kept (plan 02.7-04): its rule was applied in
@@ -219,6 +224,44 @@ pub fn write(
             run_preview(i, &p, what_if)
         });
     }
+    // Plan 02.7-05: the off run with the young-collision residual's fed
+    // rates on the belts still in contact.
+    if with_residual {
+        let rp = residual::ResidualParams {
+            collision: residual::Switch::On,
+            ..world.config.broad.residual.clone()
+        };
+        let belts = residual::belt_residuals(&world.history, &rp, &|id| {
+            residual::width_km(&world.broad.body_widths_km, &world.broad.band_widths_m, id)
+        });
+        for b in &belts {
+            println!(
+                "preview residual belt {}: in contact {:.0} Myr; closing {:.1} mm/yr drawn, {:.2} \
+                 realised, {:.2} kept (share {:.3}); width {:.0} km; fed {:.0} m/Myr [closing = \
+                 max(realised, ({} + ({} - {}) exp(-t / {} Myr)) x drawn); fed = kept closing x \
+                 {} km of accreted crust / width, at most {:.0} m/Myr; width = the body's when \
+                 belts.body built one, else both flanks of the uplift band]",
+                b.event,
+                b.contact_myr,
+                b.nominal_mm_yr,
+                b.realised_mm_yr,
+                b.closing_mm_yr,
+                rp.share(b.contact_myr),
+                b.width_km,
+                b.rate_m_myr,
+                rp.old,
+                rp.young,
+                rp.old,
+                rp.fade_myr,
+                rp.accreted_km,
+                rp.cap_m_myr
+            );
+        }
+        let raised = active.with_residual(&belts);
+        run(format!("{rule} residual"), &raised, &|i| {
+            run_preview(i, &p, &WhatIf::OFF)
+        });
+    }
     // With the what-ifs the background is also run over each longer
     // interval (DEC-P25-20): it is below the active class, so quiet craton
     // and platform land is uplifted at it over the whole interval.
@@ -247,6 +290,26 @@ pub fn write(
         if let Some(off) = base(&off_label(&r.label, &r.preview.what_if)) {
             print_delta(&off.preview, &r.preview, &r.label);
         }
+    }
+    if let (Some(off), Some(on)) = (
+        base(&format!("{rule} off")),
+        base(&format!("{rule} residual")),
+    ) {
+        print_delta(&off.preview, &on.preview, &format!("{rule} residual"));
+        let active = |r: &Preview| pct(r.all.active, r.all.cells);
+        let collision = |r: &Preview| {
+            let s = &r.settings[tethys_engine::world::preview::COLLISION];
+            pct(s.active, s.cells)
+        };
+        println!(
+            "preview {rule} residual - off: land in the active class {:.1} -> {:.1} %, collision \
+             land (in contact) in the active class {:.1} -> {:.1} % [rate at or above 1,000 \
+             m/Myr, shares of land and of the setting's land]",
+            active(&off.preview),
+            active(&on.preview),
+            collision(&off.preview),
+            collision(&on.preview)
+        );
     }
     // Each in-loop pin-back beside the post-step.
     if let Some(post) = base(&off_label_of(Pin::Post)) {
@@ -292,7 +355,7 @@ pub fn write(
             shown.extend(base(&compare_label(pin)));
         }
     }
-    for name in ["off", "both"] {
+    for name in ["off", "both", "residual"] {
         shown.extend(base(&format!("{rule} {name}")));
     }
     if shown.is_empty() {
@@ -621,6 +684,26 @@ fn print_run(
          {:.1}/{:.1} m/Myr over the {} Myr [erosion over the interval / interval; the real range \
          is 5-50 m/Myr]",
         run.quiet_m_myr[0], run.quiet_m_myr[1], run.interval_myr
+    );
+    // Plan 02.7-05 (DEC-P25-12, 21): the share of land above 3 km, judged
+    // after erosion.
+    let above = |h: &[f32]| {
+        let (mut hi, mut all) = (0usize, 0usize);
+        for (i, &v) in h.iter().enumerate() {
+            if input.land[i] {
+                all += 1;
+                hi += usize::from(v > 3000.0);
+            }
+        }
+        pct(hi, all)
+    };
+    println!(
+        "preview {label}, land above 3 km: tectonic {:.1} %, preview {:.1} %, the solver's \
+         surface before the pin-back {:.1} % of land [land = preview cells whose mean tectonic \
+         height is above 0 m; target 5-15 % of land, judged after erosion (DEC-P25-12)]",
+        above(&input.height),
+        above(&run.height),
+        above(&run.eroded)
     );
     let land = run.all.cells;
     let rows =

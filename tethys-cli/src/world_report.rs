@@ -88,7 +88,10 @@ pub fn run(args: &ReportArgs) -> ExitCode {
 fn report(args: &ReportArgs) -> Result<bool, String> {
     set_threads(0, 1);
     let overrides = build_overrides(&args.overrides)?;
-    let config = world::WorldConfig::resolve(args.seed, &overrides).map_err(|e| e.to_string())?;
+    let mut config =
+        world::WorldConfig::resolve(args.seed, &overrides).map_err(|e| e.to_string())?;
+    // Plan 02.7-05: the uplift sidecar is written only when asked.
+    config.keep_uplift(args.keep_uplift || args.uplift_out.is_some() || args.preview_out.is_some());
     if let Some(note) = config.spec.geometry.correction() {
         eprintln!("note: {note}");
     }
@@ -150,6 +153,9 @@ fn report(args: &ReportArgs) -> Result<bool, String> {
     if let Some(dir) = &args.uplift_out {
         crate::uplift_out::write(&world, dir)?;
     }
+    if let Some(dir) = &args.body_out {
+        crate::body_out::write(&world, args.seed, dir)?;
+    }
     if let Some(dir) = &args.preview_out {
         crate::preview_out::write(
             &world,
@@ -159,6 +165,7 @@ fn report(args: &ReportArgs) -> Result<bool, String> {
                 what_ifs: args.preview_what_ifs,
                 intervals: &args.preview_intervals,
                 compare_pins: args.preview_compare_pins,
+                residual: args.preview_residual,
             },
             args.workers,
         )?;

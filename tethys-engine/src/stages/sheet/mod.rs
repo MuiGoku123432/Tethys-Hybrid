@@ -172,6 +172,25 @@ pub fn run_frame(
     (frame, gpe): (&dyn Frame, bool),
     on_event: &dyn Fn(SheetEvent<'_>),
 ) -> Result<SheetOutput, SheetError> {
+    let start = vec![SHEET_THICKNESS_M; grid.cells()];
+    run_frame_from(grid, p, (frame, gpe), start, on_event)
+}
+
+/// [`run_frame`] from the crust thickness `start` (m, one value per cell of
+/// `grid`, row-major) instead of a uniform sheet (plan 02.7-05: the world's
+/// belt bodies spread from the history's present crust). The GPE reference
+/// column stays [`SHEET_THICKNESS_M`].
+///
+/// # Errors
+///
+/// As [`run_frame`], and a `start` that is not one value per cell.
+pub fn run_frame_from(
+    grid: SheetGrid,
+    p: &SheetParams,
+    (frame, gpe): (&dyn Frame, bool),
+    start: Vec<f64>,
+    on_event: &dyn Fn(SheetEvent<'_>),
+) -> Result<SheetOutput, SheetError> {
     p.validate()
         .map_err(|e| SheetError::Params(e.to_string()))?;
     if grid.m != p.grid {
@@ -180,11 +199,18 @@ pub fn run_frame(
             grid.m, p.grid
         )));
     }
+    if start.len() != grid.cells() {
+        return Err(SheetError::Params(format!(
+            "the start thickness has {} values for {} cells",
+            start.len(),
+            grid.cells()
+        )));
+    }
     let (cells, n) = (grid.cells(), 2 * grid.cells());
     let sheet = Sheet::new(grid, p);
     let mut h_c = vec![sheet.creep.at_rate(REFERENCE_STRAIN_RATE); cells];
     let mut rhs = vec![0.0; n];
-    let mut thickness = vec![SHEET_THICKNESS_M; cells];
+    let mut thickness = start;
     let mut initial = thickness.clone();
     let mut w = vec![0.0; n];
     let mut stats = Vec::new();
