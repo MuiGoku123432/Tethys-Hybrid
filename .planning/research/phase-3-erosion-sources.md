@@ -4,6 +4,53 @@
 
 **Start with Ward (2019) for the landforms, Braun & Willett (2013) for river incision, and Barnes, Callaghan & Wickert (2021) for lakes.** For a field comparison, open Lee’s Pennsylvania water-gap survey beside Cook et al.’s Glen Canyon tributary profiles. Together they give the old fold belt and the plateau canyon different, observable targets.
 
+## Streams Reflowing integration investigation — 2026-12-07
+
+**Status:** research complete; the user requested scheduling the spike on 2026-12-07. [ROADMAP.md](../ROADMAP.md) now includes an opening Phase 02.8 interface/terrain spike and a basin/confluence gate before Phase 3 detailed implementation planning. No SR runtime test, integration implementation or dependency adoption has been performed. The user is open to relying on SR for its channels and confluences, provided the fit with Tethys is excellent. Restricting SR to currents was an assistant suggestion, not an accepted constraint. Tethys supplying routes while SR creates detailed channels remains a candidate.
+
+### Release and interface evidence
+
+Inspected the published **Streams Reflowing 2.17.5, Minecraft 1.21.1 NeoForge** JAR from [Modrinth](https://modrinth.com/mod/streams-reflowing/version/9Phpmmh2), downloaded to a temporary research location. SHA-256: `bac3ca024434359d70ce920cddb6b374616a49ff1134da0717110ad0152422c4`. The embedded `META-INF/neoforge.mods.toml` declares NeoForge `[21.1.173,)` and Minecraft `[1.21.1,1.21.2)`. It labels the release All Rights Reserved. The linked public issue repository has no source tree. Inspection used archive metadata and `javap -public` signatures, not execution or method-body analysis.
+
+| Observed public signature | What it establishes; what remains unknown |
+| --- | --- |
+| `RiverEngine(long, StreamsConfig, TerrainSampler)` | An engine can be constructed with a supplied terrain sampler. This does not establish how to register that engine with a Minecraft world or run it independently of Minecraft. |
+| `TerrainSampler.height(int, int)`, `heightsBatch(int[], int[], double[], int)`, `groundHeightsBatch(...)`, `batchCapable()` | Terrain queries have single-point and batch interfaces. These are candidates for Tethys's existing column data; units, lifecycle and other sampler defaults still require validation. |
+| `RiverEngine.networkFor(PlateKey)`, `plan(int, int)`, `planWithin(PlateKey, int, int)` | Network and per-column outputs can be queried. No clearly named network-import or route-provider method was identified among the inspected public signatures. Several overloads and data fields are obfuscated: absence of a readable method is not proof that injection is impossible. |
+| `ColumnPlan.inChannel()`, `inCorridor()`, `waterSurfaceY()`, `bedY()`, `flowDirX()`, `flowDirZ()` | Useful channel geometry and direction are exposed. A common viewer/game result may be feasible. Full bank geometry, materials and all later carver edits have not been shown to be captured by these fields. |
+| `RiverNetwork.sample(...)`, `RiverSample.dirX()`, `dirZ()` | Networks support spatial sampling. Constructors reference obfuscated segment/index types; public visibility alone is not a stable supported integration contract. |
+| `RiverEngine.setDeadEndResolver(...)`, `setResurgenceResolver(...)`, `StreamsWorldgen.setFootprintVeto(...)` | Narrow extension points exist. Their names/signatures do not establish a way to replace whole drainage networks. |
+| `StreamsWorldgen.engine(WorldGenLevel)`, `engineIfPresent(ServerLevel)`, `ExactHeights.terrainModColumns(...)` | Minecraft-facing engine access and terrain-column hooks exist. A Tethys adapter still needs a verified registration path. |
+
+### Merges: distinguish the credited method from shipped SR behavior
+
+The JAR credits Michael K. Davis III's [Plate-Local River Generation paper](https://arxiv.org/html/2610.00301v1). In that paper, a downhill trace joins a reachable lower node in an existing river. The tributary's profile is fitted to the receiving node's already assigned height, so both share a junction elevation. Nearby segment heights are blended to avoid discontinuities around bends and confluences. Stream order is stored. The paper explicitly permits replacing the node/segment placement algorithm, but confines its demonstrated networks to individual plate domains. These facts describe the credited reference method, **not a verification that SR 2.17.5 uses every step unchanged**, and its plate domains must not be equated with Tethys's tectonic plates.
+
+SR's [release notes](https://modrinth.com/mod/streams-reflowing/version/9Phpmmh2) document incoming currents turning downstream into the receiving river, lakes mostly still away from inlets/outlets, and a Carve Wand accepting paths with adjustable width and height. These support the feasibility investigation; the wand is not evidence of a supported network-import API or automatic multi-path confluence construction.
+
+[Terrano documents an optional flow-data bridge](https://github.com/MrFOXix/Terrano/blob/main/COMPATIBILITY.md#streams-reflowing). [Flow Control's public addon](https://github.com/Mikaaah/Flow-Control/blob/main/src/main/java/nl/townsandkingdoms/streamcontrol/mixin/GridFlowMixin.java) intercepts SR flow methods with mixins; its documented SR target is 2.15.2. Neither establishes externally supplied channel generation in the inspected 2.17.5 release.
+
+### Candidates to compare
+
+1. **Tethys routes, SR channels:** Tethys supplies connected paths, junctions, lake/outlet levels and size inputs; SR supplies detailed carving and water behavior. Preferred question to resolve, not a selected architecture. Requires a supported or maintainable network-input boundary and a way to reproduce the final geometry in the viewer.
+2. **Tethys terrain, SR network and channels:** feed exact Tethys terrain into SR, allow SR to plan, then query/export its result. More directly suggested by the visible constructor and sampling methods. Must prove compatibility with geological valley development, whole-basin connectivity and terminal lakes; adopting an independent post-erosion network could put channels outside the valleys that erosion formed.
+3. **Tethys trunks, SR tributaries:** SR connects local streams to Tethys's major rivers. Less control over local placement; still requires boundary, water-level and viewer checks.
+
+A supported API discussion with SR's author would be valuable for route import, network export, batch terrain sampling, offline/pre-generation use and version stability. No message has been sent. Do not copy proprietary implementation into the engine or assume that an exposed method is a redistribution license.
+
+### When and what to test
+
+The current `STATE.md` records Phase 02.7 plan 05 complete and awaiting terrain review, with relief-cap and other terrain work still ahead. The roadmap places Phase 02.8 before Phase 3. Split integration feasibility from judging finished river scenery:
+
+| Time | Bounded experiment | Required evidence |
+| --- | --- | --- |
+| **Now / before drainage-dependent Phase 02.8 detail choices are fixed** | Pin the SR artifact; test its integration contract in an isolated development setup using simple known terrain. First establish terrain reads and `ColumnPlan` outputs; then try one supplied Y-shaped network if a route-input interface can be identified. | Same intended branch connections and junction water level; downward profiles; readable bed/water/direction outputs; explicit supported hook or exact version-coupled workaround. If route injection is unavailable, record that outcome before building a large adapter. |
+| **At the 02.7-to-02.8 handoff, or earliest stable terrain snapshot** | Small real-Tethys compatibility smoke test, using a disposable world and bounded area. Test a valley, an elevated lake/outlet and a lowland junction. | SR reads actual Tethys heights rather than an unrelated vanilla noise field; no recursive chunk demand or startup stall; measure terrain changes and generation cost. Current preview drainage is diagnostic and must not be treated as accepted Phase 3 routing. |
+| **After relevant 02.8 terrain changes, before committing the detailed Phase 3 implementation plan** | Compare feasible ownership options on the same basin. Include a junction crossing an SR planning boundary and a Tethys region boundary, plus a terminal lake. | Branch/outlet identity, consistent water levels and currents, no leaks or severed channels, reproducible build order and save/reload, and a concrete viewer/game equality path. Review channel geometry and valley fit visually. Select responsibility and dependency policy from this result. |
+| **Phase 3 implementation, then Phase 5 integration** | Build only the chosen contract; expand to several held-out basins. Finish Minecraft block-water, cave, structure and gameplay checks in Phase 5. | Phase 3 owns the agreed network/profile outputs; Phase 5 verifies final placed geometry, currents and leak safety. If SR changes channel ownership, revise the phase boundary explicitly before execution. |
+
+The early test need not wait for ideal terrain: a synthetic junction answers the interface question. Final quality judgments should wait for a stable terrain baseline. Waiting until Phase 5 to learn whether SR accepts Tethys routes would be too late, because that result can change Phase 3's data model and carving responsibilities. Dates and durations are not estimated yet. These tests are now scheduled within the existing phases in [ROADMAP.md](../ROADMAP.md): the interface spike opens Phase 02.8, with its real-terrain smoke test deferred to the Phase 3 gate if no stable snapshot is available; the basin comparison gates Phase 3 detailed implementation planning. The synthetic fixture can be prepared earlier without delaying current Phase 02.7 work. No new phase number or completed-test claim is introduced.
+
 ## What the Portolan comparison changes
 
 | Observation in the project notes | Published work to read | Implication for Tethys |

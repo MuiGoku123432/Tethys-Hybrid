@@ -499,6 +499,15 @@ Plans:
 
 ### Phase 02.8: Interiors, foothills, belt edges, islands (INSERTED, replanned 2026-12-02)
 
+**Opening spike — Streams Reflowing interface feasibility (scheduled 2026-12-07).** Run before drainage-dependent terrain/subcell decisions are fixed. This is an investigation inside this phase; it does not replace the remaining Phase 02.7 work or adopt SR as a dependency. Use a synthetic terrain fixture first, then the earliest stable Phase 02.7→02.8 terrain snapshot for a real-terrain smoke test. Carry the outcome into the Phase 3 planning gate below. Research and verified interface signatures: [SR integration investigation](research/phase-3-erosion-sources.md#streams-reflowing-integration-investigation--2026-12-07).
+
+- Pin SR 2.17.5 for Minecraft 1.21.1/NeoForge, its artifact checksum, configuration and the Tethys revision/seed. Use an isolated spike harness or development world; establish whether the necessary interfaces work outside Minecraft rather than assuming a standalone harness is supported.
+- Exercise Tethys height sampling, including batch reads, through SR's terrain adapter; capture available channel/corridor, bed, water-surface and flow-direction outputs. Check repeated queries for recursion, stalls and inconsistent answers; record timing and memory observations.
+- Attempt a controlled Y-junction with Tethys-specified routes if a supported route-input interface can be found. Otherwise record the interface limitation explicitly and test the available SR-owned network path. Distinguish an absent documented API from proof that importing routes is impossible; do not expand the spike into indefinite reverse engineering.
+- Produce a reproducible command/configuration, fixture and evidence report that classifies each candidate as feasible, unsupported by the inspected interfaces, or requiring upstream cooperation. Compare Tethys routes→SR channels, Tethys terrain→SR network/channels, and Tethys trunks→SR tributaries only where the interfaces permit. An unsupported result closes the relevant experiment and informs the next phase; it is not a reason to stall unrelated Phase 02.8 work.
+
+**Exit evidence:** observed interface behavior, captured outputs and an explicit list of viable ownership options and unresolved constraints. No visual-quality acceptance or production dependency decision is claimed by this first spike. If the real terrain snapshot is not yet stable, retain the synthetic result and carry the real-terrain smoke test to the Phase 3 gate.
+
 **Goal:** Land stops reading flat at Minecraft scale and belts rise as walls with foothills in front; mid-size continental islands and continuous island arcs exist; every range can be crossed. Carries the goal, baseline and scope of the superseded 02.7 (block-scale relief, foothills, old worn ranges, gentle uplands, passes, island arcs, mid-size islands, the microcontinent test), now on the kinematic history with the 02.7 sheet.
 **Requirements**: TBD
 **Depends on:** Phase 02.7
@@ -613,6 +622,15 @@ Plans:
 - (superseded, not planned)
 
 ### Phase 3: Rivers Drain the Continent
+
+**Planning gate — Streams Reflowing basin/confluence spike (scheduled 2026-12-07).** Before writing the detailed implementation plan or fixing river data ownership, consume the Phase 02.8 interface-spike report and a stable terrain snapshot after the relevant Phase 02.8 work. Compare the viable SR integration options against Tethys-owned drainage on the same basin, terrain, seed and outlet constraints. A comparison harness and a minimal reference route are sufficient; completed Phase 3 drainage is not a prerequisite for this experiment.
+
+- Include a tributary joining a trunk at unequal elevations, a confluence crossing an SR planning-domain boundary and a Tethys sampling/region boundary, a river entering a lake or sea, and a closed basin. Check that the chosen network agrees with the terrain's valleys and intended outlets, with no second competing river network.
+- Capture routes, bed and water-surface profiles, receiving-channel continuity and available flow directions. Inspect joins for gaps, unintended steps, uphill connections and boundary seams. Verify that the data available to Tethys can reproduce the observed channels in its viewer and drive the later block-placement handoff; do not assume column plans expose every SR carving/material effect.
+- Repeat queries/chunk generation in opposite orders and after reload, recording deterministic agreement and timing/memory against this phase's existing performance requirements. If an option requires Minecraft, run those checks in the pinned development world and state which offline/viewer capabilities remain unavailable.
+- Deliver a side-by-side basin report with artifacts, measurements, failures and a justified ownership recommendation: Tethys routes with SR channel construction, SR drainage over Tethys terrain, a viable hybrid, or Tethys-owned drainage if SR cannot meet the fit requirements. Identify the supported interface, version coupling and distribution constraints before recommending a dependency; static API discovery alone does not pass this gate.
+
+**Gate outcome:** record which system owns routing, confluences, bed/water levels and final carving, plus the viewer/block handoff contract, before Phase 3 implementation planning proceeds. A documented no-go or deferred SR integration is a valid outcome. Full SR reuse remains eligible; this gate does not preselect a currents-only integration. Phase 3 implementation verifies the chosen contract; Phase 5 repeats the block-level water/leak and in-game confluence checks.
 **Goal**: Rivers evolve with the finite world’s terrain and exposed rock. Headwaters join into trunks, rivers incise valleys and plateaus, and each system reaches the sea or a lake. The viewer and report show how the network formed and how its water levels connect.
 **Depends on**: Phase 1 and Phase 01.2 (erosion is tuned on the tectonic base; sequenced after Phase 2 to retire native and biome risk first; no technical dependency on Phase 2)
 **Requirements**: GEO-01, WAT-01, WAT-02, WAT-03, WAT-04, PERF-01, VWR-05, VWR-06, VWR-07, VWR-08, VWR-09
