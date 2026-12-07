@@ -12,8 +12,10 @@
 //! does not change when they are filled.
 //!
 //! The planes are kept quantised (plan 02.7-05, the user 2026-12-05): the rate
-//! as an i16 in steps of [`RATE_STEP_M_MYR`], the erodibility as a u8 on a log
-//! scale over [`ERODIBILITY_RANGE`], the fabric as a u8 over 0-1. The world in
+//! as an i16 in steps of [`RATE_STEP_M_MYR`] (a non-zero rate keeps its sign),
+//! the erodibility as a u8 in [`ERODIBILITY_STEPS_PER_OCTAVE`] steps an octave
+//! round 1 (so 0.5, 1, 2 and 4 are kept exactly), the fabric as a u8 over
+//! 0-1. The world in
 //! memory carries the same quantised values the sidecar holds, so a world read
 //! back from its files previews exactly as the one just created.
 //!
@@ -49,9 +51,11 @@ pub const PLANES: [&str; 3] = ["uplift_rate", "erodibility", "fabric"];
 /// residual's cap, and a quarter of a m/Myr is a fortieth of the background
 /// class's floor (5 m/Myr).
 pub const RATE_STEP_M_MYR: f32 = 0.25;
-/// The erodibility range the u8 spans on a log scale, the classes' 0.1-10
-/// (KINEMATIC-REPLAN 7.4 Q4): one step is a factor of 10^(2/255), 1.8 %.
-pub const ERODIBILITY_RANGE: (f32, f32) = (0.1, 10.0);
+/// Steps of the stored erodibility per doubling: code 128 is 1, each step a
+/// factor of 2^(1/32) (2.2 %), so the u8 spans 0.0625-15.6 round the classes'
+/// 0.1-10 (KINEMATIC-REPLAN 7.4 Q4) and keeps every power of two exactly (the
+/// legacy field's 0.5, 1 and 2, which the classes compare exactly).
+pub const ERODIBILITY_STEPS_PER_OCTAVE: f64 = 32.0;
 
 /// Bytes before the slot table: layout version u32, cells u32, origin i64,
 /// cell blocks i64, slots u32, planes u32.
@@ -62,11 +66,16 @@ const SLOT_BYTES: usize = 4 + 4 + 1;
 /// fabric u8.
 const CELL_BYTES: usize = 2 + 1 + 1;
 
-/// The stored code of a rate, m/Myr (clamped to the i16 range).
+/// The stored code of a rate, m/Myr (clamped to the i16 range); a rate under
+/// half a step keeps its sign as one step, so subsiding cells stay below 0.
 fn rate_code(rate: f32) -> i16 {
-    (rate / RATE_STEP_M_MYR)
-        .round()
-        .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
+    let q = (rate / RATE_STEP_M_MYR).round();
+    let q = if q == 0.0 && rate != 0.0 {
+        rate.signum()
+    } else {
+        q
+    };
+    q.clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
 }
 
 /// The rate of a stored code, m/Myr.
@@ -74,23 +83,15 @@ fn rate_of(code: i16) -> f32 {
     f32::from(code) * RATE_STEP_M_MYR
 }
 
-/// The stored code of an erodibility (clamped to `ERODIBILITY_RANGE`).
+/// The stored code of an erodibility (clamped to the u8's span).
 fn erodibility_code(k: f32) -> u8 {
-    let (lo, hi) = (
-        f64::from(ERODIBILITY_RANGE.0),
-        f64::from(ERODIBILITY_RANGE.1),
-    );
-    let t = libm::log(f64::from(k).clamp(lo, hi) / lo) / libm::log(hi / lo);
-    (t * 255.0).round().clamp(0.0, 255.0) as u8
+    let steps = ERODIBILITY_STEPS_PER_OCTAVE * libm::log2(f64::from(k).max(1e-6));
+    (steps.round() + 128.0).clamp(0.0, 255.0) as u8
 }
 
 /// The erodibility of a stored code.
 fn erodibility_of(code: u8) -> f32 {
-    let (lo, hi) = (
-        f64::from(ERODIBILITY_RANGE.0),
-        f64::from(ERODIBILITY_RANGE.1),
-    );
-    (lo * libm::pow(hi / lo, f64::from(code) / 255.0)) as f32
+    libm::exp2((f64::from(code) - 128.0) / ERODIBILITY_STEPS_PER_OCTAVE) as f32
 }
 
 /// The stored code of a fabric strength (clamped to 0-1).
@@ -172,8 +173,8 @@ impl UpliftEpochs {
     /// u32 and planes u32; per slot its start and end f32 (Myr before the
     /// present) and a filled flag u8; then for each filled slot in slot
     /// order the rate (`cells * cells` i16 in steps of [`RATE_STEP_M_MYR`]),
-    /// the erodibility (u8, `code / 255` of the way from 0.1 to 10 on a log
-    /// scale) and the fabric (u8, `code / 255`).
+    /// the erodibility (u8, `2^((code - 128) / 32)`) and the fabric (u8,
+    /// `code / 255`).
     pub fn sidecar(&self, key: [u8; 32]) -> Sidecar {
         let grid = (self.cells as usize).pow(2);
         let filled = self.epochs.iter().filter(|e| e.planes.is_some()).count();
@@ -367,16 +368,26 @@ mod tests {
         let rates = [
             -321.4f32, -0.1, 0.0, 4.9, 12.25, 884.13, 4999.9, 5000.0, 9000.0,
         ];
-        let ks = [0.05f32, 0.1, 0.15, 0.3, 0.8, 0.949, 2.37, 4.0, 10.0, 30.0];
+        let ks = [0.1f32, 0.15, 0.3, 0.7, 0.8, 0.949, 1.3, 2.37, 10.0];
         let fabrics = [0.0f32, 0.123, 0.5, 1.0, 1.5];
         let [r, k, f] = quantised([rates.to_vec(), ks.to_vec(), fabrics.to_vec()]);
         for (q, v) in r.iter().zip(rates) {
             let v = v.min(8191.75);
-            assert!((q - v).abs() <= 0.5 * RATE_STEP_M_MYR, "{v} -> {q}");
+            // Half a step, or a whole one for a rate under half a step.
+            let bound = if v.abs() < 0.5 * RATE_STEP_M_MYR {
+                RATE_STEP_M_MYR
+            } else {
+                0.5 * RATE_STEP_M_MYR
+            };
+            assert!((q - v).abs() <= bound, "{v} -> {q}");
         }
-        let ratio = libm::powf(100.0, 0.5 / 255.0);
+        // A small non-zero rate keeps its sign.
+        assert_eq!((r[1], r[2]), (-RATE_STEP_M_MYR, 0.0));
+        // Powers of two are kept exactly.
+        let [_, exact, _] = quantised([vec![0.0; 4], vec![0.5, 1.0, 2.0, 4.0], vec![0.0; 4]]);
+        assert_eq!(exact, [0.5, 1.0, 2.0, 4.0]);
+        let ratio = libm::exp2f(0.5 / 32.0);
         for (q, v) in k.iter().zip(ks) {
-            let v = v.clamp(0.1, 10.0);
             assert!(
                 q / v <= ratio * 1.000_01 && v / q <= ratio * 1.000_01,
                 "{v} -> {q}"

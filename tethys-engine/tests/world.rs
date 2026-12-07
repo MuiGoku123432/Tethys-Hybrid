@@ -1010,8 +1010,8 @@ fn the_classes_rule_changes_only_the_kept_erodibility() {
     // classes recomputed from the kept fields agree with the kept classes to
     // one erodibility step, but for the few cells a quantised rate or fabric
     // moves across a class threshold.
-    // One step is a factor of 10^(2/255), 1.0182.
-    let step = 1.0183f32;
+    // One step is a factor of 2^(1/32), 1.0219.
+    let step = 1.022f32;
     let close = pb[1]
         .iter()
         .zip(&want.k)
