@@ -1041,12 +1041,10 @@ fn a_sheet_body_keeps_the_crust_and_lowers_the_thickest_belts() {
     use tethys_engine::stages::tectonics::history::CONTINENTAL;
     use tethys_engine::world::belts::{BeltParams, Body};
     let (spec, h, crop) = small_world();
-    assert!(h.n.is_multiple_of(48), "domain of {} cells", h.n);
     let legacy = BroadParams::default();
     let sheet = BroadParams {
         belts: BeltParams {
             body: Body::Sheet,
-            grid: h.n,
             ..BeltParams::default()
         },
         ..BroadParams::default()

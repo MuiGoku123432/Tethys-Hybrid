@@ -20,17 +20,18 @@
 //!   within the spreading time. How far it spreads follows from its own
 //!   excess volume: a collision that absorbed more convergence spreads into a
 //!   wider body, a small one keeps a narrow, low body. The sheet runs on the
-//!   wrapped domain at `grid` cells a side, from the history's continental
+//!   wrapped domain at the history's own 4.8 km cells (`grid`), from its continental
 //!   crust averaged over each sheet cell, for `spread_myr` in `solve_myr`
 //!   steps, with GPE on, its strength `strength` times the spike's reference
 //!   over all continental crust and [`OCEAN_STRENGTH`] times that over the
-//!   ocean, which stands at the GPE reference so a plain coast feels no push.
-//!   Its change is put back on the history's 4.8 km cells ([`spread`]): what a
-//!   belt pushed into the ocean returns to the nearest continental sheet cell,
-//!   and the volume each continental sheet cell gains or loses is shared among
-//!   its continental cells, losses taken from their excess over 35 km first,
-//!   so the crust is conserved exactly and normal crust is not thinned by a
-//!   neighbouring core's loss.
+//!   ocean, which stands at the GPE reference, with the faces between the two
+//!   held still so no crust crosses a coast. Its change is put back on the
+//!   history's 4.8 km cells ([`spread`]): the volume each continental sheet
+//!   cell gains or loses is shared among
+//!   its continental cells, a gain filling the thinnest first and a loss
+//!   cutting the thickest first, so the crust is conserved exactly, no cell is
+//!   lifted above its sheet cell's thickest and normal crust is not thinned by
+//!   a neighbouring core's loss.
 //!
 //! The 02.6 gates (median crust, crust consumed) read the history and do not
 //! move; nor does the cut, which reads the history's own crust. Output is the
@@ -72,7 +73,11 @@ pub struct BeltParams {
     /// `legacy` (default) or `sheet`.
     pub body: Body,
     /// Sheet cells a side over the wrapped domain; must divide the domain's
-    /// coarse cells (1,536 at the default width: 768 is 9.6 km cells).
+    /// coarse cells. 0 (default) is the domain's own coarse grid, halved
+    /// while it is over 1,536 cells ([`BeltParams::cells`]): at the default
+    /// width, 1,536 cells of 4.8 km. A coarser sheet keeps the history's
+    /// detail inside each sheet cell, and a capped cell inside a sheet cell
+    /// that gains keeps its height (768 cells left 75 km cells standing).
     pub grid: usize,
     /// How long the sheet spreads, Myr.
     pub spread_myr: f64,
@@ -87,10 +92,10 @@ impl Default for BeltParams {
     fn default() -> Self {
         Self {
             body: Body::Legacy,
-            grid: 768,
+            grid: 0,
             spread_myr: 20.0,
             solve_myr: 2.0,
-            strength: 0.3,
+            strength: 0.25,
         }
     }
 }
@@ -125,8 +130,8 @@ impl BeltParams {
         };
         check(
             "grid",
-            (48..=1536).contains(&self.grid) && self.grid.is_multiple_of(48),
-            "a multiple of 48 in 48..=1536",
+            self.grid == 0 || ((48..=1536).contains(&self.grid) && self.grid.is_multiple_of(48)),
+            "0 (the domain's grid) or a multiple of 48 in 48..=1536",
         )?;
         check(
             "spread_myr",
@@ -145,10 +150,23 @@ impl BeltParams {
         )
     }
 
-    /// The sheet settings of the spreading.
-    fn sheet(&self) -> SheetParams {
+    /// The sheet's cells a side on a domain of `n` coarse cells: `grid`, or
+    /// for 0 the domain's own, halved while over 1,536 (the sheet's largest).
+    pub fn cells(&self, n: usize) -> usize {
+        if self.grid != 0 {
+            return self.grid;
+        }
+        let mut m = n;
+        while m > 1536 && m.is_multiple_of(2) {
+            m /= 2;
+        }
+        m
+    }
+
+    /// The sheet settings of the spreading on `m` cells a side.
+    fn sheet(&self, m: usize) -> SheetParams {
         SheetParams {
-            grid: self.grid,
+            grid: m,
             myr: self.spread_myr,
             solve_myr: self.solve_myr,
             // The spike's world settings (02.5 Extension Gate B): a viscosity
@@ -164,20 +182,28 @@ impl BeltParams {
 /// in the spreading: cold oceanic plate against hot thickened orogenic crust,
 /// kept well inside the solver's viscosity window (`contrast_cap` 100 either
 /// way round the geometric mean, which the ocean, most of the domain, sets).
-/// Holding the oceans still with prescribed faces instead left the
-/// multigrid's conjugate gradient stalled on some worlds (seed 7104 at a
-/// relative residual of 0.48 after 2,000 iterations).
 pub const OCEAN_STRENGTH: f64 = 10.0;
 
-/// The sheet's frame: nothing prescribed, the continental crust at the
-/// section's strength and the ocean [`OCEAN_STRENGTH`] times it.
+/// The sheet's frame: the faces between a continental and an ocean cell are
+/// held still, so no crust crosses a coast; the continental crust is at the
+/// section's strength and the ocean [`OCEAN_STRENGTH`] times it. Holding every
+/// face that touches the ocean instead left the multigrid's conjugate
+/// gradient stalled (seed 7104 at a relative residual of 0.48 after 2,000
+/// iterations); with no face held, crust pushed into the ocean had to be
+/// handed back and piled onto capes (up to 50 km of crust on one cell).
 struct Spreading {
+    fixed: Vec<bool>,
     strength: Vec<f64>,
 }
 
 impl Frame for Spreading {
     fn fix_faces(&self, _grid: &SheetGrid, _t_myr: f64, w: &mut [f64]) -> Vec<bool> {
-        vec![false; w.len()]
+        for (v, &held) in w.iter_mut().zip(&self.fixed) {
+            if held {
+                *v = 0.0;
+            }
+        }
+        self.fixed.clone()
     }
 
     fn strength(&self) -> Option<&[f64]> {
@@ -189,14 +215,13 @@ impl Frame for Spreading {
 /// the thin sheet under `p` ([`Body::Sheet`]): each sheet cell of `f = n /
 /// grid` history cells a side whose continental cells are at least half of
 /// it is continental crust of their mean thickness; the rest is ocean, at the
-/// GPE reference thickness (35 km) so a coast of normal crust feels no push,
-/// and [`OCEAN_STRENGTH`] times as strong. After the run, the crust a belt
-/// pushed into an ocean sheet cell goes back to the nearest continental
-/// sheet cell, and each continental sheet cell's volume change (its
-/// thickness change over all of its `f^2` cells) is shared among its
-/// continental history cells: a gain evenly, a loss from their excess over
-/// 35 km in proportion to it (and evenly beyond the excess). Oceanic cells
-/// and continental cells of mostly oceanic sheet cells keep their thickness.
+/// GPE reference thickness (35 km) and [`OCEAN_STRENGTH`] times as strong, and
+/// the faces between the two are held still, so no crust crosses a coast.
+/// After the run, each continental sheet cell's volume change (its thickness
+/// change over all of its `f^2` cells) is shared among its continental history
+/// cells by [`level`]: a gain fills the thinnest first, a loss cuts the
+/// thickest first. Oceanic cells and continental cells of mostly oceanic sheet
+/// cells keep their thickness.
 ///
 /// # Errors
 ///
@@ -218,7 +243,7 @@ pub fn spread_field(
     continental: &[bool],
     p: &BeltParams,
 ) -> Result<Vec<f64>, String> {
-    let m = p.grid;
+    let m = p.cells(n);
     if m == 0 || !n.is_multiple_of(m) {
         return Err(format!(
             "belts.grid {m} does not divide the domain's {n} coarse cells"
@@ -248,7 +273,16 @@ pub fn spread_field(
         return Ok(thickness.to_vec());
     }
     let grid = SheetGrid::new(m, n as f64 * cell_m);
+    let mut fixed = vec![false; 2 * m * m];
+    for j in 0..m {
+        for i in 0..m {
+            let here = land[j * m + i];
+            fixed[grid.u_at(i, j)] = here != land[j * m + grid.wrap(i, -1)];
+            fixed[grid.v_at(i, j)] = here != land[grid.wrap(j, -1) * m + i];
+        }
+    }
     let frame = Spreading {
+        fixed,
         strength: land
             .iter()
             .map(|&l| {
@@ -260,21 +294,19 @@ pub fn spread_field(
             })
             .collect(),
     };
-    let out = run_frame_from(grid, &p.sheet(), (&frame, true), start.clone(), &|_| {})
+    let out = run_frame_from(grid, &p.sheet(m), (&frame, true), start.clone(), &|_| {})
         .map_err(|e| format!("belts.body = sheet: {e}"))?;
-    // Each sheet cell's thickness change, the ocean's moved to the nearest
-    // continental sheet cell (in row-major order, so the sums are fixed).
-    let mut gain: Vec<f64> = (0..m * m).map(|s| out.thickness_m[s] - start[s]).collect();
-    let (_, nearest) = crate::torus::feature_transform(&land, m);
-    for s in 0..m * m {
-        if !land[s] {
-            let moved = gain[s];
-            gain[s] = 0.0;
-            gain[nearest[s]] += moved;
-        }
-    }
+    // No crust crosses a coast, so the continental cells' changes sum to 0;
+    // the ocean's own (it stands at the reference) are not crust.
+    let gain: Vec<f64> = out
+        .thickness_m
+        .iter()
+        .zip(&start)
+        .map(|(a, b)| a - b)
+        .collect();
     let mut spread = thickness.to_vec();
     let mut cells = Vec::with_capacity(f * f);
+    let mut values = Vec::with_capacity(f * f);
     for j in 0..m {
         for i in 0..m {
             let s = j * m + i;
@@ -283,31 +315,60 @@ pub fn spread_field(
             }
             cells.clear();
             cells.extend(block(i, j).filter(|&c| continental(c)));
-            let k = cells.len() as f64;
+            values.clear();
+            values.extend(cells.iter().map(|&c| thickness[c]));
             // Metres of crust over one history cell, summed over the block.
-            let change = gain[s] * (f * f) as f64;
-            if change >= 0.0 {
-                for &c in &cells {
-                    spread[c] += change / k;
-                }
-                continue;
-            }
-            let excess: f64 = cells
-                .iter()
-                .map(|&c| (thickness[c] - SHEET_THICKNESS_M).max(0.0))
-                .sum();
-            let from_excess = (-change).min(excess);
-            let rest = -change - from_excess;
-            for &c in &cells {
-                let e = (thickness[c] - SHEET_THICKNESS_M).max(0.0);
-                if excess > 0.0 {
-                    spread[c] -= from_excess * e / excess;
-                }
-                spread[c] -= rest / k;
+            level(&mut values, gain[s] * (f * f) as f64);
+            for (&c, &v) in cells.iter().zip(&values) {
+                spread[c] = v;
             }
         }
     }
     Ok(spread)
+}
+
+/// Adds `change` (metres summed over the cells) to the thicknesses `t` the
+/// way spreading moves crust inside a sheet cell: a gain fills the thinnest
+/// cells up to a common level first and a loss cuts the thickest down to a
+/// common level first; only once every cell stands at that level is the rest
+/// shared evenly. So no cell gains above the thickest or loses below the
+/// thinnest until the whole cell is level, and the sum changes by exactly
+/// `change`. Adding the change evenly instead lifted capped cells at belt
+/// edges from 75 to 83 km (seed 7104 at 384 cells).
+fn level(t: &mut [f64], change: f64) {
+    if t.is_empty() || change == 0.0 {
+        return;
+    }
+    let k = t.len() as f64;
+    // Gains fill from the bottom; losses are gains of the negated values.
+    let sign = if change > 0.0 { 1.0 } else { -1.0 };
+    let mut sorted: Vec<f64> = t.iter().map(|&v| sign * v).collect();
+    sorted.sort_by(f64::total_cmp);
+    let mut left = sign * change;
+    // The level `l` with sum(max(0, l - v)) = left, over the sorted values.
+    let mut l = sorted[0];
+    let mut below = 0.0;
+    for (idx, &v) in sorted.iter().enumerate() {
+        let width = idx as f64;
+        let need = width * (v - l);
+        if need >= left && idx > 0 {
+            break;
+        }
+        left -= need;
+        l = v;
+        below = width + 1.0;
+    }
+    let level = if below >= k {
+        l + left / k
+    } else {
+        l + left / below
+    };
+    for v in t.iter_mut() {
+        let s = sign * *v;
+        if s < level {
+            *v = sign * level;
+        }
+    }
 }
 
 /// The body width of every collision episode, km, by event id (0 for
@@ -456,6 +517,28 @@ mod tests {
         crate::par::set_threads(1);
         let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
         assert!(bits(&one) == bits(&four));
+    }
+
+    #[test]
+    fn level_fills_the_thinnest_first_and_cuts_the_thickest_first() {
+        let sum = |t: &[f64]| t.iter().sum::<f64>();
+        // A gain fills the two thin cells to a common level below the thick.
+        let mut t = [35.0, 37.0, 75.0, 40.0];
+        level(&mut t, 8.0);
+        assert_eq!(t, [40.0, 40.0, 75.0, 40.0]);
+        // A loss cuts the thickest down first.
+        let mut t = [35.0, 60.0, 75.0, 40.0];
+        level(&mut t, -20.0);
+        assert_eq!(t, [35.0, 57.5, 57.5, 40.0]);
+        // Past a level cell the rest is shared evenly, and the sum is exact.
+        let mut t = [35.0, 36.0];
+        let before = sum(&t);
+        level(&mut t, 11.0);
+        assert_eq!(t, [41.0, 41.0]);
+        assert!((sum(&t) - before - 11.0).abs() < 1e-12);
+        let mut t = [50.0, 51.0, 52.0];
+        level(&mut t, -30.0);
+        assert!((sum(&t) - 123.0).abs() < 1e-12 && t.iter().all(|&v| (v - 41.0).abs() < 1e-12));
     }
 
     #[test]
