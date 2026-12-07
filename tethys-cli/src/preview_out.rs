@@ -7,8 +7,8 @@
 //! `--preview-what-ifs` runs it four times: off, background on, relict
 //! floor on, both on (each switch at its section value, or its default when
 //! the section leaves it at 0). `--preview-compare-pins` first runs the off
-//! run with the other pin-back (`preview.pin`: `loop` beside the default
-//! `post`), as the baseline. `--preview-intervals` adds the
+//! run with each other pin-back (`preview.pin`: `post`, `loop`,
+//! `loop_rebound`). `--preview-intervals` adds the
 //! longer-interval what-if (switches off, the world's erodibility).
 //!
 //! Under `erodibility.rule=legacy` it prints the erodibility audit (legacy
@@ -156,15 +156,19 @@ pub fn write(
         Rule::Legacy => "legacy",
         Rule::Classes => "classes",
     };
-    let other_pin = match p.pin {
-        Pin::Post => Pin::Loop,
-        Pin::Loop => Pin::Post,
+    // The other pin-backs, each run (switches off) before the base runs.
+    let others: Vec<Pin> = [Pin::Post, Pin::Loop, Pin::LoopRebound]
+        .into_iter()
+        .filter(|&q| q != p.pin)
+        .collect();
+    let compare_label = |pin: Pin| format!("{rule} off pin={}", pin.name());
+    let off_label_of = |pin: Pin| {
+        if pin == p.pin {
+            format!("{rule} off")
+        } else {
+            compare_label(pin)
+        }
     };
-    let p_other = PreviewParams {
-        pin: other_pin,
-        ..p.clone()
-    };
-    let compare_label = format!("{rule} off pin={}", other_pin.name());
 
     let variants = if what_ifs {
         let on = |v: f64, default: f64| if v > 0.0 { v } else { default };
@@ -203,9 +207,12 @@ pub fn write(
         });
     };
     if compare_pins {
-        run(compare_label.clone(), active, &|i| {
-            run_preview(i, &p_other, &WhatIf::OFF)
-        });
+        for &pin in &others {
+            let q = PreviewParams { pin, ..p.clone() };
+            run(compare_label(pin), active, &|i| {
+                run_preview(i, &q, &WhatIf::OFF)
+            });
+        }
     }
     for what_if in &variants {
         run(format!("{rule} {}", what_if.name()), active, &|i| {
@@ -241,13 +248,17 @@ pub fn write(
             print_delta(&off.preview, &r.preview, &r.label);
         }
     }
-    // The two pin-backs side by side, post before loop.
-    if let (Some(a), Some(b)) = (base(&compare_label), base(&format!("{rule} off"))) {
-        let (post, looped) = match other_pin {
-            Pin::Post => (a, b),
-            Pin::Loop => (b, a),
-        };
-        print_pins(&post.preview, &looped.preview, &format!("{rule} off"));
+    // Each in-loop pin-back beside the post-step.
+    if let Some(post) = base(&off_label_of(Pin::Post)) {
+        for pin in [Pin::Loop, Pin::LoopRebound] {
+            if let Some(other) = base(&off_label_of(pin)) {
+                print_pins(
+                    &post.preview,
+                    &other.preview,
+                    &format!("{rule} off pins post | {}", pin.name()),
+                );
+            }
+        }
     }
     let total: f64 = resample_s + classes_s + runs.iter().map(|r| r.solve_s).sum::<f64>();
     println!(
@@ -276,7 +287,11 @@ pub fn write(
     // --preview-compare-pins), then the rule's off and both runs; the
     // intervals render shows the rule's off run and the longer intervals.
     let mut shown: Vec<&Run> = Vec::new();
-    shown.extend(base(&compare_label));
+    if compare_pins {
+        for &pin in &others {
+            shown.extend(base(&compare_label(pin)));
+        }
+    }
     for name in ["off", "both"] {
         shown.extend(base(&format!("{rule} {name}")));
     }
@@ -594,6 +609,11 @@ fn print_run(
                  relief limit, before the next step's routing and incision; the solver's surface \
                  is the end before the last step's correction"
             }
+            Pin::LoopRebound => {
+                "loop_rebound: the loop's correction, lowering freely but raising by at most \
+                 rho_c / rho_m (0.848) of the step's net lowering smoothed over the pin-back's \
+                 window; the body is not held where erosion outruns uplift"
+            }
         }
     );
     println!(
@@ -624,8 +644,8 @@ fn print_setting(label: &str, setting: &str, s: &SettingPreview, land: usize) {
          %; suture cells {}, of them in the lowest third {} ({:.1} %); pits left on channels {} \
          ({:.2} % of channel cells; {} before the correction); reversed reaches left {} ({} on \
          channels, {:.2} % of channel cells); smoothed difference p50/p99 {:.1}/{:.1} m; relief \
-         limit removed {:.0} m and the in-loop correction added {:.0} m per cell over the run \
-         [shares of the setting's land; channel = drains {CHANNEL_MIN_CELLS:.0} or more preview \
+         limit removed {:.0} m, the in-loop correction raised {:.0} m and tectonic uplift {:.0} m \
+         per cell over the run [shares of the setting's land; channel = drains {CHANNEL_MIN_CELLS:.0} or more preview \
          cells; pit = land below all 8 neighbours; reversed = receiver (of the solver's surface) \
          higher than its donor; created = by the correction (post-step, or the loop's last \
          step); left = on the final surface; steady = last-step erosion at least 0.9 of the \
@@ -676,6 +696,7 @@ fn print_setting(label: &str, setting: &str, s: &SettingPreview, land: usize) {
         s.smoothed_diff[1],
         s.limit_removed_sum / s.cells.max(1) as f64,
         s.correction_up_sum / s.cells.max(1) as f64,
+        s.uplift_sum / s.cells.max(1) as f64,
     );
 }
 
@@ -699,14 +720,15 @@ fn print_pins(post: &Preview, looped: &Preview, label: &str) {
             0.0
         };
         println!(
-            "preview {label} pins post | loop, {setting}: channel cells {} | {}; pits on channels \
+            "preview {label}, {setting}: channel cells {} | {}; pits on channels \
              {:.2} % created, {:.2} % left | {:.2} % left ({:+} beyond the post run's solver's own); \
              reversed reaches on channels {:.2} % created, {:.2} % left | {:.2} % left; drowned \
              {:.2} | {:.2} %; smoothed difference p50/p99 {:.1}/{:.1} | {:.1}/{:.1} m; 10 km relief \
              p50/p90 {:.0}/{:.0} | {:.0}/{:.0} m; at the relief limit {:.1} | {:.1} %; erosion over \
              T p50/p90 {:.0}/{:.0} | {:.0}/{:.0} m; correction p50/p90 {:.0}/{:.0} | {:.0}/{:.0} m; \
              relief limit removed {:.0} | {:.0} m per cell; the limit took back {fought:.1} % of the \
-             in-loop correction [shares of channel cells; left = on the final surface; the loop's \
+             in-loop correction; in-loop raise {:.0} m against tectonic uplift {:.0} m per cell \
+             [shares of channel cells; left = on the final surface; the loop's \
              correction is summed over its steps]",
             a.channel,
             b.channel,
@@ -739,6 +761,8 @@ fn print_pins(post: &Preview, looped: &Preview, label: &str) {
             b.correction[2],
             a.limit_removed_sum / a.cells.max(1) as f64,
             b.limit_removed_sum / b.cells.max(1) as f64,
+            b.correction_up_sum / b.cells.max(1) as f64,
+            b.uplift_sum / b.cells.max(1) as f64,
         );
     }
 }

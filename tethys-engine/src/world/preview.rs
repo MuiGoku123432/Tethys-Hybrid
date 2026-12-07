@@ -103,6 +103,11 @@ pub enum Pin {
     /// correction acts as an uplift equal to the mean erosion and pumps
     /// relief toward the limit (plan 02.7-04).
     Loop,
+    /// The in-loop correction limited by isostatic rebound (DEC-P25-22): it
+    /// lowers freely, but raises a cell only by `REBOUND_SHARE` of the net
+    /// lowering the step made, smoothed over the pin-back's window
+    /// ([`rebound_step`]).
+    LoopRebound,
 }
 
 impl Pin {
@@ -111,6 +116,7 @@ impl Pin {
         match self {
             Pin::Post => "post",
             Pin::Loop => "loop",
+            Pin::LoopRebound => "loop_rebound",
         }
     }
 }
@@ -593,6 +599,69 @@ fn solve(
             let mut step = pin_step(&grid, body, &input.land, box_cells);
             erosion::run_corrected(&grid, law, forcing, schedule, slope, z0, Some(&mut step))
         }
+        Pin::LoopRebound => {
+            let box_cells = smooth_box_cells(p.smooth_km * 1000.0, grid.spacing_m);
+            let mut step = rebound_step(&grid, body, &input.land, forcing.fixed, box_cells, z0);
+            erosion::run_corrected(&grid, law, forcing, schedule, slope, z0, Some(&mut step))
+        }
+    }
+}
+
+/// The Airy rebound share of an eroded load (DEC-P25-22): when erosion
+/// removes a thickness of crust, isostasy returns `rho_c / rho_m` of it
+/// (2,800 / 3,300 = 0.848, `stages::crust`'s densities) and the surface
+/// drops by the rest.
+pub const REBOUND_SHARE: f64 = crate::stages::crust::RHO_C / crate::stages::crust::RHO_M;
+
+/// The rebound-limited in-loop pin-back (DEC-P25-22): [`pin_step`]'s
+/// correction, kept where it lowers, but raising a cell by at most
+/// `REBOUND_SHARE` times the step's net lowering (the surface at the step's
+/// start minus its end, at least 0) smoothed over the pin-back's window.
+///
+/// - **Net lowering, not erosion:** erosion beyond what the cell's own
+///   tectonic rate supplied in the step (erosion minus U dt). The kept
+///   `uplift_rate` is a rock-uplift rate calibrated on measured exhumation
+///   (the active and moderate classes, 1,000-5,000 and 50-300 m/Myr), which
+///   already contains the isostatic response to erosion, so a belt at
+///   steady state (erosion equal to U) earns no rebound; land with no rate
+///   earns rebound on all of its erosion.
+/// - **Smoothed, not the cell's own:** rebound is a regional flexural
+///   response, and a cell's own incision is compensated over tens of km. A
+///   per-cell cap would refill each valley by most of its own incision; the
+///   smoothed cap lifts valleys and interfluves alike, so the mean surface
+///   drops by `1 - REBOUND_SHARE` of the erosion and peaks rise, as Airy
+///   isostasy does.
+///
+/// `z0` is the surface the run starts from. The step's erosion is its start
+/// plus U dt minus its end, so erosion minus U dt, the net lowering, is the
+/// start minus the end and needs no rate.
+pub fn rebound_step<'a>(
+    grid: &'a Grid,
+    body: &'a [f64],
+    land: &'a [bool],
+    fixed: &'a [bool],
+    box_cells: usize,
+    z0: &[f64],
+) -> impl FnMut(&[f64], &mut [f64]) + 'a {
+    let mut inner = pin_step(grid, body, land, box_cells);
+    let mut start = z0.to_vec();
+    move |z, adjust| {
+        inner(z, adjust);
+        let lowered: Vec<f64> = (0..grid.cells())
+            .map(|i| {
+                if land[i] && !fixed[i] {
+                    (start[i] - z[i]).max(0.0)
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let cap = smooth(grid, &lowered, box_cells);
+        for (i, a) in adjust.iter_mut().enumerate() {
+            *a = a.min(REBOUND_SHARE * cap[i]);
+            // The next step starts from this step's corrected surface.
+            start[i] = z[i] + if fixed[i] { 0.0 } else { *a };
+        }
     }
 }
 
@@ -646,6 +715,9 @@ pub struct SettingPreview {
     /// `post`).
     pub limit_removed_sum: f64,
     pub correction_up_sum: f64,
+    /// The tectonic uplift applied over the run, summed over the setting,
+    /// m (beside `correction_up_sum`, the rebound under `loop_rebound`).
+    pub uplift_sum: f64,
     /// p50 and p99 of |smoothed final surface - smoothed body| (the
     /// pin-back's smoothing), m.
     pub smoothed_diff: [f32; 2],
@@ -1077,7 +1149,7 @@ fn measure(input: &PreviewInput, p: &PreviewParams, what_if: &WhatIf, s: Solved)
                 .collect();
             (out.height.as_slice(), c, pinned)
         }
-        Pin::Loop => {
+        Pin::Loop | Pin::LoopRebound => {
             let pinned = (0..n)
                 .map(|i| if input.land[i] { out.height[i] } else { 0.0 })
                 .collect();
@@ -1086,7 +1158,7 @@ fn measure(input: &PreviewInput, p: &PreviewParams, what_if: &WhatIf, s: Solved)
     };
     // The drainage of the solver's surface: the run's own under `post`;
     // under `loop` the run routed its corrected end, so it is routed here.
-    let rerouted = (p.pin == Pin::Loop).then(|| {
+    let rerouted = (p.pin != Pin::Post).then(|| {
         let r = erosion::route(&grid, eroded, &input.fixed);
         let a = erosion::accumulate(&grid, &r);
         (r, a)
@@ -1141,8 +1213,11 @@ fn measure(input: &PreviewInput, p: &PreviewParams, what_if: &WhatIf, s: Solved)
         // uplift (and the in-loop correction) minus the end.
         let erosion_m = match p.pin {
             Pin::Post => body[i] + s.total_m[i] - eroded[i],
-            Pin::Loop => body[i] + s.total_m[i] + out.correction_m[i] - out.height[i],
+            Pin::Loop | Pin::LoopRebound => {
+                body[i] + s.total_m[i] + out.correction_m[i] - out.height[i]
+            }
         };
+        let uplift_m = s.total_m[i];
         if usize::from(input.setting[i]) == CRATON && s.total_m[i] == 0.0 {
             quiet.push((erosion_m / s.interval_myr) as f32);
         }
@@ -1226,6 +1301,7 @@ fn measure(input: &PreviewInput, p: &PreviewParams, what_if: &WhatIf, s: Solved)
             a.eroded_sum += erosion_m.max(0.0);
             a.limit_sum += out.limit_removed_m[i];
             a.correction_up_sum += out.correction_up_m[i];
+            a.s.uplift_sum += uplift_m;
         }
     }
     let finish = |mut a: Acc| {
@@ -1522,7 +1598,7 @@ mod tests {
             background_m_myr: BACKGROUND_ON_M_MYR,
             relict_floor_m_myr: RELICT_FLOOR_ON_M_MYR,
         };
-        for pin in [Pin::Post, Pin::Loop] {
+        for pin in [Pin::Post, Pin::Loop, Pin::LoopRebound] {
             let p = PreviewParams {
                 steps: 12,
                 pin,
@@ -1626,6 +1702,76 @@ mod tests {
         );
         assert_eq!(post.all.cells, a.cells);
         assert!(post.all.correction[1] > 0.0);
+    }
+
+    #[test]
+    fn rebound_raises_only_by_its_share_of_the_smoothed_lowering() {
+        let input = tilted_plane(48);
+        let grid = input.grid;
+        let n = grid.cells();
+        let box_cells = smooth_box_cells(40_000.0, grid.spacing_m);
+        let z0 = body_of(&input);
+        let free = |i: usize| input.land[i] && !input.fixed[i];
+        // Lowered by 100 m since the step's start, 1 km under the body: the
+        // raise is the rebound share of the smoothed lowering, not the gap.
+        let body: Vec<f64> = (0..n)
+            .map(|i| if input.land[i] { z0[i] + 1000.0 } else { 0.0 })
+            .collect();
+        let z: Vec<f64> = (0..n)
+            .map(|i| if free(i) { z0[i] - 100.0 } else { z0[i] })
+            .collect();
+        let lowered: Vec<f64> = (0..n).map(|i| if free(i) { 100.0 } else { 0.0 }).collect();
+        let cap = smooth(&grid, &lowered, box_cells);
+        let mut step = rebound_step(&grid, &body, &input.land, &input.fixed, box_cells, &z0);
+        let mut adj = vec![0.0f64; n];
+        step(&z, &mut adj);
+        for i in (0..n).filter(|&i| free(i)) {
+            assert!(
+                adj[i] > 0.0 && adj[i] <= REBOUND_SHARE * cap[i] + 1e-9,
+                "cell {i}"
+            );
+        }
+        let mid = 24 * 48 + 24;
+        assert!(
+            (adj[mid] - REBOUND_SHARE * 100.0).abs() < 1.0,
+            "{}",
+            adj[mid]
+        );
+        assert!((REBOUND_SHARE - 2800.0 / 3300.0).abs() < 1e-12);
+        // Standing above the body, the surface is lowered in full: the
+        // pin-back's own correction.
+        let low_body: Vec<f64> = (0..n)
+            .map(|i| if input.land[i] { z0[i] - 500.0 } else { 0.0 })
+            .collect();
+        let mut step = rebound_step(&grid, &low_body, &input.land, &input.fixed, box_cells, &z0);
+        let mut plain = pin_step(&grid, &low_body, &input.land, box_cells);
+        let (mut a, mut b) = (vec![0.0f64; n], vec![0.0f64; n]);
+        step(&z0, &mut a);
+        plain(&z0, &mut b);
+        assert!(a[mid] < -100.0);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn rebound_raises_less_than_the_loop() {
+        let input = island(96);
+        let run = |pin| {
+            run_preview(
+                &input,
+                &PreviewParams {
+                    steps: 25,
+                    pin,
+                    ..PreviewParams::default()
+                },
+                &WhatIf::OFF,
+            )
+        };
+        let (looped, rebound) = (run(Pin::Loop), run(Pin::LoopRebound));
+        assert_eq!(rebound.pin, Pin::LoopRebound);
+        assert!(rebound.all.correction_up_sum > 0.0);
+        assert!(rebound.all.correction_up_sum < looped.all.correction_up_sum);
+        assert!(rebound.all.at_limit <= looped.all.at_limit);
+        assert!(rebound.window_relief_max_solver <= 1500.01);
     }
 
     #[test]

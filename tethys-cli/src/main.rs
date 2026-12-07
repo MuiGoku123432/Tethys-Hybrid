@@ -365,8 +365,8 @@ struct ReportArgs {
     #[arg(long, value_delimiter = ',', requires = "preview_out")]
     preview_intervals: Vec<f64>,
     /// With --preview-out (plan 02.7-04): first run the preview (switches
-    /// off) with the other pin-back (`preview.pin`: `loop` beside the
-    /// default `post`), as the baseline, and print the two side by side.
+    /// off) with each other pin-back (`preview.pin`: `post`, `loop`,
+    /// `loop_rebound`), and print each in-loop one beside the post-step.
     #[arg(long, requires = "preview_out")]
     preview_compare_pins: bool,
     #[command(flatten)]
