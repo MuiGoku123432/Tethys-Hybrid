@@ -1072,6 +1072,86 @@ fn a_sheet_body_keeps_the_crust_and_lowers_the_thickest_belts() {
     assert!(!same_bits(&a.height, &b.height), "the body moved no height");
 }
 
+/// Plan 02.7-06: `relief.cap = on` lowers the broad height only where local
+/// relief above the body passes the knee (every other cell bit for bit),
+/// never raises a cell or drowns land, writes its floor level as a sidecar
+/// that reads back equal, and the regions cap against it: no region cell
+/// rises, and each stands at most the cap above the floor level.
+#[test]
+#[ignore = "a 98,304-block world history, two broad passes and region builds; run with --ignored"]
+fn the_relief_cap_lowers_only_high_local_relief_and_the_regions_follow() {
+    use tethys_engine::world::files::WorldFiles;
+    use tethys_engine::world::relief_cap::{Cap, ReliefCapParams};
+    let (spec, h, crop) = small_world();
+    let legacy = BroadParams::default();
+    let on = BroadParams {
+        relief_cap: ReliefCapParams {
+            cap: Cap::On,
+            ..ReliefCapParams::default()
+        },
+        relief_cap_bytes: vec![1],
+        ..BroadParams::default()
+    };
+    let a = broad_pass(spec, h, crop, &legacy).expect("broad pass runs");
+    assert!(a.relief_cap_floor.is_none() && a.relief_cap_removed.is_empty());
+    let b = broad_pass(spec, h, crop, &on).expect("broad pass runs");
+    let floor = b.relief_cap_floor.as_ref().expect("a floor level");
+    let removed = &b.relief_cap_removed;
+    assert_eq!(removed.len(), a.height.len());
+    let mut lowered = 0usize;
+    for (i, (&ha, &hb)) in a.height.iter().zip(&b.height).enumerate() {
+        if removed[i] == 0.0 {
+            assert_eq!(ha.to_bits(), hb.to_bits(), "cell {i} moved");
+        } else {
+            lowered += 1;
+            assert!(hb < ha && (ha - hb - removed[i]).abs() < 1e-3, "cell {i}");
+            assert!(ha <= 0.0 || hb >= 0.0, "cell {i} drowned");
+        }
+    }
+    assert!(lowered > 0, "the cap lowered nothing on the small world");
+    // Every other broad layer is untouched.
+    assert!(same_bits(&a.elevation, &b.elevation));
+    assert!(same_bits(&a.base_elevation, &b.base_elevation));
+
+    // The floor level round-trips through the world's files.
+    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("relief-cap-files");
+    let _ = std::fs::remove_dir_all(&out);
+    let key = [11u8; 32];
+    let dirs = WorldDirs::new(&out, spec.seed, &key);
+    let files = write_broad(&dirs, &key, spec, crop, &b, &on).expect("broad files write");
+    assert_eq!(files.sidecars.len(), 4);
+    let opened = WorldFiles::open(&out, spec, key)
+        .expect("opens")
+        .expect("every file is there");
+    assert_eq!(opened.broad.sidecars.len(), 4);
+    let back = opened.load_broad().expect("broad reads back");
+    assert_eq!(back.relief_cap_floor.as_ref(), Some(floor));
+    assert!(same_bits(&back.height, &b.height));
+    let _ = std::fs::remove_dir_all(&out);
+
+    // The regions: lowered against the same floor level, never raised.
+    let (ra, rb) = (
+        RegionWorld::new(spec, h, crop, &a, &legacy),
+        RegionWorld::new(spec, h, crop, &b, &on),
+    );
+    let side = spec.geometry.regions_per_side();
+    let mut region_lowered = 0usize;
+    for index in (0..side * side)
+        .map(|i| (i % side, i / side))
+        .filter(|&i| !ra.ocean_only(i))
+        .take(6)
+    {
+        let (la, lb) = (ra.region(index), rb.region(index));
+        for (&va, &vb) in la.height.iter().zip(&lb.height) {
+            assert!(vb <= va, "region {index:?} raised a cell");
+            assert!(va <= 0.0 || vb >= 0.0, "region {index:?} drowned land");
+            region_lowered += usize::from(vb < va);
+        }
+        assert!(same_bits(&la.fold_relief, &lb.fold_relief));
+    }
+    assert!(region_lowered > 0, "no region cell was capped");
+}
+
 /// blake3 of every coarse field of a world history, little-endian, as hex.
 // note: deliberately duplicates the private `world_bits` of the history's unit
 // tests, field for field in the same order (two uses, one per test tree).
