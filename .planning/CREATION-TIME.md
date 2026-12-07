@@ -31,6 +31,8 @@ All times in seconds. Defaults since 02.7-05 checks: `belts.body = sheet`, `upli
 | 2026-12-07 | 02.7-05 checks | 7104 | 393.6 | 58.4 | 126.2 | 2.0 | 6.1 | 1.6 | 9.9 | 0.8 | 146.6 | 2.9 | **601.6** (10.0 min) | 0.9 (1 built, 3 ocean) | 13.6 (13.5) | 6.75 GiB |
 | 2026-12-07 | 02.7-05 checks | 7302 | 390.2 | 50.4 | 123.6 | 2.0 | 6.2 | 1.5 | 10.3 | 0.8 | 144.5 | 2.9 | **587.9** (9.8 min) | 1.5 (4 built) | 13.4 (13.3) | 6.55 GiB |
 | | | **median** | **393.6** | **50.6** | **123.6** | 2.0 | 6.2 | 1.5 | 9.9 | 0.8 | **144.5** | 2.9 | **587.9** (9.8 min) | | 13.4 | |
+| 2026-12-07 | 02.7-06 (relief cap on, stripe fixes) | 1 | 399.7 | 51.5 | 117.7 | 2.0 | 6.3 | 1.6 | 9.8 | 0.8 | 138.5 | 3.6 | **593.3** (9.9 min) | 0.5 (1 built) | 14.2 (12.8; resample 1.4) | `--set relief.cap=on`; broad: relief cap 0.40 s (in the broad total); load averages 5.6 / 8.3 / 10.9 at the start (falling after a test run); peak memory 6.32 GiB |
+| 2026-12-07 | 02.7-06 (relief cap on, stripe fixes) | 7104 | 401.5 | 60.6 | 131.2 | 2.1 | 6.3 | 1.6 | 10.5 | 0.9 | 153.0 | 3.5 | **618.7** (10.3 min) | 0 (ocean) | 14.9 (13.6; resample 1.3) | relief cap 0.51 s; load 5.1 / 6.0 / 7.9 at the start (seed 1 had just finished); 6.33 GiB |
 
 - **Shares of creation (median):** history 67 %, sheet body 21 %, cut 9 %, the rest of the broad pass 4 %,
   files under 1 %.
@@ -77,3 +79,20 @@ All times in seconds. Defaults since 02.7-05 checks: `belts.body = sheet`, `upli
   about 16x that (a few GB), 400 m about 64x.
 - **What would firm this up:** one timed run of the preview solver at 800 m on a window (for example 1,536^2
   cells of 800 m, a quarter of the square's side) at 50 and 200 steps.
+
+## Effect of later changes
+
+### 02.7-06: the relief cap and the stripe fixes (2026-12-07)
+
+- **The cap** (`relief.cap = on`, off by default): 0.40-0.77 s a world on the fifteen worlds (seeds 1 and 7104
+  alone: 0.40 / 0.51 s), run once over the whole broad grid after the tiles, plus about 0.65 s to write its
+  41 MB `relief_cap_floor` sidecar (broad files 3.5 s against 2.9 s). Regions cap each detail cell against the
+  sidecar: no measurable cost (a land region still builds in about 0.5 s on 4 workers).
+- **The stripe fixes:** the blended class edge adds under 0.1 s to the kept uplift (0.83-0.90 s against 0.8 s);
+  the fold-band low-pass is preview-only and adds about 1.2 s to the preview's resample (1.3-1.4 s against
+  0.1 s). Neither is in creation.
+- **Creation** on seeds 1 and 7104 run one at a time: 593.3 and 618.7 s, against 580.8 and 601.6 s on 02.7-05;
+  the +12 / +17 s is mostly the history (+5.7 / +7.9 s), the sheet body (+4.8 / +5.0 s) and the cut (+0.9 /
+  +2.2 s), stages the cap and the fixes do not touch, with the machine's load at 5-6 at each start rather than
+  1.5-2.8: noise, not cost. Creation stays under the 12-20 min target (9.9-10.3 min).
+- **The thirteen others,** two at a time: 605-710 s (median 675 s).
