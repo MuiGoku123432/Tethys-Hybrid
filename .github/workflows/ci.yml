@@ -54,8 +54,10 @@ jobs:
           rustup toolchain install
           rustup show
 
-      - name: Build tethys-cli
-        run: cargo build --release --locked -p tethys-cli
+      # scripts/gate.sh puts the pinned toolchain first and fails if rustc, cargo, clippy or
+      # rustfmt is any other version (DEC-P25-24).
+      - name: Check the pinned toolchain and build tethys-cli
+        run: bash scripts/gate.sh cargo build --release --locked -p tethys-cli
 
       - name: Run the fixed set and write the manifest
         run: bash .github/scripts/eng08-fixed-set.sh "$TETHYS_BIN" eng08-out "manifest-${{ matrix.os }}.txt"
