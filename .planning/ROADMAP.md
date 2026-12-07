@@ -508,6 +508,12 @@ Plans:
 
 **Exit evidence:** observed interface behavior, captured outputs and an explicit list of viable ownership options and unresolved constraints. No visual-quality acceptance or production dependency decision is claimed by this first spike. If the real terrain snapshot is not yet stable, retain the synthetic result and carry the real-terrain smoke test to the Phase 3 gate.
 
+**Spike terms (user, 2026-12-07, DEC-P25-24):**
+- **Pass or fail:** there must be a concrete path for the viewer to show the same channels the game builds, either an exported SR result or Tethys-supplied routes. If there is none, SR cannot own channel geometry for the POC.
+- **Timebox:** one day for the synthetic interface test, then report and stop.
+- **Fallback:** the POC must be completable with Tethys-owned rivers if the outcome is no or later.
+- **Constraints on record:** SR's author has not been contacted. The mod is All Rights Reserved with frequent releases, so any hook found by inspecting the jar is tied to that version. Use public interfaces only.
+
 **Goal:** Land stops reading flat at Minecraft scale and belts rise as walls with foothills in front; mid-size continental islands and continuous island arcs exist; every range can be crossed. Carries the goal, baseline and scope of the superseded 02.7 (block-scale relief, foothills, old worn ranges, gentle uplands, passes, island arcs, mid-size islands, the microcontinent test), now on the kinematic history with the 02.7 sheet.
 **Requirements**: TBD
 **Depends on:** Phase 02.7
