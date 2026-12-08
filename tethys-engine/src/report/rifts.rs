@@ -28,13 +28,19 @@
 //! - **McKenzie:** the floor the stretching model gives, `Airy(t beta) - S_i -
 //!   S_t(age)` (pre-rift crust `t beta`), air-loaded.
 //!
+//! Plan 02.7-08: under `rifts.shoulders = on`, the shoulders
+//! (`world::rifts::shoulder_field`) on the land of the square by the age of
+//! the rift they stand beside: what they add (footwall and hangingwall
+//! sides), their matching rate, and the final height of their crest (within
+//! [`CREST_KM`] of the border fault) against the rift floor of the same age.
+//!
 //! Measurement only; moves no world bit.
 
 use crate::params::COARSE_CELL_BLOCKS;
 use crate::stages::crust::{RHO_C, RHO_M};
 use crate::stages::tectonics::history::{CONTINENTAL, EventKind};
 use crate::world::World;
-use crate::world::rifts::{initial_subsidence_m, thermal_subsidence_m};
+use crate::world::rifts::{initial_subsidence_m, shoulder_field, thermal_subsidence_m};
 
 /// Half-side of the box "around" is read over, km.
 pub const AROUND_KM: f64 = 50.0;
@@ -89,6 +95,43 @@ pub struct RiftBin {
     pub mckenzie_m: Spread,
 }
 
+/// Shoulder cells add at least this much, m.
+pub const SHOULDER_MIN_M: f64 = 10.0;
+/// A shoulder cell within this distance of the border fault is its crest, km.
+pub const CREST_KM: f64 = 10.0;
+
+/// The shoulders over one age bin of the rift they stand beside (or all), on
+/// land of the square.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ShoulderBin {
+    /// `[lo, hi)` Myr; `hi` infinite for the last bin.
+    pub age_myr: (f64, f64),
+    /// Shoulder land cells, and how many of them are on a footwall side
+    /// (footwall weight at least one half).
+    pub land: usize,
+    pub footwall: usize,
+    /// What the shoulder adds, m, on footwall and hangingwall cells (p10,
+    /// p50, p90), and the largest.
+    pub added_footwall_m: Spread,
+    pub added_hangingwall_m: Spread,
+    pub added_max_m: f64,
+    /// The matching rate, m/Myr.
+    pub rate_m_myr: Spread,
+    /// Final height of crest cells, footwall and hangingwall, m.
+    pub crest_footwall_m: Spread,
+    pub crest_hangingwall_m: Spread,
+}
+
+/// The shoulders of one world.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ShoulderAudit {
+    /// One per `AGE_BINS_MYR`, then all.
+    pub bins: Vec<ShoulderBin>,
+    /// What the shoulder adds on each coarse cell of the square, m (0 off
+    /// shoulders), row-major `side` x `side`.
+    pub added_m: Vec<f64>,
+}
+
 /// The rift audit of one world.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RiftAudit {
@@ -104,6 +147,8 @@ pub struct RiftAudit {
     /// history's crust, km (p10, p50, p90).
     pub drowned_beta: Spread,
     pub drowned_thickness_km: Spread,
+    /// Under `rifts.shoulders = on`, the shoulders.
+    pub shoulders: Option<ShoulderAudit>,
 }
 
 /// p10, p50, p90 (nearest rank) of `v`, NaN-free; zeros when empty.
@@ -292,6 +337,56 @@ pub fn rift_audit(world: &World) -> RiftAudit {
         })
         .collect();
     bins.push(bin(0.0, f64::INFINITY));
+
+    // Plan 02.7-08: the shoulders, from the same field the broad pass drew.
+    let rifts = &world.config.broad.rifts;
+    let shoulders = rifts.has_shoulders().then(|| {
+        let f = shoulder_field(h, rifts, world.config.spec.salt);
+        let added_m: Vec<f64> = (0..m * m)
+            .map(|s| if kept[s] { f.height_m[dom(s)] } else { 0.0 })
+            .collect();
+        let on: Vec<usize> = (0..m * m)
+            .filter(|&s| land[s] && added_m[s] >= SHOULDER_MIN_M)
+            .collect();
+        let sbin = |lo: f64, hi: f64| {
+            let of: Vec<usize> = on
+                .iter()
+                .copied()
+                .filter(|&s| {
+                    let a = f.age_myr[dom(s)];
+                    a >= lo && a < hi
+                })
+                .collect();
+            let fw = |s: usize| f.footwall[dom(s)] >= 0.5;
+            let crest = |s: usize| f.distance_m[dom(s)] <= CREST_KM * 1000.0;
+            let col = |keep: &dyn Fn(usize) -> bool, v: &dyn Fn(usize) -> f64| {
+                spread(of.iter().copied().filter(|&s| keep(s)).map(v).collect())
+            };
+            ShoulderBin {
+                age_myr: (lo, hi),
+                land: of.len(),
+                footwall: of.iter().filter(|&&s| fw(s)).count(),
+                added_footwall_m: col(&fw, &|s| added_m[s]),
+                added_hangingwall_m: col(&|s| !fw(s), &|s| added_m[s]),
+                added_max_m: of.iter().map(|&s| added_m[s]).fold(0.0, f64::max),
+                rate_m_myr: col(&|_| true, &|s| f.rate_m_myr[dom(s)]),
+                crest_footwall_m: col(&|s| fw(s) && crest(s), &|s| height[s]),
+                crest_hangingwall_m: col(&|s| !fw(s) && crest(s), &|s| height[s]),
+            }
+        };
+        let mut bins: Vec<ShoulderBin> = AGE_BINS_MYR
+            .iter()
+            .enumerate()
+            .map(|(k, &lo)| {
+                sbin(
+                    lo,
+                    AGE_BINS_MYR.get(k + 1).copied().unwrap_or(f64::INFINITY),
+                )
+            })
+            .collect();
+        bins.push(sbin(0.0, f64::INFINITY));
+        ShoulderAudit { bins, added_m }
+    });
     RiftAudit {
         side: m,
         land: land.iter().filter(|&&l| l).count(),
@@ -299,6 +394,7 @@ pub fn rift_audit(world: &World) -> RiftAudit {
         bins,
         drowned_beta: spread(drowned_beta),
         drowned_thickness_km: spread(drowned_km),
+        shoulders,
     }
 }
 

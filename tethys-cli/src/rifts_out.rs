@@ -12,7 +12,9 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use tethys_engine::report::rifts::{AROUND_KM, RiftAudit, RiftBin, Spread, rift_audit};
+use tethys_engine::report::rifts::{
+    AROUND_KM, CREST_KM, RiftAudit, RiftBin, SHOULDER_MIN_M, ShoulderAudit, Spread, rift_audit,
+};
 use tethys_engine::world::World;
 
 /// A `side` x `side` field in the preview's `TPRV` layout.
@@ -142,5 +144,80 @@ pub fn write(world: &World, seed: u64, dir: &Path) -> Result<RiftAudit, String> 
         std::fs::write(&path, tprv(side, cell_m, field))
             .map_err(|e| format!("{}: {e}", path.display()))?;
     }
+    if let Some(s) = &audit.shoulders {
+        write_shoulders(s, &audit, seed, dir, side, cell_m)?;
+    } else {
+        println!("rift shoulders: off [rifts.shoulders]");
+    }
     Ok(audit)
+}
+
+/// Plan 02.7-08: prints the shoulders by rift age and writes
+/// `s<seed>_shoulders.csv` and `s<seed>_shoulder_m.f32` (what the shoulder
+/// adds on each coarse cell of the square, 0 off shoulders).
+fn write_shoulders(
+    s: &ShoulderAudit,
+    audit: &RiftAudit,
+    seed: u64,
+    dir: &Path,
+    side: usize,
+    cell_m: f32,
+) -> Result<(), String> {
+    let all = s.bins.last().cloned().unwrap_or_default();
+    println!(
+        "rift shoulders: {:.1} % of land ({} coarse cells of 4.8 km, {} on a footwall side) \
+         [land beside a rift edge where the shoulder adds at least {SHOULDER_MIN_M:.0} m \
+         (world::rifts::shoulder_field: crest(age) x side x broken-plate profile); age = the \
+         rift's; crest = within {CREST_KM:.0} km of the border fault; floor = the rift land \
+         height of the same age]",
+        100.0 * all.land as f64 / audit.land.max(1) as f64,
+        all.land,
+        all.footwall,
+    );
+    let mut csv = String::from(
+        "seed,bin,cells,land_share,footwall_cells,added_fw_p50,added_fw_p90,added_hw_p50,\
+         added_hw_p90,added_max,rate_p50,rate_p90,crest_fw_p50,crest_hw_p50,floor_p50\n",
+    );
+    for (b, r) in s.bins.iter().zip(&audit.bins) {
+        // The shoulder bins are the rift audit's, in the same order.
+        let name = label(r);
+        println!(
+            "rift shoulders {name}: {} cells ({} footwall); added p10/p50/p90, m: footwall {}, \
+             hangingwall {}, max {:.0}; rate p10/p50/p90 {} m/Myr; crest height p50: footwall \
+             {:.0} m, hangingwall {:.0} m, against the rift floor p50 {:.0} m",
+            b.land,
+            b.footwall,
+            p(&b.added_footwall_m),
+            p(&b.added_hangingwall_m),
+            b.added_max_m,
+            p(&b.rate_m_myr),
+            b.crest_footwall_m[1],
+            b.crest_hangingwall_m[1],
+            r.height_m[1],
+        );
+        writeln!(
+            csv,
+            "{seed},{name},{},{:.4},{},{:.0},{:.0},{:.0},{:.0},{:.0},{:.0},{:.0},{:.0},{:.0},{:.0}",
+            b.land,
+            b.land as f64 / audit.land.max(1) as f64,
+            b.footwall,
+            b.added_footwall_m[1],
+            b.added_footwall_m[2],
+            b.added_hangingwall_m[1],
+            b.added_hangingwall_m[2],
+            b.added_max_m,
+            b.rate_m_myr[1],
+            b.rate_m_myr[2],
+            b.crest_footwall_m[1],
+            b.crest_hangingwall_m[1],
+            r.height_m[1],
+        )
+        .expect("string");
+    }
+    let path = dir.join(format!("s{seed}_shoulders.csv"));
+    std::fs::write(&path, csv).map_err(|e| format!("{}: {e}", path.display()))?;
+    let added: Vec<f32> = s.added_m.iter().map(|&v| v as f32).collect();
+    let path = dir.join(format!("s{seed}_shoulder_m.f32"));
+    std::fs::write(&path, tprv(side, cell_m, &added))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
