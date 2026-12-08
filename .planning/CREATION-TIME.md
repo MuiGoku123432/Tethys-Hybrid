@@ -110,3 +110,33 @@ All times in seconds. Defaults since 02.7-05 checks: `belts.body = sheet`, `upli
 - **Creation** of the fifteen rift-floor worlds, two at a time and partly beside the full gate: 593-721 s, median 623 s (10.4 min). The
   rift floors are not visible against the noise of two worlds and a gate sharing the machine.
 - **Not in creation:** the rift audit (`--rifts-out`) takes under 1 s.
+
+### 02.7-08: rift floors default, rift shoulders, and the batch concurrency benchmark (2026-12-08)
+
+- **Rift floors** (`rifts.floor = stretch`, now default under `--preset breathe`): as measured in 02.7-07, about
+  1-1.5 s of the broad crust stage (the basin fill 0.9-1.3 s). Every proportional world now pays it.
+- **Rift shoulders** (`rifts.shoulders = on`, not a default): the shoulder field on the 4.8 km domain (two patch
+  labellings and one splat of every rift edge over 14 cells) takes 0.10-0.19 s ("broad: rift shoulders (field)"),
+  plus a second B-spline sampling (the rate) inside "sampling, crust and edifices"; under 0.5 s a world in all. The
+  rift audit recomputes the field for the report (not in creation).
+- **Batch concurrency benchmark (the user's batch rule, 2026-12-08):** one `tethys report --world` process per
+  seed, `--preset breathe --set rifts.shoulders=on`, default threads and region workers, `xargs -P N` starting the
+  next seed as each finishes; the same eight seeds (1, 2, 2444543505858278042, 7101-7105) at each level; binary
+  f8a6601. Not an idle machine: the Gortex daemon (5.7-6.3 GB), Safari, the Codex app and WindowServer held about
+  14 GB, and 16 GB of swap was already in use before the first level.
+
+| concurrency | seeds | wall time for the set | per world: wall p50 (range) | creation p50 (range), s | world history, s | sheet body, s | peak memory per process (max RSS), GiB p50 / max | swap used, start -> end | swap-outs, pages of 16 KB | result |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 4 | 8 of 8, exit 0 | **54.1 min** | 26.4 (25.0-27.8) min | 1,305 (1,221-1,347) | 505-535 | 590-739 | 5.6 / 6.3 | 15.6 -> 19.0 GB | 1.89 M over 54 min (bursts of up to 0.36 M a minute in the sheet stage) | **fastest; used for the other 19 seeds** |
+| 6 | 0 of 8 (stopped at 21.6 min) | - | - | - | 801-827 (1.6x level 4's) | - | 3.5-4.1 when stopped | 18.9 -> 20.9 GB | 3.62 M in 21.6 min, 0.54 M a minute out and 0.36 M in at the sheet stage | **failed: heavy swapping** (load 35) |
+| 8 | 0 of 8 (stopped at 37.3 min) | - | - | - | none finished at 37 min (over 4x level 4's) | - | - | 20.3 -> 17.4 GB | 0.08 M | **stopped: could not finish first** (its histories alone outlasted level 4's whole set budget) |
+
+- **Reading:** the history is CPU-bound and already saturates the 12 cores at 4 worlds (6 worlds take 1.6x as long
+  each); the sheet body is where memory peaks and where the swapping comes. At 4 the set's throughput (54 min for
+  eight, 6.8 min a world with the report and preview) is about that of two at a time (plans 6-7: about 14 min a
+  world with the report, two at once, about 7 min a world). With 14 GB held by other apps, 4 is the most this machine takes; the 12-20 min creation target is
+  measured one world at a time, not in a batch.
+- **The rest of the batch** (7401-7412, 7106, 7201-7206) at concurrency 4: 116.2 min for 19 worlds. With the
+  benchmark's level 4 (kept as results) the plan's 27 worlds took 170.3 min (6.3 min a world, report and preview
+  included), every seed exit 0; the stopped levels 6 and 8 cost 58.9 min more. Creation under 4 at once 714-1,486 s
+  (the last worlds ran beside the full gate); peak memory per process 4.4-6.4 GiB (max RSS).
