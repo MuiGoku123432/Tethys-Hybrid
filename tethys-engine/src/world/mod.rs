@@ -1546,6 +1546,20 @@ mod tests {
         let f = WorldConfig::resolve(5, &fill_only).expect("resolves");
         assert_eq!(f.broad.rifts.floor, rifts::FloorRule::Stretch);
         assert_eq!(f.broad.rifts.fill_myr, 30.0);
+        // Plan 02.7-08: shoulders are off by default; on, they move the key,
+        // with or without the stretched floor.
+        assert!(!default.broad.rifts.has_shoulders());
+        let mut sh = prop.clone();
+        sh.set("rifts.shoulders", "on").expect("valid");
+        let with = WorldConfig::resolve(5, &sh).expect("resolves");
+        assert!(with.broad.rifts.has_shoulders() && with.broad.rifts.stretches());
+        assert_ne!(with.key(), default.key());
+        let mut sh_legacy = legacy.clone();
+        sh_legacy.set("rifts.shoulders", "on").expect("valid");
+        let only = WorldConfig::resolve(5, &sh_legacy).expect("resolves");
+        assert!(!only.broad.rifts.is_legacy() && !only.broad.rifts.stretches());
+        assert!(!only.broad.rifts_bytes.is_empty());
+        assert_ne!(only.key(), base.key());
         // Kinematic worlds keep the floor legacy.
         let mut kinematic = Overrides::default();
         kinematic.set("physical.rules", "kinematic").expect("valid");

@@ -1355,6 +1355,11 @@ pub(crate) struct BroadCrustInputs<'a> {
     /// the rift basins' fill time, Myr (`fill_rift_basins`). `None` draws
     /// today's floors, bit for bit.
     pub rift_floor: Option<(Vec<f32>, f64)>,
+    /// Under `rifts.shoulders = on` (plan 02.7-08, `world::rifts`): the
+    /// air-loaded rift shoulders, m (`world::rifts::shoulder_field`, 0 off
+    /// shoulders), added with the rift floor. `None` draws today's flanks,
+    /// bit for bit.
+    pub rift_shoulder: Option<Vec<f32>>,
 }
 
 /// Seafloor depth below sea level on the world path, metres positive down:
@@ -1962,8 +1967,15 @@ pub(crate) fn broad_crust(
     // plateau it crosses), air-loaded: a cell under water is unloaded first
     // and loaded again. Faded by the border band like the rest of the field;
     // cells it does not touch keep their bits.
-    if let Some((floor, _)) = &t.rift_floor {
-        for ((e, &d), &fade) in elevation.iter_mut().zip(floor).zip(t.taper) {
+    // Plan 02.7-08: the rift shoulders at the same point and in the same way.
+    for change in [
+        t.rift_floor.as_ref().map(|(f, _)| f),
+        t.rift_shoulder.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for ((e, &d), &fade) in elevation.iter_mut().zip(change).zip(t.taper) {
             if d == 0.0 {
                 continue;
             }
@@ -3169,6 +3181,7 @@ mod tests {
                 hotspot_sink: None,
                 taper: &self.zeros,
                 rift_floor: None,
+                rift_shoulder: None,
             };
             let (elevation, low_cause, _) = broad_crust(
                 inputs,
@@ -3525,6 +3538,7 @@ mod tests {
             hotspot_sink: None,
             taper: &quiet.zeros,
             rift_floor: None,
+            rift_shoulder: None,
         };
         let (elevation, low_cause, _) =
             broad_crust(inputs, &grid(cells), &CrustParams::default(), None);
@@ -3579,6 +3593,7 @@ mod tests {
             hotspot_sink: Some(sink),
             taper: &quiet.zeros,
             rift_floor: None,
+            rift_shoulder: None,
         };
         let (after, _, _) = broad_crust(inputs, &grid(cells), &CrustParams::default(), None);
         let (land, sea) = (mid + 3, mid + 20);

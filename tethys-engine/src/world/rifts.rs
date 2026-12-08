@@ -62,6 +62,18 @@ pub enum FloorRule {
     Stretch,
 }
 
+/// Whether rift flanks carry shoulders (`rifts.shoulders`, plan 02.7-08).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shoulders {
+    /// No shoulders: today's flanks, bit for bit.
+    #[default]
+    Off,
+    /// The flank profile of [`shoulder_field`] in the tectonic height and
+    /// its matching rate in the kept uplift.
+    On,
+}
+
 /// The world-only `rifts` section. Its canonical bytes enter the world key
 /// (the `broad_rifts` stage) and the broad tiles' parameter hash only when it
 /// is not legacy, so every legacy key and file stays.
@@ -74,6 +86,27 @@ pub struct RiftParams {
     /// E-folding time of a rift basin's fill toward its spill point, Myr
     /// (the crust stage's rift-lake fill time, 60 Myr).
     pub fill_myr: f64,
+    /// Rift shoulders (plan 02.7-08): `off` (the default on every world) or
+    /// `on` ([`shoulder_field`]).
+    pub shoulders: Shoulders,
+    /// Footwall shoulder crest of a rift 0 Myr old, m.
+    pub shoulder_young_m: f64,
+    /// Footwall shoulder crest a very old rift keeps, m.
+    pub shoulder_old_m: f64,
+    /// Hangingwall (flexural-margin) shoulder over the footwall shoulder.
+    pub shoulder_hangingwall: f64,
+    /// Flexural parameter of the broken plate, km: the profile falls to 0 at
+    /// `pi / 2` of it from the border fault.
+    pub shoulder_flex_km: f64,
+    /// E-folding time of the young part of the crest, Myr (the lithosphere's
+    /// thermal time constant, as the floor's thermal subsidence).
+    pub shoulder_decay_myr: f64,
+    /// Length of the border-fault segments, km: the footwall changes side
+    /// along strike over about this distance.
+    pub shoulder_segment_km: f64,
+    /// Rock uplift rate at the crest of a young footwall shoulder, m/Myr;
+    /// elsewhere in proportion to the shoulder's height.
+    pub shoulder_rate_m_myr: f64,
 }
 
 impl Default for RiftParams {
@@ -81,14 +114,33 @@ impl Default for RiftParams {
         Self {
             floor: FloorRule::Legacy,
             fill_myr: 60.0,
+            shoulders: Shoulders::Off,
+            shoulder_young_m: 1500.0,
+            shoulder_old_m: 300.0,
+            shoulder_hangingwall: 1.0 / 3.0,
+            shoulder_flex_km: 40.0,
+            shoulder_decay_myr: THERMAL_TAU_MYR,
+            shoulder_segment_km: 100.0,
+            shoulder_rate_m_myr: 1000.0,
         }
     }
 }
 
 impl RiftParams {
-    /// Whether this is today's floor (the section left out of the key).
+    /// Whether this is today's floor and no shoulders (the section left out
+    /// of the key).
     pub fn is_legacy(&self) -> bool {
-        self.floor == FloorRule::Legacy
+        self.floor == FloorRule::Legacy && self.shoulders == Shoulders::Off
+    }
+
+    /// Whether the stretching model's floor and the fill are drawn.
+    pub fn stretches(&self) -> bool {
+        self.floor == FloorRule::Stretch
+    }
+
+    /// Whether rift flanks carry shoulders.
+    pub fn has_shoulders(&self) -> bool {
+        self.shoulders == Shoulders::On
     }
 
     /// The section `section` over the defaults, checked, with its canonical
@@ -103,10 +155,36 @@ impl RiftParams {
 
     /// Checks the ranges.
     pub fn validate(&self) -> Result<(), ParamError> {
-        if !(1.0..=1000.0).contains(&self.fill_myr) {
+        let ranges = [
+            ("fill_myr", self.fill_myr, 1.0, 1000.0),
+            ("shoulder_young_m", self.shoulder_young_m, 0.0, 5000.0),
+            ("shoulder_old_m", self.shoulder_old_m, 0.0, 5000.0),
+            ("shoulder_hangingwall", self.shoulder_hangingwall, 0.0, 1.0),
+            ("shoulder_flex_km", self.shoulder_flex_km, 5.0, 200.0),
+            ("shoulder_decay_myr", self.shoulder_decay_myr, 1.0, 1000.0),
+            (
+                "shoulder_segment_km",
+                self.shoulder_segment_km,
+                10.0,
+                1000.0,
+            ),
+            ("shoulder_rate_m_myr", self.shoulder_rate_m_myr, 0.0, 5000.0),
+        ];
+        for (field, v, lo, hi) in ranges {
+            if !(lo..=hi).contains(&v) {
+                return Err(ParamError {
+                    field: format!("{RIFTS_SECTION}.{field}"),
+                    message: format!("must be within {lo}..={hi}, got {v}"),
+                });
+            }
+        }
+        if self.shoulder_old_m > self.shoulder_young_m {
             return Err(ParamError {
-                field: format!("{RIFTS_SECTION}.fill_myr"),
-                message: format!("must be within 1..=1000, got {}", self.fill_myr),
+                field: format!("{RIFTS_SECTION}.shoulder_old_m"),
+                message: format!(
+                    "must be at most shoulder_young_m ({}), got {}",
+                    self.shoulder_young_m, self.shoulder_old_m
+                ),
             });
         }
         Ok(())
@@ -225,6 +303,225 @@ pub fn airy_subsidence_m(beta: f64, tc_m: f64) -> f64 {
     (RHO_M - RHO_C) / RHO_M * tc_m * (1.0 - 1.0 / beta.max(1.0))
 }
 
+// ---------------------------------------------------------------------------
+// Rift shoulders (plan 02.7-08; KINEMATIC-REPLAN 7.2 item 4, 7.3).
+//
+// Extension unloads the lithosphere and the flanks of a rift rebound
+// flexurally (Weissel and Karner 1989): a shoulder that stands highest at the
+// border fault, faces the rift steeply and falls away gently behind it. The
+// footwall of the border fault rises most; the hinged, flexural margin of the
+// half-graben much less (Rosendahl 1987; Ebinger et al. 1987 on the East
+// African half-grabens). Young flanks are also held up by the heat of
+// stretching under them, which they lose on the lithosphere's thermal time
+// constant; what stays on old margins is a few hundred metres (Gilchrist and
+// Summerfield 1990: about 600 m on southern Africa's western margin more than
+// 100 Myr after breakup, kept by erosion of the coast). The rule, per
+// continental cell outside the rift code within reach of a rift's edge:
+//
+//   shoulder = crest(age) x side x profile(x),
+//   crest(age) = old + (young - old) exp(-age / decay),
+//   side = hangingwall + (1 - hangingwall) footwall,   footwall in 0..1,
+//   profile(x) = exp(-x / alpha) cos(x / alpha) for x < pi alpha / 2, else 0,
+//
+// with `age` the rift's (Myr since it was last thinned), `x` the distance
+// from the border fault (the rift edge, half a history cell beyond the rift
+// cell's centre) and `alpha` the broken plate's flexural parameter
+// (`(4 D / (rho_m g))^(1/4)`, 40 km for an elastic thickness near 15 km): the
+// broken-plate deflection of Turcotte and Schubert (2014, ch. 3), cut at its
+// first zero (63 km at 40 km), which keeps the crest within the first 50-100
+// km of the fault. Which side is the footwall changes along strike every
+// `segment` or so (the half-graben units of East Africa, 60-120 km): a
+// periodic value-noise field of that wavelength over the wrapped domain, and
+// the footwall is the side its slope climbs toward, smoothly blended where
+// the slope runs along the rift (the accommodation zones). The history
+// records almost no stretching on rift land (plan 7's audit, beta about 1),
+// so the shoulder follows the rift's age, not its beta.
+//
+// The matching rate (the kept uplift's, so the preview carves the shoulders
+// rather than wearing them away): `rate = shoulder x rate_young / young`, the
+// young footwall crest in the active class (1,000 m/Myr) and old shoulders in
+// the moderate class (the uplift findings' classes for young and late rift
+// shoulders).
+// ---------------------------------------------------------------------------
+
+/// Salt of the shoulders' footwall lattice.
+const SALT_SHOULDER: u64 = 0x5253_484c; // "RSHL"
+/// How sharply the footwall side follows the lattice's slope: a slope of
+/// 1 / (4 x gain) per segment across the rift already makes one side the
+/// footwall, so the symmetric accommodation zones stay short against the
+/// segments.
+const FOOTWALL_GAIN: f64 = 2.0;
+
+/// The broken-plate shoulder profile at `x_m` from the border fault, for a
+/// flexural parameter of `flex_m`: 1 at the fault, 0 from `pi / 2` of it.
+pub fn shoulder_profile(x_m: f64, flex_m: f64) -> f64 {
+    let u = x_m.max(0.0) / flex_m;
+    if u >= PI / 2.0 {
+        0.0
+    } else {
+        libm::exp(-u) * libm::cos(u)
+    }
+}
+
+/// The shoulder of a rift `age_myr` old, `x_m` from its border fault, on a
+/// side that is `footwall` (0 hangingwall, 1 footwall) of it, m.
+pub fn shoulder_height_m(p: &RiftParams, age_myr: f64, footwall: f64, x_m: f64) -> f64 {
+    let young = p.shoulder_young_m - p.shoulder_old_m;
+    let crest = p.shoulder_old_m + young * libm::exp(-age_myr.max(0.0) / p.shoulder_decay_myr);
+    let side = p.shoulder_hangingwall + (1.0 - p.shoulder_hangingwall) * footwall.clamp(0.0, 1.0);
+    crest * side * shoulder_profile(x_m, p.shoulder_flex_km * 1000.0)
+}
+
+/// The rock uplift rate that matches a shoulder of `height_m`, m/Myr.
+pub fn shoulder_rate_m_myr(p: &RiftParams, height_m: f64) -> f64 {
+    if p.shoulder_young_m > 0.0 {
+        height_m * p.shoulder_rate_m_myr / p.shoulder_young_m
+    } else {
+        0.0
+    }
+}
+
+/// Raises the kept uplift `rate` to the shoulders' `shoulder` rate where it
+/// is the larger (a cell keeps its own rate where that is higher, so a belt's
+/// rate is never added to twice).
+pub fn raise_rate(rate: &mut [f32], shoulder: &[f32]) {
+    for (r, &s) in rate.iter_mut().zip(shoulder) {
+        if s > *r {
+            *r = s;
+        }
+    }
+}
+
+/// Value noise in -1..1 on a lattice of `m` x `m` points spread over the
+/// wrapped `n` x `n` domain (periodic), at `(x, z)` in domain cells.
+fn footwall_lattice(salt: u64, n: usize, m: usize, x: f64, z: f64) -> f64 {
+    let s = n as f64 / m as f64;
+    let (u, v) = (x / s, z / s);
+    let (i0, j0) = (libm::floor(u), libm::floor(v));
+    let (fu, fv) = (
+        crate::noise::smoothstep(u - i0),
+        crate::noise::smoothstep(v - j0),
+    );
+    let corner = |di: i64, dj: i64| {
+        let i = (i0 as i64 + di).rem_euclid(m as i64);
+        let j = (j0 as i64 + dj).rem_euclid(m as i64);
+        2.0 * f64::from(crate::hash::unit_f32(crate::hash::hash(
+            salt,
+            SALT_SHOULDER,
+            i as i32,
+            j as i32,
+            0,
+        ))) - 1.0
+    };
+    let top = corner(0, 0) + fu * (corner(1, 0) - corner(0, 0));
+    let bottom = corner(0, 1) + fu * (corner(1, 1) - corner(0, 1));
+    top + fv * (bottom - top)
+}
+
+/// The shoulders on the history's domain (`n` x `n`, wrapped), per cell.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ShoulderField {
+    /// Air-loaded shoulder, m (0 off shoulders).
+    pub height_m: Vec<f64>,
+    /// Matching rock uplift rate, m/Myr (0 off shoulders).
+    pub rate_m_myr: Vec<f64>,
+    /// Age of the rift whose edge is nearest, Myr (NaN off shoulders).
+    pub age_myr: Vec<f64>,
+    /// 1 on the footwall side, 0 on the hangingwall side (NaN off).
+    pub footwall: Vec<f64>,
+    /// Distance from the border fault, m (NaN off shoulders).
+    pub distance_m: Vec<f64>,
+}
+
+/// The shoulders of every continental rift of `h` (the module's rule):
+/// every continental cell outside the rift code within reach of a rift
+/// cell's edge takes the shoulder of the nearest edge (ties to the lower
+/// cell index). `salt` seeds the footwall lattice.
+pub fn shoulder_field(
+    h: &crate::stages::tectonics::history::WorldHistory,
+    p: &RiftParams,
+    salt: u64,
+) -> ShoulderField {
+    use crate::stages::tectonics::history::{CONTINENTAL, EventKind};
+    let (n, cell) = (h.n, h.cell_m);
+    let present = &h.present;
+    let code = EventKind::Rift.code();
+    let rift: Vec<bool> = (0..n * n)
+        .map(|c| present.orogeny_type[c] == code && h.crust_type[c] == CONTINENTAL)
+        .collect();
+    let flex = p.shoulder_flex_km * 1000.0;
+    let reach = PI / 2.0 * flex + cell / 2.0;
+    let r = libm::ceil(reach / cell) as i64;
+    let segment_cells = p.shoulder_segment_km * 1000.0 / cell;
+    let lattice = ((n as f64 / segment_cells).round() as usize).max(1);
+    let wrap = |v: i64| v.rem_euclid(n as i64) as usize;
+    // The nearest rift edge of every flank cell: squared distance in cells,
+    // the edge's index and the step from it.
+    let mut best = vec![(i64::MAX, u32::MAX, 0i16, 0i16); n * n];
+    for e in 0..n * n {
+        if !rift[e] {
+            continue;
+        }
+        let (ex, ez) = ((e % n) as i64, (e / n) as i64);
+        let edge = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+            .iter()
+            .any(|&(dx, dz)| !rift[wrap(ez + dz) * n + wrap(ex + dx)]);
+        if !edge {
+            continue;
+        }
+        for dz in -r..=r {
+            for dx in -r..=r {
+                let d2 = dx * dx + dz * dz;
+                if (d2 as f64) * cell * cell > reach * reach {
+                    continue;
+                }
+                let t = wrap(ez + dz) * n + wrap(ex + dx);
+                if rift[t] || h.crust_type[t] != CONTINENTAL {
+                    continue;
+                }
+                if d2 < best[t].0 {
+                    best[t] = (d2, e as u32, dx as i16, dz as i16);
+                }
+            }
+        }
+    }
+    let mut out = ShoulderField {
+        height_m: vec![0.0; n * n],
+        rate_m_myr: vec![0.0; n * n],
+        age_myr: vec![f64::NAN; n * n],
+        footwall: vec![f64::NAN; n * n],
+        distance_m: vec![f64::NAN; n * n],
+    };
+    let seg_m = n as f64 / lattice as f64 * cell;
+    for (t, &(d2, e, dx, dz)) in best.iter().enumerate() {
+        if e == u32::MAX {
+            continue;
+        }
+        let e = e as usize;
+        let (ex, ez) = ((e % n) as f64, (e / n) as f64);
+        let slope = |ox: f64, oz: f64| {
+            footwall_lattice(salt, n, lattice, ex + ox, ez + oz)
+                - footwall_lattice(salt, n, lattice, ex - ox, ez - oz)
+        };
+        // The lattice's slope across one cell, per metre, along the step from
+        // the edge to the flank cell, scaled by the segment: of order +-1
+        // where the slope runs across the rift, 0 where it runs along it.
+        let len = libm::sqrt(d2 as f64);
+        let (ux, uz) = (f64::from(dx) / len, f64::from(dz) / len);
+        let climb = (ux * slope(0.5, 0.0) + uz * slope(0.0, 0.5)) / cell * seg_m;
+        let footwall = crate::noise::smoothstep(0.5 + FOOTWALL_GAIN * climb);
+        let x = (len * cell - cell / 2.0).max(0.0);
+        let age = present.orogeny_age[e].max(0.0);
+        let height = shoulder_height_m(p, age, footwall, x);
+        out.height_m[t] = height;
+        out.rate_m_myr[t] = shoulder_rate_m_myr(p, height);
+        out.age_myr[t] = age;
+        out.footwall[t] = footwall;
+        out.distance_m[t] = x;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,6 +583,174 @@ mod tests {
             serde_json::json!({ "depth": 1.0 }),
         ] {
             assert!(RiftParams::resolve(Some(&bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_shoulder_profile_height_and_rate_follow_the_rule() {
+        let p = RiftParams::default();
+        let flex = p.shoulder_flex_km * 1000.0;
+        assert_eq!(shoulder_profile(0.0, flex), 1.0);
+        assert_eq!(shoulder_profile(-5.0, flex), 1.0);
+        assert_eq!(shoulder_profile(PI / 2.0 * flex, flex), 0.0);
+        assert_eq!(shoulder_profile(200_000.0, flex), 0.0);
+        let mut last = 1.0;
+        for k in 1..63 {
+            let v = shoulder_profile(f64::from(k) * 1000.0, flex);
+            assert!(v < last && v >= 0.0, "{k} km: {v}");
+            last = v;
+        }
+        // The young footwall crest, the old one, the hangingwall's share and
+        // the decay time.
+        assert!((shoulder_height_m(&p, 0.0, 1.0, 0.0) - 1500.0).abs() < 1e-9);
+        assert!((shoulder_height_m(&p, 1e6, 1.0, 0.0) - 300.0).abs() < 1e-6);
+        assert!((shoulder_height_m(&p, 0.0, 0.0, 0.0) - 500.0).abs() < 1e-9);
+        let tau = shoulder_height_m(&p, p.shoulder_decay_myr, 1.0, 0.0);
+        assert!((tau - (300.0 + 1200.0 / std::f64::consts::E)).abs() < 1e-9);
+        // The rate: 1,000 m/Myr at the young footwall crest, in proportion.
+        assert!((shoulder_rate_m_myr(&p, 1500.0) - 1000.0).abs() < 1e-9);
+        assert!((shoulder_rate_m_myr(&p, 300.0) - 200.0).abs() < 1e-9);
+        let mut rate = vec![-50.0f32, 10.0, 2000.0];
+        raise_rate(&mut rate, &[0.0, 100.0, 1000.0]);
+        assert_eq!(rate, vec![0.0, 100.0, 2000.0]);
+        // The section: shoulders off by default, and on is not legacy.
+        let (d, _) = RiftParams::resolve(None).expect("defaults");
+        assert!(!d.has_shoulders() && d.is_legacy());
+        let (s, _) = RiftParams::resolve(Some(&serde_json::json!({ "shoulders": "on" })))
+            .expect("shoulders resolve");
+        assert!(s.has_shoulders() && !s.stretches() && !s.is_legacy());
+        for bad in [
+            serde_json::json!({ "shoulder_old_m": 2000.0 }),
+            serde_json::json!({ "shoulder_hangingwall": 1.5 }),
+            serde_json::json!({ "shoulder_flex_km": 1.0 }),
+            serde_json::json!({ "shoulders": "yes" }),
+        ] {
+            assert!(RiftParams::resolve(Some(&bad)).is_err(), "{bad}");
+        }
+    }
+
+    /// A world history of `n` x `n` 4.8 km continental cells with a rift band
+    /// of columns `rift` `age_myr` old.
+    fn rift_world(
+        n: usize,
+        rift: std::ops::Range<usize>,
+        age_myr: f64,
+    ) -> crate::stages::tectonics::history::WorldHistory {
+        use crate::stages::tectonics::history::{
+            CONTINENTAL, EventKind, OverlapBudget, PresentFields, WorldHistory,
+        };
+        let mut present = PresentFields::quiet(n * n);
+        for c in 0..n * n {
+            if rift.contains(&(c % n)) {
+                present.orogeny_type[c] = EventKind::Rift.code();
+                present.orogeny_age[c] = age_myr;
+            }
+        }
+        WorldHistory {
+            n,
+            cell_m: 4800.0,
+            steps: 1,
+            dispersal_steps: 0,
+            t_end_myr: 1.0,
+            crust_type: vec![CONTINENTAL; n * n],
+            thickness: vec![35_000.0; n * n],
+            age: vec![0.0; n * n],
+            plate_id: vec![0; n * n],
+            boundary_type: vec![0; n * n],
+            continental_fraction: vec![1.0; n * n],
+            plate_travel: vec![0.0],
+            plate_continental: vec![true],
+            collisions: Vec::new(),
+            attractors: Vec::new(),
+            compression: 1.0,
+            rifted: Vec::new(),
+            events: Vec::new(),
+            reused_episodes: 0,
+            event_id: vec![0; n * n],
+            orogeny_type: vec![0; n * n],
+            features: Vec::new(),
+            hotspot_tracks: Vec::new(),
+            plumes: Vec::new(),
+            relict_seeded_km2: 0.0,
+            present,
+            margins: Vec::new(),
+            mantle: None,
+            plate_motion: Vec::new(),
+            stall_samples: Vec::new(),
+            motion_windows: Vec::new(),
+            stall_onsets: Vec::new(),
+            history: crate::stages::tectonics::HistoryParams::default(),
+            overlap: OverlapBudget::default(),
+            contact_diag: None,
+            supercontinent_centre: (0.0, 0.0),
+            dispersal_centres: vec![(0.0, 0.0)],
+            convergence_start: None,
+            slab_stall: None,
+            present_pairs: Vec::new(),
+            late: None,
+        }
+    }
+
+    #[test]
+    fn shoulders_stand_outside_the_rift_higher_on_the_footwall_and_fade_with_age() {
+        let n = 128;
+        let p = RiftParams {
+            shoulders: Shoulders::On,
+            ..RiftParams::default()
+        };
+        let young = shoulder_field(&rift_world(n, 60..68, 2.0), &p, 7);
+        let again = shoulder_field(&rift_world(n, 60..68, 2.0), &p, 7);
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<u64>>();
+        assert_eq!(bits(&young.height_m), bits(&again.height_m));
+        assert_eq!(bits(&young.footwall), bits(&again.footwall));
+        let reach = libm::ceil((PI / 2.0 * 40_000.0 + 2400.0) / 4800.0) as usize;
+        let (mut footwall_rows, mut flipped, mut max) = (0, [0usize; 2], 0.0f64);
+        for z in 0..n {
+            let row = |x: usize| young.height_m[z * n + x];
+            for x in 60..68 {
+                assert_eq!(row(x), 0.0, "inside the rift");
+            }
+            for x in (0..60 - reach).chain(68 + reach..n) {
+                assert_eq!(row(x), 0.0, "beyond reach at {x}");
+            }
+            let (left, right) = (row(59), row(68));
+            assert!(left > 0.0 && right > 0.0, "row {z}: {left} / {right}");
+            // Each flank falls away from the fault.
+            assert!(row(52) < left && row(76) < right);
+            let (hi, lo) = (left.max(right), left.min(right));
+            if hi >= 2.0 * lo {
+                footwall_rows += 1;
+                flipped[usize::from(left > right)] += 1;
+            }
+            max = max.max(hi);
+            for x in [59, 68] {
+                let c = z * n + x;
+                let f = young.footwall[c];
+                assert!((0.0..=1.0).contains(&f));
+                let h = shoulder_height_m(&p, 2.0, f, young.distance_m[c]);
+                assert!((young.height_m[c] - h).abs() < 1e-9);
+                assert!((young.rate_m_myr[c] - h * 1000.0 / 1500.0).abs() < 1e-9);
+                assert_eq!(young.distance_m[c], 2400.0);
+            }
+        }
+        // Asymmetric on most of the rift, with the footwall on each side
+        // somewhere along it; the crest under the young footwall's 1,500 m.
+        assert!(
+            footwall_rows > n / 2,
+            "{footwall_rows} of {n} rows asymmetric"
+        );
+        assert!(flipped[0] > 0 && flipped[1] > 0, "{flipped:?}");
+        assert!(max > 1200.0 && max <= 1500.0, "{max}");
+        // An old rift keeps a few hundred metres.
+        let old = shoulder_field(&rift_world(n, 60..68, 140.0), &p, 7);
+        let old_max = old.height_m.iter().copied().fold(0.0, f64::max);
+        assert!((300.0..600.0).contains(&old_max), "{old_max}");
+        // The lattice wraps with the domain.
+        let m = 6;
+        for (x, z) in [(0.3, 1.7), (17.2, 99.9), (127.6, 4.0)] {
+            let a = footwall_lattice(7, n, m, x, z);
+            let b = footwall_lattice(7, n, m, x + n as f64, z - n as f64);
+            assert!((a - b).abs() < 1e-12 && (-1.0..=1.0).contains(&a));
         }
     }
 

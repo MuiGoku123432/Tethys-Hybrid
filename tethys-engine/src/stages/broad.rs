@@ -376,10 +376,28 @@ pub fn broad_pass_tiled(
     });
     // Plan 02.7-07: under `rifts.floor = stretch`, the stretching model's
     // change to the rift floors on the domain, sampled as the trench depth.
-    let rift_floor = (!p.rifts.is_legacy()).then(|| {
+    let rift_floor = p.rifts.stretches().then(|| {
         let field = rifts::floor_field(h, thickness);
         (sample(&sampler, &at, whole, &field), p.rifts.fill_myr)
     });
+    // Plan 02.7-08: under `rifts.shoulders = on`, the rift shoulders and
+    // their matching rate, sampled the same way; the rate faded by the border
+    // band as the height is.
+    let (rift_shoulder, shoulder_rate) = if p.rifts.has_shoulders() {
+        let shoulders_started = crate::timing::now();
+        let field = rifts::shoulder_field(h, &p.rifts, world.salt);
+        crate::timing::lap("broad: rift shoulders (field)", shoulders_started);
+        let mut rate = sample(&sampler, &at, whole, &field.rate_m_myr);
+        for (r, &fade) in rate.iter_mut().zip(&taper) {
+            *r *= 1.0 - fade;
+        }
+        (
+            Some(sample(&sampler, &at, whole, &field.height_m)),
+            Some(rate),
+        )
+    } else {
+        (None, None)
+    };
 
     let (mut elevation, low_cause, mut plateau) = {
         let boundary = codes(&h.boundary_type);
@@ -426,6 +444,7 @@ pub fn broad_pass_tiled(
             hotspot_sink,
             taper: &taper,
             rift_floor,
+            rift_shoulder,
         };
         crust::broad_crust(inputs, &grid, &p.crust, p.seas.inland_floor())
     };
@@ -533,6 +552,10 @@ pub fn broad_pass_tiled(
                 residual::width_km(&body_widths_km, &band_widths_m, id)
             });
             residual::apply(&mut planes[0], &orogeny, &event, &belts);
+        }
+        // Plan 02.7-08: the rift shoulders' rate, where it is the larger.
+        if let Some(rate) = &shoulder_rate {
+            rifts::raise_rate(&mut planes[0], rate);
         }
         UpliftEpochs::active(&spec, planes)
     });
