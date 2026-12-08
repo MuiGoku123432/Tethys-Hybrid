@@ -100,6 +100,10 @@ pub struct RiftAudit {
     pub cells: Vec<RiftCell>,
     /// One per `AGE_BINS_MYR`, then all rift land.
     pub bins: Vec<RiftBin>,
+    /// The rift cells of the square below sea level: their `beta` and the
+    /// history's crust, km (p10, p50, p90).
+    pub drowned_beta: Spread,
+    pub drowned_thickness_km: Spread,
 }
 
 /// p10, p50, p90 (nearest rank) of `v`, NaN-free; zeros when empty.
@@ -219,6 +223,7 @@ pub fn rift_audit(world: &World) -> RiftAudit {
 
     let mut out = Vec::new();
     let mut drowned_ages = Vec::new();
+    let (mut drowned_beta, mut drowned_km) = (Vec::new(), Vec::new());
     for s in 0..m * m {
         if !rift[s] {
             continue;
@@ -227,6 +232,8 @@ pub fn rift_audit(world: &World) -> RiftAudit {
         let age = present.orogeny_age[c].max(0.0);
         if !land[s] {
             drowned_ages.push(age);
+            drowned_beta.push(libm::exp(-present.strain[c].min(0.0)));
+            drowned_km.push(present.thickness[c] / 1000.0);
             continue;
         }
         let beta = libm::exp(-present.strain[c].min(0.0));
@@ -290,6 +297,8 @@ pub fn rift_audit(world: &World) -> RiftAudit {
         land: land.iter().filter(|&&l| l).count(),
         cells: out,
         bins,
+        drowned_beta: spread(drowned_beta),
+        drowned_thickness_km: spread(drowned_km),
     }
 }
 

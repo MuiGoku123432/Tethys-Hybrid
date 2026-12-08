@@ -50,7 +50,8 @@ pub fn write(world: &World, seed: u64, dir: &Path) -> Result<RiftAudit, String> 
     let share = |k: usize| 100.0 * k as f64 / audit.land.max(1) as f64;
     println!(
         "rift audit: rift land {:.1} % of land ({} of {} coarse cells of 4.8 km in the square), \
-         rift cells below sea {} ({:.1} % of rift cells) [rift code 3 on continental crust; beta \
+         rift cells below sea {} ({:.1} % of rift cells; their beta p10/p50/p90 {:.2}/{:.2}/{:.2}, \
+         history crust {:.1}/{:.1}/{:.1} km) [rift code 3 on continental crust; beta \
          = exp(-strain); around = mean height of non-rift land within {AROUND_KM:.0} km; Airy on \
          the history's and the body's crust against the crust reference; McKenzie = Airy on the \
          pre-rift crust less initial and thermal subsidence (world::rifts), air-loaded]",
@@ -59,6 +60,12 @@ pub fn write(world: &World, seed: u64, dir: &Path) -> Result<RiftAudit, String> 
         audit.land,
         all.drowned,
         100.0 * all.drowned as f64 / (all.land + all.drowned).max(1) as f64,
+        audit.drowned_beta[0],
+        audit.drowned_beta[1],
+        audit.drowned_beta[2],
+        audit.drowned_thickness_km[0],
+        audit.drowned_thickness_km[1],
+        audit.drowned_thickness_km[2],
     );
     let mut csv = String::from(
         "seed,bin,land_cells,rift_land_share,drowned_cells,age_p50,beta_p10,beta_p50,beta_p90,\
@@ -69,7 +76,7 @@ pub fn write(world: &World, seed: u64, dir: &Path) -> Result<RiftAudit, String> 
     for b in &audit.bins {
         println!(
             "rift audit {}: {:.1} % of rift land ({} cells, {} below sea, {} in a filled basin); beta p10/p50/p90 \
-             {:.2}/{:.2}/{:.2}; crust p50 history {:.1} km, body {:.1} km; floor p10/p50/p90, m: \
+             {:.2}/{:.2}/{:.2}; crust p10/p50/p90 history {:.1}/{:.1}/{:.1} km, body p50 {:.1} km; floor p10/p50/p90, m: \
              Airy history {}, Airy body {}, crust stage {}, height {}; around p50 {:.0} m; height \
              - around {}; McKenzie {}",
             label(b),
@@ -80,7 +87,9 @@ pub fn write(world: &World, seed: u64, dir: &Path) -> Result<RiftAudit, String> 
             b.beta[0],
             b.beta[1],
             b.beta[2],
+            b.thickness_history_km[0],
             b.thickness_history_km[1],
+            b.thickness_history_km[2],
             b.thickness_body_km[1],
             p(&b.airy_history_m),
             p(&b.airy_body_m),
