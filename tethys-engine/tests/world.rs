@@ -1134,12 +1134,13 @@ fn the_relief_cap_lowers_only_high_local_relief_and_the_regions_follow() {
         RegionWorld::new(spec, h, crop, &a, &legacy),
         RegionWorld::new(spec, h, crop, &b, &on),
     );
+    // Plan 02.7-07: the coasts are no longer capped, so walk the land regions
+    // until at least six are checked and one holds a capped cell.
     let side = spec.geometry.regions_per_side();
-    let mut region_lowered = 0usize;
+    let (mut region_lowered, mut checked) = (0usize, 0usize);
     for index in (0..side * side)
         .map(|i| (i % side, i / side))
         .filter(|&i| !ra.ocean_only(i))
-        .take(6)
     {
         let (la, lb) = (ra.region(index), rb.region(index));
         for (&va, &vb) in la.height.iter().zip(&lb.height) {
@@ -1148,6 +1149,10 @@ fn the_relief_cap_lowers_only_high_local_relief_and_the_regions_follow() {
             region_lowered += usize::from(vb < va);
         }
         assert!(same_bits(&la.fold_relief, &lb.fold_relief));
+        checked += 1;
+        if checked >= 6 && region_lowered > 0 {
+            break;
+        }
     }
     assert!(region_lowered > 0, "no region cell was capped");
 }

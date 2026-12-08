@@ -24,16 +24,20 @@
 //!   each cell (10 km, the preview's relief window, `erosion::window_cells`),
 //!   so the floor follows the body's slope and the body's own rise is never
 //!   counted.
-//! - **Land only (plan 02.7-07, DEC-P25-25):** the sea is never the floor. A
-//!   window with land on one side of a coast takes its floor from that land
-//!   alone, so a high coast (a cliffed active margin) stands only as high
-//!   above the floor as its own lowest land in the window, and is not cut
-//!   back toward sea level. A window with no land at all has nothing to cap;
+//! - **Land away from the sea only (plan 02.7-07, DEC-P25-25):** neither the
+//!   sea nor the coastal strip is ever the floor. Only land at least one
+//!   window's width (`cap_window_m`, 10 km: two window radii on the floor
+//!   grid, a box) from any sea cell counts. With the sea alone left out (the
+//!   first try), the low land at the shore still set the floor: a high coast
+//!   falls to sea level through a few kilometres of land at the 800 m cell,
+//!   and seed 7104 still lost 8,004 km3, 97 % of it within 10 km of the sea
+//!   (`02.7-RIFTS.md`). So a high coast (a cliffed active margin) is measured
+//!   only against land behind it and is not cut back toward the sea, while
+//!   inland relief is capped as before. A window with no such land (within
+//!   about 5 km of the sea, small islands, the open sea) has nothing to cap;
 //!   its floor level is set `cap_relief_m` above the body, so wherever the
-//!   floor level's B-spline reads it (only for windows narrower than the
-//!   spline's reach, about 5 km at the default grid) it can only raise the
-//!   level and lower less. At the default 10 km window no land cell reads
-//!   such a window.
+//!   floor level's B-spline reads it, it can only raise the level and lower
+//!   less.
 //! - **The floor level** `body + floor` is computed on a grid of
 //!   [`FLOOR_FACTOR`] x [`FLOOR_FACTOR`] broad cells (1.6 km at the 800 m broad
 //!   cell: the body from their mean, the floor from their lowest land cell)
@@ -86,9 +90,9 @@ pub const CAP_FIELDS: [&str; 5] = [
     "cap_body_m",
     "cap_knee_m",
 ];
-/// Code version of the cap, its stage entry in the world key (2: the floor
-/// over land only, plan 02.7-07).
-pub const RELIEF_CAP_CODE_VERSION: u32 = 2;
+/// Code version of the cap, its stage entry in the world key (3: the floor
+/// over land away from the sea, plan 02.7-07; 2 was land only).
+pub const RELIEF_CAP_CODE_VERSION: u32 = 3;
 /// Name of the floor level's world sidecar.
 pub const RELIEF_CAP_SIDECAR: &str = "relief_cap_floor";
 /// Broad cells a side per cell of the floor grid.
@@ -347,10 +351,22 @@ pub fn floor_of(height: &[f32], cells: usize, mpc: f64, sea: f32, p: &ReliefCapP
     let (blocks, body) = blocks_and_body(height, cells, mpc, sea, p);
     let side = cells.div_ceil(FLOOR_FACTOR);
     let spacing = mpc * FLOOR_FACTOR as f64;
-    // A floor cell with no land holds infinity, so only land is ever the
-    // floor of a window.
-    let above: Vec<f64> = blocks.iter().zip(&body).map(|(b, &m)| b.1 - m).collect();
     let window = erosion::window_cells(p.cap_window_m, spacing) / 2;
+    // Floor cells within one window's width of a cell holding sea: the
+    // coastal strip, which never sets the floor (the module's rule).
+    let sea_held: Vec<f64> = blocks
+        .iter()
+        .map(|b| if b.2 { -1.0 } else { 0.0 })
+        .collect();
+    let coastal = box_min(&sea_held, side, 2 * window);
+    // A floor cell with no land, or in the coastal strip, holds infinity, so
+    // only land away from the sea is ever the floor of a window.
+    let above: Vec<f64> = blocks
+        .iter()
+        .zip(&body)
+        .zip(&coastal)
+        .map(|((b, &m), &c)| if c < 0.0 { f64::INFINITY } else { b.1 - m })
+        .collect();
     let floor = box_min(&above, side, window);
     Floor {
         factor: FLOOR_FACTOR,
@@ -378,8 +394,9 @@ pub fn body_of(height: &[f32], cells: usize, mpc: f64, sea: f32, p: &ReliefCapPa
     }
 }
 
-/// The mean surface (land, sea at `sea`) and the lowest land (infinity
-/// where none) of each floor cell's broad cells, and the body: the means
+/// The mean surface (land, sea at `sea`), the lowest land (infinity where
+/// none) and whether any is sea, of each floor cell's broad cells, and the
+/// body: the means
 /// smoothed by `BODY_PASSES` box passes whose full width at half maximum is
 /// `cap_body_m`.
 fn blocks_and_body(
@@ -388,27 +405,30 @@ fn blocks_and_body(
     mpc: f64,
     sea: f32,
     p: &ReliefCapParams,
-) -> (Vec<(f64, f64)>, Vec<f64>) {
+) -> (Vec<(f64, f64, bool)>, Vec<f64>) {
     let f = FLOOR_FACTOR;
     let side = cells.div_ceil(f);
     let surface = |x: usize, z: usize| f64::from(height[z * cells + x].max(sea));
-    // Mean surface and lowest land of each floor cell's broad cells.
+    // Mean surface, lowest land and whether any sea, of each floor cell's
+    // broad cells.
     let blocks = par::map_ranges(side, |range| {
         let mut out = Vec::with_capacity(range.len() * side);
         for bz in range {
             for bx in 0..side {
-                let (mut sum, mut low, mut n) = (0.0f64, f64::INFINITY, 0usize);
+                let (mut sum, mut low, mut n, mut wet) = (0.0f64, f64::INFINITY, 0usize, false);
                 for z in bz * f..((bz + 1) * f).min(cells) {
                     for x in bx * f..((bx + 1) * f).min(cells) {
                         let s = surface(x, z);
                         sum += s;
                         if height[z * cells + x] > sea {
                             low = low.min(s);
+                        } else {
+                            wet = true;
                         }
                         n += 1;
                     }
                 }
-                out.push((sum / n as f64, low));
+                out.push((sum / n as f64, low, wet));
             }
         }
         out
@@ -654,11 +674,12 @@ mod tests {
         assert!(v > 2499.0 && v <= 2500.0, "{v}");
     }
 
-    /// Plan 02.7-07 (DEC-P25-25): the floor is taken over land only. A
-    /// plateau 2.5 km high meeting deep sea in a cliff keeps its coast bit
-    /// for bit (with the sea as floor the rim stood 2.5 km above it and was
-    /// cut); a spike far inland on the same plateau is still lowered. Every
-    /// floor value is finite, also over the open sea.
+    /// Plan 02.7-07 (DEC-P25-25): the floor is taken over land away from the
+    /// sea. A plateau 2.5 km high falling to deep sea through a 3.2 km ramp
+    /// of land keeps its coast bit for bit (with the sea, or the ramp's low
+    /// land, as floor the rim stood 2.5 km above it and was cut); a spike far
+    /// inland on the same plateau is still lowered. Every floor value is
+    /// finite, also over the open sea.
     #[test]
     fn a_high_coast_is_not_cut_and_an_inland_spike_still_is() {
         let cells = 256;
@@ -672,7 +693,10 @@ mod tests {
                     return -2000.0;
                 }
                 let r2 = ((x - sx) * (x - sx) + (z - sz) * (z - sz)) * MPC * MPC;
-                (2500.0 + 3000.0 * libm::exp(-0.5 * r2 / (1500.0 * 1500.0))) as f32
+                // A ramp of land from 10 m at the shore to the plateau over
+                // four cells (3.2 km).
+                let ramp = ((x - coast_x as f64 + 1.0) / 4.0).min(1.0);
+                (10.0 + 2490.0 * ramp + 3000.0 * libm::exp(-0.5 * r2 / (1500.0 * 1500.0))) as f32
             })
             .collect();
         let floor = floor_of(&height, cells, MPC, 0.0, &p);
@@ -697,9 +721,10 @@ mod tests {
         // The sea is untouched.
         assert!(lost[..coast_x].iter().all(|&l| l == 0.0));
 
-        // The same cliff with the sea replaced by a beach at sea level (land
-        // whose surface equals plan 6's sea floor at 0 m): the floor drops to
-        // the beach and the rim is cut, as plan 6's rule cut every high coast.
+        // The same ramp with the sea replaced by a lowland at sea level (land,
+        // so no coast within reach): the floor drops to the lowland and the
+        // rim is cut, as plan 6's rule cut every high coast and as a front
+        // above an inland plain still is.
         let beach: Vec<f32> = height
             .iter()
             .map(|&h| if h < 0.0 { 0.5 } else { h })
@@ -707,11 +732,11 @@ mod tests {
         let floor = floor_of(&beach, cells, MPC, 0.0, &p);
         let mut cut = beach.clone();
         let lost = cap_broad(&mut cut, cells, &floor, 0.0, &p);
-        assert!(
-            lost[128 * cells + coast_x] > 300.0,
-            "{}",
-            lost[128 * cells + coast_x]
-        );
+        let rim = lost[128 * cells + coast_x..128 * cells + coast_x + 12]
+            .iter()
+            .copied()
+            .fold(0.0f32, f32::max);
+        assert!(rim > 300.0, "the rim lost {rim}");
     }
 
     #[test]
