@@ -25,6 +25,7 @@ pub mod inputs;
 pub mod preview;
 pub mod relief_cap;
 pub mod residual;
+pub mod rifts;
 pub mod sample;
 pub mod seas;
 pub mod session;
