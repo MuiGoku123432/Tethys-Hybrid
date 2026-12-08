@@ -392,12 +392,13 @@ pub fn shoulder_rate_m_myr(p: &RiftParams, height_m: f64) -> f64 {
     }
 }
 
-/// Raises the kept uplift `rate` to the shoulders' `shoulder` rate where it
-/// is the larger (a cell keeps its own rate where that is higher, so a belt's
-/// rate is never added to twice).
+/// Raises the kept uplift `rate` to the shoulders' `shoulder` rate where a
+/// shoulder stands and its rate is the larger (a cell keeps its own rate
+/// where that is higher, so a belt's rate is never added to twice; off
+/// shoulders, a subsiding cell keeps its negative rate).
 pub fn raise_rate(rate: &mut [f32], shoulder: &[f32]) {
     for (r, &s) in rate.iter_mut().zip(shoulder) {
-        if s > *r {
+        if s > 0.0 && s > *r {
             *r = s;
         }
     }
@@ -676,9 +677,9 @@ mod tests {
         // The rate: 1,000 m/Myr at the young footwall crest, in proportion.
         assert!((shoulder_rate_m_myr(&p, 1500.0) - 1000.0).abs() < 1e-9);
         assert!((shoulder_rate_m_myr(&p, 300.0) - 200.0).abs() < 1e-9);
-        let mut rate = vec![-50.0f32, 10.0, 2000.0];
-        raise_rate(&mut rate, &[0.0, 100.0, 1000.0]);
-        assert_eq!(rate, vec![0.0, 100.0, 2000.0]);
+        let mut rate = vec![-50.0f32, 10.0, 2000.0, -80.0];
+        raise_rate(&mut rate, &[0.0, 100.0, 1000.0, 40.0]);
+        assert_eq!(rate, vec![-50.0, 100.0, 2000.0, 40.0]);
         // The section: shoulders off by default, and on is not legacy.
         let (d, _) = RiftParams::resolve(None).expect("defaults");
         assert!(!d.has_shoulders() && d.is_legacy());
