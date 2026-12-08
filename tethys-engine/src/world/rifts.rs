@@ -107,6 +107,10 @@ pub struct RiftParams {
     /// Rock uplift rate at the crest of a young footwall shoulder, m/Myr;
     /// elsewhere in proportion to the shoulder's height.
     pub shoulder_rate_m_myr: f64,
+    /// A rift-coded patch smaller than this carries no shoulders (a graben
+    /// 25 km wide and one segment long), km2; a flank patch smaller than this
+    /// (a hole in a rift) takes none.
+    pub shoulder_min_rift_km2: f64,
 }
 
 impl Default for RiftParams {
@@ -122,6 +126,7 @@ impl Default for RiftParams {
             shoulder_decay_myr: THERMAL_TAU_MYR,
             shoulder_segment_km: 100.0,
             shoulder_rate_m_myr: 1000.0,
+            shoulder_min_rift_km2: 2500.0,
         }
     }
 }
@@ -169,6 +174,12 @@ impl RiftParams {
                 1000.0,
             ),
             ("shoulder_rate_m_myr", self.shoulder_rate_m_myr, 0.0, 5000.0),
+            (
+                "shoulder_min_rift_km2",
+                self.shoulder_min_rift_km2,
+                0.0,
+                100_000.0,
+            ),
         ];
         for (field, v, lo, hi) in ranges {
             if !(lo..=hi).contains(&v) {
@@ -418,6 +429,44 @@ fn footwall_lattice(salt: u64, n: usize, m: usize, x: f64, z: f64) -> f64 {
     top + fv * (bottom - top)
 }
 
+/// The size of the 4-connected component (wrapped across the `n` x `n`
+/// domain's edges) of `mask` holding each cell, 0 off the mask; found in
+/// row-major order by an explicit stack.
+fn component_sizes(mask: &[bool], n: usize) -> Vec<u32> {
+    let mut label = vec![u32::MAX; n * n];
+    let mut sizes: Vec<u32> = Vec::new();
+    let mut stack = Vec::new();
+    for s in 0..n * n {
+        if !mask[s] || label[s] != u32::MAX {
+            continue;
+        }
+        let id = sizes.len() as u32;
+        label[s] = id;
+        stack.push(s);
+        let mut count = 0u32;
+        while let Some(c) = stack.pop() {
+            count += 1;
+            let (x, z) = (c % n, c / n);
+            for next in [
+                z * n + (x + 1) % n,
+                z * n + (x + n - 1) % n,
+                ((z + 1) % n) * n + x,
+                ((z + n - 1) % n) * n + x,
+            ] {
+                if mask[next] && label[next] == u32::MAX {
+                    label[next] = id;
+                    stack.push(next);
+                }
+            }
+        }
+        sizes.push(count);
+    }
+    label
+        .iter()
+        .map(|&l| if l == u32::MAX { 0 } else { sizes[l as usize] })
+        .collect()
+}
+
 /// The shoulders on the history's domain (`n` x `n`, wrapped), per cell.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ShoulderField {
@@ -436,7 +485,9 @@ pub struct ShoulderField {
 /// The shoulders of every continental rift of `h` (the module's rule):
 /// every continental cell outside the rift code within reach of a rift
 /// cell's edge takes the shoulder of the nearest edge (ties to the lower
-/// cell index). `salt` seeds the footwall lattice.
+/// cell index). Rift patches under `shoulder_min_rift_km2` are not rifts
+/// here, and flank patches under it (holes in a rift) take no shoulder.
+/// `salt` seeds the footwall lattice.
 pub fn shoulder_field(
     h: &crate::stages::tectonics::history::WorldHistory,
     p: &RiftParams,
@@ -446,8 +497,23 @@ pub fn shoulder_field(
     let (n, cell) = (h.n, h.cell_m);
     let present = &h.present;
     let code = EventKind::Rift.code();
-    let rift: Vec<bool> = (0..n * n)
+    let coded: Vec<bool> = (0..n * n)
         .map(|c| present.orogeny_type[c] == code && h.crust_type[c] == CONTINENTAL)
+        .collect();
+    // Rift-coded specks too small to be a rift carry no shoulders and count
+    // as flank; so do flank patches too small to be more than a hole in a
+    // rift (they stay as they are).
+    let min_cells = libm::ceil(p.shoulder_min_rift_km2 * 1e6 / (cell * cell)) as u32;
+    let sizes = component_sizes(&coded, n);
+    let rift: Vec<bool> = (0..n * n)
+        .map(|c| coded[c] && sizes[c] >= min_cells)
+        .collect();
+    let flank: Vec<bool> = (0..n * n)
+        .map(|c| !rift[c] && h.crust_type[c] == CONTINENTAL)
+        .collect();
+    let flank_sizes = component_sizes(&flank, n);
+    let flank: Vec<bool> = (0..n * n)
+        .map(|c| flank[c] && flank_sizes[c] >= min_cells)
         .collect();
     let flex = p.shoulder_flex_km * 1000.0;
     let reach = PI / 2.0 * flex + cell / 2.0;
@@ -476,7 +542,7 @@ pub fn shoulder_field(
                     continue;
                 }
                 let t = wrap(ez + dz) * n + wrap(ex + dx);
-                if rift[t] || h.crust_type[t] != CONTINENTAL {
+                if !flank[t] {
                     continue;
                 }
                 if d2 < best[t].0 {
@@ -752,6 +818,52 @@ mod tests {
             let b = footwall_lattice(7, n, m, x + n as f64, z - n as f64);
             assert!((a - b).abs() < 1e-12 && (-1.0..=1.0).contains(&a));
         }
+    }
+
+    #[test]
+    fn specks_of_rift_code_and_holes_in_a_rift_carry_no_shoulders() {
+        use crate::stages::tectonics::history::EventKind;
+        let n = 128;
+        let p = RiftParams {
+            shoulders: Shoulders::On,
+            ..RiftParams::default()
+        };
+        // A lone rift-coded cell and a 3 x 3 patch: under 2,500 km2.
+        let mut h = rift_world(n, 0..0, 2.0);
+        for c in [20 * n + 20, 90 * n + 30] {
+            h.present.orogeny_type[c] = EventKind::Rift.code();
+        }
+        for z in 70..73 {
+            for x in 100..103 {
+                h.present.orogeny_type[z * n + x] = EventKind::Rift.code();
+            }
+        }
+        let f = shoulder_field(&h, &p, 7);
+        assert!(
+            f.height_m.iter().all(|&v| v == 0.0),
+            "a speck made a shoulder"
+        );
+        // A 2 x 2 hole inside a rift band takes none; the band's flanks do.
+        let mut h = rift_world(n, 60..68, 2.0);
+        for z in 50..52 {
+            for x in 62..64 {
+                h.present.orogeny_type[z * n + x] = 0;
+            }
+        }
+        let f = shoulder_field(&h, &p, 7);
+        for z in 50..52 {
+            for x in 62..64 {
+                assert_eq!(f.height_m[z * n + x], 0.0, "the hole at {x}, {z}");
+            }
+        }
+        assert!(f.height_m[50 * n + 59] > 0.0 && f.height_m[50 * n + 68] > 0.0);
+        // Component sizes wrap across the domain's edges.
+        let mut ring = vec![false; 16];
+        for x in [0, 3] {
+            ring[x] = true;
+        }
+        let sizes = component_sizes(&ring, 4);
+        assert_eq!((sizes[0], sizes[3], sizes[1]), (2, 2, 0));
     }
 
     #[test]
