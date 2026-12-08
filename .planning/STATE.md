@@ -1,17 +1,17 @@
 ---
 gsd_state_version: "1.0"
 milestone: v1.0
-current_phase: "02.7"
-current_phase_name: "Thin-sheet belts, plateaus and rifts"
-status: waiting_for_user
-stopped_at: "02.7 plan 08 done (DEC-P25-26): rifts.floor = stretch default under --preset breathe; rifts.shoulders built (off by default; broken-plate flank, footwall/hangingwall 3, 300 + 1,200 exp(-age/62.8 Myr) m, matching kept rate); fifteen worlds: shoulders on 25-36 % of land, land with a moderate rate 17.9 -> 36.4 %, land above 3 km +1.1-2.2 points (9.0-19.7 %, 9/15 in band), relief bar met but 7104 strike-slip 1,558 m, 02.6 gates unchanged, 02.4 rows: slab lows met on 10/15, no slab high, mantle rate 3-16 m/Myr, slow-plate swells 1.57x wider; 02.7 flyover sheet seeds 7401-7412 (shoulders/flyover_sheet_1.jpg, _2.jpg); batch concurrency 4 fastest; 02.7-SHOULDERS.md, 02.7-BELT-WORK.md; waiting for the user (02.7 sign-off)"
-last_updated: "2026-12-08T19:45:00.000Z"
+current_phase: "02.8"
+current_phase_name: "Interiors, foothills, belt edges, islands"
+status: not_started
+stopped_at: "Phase 02.7 complete (DEC-P25-27): signed off on the plan 8 flyover sheets (7401-7412, shoulders on); rifts.shoulders = on is the default under --preset breathe (3b9648d; keys of proportional worlds move, legacy and kinematic do not); the world report gives how high the land stands (median land height, land below 500 m and 1,000 m, uneroded and eroded; 5884bbe, 66df262); the 12 flyover worlds rebuilt at the new default equal plan 8 byte for byte (land median 1.0-1.6 km, below 500 m 14-28 %, below 1,000 m 33-49 %); full gate on 66df262 against bb74e3a passed; 02.7-CLOSEOUT.md; next: plan 02.8, opening with the Streams Reflowing interface spike"
+last_updated: "2026-12-08T23:30:00.000Z"
 last_activity: 2026-12-08
-last_activity_desc: "02.7-08: rifts.floor = stretch default (08718e9); rifts.shoulders (a604335, 52b5263, f8a6601), shoulder audit (5ce1ece), world test (795d162); fifteen worlds and the twelve-seed flyover sheet under the batch rule (concurrency 4); 02.7-SHOULDERS.md, 02.7-BELT-WORK.md"
-state_head: f8a6601
+last_activity_desc: "02.7 close-out (DEC-P25-27): rifts.shoulders default (3b9648d), land-height report line (5884bbe, 66df262), 12 flyover worlds rebuilt and matched, full gate, 02.7-CLOSEOUT.md; ROADMAP, KINEMATIC-REPLAN and PROJECT updated"
+state_head: 66df262
 progress:
   total_phases: 17
-  completed_phases: 5
+  completed_phases: 6
   total_plans: 78
   completed_plans: 78
 milestone_name: POC
@@ -24,9 +24,12 @@ milestone_name: POC
 See: .planning/PROJECT.md (updated 2026-11-21)
 
 **Core value:** Geography first, terrain second: a seed becomes a whole continent whose landforms are consequences of simulated processes, and what the viewer inspects is exactly what Minecraft builds.
-**Current focus:** Phase 02.7: plan 06 (relief cap) done: `relief.cap` built (legacy default), stripe fixes in, pinned toolchain enforced by `scripts/gate.sh`; the cap trims high coasts and little else on the sheet body, tectonic relief stays below the preview's, seeds 2 / 7104 stay at 18 % above 3 km (`02.7-RELIEF.md`); next: the user's flyover and decisions (keep the cap? land-only floor? block-scale value?), then plan 7. Before: plan 05 checks done (DEC-P25-23: sheet body and residual default under the proportional history; stripes are erodibility strips, not grid; audit holds on 1.98.1; the sheet adds land; creation 9.8 min, `.planning/CREATION-TIME.md`; `02.7-05-CHECKS.md`); next: the user reviews, then plan 6 (relief cap). Before: plan 05 complete (DEC-P25-21, 22): belt bodies from the plate-free thin sheet (`belts.body = sheet`, legacy default): the capped walls of the proportional contact rule spread into bodies of 2.8 km at the median in contact, 135 km wide, wider with absorbed convergence; land above 3 km after erosion falls to a median of 12.2 % (six of nine worlds in 5-15 %); young-collision residual and the smaller optional uplift sidecar built (02.7-BODY.md, fresh-seed contact sheet in `body/`); next: the user reviews (default the body? strength 0.25 or 0.2? residual on?), then plan 6 (relief cap). Before: Phase 02.7: plan 04 complete (DEC-P25-19 to 22): the erodibility classes are adopted in the broad pass with the suture fix (sutures in valleys 44 / 34 % against 31 / 23 %), and the pin-back can run in the loop (`loop`) or limited by Airy rebound (`loop_rebound`); both clear most reversed reaches but miss all four bars on seeds 1 and 7104, so `post` stays the default and the loop is retested after plans 5 and 7 (02.7-PINBACK.md); next: the user reviews, then plan 5 (body height). Before: plan 04 first stop: the in-loop pin-back fights the relief limit.
+**Current focus:** Phase 02.8 (Interiors, foothills, belt edges, islands): not started; planning opens with the Streams Reflowing interface spike (ROADMAP Phase 02.8, DEC-P25-24 terms). Phase 02.7 closed 2026-12-08 (DEC-P25-27, `.planning/phases/02.7-thin-sheet-belts/02.7-CLOSEOUT.md`); its carry-forwards are in ROADMAP Phase 02.8 "Carried from 02.7".
 
 ## Current Position
+
+Phase: 02.8 (Interiors, foothills, belt edges, islands) — NOT STARTED; next: plan 02.8, opening with the Streams Reflowing interface spike
+Phase 02.7 (Thin-sheet belts) — COMPLETE 2026-12-08 (DEC-P25-27): signed off on the plan 8 flyover sheets as rendered; `rifts.shoulders = on` default under `--preset breathe` (3b9648d); world report: how high the land stands (5884bbe, 66df262); the 12 flyover worlds rebuilt at the new default equal plan 8's (land median 1,036-1,606 m uneroded, 1,062-1,617 m eroded; below 500 m 14.3-28.2 %; below 1,000 m 32.8-48.8 %); close-out `.planning/phases/02.7-thin-sheet-belts/02.7-CLOSEOUT.md` (final defaults, what passed and what did not, carry-forwards).
 
 Phase: 02.7 (Thin-sheet belts) — plan 08 (rift shoulders, re-measures, flyover) COMPLETE 2026-12-08; waiting for the user (02.7 sign-off)
 Plan 08 read-out: `.planning/phases/02.7-thin-sheet-belts/02.7-SHOULDERS.md`, `02.7-BELT-WORK.md` and `02.7-08-SUMMARY.md` (Task 0: `rifts.floor = stretch` default under the proportional history, keys of those worlds move; Task 1: `rifts.shoulders` (world-only, off): continental cells outside rift patches of 2,500 km2 or more within 63 km of their edge, broken-plate profile (alpha 40 km), crest 300 + 1,200 exp(-age/62.8 Myr) m on the footwall, hangingwall a third, footwall side from a 100 km periodic lattice; kept rate shoulder x 1,000/1,500 m/Myr where larger; old-margin part to 02.8; Task 2: fifteen worlds, shoulders on 25-36 % of land, footwall +552 m p50 beside 0-10 Myr rifts and +183 m beside 60-150 Myr, crest 1.7 km above young floors, moderate-rate land 17.9 -> 36.4 %, none active, land above 3 km 9.0-19.7 % (+1.6 median), relief bar met but 7104 strike-slip 1,558 m, 02.6 gates unchanged, 02.4 rows: slab lows met on 10/15, no slab high, mantle rate 3-16 m/Myr, slow-plate swells 908 vs 580 km; flyover 7401-7412: all exit 0 and pass the 02.6 gates and relief bar, lakes 26-55 (0-5 of 10,000 km2 or more), land above 3 km 7.5-23.0 % (7/12 in band); batch rule: concurrency 4 fastest (54.1 min for 8), 6 swapped heavily, 8 could not finish first; renders in `shoulders/`).
@@ -399,7 +402,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 | Category | Item | Status | Deferred At | Milestone |
 |----------|------|--------|-------------|-----------|
-| Tuning | Known high worlds: seeds 2 and 7104 at about 18 % of land above 3 km (band 5-15 %); sheet strength stays 0.25, 10 of 15 worlds in band accepted (DEC-P25-25) | Post-POC tuning | 2026-12-07 | v1.0 |
+| Tuning | Known high worlds: seeds 2 (19.0 %) and 7104 (19.3 %) of land above 3 km after erosion with shoulders on (band 5-15 %), and 7202 (19.7 %) noted beside them; seed 7104's strike-slip relief of 1,558 m per 10 km (bar 1,500) accepted; sheet strength stays 0.25 (DEC-P25-25, DEC-P25-27) | Post-POC tuning | 2026-12-08 | v1.0 |
+| Tuning | Over-tall plateaus on about a quarter of worlds (7401, 7403, 7410 on the 02.7 sheet: 20.5-23.0 % of land above 3 km); watched in 02.8 against the land-height baseline (02.7-CLOSEOUT.md) | Post-POC tuning | 2026-12-08 | v1.0 |
 | Scope | Compatibility with F&F Terra pack, structures, LOD mods (DEC-D01) | Deferred | 2026-11-18 | v1.0 |
 | Scope | Build height above y 1024 (DEC-D02) | Deferred | 2026-11-18 | v1.0 |
 | Scope | FFM, Fabric, Tauri, MCP server (DEC-D03) | Deferred | 2026-11-18 | v1.0 |
@@ -408,6 +412,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-08T06:10:00.000Z
-Stopped at: Completed 02.7-07-PLAN.md (rift sinking and fill; waiting for the user)
+Last session: 2026-12-08T23:30:00.000Z
+Stopped at: Phase 02.7 closed (02.7-CLOSEOUT.md, DEC-P25-27); next: plan 02.8
 Resume file: None

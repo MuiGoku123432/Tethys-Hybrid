@@ -170,7 +170,8 @@ Needs 02.6 (moving plates), because convergence is the source of belt uplift.
 - **Relict-belt residual uplift with age.**
   - Every belt records when convergence stopped and carries a decaying residual rate (the root's rebound) and resistant rock bands, so Appalachian-type ranges survive.
   - `uplift.rs` already decays the rate with orogeny age to an old-orogen floor. This item audits that floor against the moderate class and gives each belt its age.
-- **Rift shoulders**, if they don't fit 02.7: a few hundred metres persisting on old margins.
+- **Rift shoulders**, if they don't fit 02.7: a few hundred metres persisting on old margins. *02.7 built the young part (`rifts.shoulders`, on by default under `--preset breathe`, DEC-P25-27); the old-margin part moves here: the history keeps no record of rifted margins once the rift has become ocean. Route: a passive coast is continent beside ocean with no trench, and the ocean's age at the coast dates the breakup.*
+- **Carried from the 02.7 close-out (DEC-P25-27, `02.7-CLOSEOUT.md`):** the land-height baseline (median land height, land below 500 m and 1,000 m, land above 3 km on the flyover seeds); over-tall plateaus on about a quarter of worlds (watched here, tuned after the POC); the mantle uplift rate (3-16 against 50-150 m/Myr) and the missing slab-driven high (the user decides whether to restate the rate target).
 - **Record rift stretching in the history (DEC-P25-26):** the history records almost no stretching on rift land (beta 1.00 at the median, 1.02-1.06 at p90), so plan 7's `rifts.floor = stretch` sinking is mostly the thin sheet's spread crust taken back, not recorded extension. Planned beside rift inversion.
 - Alongside the items already planned there: rift inversion, reactivated belts, domes with life cycles (intraplate findings), along-belt variation, fold grain, foothills and passes.
 

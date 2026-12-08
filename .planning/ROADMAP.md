@@ -31,7 +31,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 02.4: Physical engine: layered mantle and subduction** (INSERTED) - Mantle flow solved per depth layer and a semi-analytic subduction model replace swell noise, fixed plumes and the regime rule, on today's history (completed 2026-11-29; three target rows open)
 - [x] **Phase 02.5: Physical engine: lithosphere spike** (INSERTED) - A small measured test of force-balanced plates and a thin viscous sheet; go or no-go on the swap (**no-go 2026-12-02**, DEC-P25-04; parked on `spike/02.5-plate-physics`)
 - [x] **Phase 02.6: Room to breathe** (INSERTED, replanned 2026-12-02, DEC-P25-06) - Kinematic history: plates slow on contact instead of freezing, continents disperse without jamming, the attractors and the cut stop piling land in the middle; measured first, flown after the contact rule and at the end (closed 2026-12-05, DEC-P25-16; 36 of 42 fresh worlds approved; close-out `02.6-CLOSE.md`)
-- [ ] **Phase 02.7: Thin-sheet belts, plateaus and rifts** (INSERTED, replanned 2026-12-02) - The plate-free thin sheet, driven by kinematic plate motion, makes belts, plateaus and rifts instead of fixed zone widths
+- [x] **Phase 02.7: Thin-sheet belts, plateaus and rifts** (INSERTED, replanned 2026-12-02; completed 2026-12-08, DEC-P25-27) - The plate-free thin sheet, driven by kinematic plate motion, makes belts, plateaus and rifts instead of fixed zone widths
 - [ ] **Phase 02.8: Interiors, foothills, belt edges, islands** (INSERTED, replanned 2026-12-02) - Relief inside the 400 m cell, foothills and foreland steps, belt edges as walls, mid-size continental islands and island arcs, passes; carries the old 02.7 goal and baseline
 - [ ] **Phase 02.9: Strength with memory** (INSERTED, optional, replanned 2026-12-02) - Strength that weakens with strain and heals, applied to the sheet
 - *Superseded 2026-12-02 (DEC-P25-06):* the old 02.6 "Physical engine: history swap", 02.7 "Physical engine: belts, foothills and old ranges" and 02.8 "Physical engine: lithosphere with memory" scopes, kept below under "Superseded scopes" for the record.
@@ -488,14 +488,21 @@ Plans:
 **Goal:** Belts, plateaus and rifts come from the plate-free thin sheet (`tethys-engine/src/stages/sheet/`, carried from the spike) driven by kinematic plate motion at converging and diverging boundaries, instead of fixed zone widths.
 **Requirements**: TBD
 **Depends on:** Phase 02.6 (a sheet driven by frozen plates sees no convergence)
-**Plans:** 0 plans
+**Plans:** 8 plans, complete 2026-12-08 (signed off on the plan 8 flyover sheets, DEC-P25-27; close-out `phases/02.7-thin-sheet-belts/02.7-CLOSEOUT.md`)
 
 **Scope to settle in discuss-phase:** the coupling (kinematic velocities as boundary conditions through the sheet's `Frame`), where weak zones come from (old sutures, rifts), band widths in km, the cost at the default width against DEC-P25-03 with a progress readout if creation runs long, the 02.4 target rows re-measured on moving plates, the WR-02 remainder, and belt width, length and body-height report lines (the old 02.7 belt baseline is the "before").
 
 **Success Criteria** (draft): belt bodies wider and higher than the old 02.7 baseline on the three seeds; plateaus and rifts appear without rules naming them; pins, ENG-08 and the creation bar hold; three-seed before/after flyover judged on the five rules (human gate).
 
 Plans:
-- [ ] TBD (run /gsd-plan-phase 02.7 to break down)
+- [x] 02.7-01-PLAN.md - The uplift report
+- [x] 02.7-02-PLAN.md - The coarse erosion preview
+- [x] 02.7-03-PLAN.md - Erodibility audit, classes by setting, and preview what-ifs
+- [x] 02.7-04-PLAN.md - The pin-back in the loop, and the erodibility classes adopted
+- [x] 02.7-05-PLAN.md - Belt bodies from the thin sheet
+- [x] 02.7-06-PLAN.md - The relief cap
+- [x] 02.7-07-PLAN.md - Rift sinking and fill
+- [x] 02.7-08-PLAN.md - Rift shoulders, re-measures and the 02.7 flyover sheet
 
 ### Phase 02.8: Interiors, foothills, belt edges, islands (INSERTED, replanned 2026-12-02)
 
@@ -520,6 +527,14 @@ Plans:
 **Plans:** 0 plans
 
 **Carried from 02.6 (DEC-P25-11):** the 02.6 stranded-terrane weld turns small pieces into coast, not islands, so mid-size continental islands (V28.009) need their own source here (for example rifted slivers that stay offshore).
+
+**Carried from 02.7 (DEC-P25-27; details in `phases/02.7-thin-sheet-belts/02.7-CLOSEOUT.md`):**
+- *How high the land stands.* The close-out's land-height table (median land height, land below 500 m and 1,000 m, land above 3 km, uneroded and after the erosion preview, flyover seeds 7401-7412) is the baseline 02.8's block-scale and foothill work is measured against.
+- *Over-tall plateaus* on about a quarter of worlds (7401, 7403 and 7410 on the sign-off sheet): watched here against that baseline; the tuning levers (sheet strength, the shoulders' young crest) wait for post-POC tuning with the known high worlds.
+- *Old-margin rift shoulders* (a few hundred metres persisting on old rifted margins whose rift code is gone). Route: a passive coast is continent beside ocean with no trench, and the ocean's age at the coast dates the breakup.
+- *Record rift stretching in the history*, beside rift inversion (DEC-P25-26).
+- *The 02.4 rows still open:* the mantle uplift rate is 3-16 m/Myr against the 50-150 target, and there is still no slab-driven high; the user decides whether to restate the rate target for this model.
+- Already logged for this phase: mid-size islands, localized interior uplift (DEC-P25-22), rift inversion. The inland-sea floor colour (02.6 close) is judged at this phase's flyover.
 
 **Success Criteria** (draft): the superseded 02.7 criteria 1, 4, 5 and 6 (block-scale roughness, passes, old worn belt and domed upland, islands against the kinematic baseline), pins and ENG-08, and a three-seed before/after flyover judged on the five rules (human gate).
 
@@ -716,7 +731,7 @@ Phases execute in numeric order: 1 → 1.1 → 1.2 → 2 → 2.1 → 2.2 → 2.2
 | 02.4. Physical Engine: Layered Mantle and Subduction (INSERTED) | 5/5 | Complete    | 2026-11-29 |
 | 02.5. Physical Engine: Lithosphere Spike (INSERTED) | 7/9 (08 partial, 09 go/no-go only) | Closed: no-go | 2026-12-02 |
 | 02.6. Room to Breathe (INSERTED) | 0/1+ | Planned (measure step running) | - |
-| 02.7. Thin-sheet Belts, Plateaus and Rifts (INSERTED) | 0/TBD | Not started | - |
+| 02.7. Thin-sheet Belts, Plateaus and Rifts (INSERTED) | 8/8 | Complete    | 2026-12-08 |
 | 02.8. Interiors, Foothills, Belt Edges, Islands (INSERTED) | 0/TBD | Not started | - |
 | 02.9. Strength with Memory (INSERTED, optional) | 0/TBD | Not started | - |
 | 3. Rivers Drain the Continent | 0/TBD | Not started | - |
