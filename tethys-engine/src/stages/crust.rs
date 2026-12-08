@@ -1350,8 +1350,8 @@ pub(crate) struct BroadCrustInputs<'a> {
     pub taper: &'a [f32],
     /// Under `rifts.floor = stretch` (plan 02.7-07, `world::rifts`): the
     /// air-loaded change the stretching model makes to the rift floors, m
-    /// (`world::rifts::floor_adjust_m`, 0 off rifts), added to the isostatic
-    /// elevation before the sea correction like the dynamic topography, and
+    /// (`world::rifts::floor_adjust_m`, 0 off rifts), added after the swells
+    /// and the platform plateau lift and before the enclosed-water rule, and
     /// the rift basins' fill time, Myr (`fill_rift_basins`). `None` draws
     /// today's floors, bit for bit.
     pub rift_floor: Option<(Vec<f32>, f64)>,
@@ -1841,13 +1841,6 @@ pub(crate) fn broad_crust(
                 }
                 None => (air, air_flexed),
             };
-            let (air, air_flexed) = match &t.rift_floor {
-                Some((floor, _)) => {
-                    let d = share * f64::from(floor[i]);
-                    (air + d, air_flexed + d)
-                }
-                None => (air, air_flexed),
-            };
             let flexed = water_loaded(air_flexed);
             let e = if correction < 0.0 {
                 let filled = flexed.max(water_loaded(air).min(FORELAND_PLAIN_M));
@@ -1964,6 +1957,21 @@ pub(crate) fn broad_crust(
         },
     );
     drop(before);
+    // Plan 02.7-07: the rift floor after the swells and the platform plateau
+    // lift, so neither fills back the trough it makes (a rift cuts the
+    // plateau it crosses), air-loaded: a cell under water is unloaded first
+    // and loaded again. Faded by the border band like the rest of the field;
+    // cells it does not touch keep their bits.
+    if let Some((floor, _)) = &t.rift_floor {
+        for ((e, &d), &fade) in elevation.iter_mut().zip(floor).zip(t.taper) {
+            if d == 0.0 {
+                continue;
+            }
+            let v = f64::from(*e);
+            let air = if v < 0.0 { v / WATER } else { v };
+            *e = water_loaded(air + f64::from(d) * (1.0 - f64::from(fade))) as f32;
+        }
+    }
     let rift: Vec<bool> = t.orogeny_type.iter().map(|&o| o == OROGENY_RIFT).collect();
     let causes: [(&[bool], u8); 3] = [
         (&rift, LOW_CAUSE_RIFT),
