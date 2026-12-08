@@ -21,7 +21,9 @@
 //! stands higher than Airy by the thermal subsidence still to come.
 //!
 //! **The setting** (`rifts.floor`, world-only, [`RiftParams`]): `legacy` (the
-//! default on every world) leaves today's floors; `stretch` gives every
+//! default on legacy and kinematic worlds) leaves today's floors; `stretch`
+//! (the default under the proportional history, `--preset breathe`,
+//! DEC-P25-26: [`section_in_force`]) gives every
 //! continental rift cell the floor of [`floor_adjust_m`]: Airy on the
 //! history's own crust before stretching (`t beta`, `beta` from the history's
 //! extension, [`beta_of`]) less `S_i` and `S_t(age)`, against the crust the
@@ -66,7 +68,8 @@ pub enum FloorRule {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct RiftParams {
-    /// `legacy` (the default on every world) or `stretch`.
+    /// `legacy` (the default on legacy and kinematic worlds) or `stretch`
+    /// (the default under the proportional history: [`section_in_force`]).
     pub floor: FloorRule,
     /// E-folding time of a rift basin's fill toward its spill point, Myr
     /// (the crust stage's rift-lake fill time, 60 Myr).
@@ -108,6 +111,33 @@ impl RiftParams {
         }
         Ok(())
     }
+}
+
+/// The section as it is in force for `history`: under the proportional
+/// history (`--preset breathe`) a section that does not name `floor` takes
+/// `stretch` (DEC-P25-26), written into the section before it is resolved,
+/// so the world key moves to that of `rifts.floor = stretch` spelled out; a
+/// named value stays, so `--set rifts.floor=legacy` gives back today's floors
+/// and key. Legacy and kinematic worlds keep the section as given (legacy by
+/// default).
+pub fn section_in_force(
+    section: Option<&serde_json::Value>,
+    history: &crate::stages::tectonics::HistoryParams,
+) -> Option<serde_json::Value> {
+    use crate::stages::tectonics::Contact;
+    let mut section = section.cloned();
+    if history.contact == Contact::Proportional {
+        match &mut section {
+            None => section = Some(serde_json::json!({ "floor": "stretch" })),
+            Some(serde_json::Value::Object(map)) if !map.contains_key("floor") => {
+                map.insert("floor".to_owned(), serde_json::json!("stretch"));
+            }
+            // A section naming the floor, or not an object (refused when it
+            // is resolved), stays as given.
+            Some(_) => {}
+        }
+    }
+    section
 }
 
 /// Thickness of the lithosphere before stretching, m (McKenzie 1978).

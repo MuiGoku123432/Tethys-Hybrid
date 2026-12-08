@@ -148,10 +148,12 @@ impl WorldConfig {
             broad.belts_bytes = belts_bytes;
         }
         broad.belts = belt_params;
-        // Plan 02.7-07: the rift floors, legacy by default on every world;
-        // hashed only when not legacy.
-        let (rift_params, rifts_bytes) =
-            rifts::RiftParams::resolve(overrides.section(rifts::RIFTS_SECTION))?;
+        // Plan 02.7-07: the rift floors; hashed only when not legacy. Plan
+        // 02.7-08 (DEC-P25-26): `stretch` by default under the proportional
+        // history, legacy otherwise: `rifts::section_in_force`.
+        let rifts_section =
+            rifts::section_in_force(overrides.section(rifts::RIFTS_SECTION), &history);
+        let (rift_params, rifts_bytes) = rifts::RiftParams::resolve(rifts_section.as_ref())?;
         if !rift_params.is_legacy() {
             broad.rifts_bytes = rifts_bytes;
         }
@@ -1508,17 +1510,21 @@ mod tests {
         );
     }
 
-    /// Plan 02.7-07: `rifts.floor` is world-only and legacy by default on
-    /// every world; only a non-legacy floor moves the world key (the
-    /// `broad_rifts` stage), and a bad field is refused.
+    /// Plan 02.7-07: `rifts.floor` is world-only; only a non-legacy floor
+    /// moves the world key (the `broad_rifts` stage), and a bad field is
+    /// refused. Plan 02.7-08 (DEC-P25-26): `stretch` by default under the
+    /// proportional history, with the key of `rifts.floor = stretch` spelled
+    /// out; legacy and kinematic worlds keep it legacy and their keys.
     #[test]
     fn only_the_stretched_rift_floor_moves_the_world_key() {
         let mut prop = Overrides::default();
         prop.set("history.contact", "proportional").expect("valid");
-        let base = WorldConfig::resolve(5, &prop).expect("resolves");
-        assert!(base.broad.rifts.is_legacy() && base.broad.rifts_bytes.is_empty());
+        let default = WorldConfig::resolve(5, &prop).expect("resolves");
+        assert_eq!(default.broad.rifts.floor, rifts::FloorRule::Stretch);
         let mut legacy = prop.clone();
         legacy.set("rifts.floor", "legacy").expect("valid");
+        let base = WorldConfig::resolve(5, &legacy).expect("resolves");
+        assert!(base.broad.rifts.is_legacy() && base.broad.rifts_bytes.is_empty());
         legacy.set("rifts.fill_myr", "30").expect("valid");
         assert_eq!(
             WorldConfig::resolve(5, &legacy).expect("resolves").key(),
@@ -1531,6 +1537,20 @@ mod tests {
         assert!(!s.broad.rifts_bytes.is_empty());
         assert_ne!(s.key(), base.key());
         assert_eq!(s.broad.bytes, base.broad.bytes);
+        // The proportional default is `rifts.floor = stretch` spelled out,
+        // and another rift field keeps it.
+        assert_eq!(default.key(), s.key());
+        assert_eq!(default.broad.rifts_bytes, s.broad.rifts_bytes);
+        let mut fill_only = prop.clone();
+        fill_only.set("rifts.fill_myr", "30").expect("valid");
+        let f = WorldConfig::resolve(5, &fill_only).expect("resolves");
+        assert_eq!(f.broad.rifts.floor, rifts::FloorRule::Stretch);
+        assert_eq!(f.broad.rifts.fill_myr, 30.0);
+        // Kinematic worlds keep the floor legacy.
+        let mut kinematic = Overrides::default();
+        kinematic.set("physical.rules", "kinematic").expect("valid");
+        let kin = WorldConfig::resolve(5, &kinematic).expect("resolves");
+        assert!(kin.broad.rifts.is_legacy() && kin.broad.rifts_bytes.is_empty());
         let mut fill = on.clone();
         fill.set("rifts.fill_myr", "30").expect("valid");
         assert_ne!(
