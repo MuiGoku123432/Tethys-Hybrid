@@ -3,6 +3,7 @@
 mod body_out;
 mod breathe_out;
 mod preview_out;
+mod rifts_out;
 mod serve;
 mod sheet;
 mod uplift_out;
@@ -389,6 +390,13 @@ struct ReportArgs {
     /// `belts.csv` into this directory. Changes no world.
     #[arg(long, requires = "world")]
     body_out: Option<PathBuf>,
+    /// With --world (diagnostic, plan 02.7-07): print the rift audit by rift
+    /// age (rift land share, stretching, crust, the floor at each step,
+    /// against the land around it and the stretching model) and write it as
+    /// `s<seed>_rifts.csv` with the rift age and stretching fields into this
+    /// directory. Changes no world.
+    #[arg(long, requires = "world")]
+    rifts_out: Option<PathBuf>,
     /// With --world (plan 02.7-05): keep the uplift rate, erodibility and
     /// fabric and write them as the `uplift_epochs` sidecar (worlds off the
     /// legacy history only), and print the uplift budget. --uplift-out and

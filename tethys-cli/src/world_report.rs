@@ -156,6 +156,9 @@ fn report(args: &ReportArgs) -> Result<bool, String> {
     if let Some(dir) = &args.body_out {
         crate::body_out::write(&world, args.seed, dir)?;
     }
+    if let Some(dir) = &args.rifts_out {
+        crate::rifts_out::write(&world, args.seed, dir)?;
+    }
     if let Some(dir) = &args.preview_out {
         crate::preview_out::write(
             &world,
