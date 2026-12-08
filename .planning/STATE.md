@@ -388,6 +388,7 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 | Category | Item | Status | Deferred At | Milestone |
 |----------|------|--------|-------------|-----------|
+| Tuning | Known high worlds: seeds 2 and 7104 at about 18 % of land above 3 km (band 5-15 %); sheet strength stays 0.25, 10 of 15 worlds in band accepted (DEC-P25-25) | Post-POC tuning | 2026-12-07 | v1.0 |
 | Scope | Compatibility with F&F Terra pack, structures, LOD mods (DEC-D01) | Deferred | 2026-11-18 | v1.0 |
 | Scope | Build height above y 1024 (DEC-D02) | Deferred | 2026-11-18 | v1.0 |
 | Scope | FFM, Fabric, Tauri, MCP server (DEC-D03) | Deferred | 2026-11-18 | v1.0 |
