@@ -148,6 +148,14 @@ impl WorldConfig {
             broad.belts_bytes = belts_bytes;
         }
         broad.belts = belt_params;
+        // Plan 02.7-07: the rift floors, legacy by default on every world;
+        // hashed only when not legacy.
+        let (rift_params, rifts_bytes) =
+            rifts::RiftParams::resolve(overrides.section(rifts::RIFTS_SECTION))?;
+        if !rift_params.is_legacy() {
+            broad.rifts_bytes = rifts_bytes;
+        }
+        broad.rifts = rift_params;
         Ok(WorldConfig {
             spec: WorldSpec::new(seed, map.geometry()?),
             map_bytes,
@@ -1498,6 +1506,43 @@ mod tests {
                 .resolve_params(Some(&section))
                 .is_err()
         );
+    }
+
+    /// Plan 02.7-07: `rifts.floor` is world-only and legacy by default on
+    /// every world; only a non-legacy floor moves the world key (the
+    /// `broad_rifts` stage), and a bad field is refused.
+    #[test]
+    fn only_the_stretched_rift_floor_moves_the_world_key() {
+        let mut prop = Overrides::default();
+        prop.set("history.contact", "proportional").expect("valid");
+        let base = WorldConfig::resolve(5, &prop).expect("resolves");
+        assert!(base.broad.rifts.is_legacy() && base.broad.rifts_bytes.is_empty());
+        let mut legacy = prop.clone();
+        legacy.set("rifts.floor", "legacy").expect("valid");
+        legacy.set("rifts.fill_myr", "30").expect("valid");
+        assert_eq!(
+            WorldConfig::resolve(5, &legacy).expect("resolves").key(),
+            base.key()
+        );
+        let mut on = prop.clone();
+        on.set("rifts.floor", "stretch").expect("valid");
+        let s = WorldConfig::resolve(5, &on).expect("resolves");
+        assert_eq!(s.broad.rifts.floor, rifts::FloorRule::Stretch);
+        assert!(!s.broad.rifts_bytes.is_empty());
+        assert_ne!(s.key(), base.key());
+        assert_eq!(s.broad.bytes, base.broad.bytes);
+        let mut fill = on.clone();
+        fill.set("rifts.fill_myr", "30").expect("valid");
+        assert_ne!(
+            WorldConfig::resolve(5, &fill).expect("resolves").key(),
+            s.key()
+        );
+        let mut bad = on.clone();
+        bad.set("rifts.fill_myr", "0").expect("valid");
+        assert!(WorldConfig::resolve(5, &bad).is_err());
+        // Legacy worlds keep their key with the section left out.
+        let plain = WorldConfig::resolve(5, &Overrides::default()).expect("resolves");
+        assert!(plain.broad.rifts.is_legacy() && plain.broad.rifts_bytes.is_empty());
     }
 
     const SIDE: u32 = 4;

@@ -49,6 +49,7 @@ use crate::world::cut::{CUT_CODE_VERSION, Crop};
 use crate::world::erodibility::{self, ClassSource, ErodibilityParams, Rule};
 use crate::world::relief_cap::{self, Floor, RELIEF_CAP_CODE_VERSION, ReliefCapParams};
 use crate::world::residual::{self, ResidualParams, Switch};
+use crate::world::rifts::{self, RIFTS_CODE_VERSION, RiftParams};
 use crate::world::seas::{SEAS_CODE_VERSION, SeaParams};
 use crate::world::uplift_epochs::{UPLIFT_SIDECAR, UpliftEpochs};
 use crate::{ENGINE_VERSION, grid::WindowSums};
@@ -184,6 +185,14 @@ pub struct BroadParams {
     /// world key (the `broad_relief_cap` stage) and the broad tiles'
     /// parameter hash only then.
     pub relief_cap_bytes: Vec<u8>,
+    /// The world-only `rifts` section (plan 02.7-07, `world::rifts`): how
+    /// rift floors are drawn. `resolve` leaves it legacy and
+    /// `world::WorldConfig::resolve` sets it.
+    pub rifts: RiftParams,
+    /// Its canonical bytes when it is not legacy, else empty: hashed into
+    /// the world key (the `broad_rifts` stage) and the broad tiles'
+    /// parameter hash only then.
+    pub rifts_bytes: Vec<u8>,
 }
 
 impl BroadParams {
@@ -218,6 +227,8 @@ impl BroadParams {
             belts_bytes: Vec::new(),
             relief_cap: ReliefCapParams::default(),
             relief_cap_bytes: Vec::new(),
+            rifts: RiftParams::default(),
+            rifts_bytes: Vec::new(),
         })
     }
 }
@@ -363,6 +374,12 @@ pub fn broad_pass_tiled(
     let taper: Vec<f32> = map_cells(whole, |x, z| {
         crop.taper(world.geometry.playable_blocks, at.x(x), at.z(z)) as f32
     });
+    // Plan 02.7-07: under `rifts.floor = stretch`, the stretching model's
+    // change to the rift floors on the domain, sampled as the trench depth.
+    let rift_floor = (!p.rifts.is_legacy()).then(|| {
+        let field = rifts::floor_field(h, thickness);
+        (sample(&sampler, &at, whole, &field), p.rifts.fill_myr)
+    });
 
     let (mut elevation, low_cause, mut plateau) = {
         let boundary = codes(&h.boundary_type);
@@ -408,6 +425,7 @@ pub fn broad_pass_tiled(
             dynamic_topography,
             hotspot_sink,
             taper: &taper,
+            rift_floor,
         };
         crust::broad_crust(inputs, &grid, &p.crust, p.seas.inland_floor())
     };
@@ -1392,6 +1410,14 @@ pub fn broad_world_key_with_cut(
             params: &p.relief_cap_bytes,
         });
     }
+    // Plan 02.7-07: a non-legacy `rifts` section, last, for the same reason.
+    if !p.rifts_bytes.is_empty() {
+        stages.push(WorldStageKey {
+            name: "broad_rifts",
+            code_version: RIFTS_CODE_VERSION,
+            params: &p.rifts_bytes,
+        });
+    }
     world_key(world.seed, &world.geometry, world_map_bytes, &stages)
 }
 
@@ -1487,16 +1513,20 @@ pub fn write_broad(
             data: LayerData::F32(broad.plateau.clone()),
         },
     ];
-    let param_hash =
-        if p.seas_bytes.is_empty() && p.belts_bytes.is_empty() && p.relief_cap_bytes.is_empty() {
-            *blake3::hash(&p.bytes).as_bytes()
-        } else {
-            let mut all = p.bytes.clone();
-            all.extend_from_slice(&p.seas_bytes);
-            all.extend_from_slice(&p.belts_bytes);
-            all.extend_from_slice(&p.relief_cap_bytes);
-            *blake3::hash(&all).as_bytes()
-        };
+    let param_hash = if p.seas_bytes.is_empty()
+        && p.belts_bytes.is_empty()
+        && p.relief_cap_bytes.is_empty()
+        && p.rifts_bytes.is_empty()
+    {
+        *blake3::hash(&p.bytes).as_bytes()
+    } else {
+        let mut all = p.bytes.clone();
+        all.extend_from_slice(&p.seas_bytes);
+        all.extend_from_slice(&p.belts_bytes);
+        all.extend_from_slice(&p.relief_cap_bytes);
+        all.extend_from_slice(&p.rifts_bytes);
+        *blake3::hash(&all).as_bytes()
+    };
     let mut tiles = Vec::new();
     let side = spec.tiles_per_side();
     for tz in 0..side {

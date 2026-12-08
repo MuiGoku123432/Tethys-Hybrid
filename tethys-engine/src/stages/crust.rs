@@ -1348,6 +1348,13 @@ pub(crate) struct BroadCrustInputs<'a> {
     /// and never by more than half the ground's height (`track_sink_term`).
     pub hotspot_sink: Option<Vec<f32>>,
     pub taper: &'a [f32],
+    /// Under `rifts.floor = stretch` (plan 02.7-07, `world::rifts`): the
+    /// air-loaded change the stretching model makes to the rift floors, m
+    /// (`world::rifts::floor_adjust_m`, 0 off rifts), added to the isostatic
+    /// elevation before the sea correction like the dynamic topography, and
+    /// the rift basins' fill time, Myr (`fill_rift_basins`). `None` draws
+    /// today's floors, bit for bit.
+    pub rift_floor: Option<(Vec<f32>, f64)>,
 }
 
 /// Seafloor depth below sea level on the world path, metres positive down:
@@ -1834,6 +1841,13 @@ pub(crate) fn broad_crust(
                 }
                 None => (air, air_flexed),
             };
+            let (air, air_flexed) = match &t.rift_floor {
+                Some((floor, _)) => {
+                    let d = share * f64::from(floor[i]);
+                    (air + d, air_flexed + d)
+                }
+                None => (air, air_flexed),
+            };
             let flexed = water_loaded(air_flexed);
             let e = if correction < 0.0 {
                 let filled = flexed.max(water_loaded(air).min(FORELAND_PLAIN_M));
@@ -1957,7 +1971,7 @@ pub(crate) fn broad_crust(
         (&thin, LOW_CAUSE_THIN_CRUST),
     ];
     let sea_cells = (INLAND_SEA_MIN_KM2 * 1e6 / (mpc * mpc)).ceil() as usize;
-    let (low_cause, open_sea) = explain_enclosed_water_with(
+    let (mut low_cause, open_sea) = explain_enclosed_water_with(
         &mut elevation,
         &causes,
         t.orogeny_age,
@@ -1965,6 +1979,18 @@ pub(crate) fn broad_crust(
         0.0,
         sea_cells,
     );
+    if let Some((_, fill_myr)) = &t.rift_floor {
+        let started = crate::timing::now();
+        let raised = fill_rift_basins(
+            &mut elevation,
+            &mut low_cause,
+            &rift,
+            t.orogeny_age,
+            w,
+            *fill_myr,
+        );
+        crate::timing::lap(&format!("broad: rift basin fill ({raised} cells)"), started);
+    }
     drop((rift, foreland, thin));
     let shelf_width = |i: usize| {
         let (x_m, z_m) = (g.centre_m(i % w), g.centre_m(i / w));
@@ -1993,6 +2019,121 @@ pub(crate) fn broad_crust(
         cap_inland_floor(&mut elevation, &low_cause, floor, t.taper);
     }
     (elevation, low_cause, plateau)
+}
+
+/// The tectonic fill of rift basins above sea level (plan 02.7-07,
+/// `rifts.floor = stretch`). A rift basin is a closed depression of the land
+/// surface (`elevation`, `w` x `w`, sea level 0): a 4-connected patch of land
+/// cells lying below the level water would spill out at, found by a priority
+/// flood from the coasts and the grid's edge, at least half of whose cells
+/// carry the rift code. Sediment fills it toward its spill point with its
+/// rift cells' mean age: to the level `floor + (spill - floor)(1 -
+/// exp(-age / fill_myr))`, flat (60 Myr: two thirds full at 60 Myr, 95 % at
+/// 180 Myr; a young rift stays a trough). Cells raised to it take the rift
+/// basin cause (`LOW_CAUSE_RIFT`, the soft fill class). Below sea level the
+/// enclosed-water rule (`explain_enclosed_water_with`) has already set its
+/// lake depth, and open water is untouched: this only raises land. Ties in
+/// the flood break by cell index, so the result does not depend on threads.
+/// Returns the cells raised.
+fn fill_rift_basins(
+    elevation: &mut [f32],
+    low_cause: &mut [u8],
+    rift: &[bool],
+    age_myr: &[f32],
+    w: usize,
+    fill_myr: f64,
+) -> usize {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    let n = elevation.len();
+    if n == 0 {
+        return 0;
+    }
+    let h = n / w;
+    let land = |e: f32| e >= 0.0;
+    let neighbours = |i: usize| {
+        let (x, z) = (i % w, i / w);
+        [
+            (x > 0).then(|| i - 1),
+            (x + 1 < w).then(|| i + 1),
+            (z > 0).then(|| i - w),
+            (z + 1 < h).then(|| i + w),
+        ]
+    };
+    // The spill level of every land cell: the lowest level at which water
+    // standing on it drains to the sea or off the grid.
+    let mut level = elevation.to_vec();
+    let mut done = vec![false; n];
+    let mut heap = BinaryHeap::new();
+    for i in 0..n {
+        if !land(elevation[i]) {
+            done[i] = true;
+            continue;
+        }
+        let ns = neighbours(i);
+        let edge = ns.iter().any(|j| j.is_none_or(|j| !land(elevation[j])));
+        if edge {
+            done[i] = true;
+            // Land levels are at least 0, so their bits order as the values.
+            heap.push(Reverse((elevation[i].to_bits(), i)));
+        }
+    }
+    while let Some(Reverse((bits, i))) = heap.pop() {
+        let at = f32::from_bits(bits);
+        for j in neighbours(i).into_iter().flatten() {
+            if !done[j] {
+                done[j] = true;
+                level[j] = at.max(elevation[j]);
+                heap.push(Reverse((level[j].to_bits(), j)));
+            }
+        }
+    }
+    // Each 4-connected patch of cells below their spill level shares one
+    // level (the flood fills a closed depression flat to its saddle).
+    let mut seen = vec![false; n];
+    let mut stack = Vec::new();
+    let mut cells = Vec::new();
+    let mut raised = 0usize;
+    for start in 0..n {
+        if seen[start] || level[start] <= elevation[start] {
+            continue;
+        }
+        seen[start] = true;
+        stack.push(start);
+        cells.clear();
+        while let Some(i) = stack.pop() {
+            cells.push(i);
+            for j in neighbours(i).into_iter().flatten() {
+                if !seen[j] && level[j] > elevation[j] {
+                    seen[j] = true;
+                    stack.push(j);
+                }
+            }
+        }
+        let rifted: Vec<f64> = cells
+            .iter()
+            .filter(|&&i| rift[i])
+            .map(|&i| f64::from(age_myr[i]).max(0.0))
+            .collect();
+        if 2 * rifted.len() < cells.len() {
+            continue;
+        }
+        let age = rifted.iter().sum::<f64>() / rifted.len() as f64;
+        let spill = f64::from(level[start]);
+        let floor = cells
+            .iter()
+            .map(|&i| f64::from(elevation[i]))
+            .fold(f64::INFINITY, f64::min);
+        let fill = (floor + (spill - floor) * (1.0 - libm::exp(-age / fill_myr))) as f32;
+        for &i in &cells {
+            if elevation[i] < fill {
+                elevation[i] = fill;
+                low_cause[i] = LOW_CAUSE_RIFT;
+                raised += 1;
+            }
+        }
+    }
+    raised
 }
 
 /// Raises every inland-sea cell (`LOW_CAUSE_INLAND_SEA`) of `elevation` to
@@ -2396,6 +2537,67 @@ mod tests {
                 assert_eq!(elevation[i], want, "elevation at ({x},{z})");
             }
         }
+    }
+
+    /// Plan 02.7-07: a closed rift depression above sea level fills toward
+    /// its spill point with its age, flat, and takes the rift basin cause; a
+    /// young one stays a trough; a closed depression without the rift code,
+    /// the plateau and the sea are untouched.
+    #[test]
+    fn rift_basins_fill_toward_their_spill_point_with_age() {
+        let w = 40;
+        let trough = |x: usize, z: usize| (15..25).contains(&x) && (10..30).contains(&z);
+        let base: Vec<f32> = (0..w * w)
+            .map(|i| {
+                let (x, z) = (i % w, i / w);
+                if x < 3 {
+                    -1000.0
+                } else if trough(x, z) {
+                    200.0 + 10.0 * (x as f32 - 20.0).abs()
+                } else if x == 35 && z == 5 {
+                    300.0
+                } else {
+                    500.0
+                }
+            })
+            .collect();
+        let rift: Vec<bool> = (0..w * w).map(|i| trough(i % w, i / w)).collect();
+        let run = |age: f32| {
+            let mut e = base.clone();
+            let mut cause = vec![0u8; w * w];
+            let raised = fill_rift_basins(&mut e, &mut cause, &rift, &vec![age; w * w], w, 60.0);
+            (e, cause, raised)
+        };
+        // Young: the fill level is the floor, nothing moves.
+        let (e, cause, raised) = run(0.0);
+        assert_eq!(raised, 0);
+        assert_eq!(e, base);
+        assert!(cause.iter().all(|&c| c == 0));
+        // 60 Myr: two thirds of the way from the floor (200 m) to the spill
+        // point (the plateau, 500 m), flat.
+        let (e, cause, raised) = run(60.0);
+        let level = 200.0 + 300.0 * (1.0 - libm::exp(-1.0)) as f32;
+        assert!(raised > 0);
+        for i in 0..w * w {
+            let (x, z) = (i % w, i / w);
+            if trough(x, z) && base[i] < level {
+                assert!((e[i] - level).abs() < 1e-3, "({x}, {z}) {}", e[i]);
+                assert_eq!(cause[i], LOW_CAUSE_RIFT);
+            } else {
+                assert_eq!(e[i], base[i], "({x}, {z})");
+                assert_eq!(cause[i], 0);
+            }
+        }
+        // Very old: full to the spill point; the pit without a rift stays.
+        let (e, _, _) = run(1000.0);
+        assert!(
+            rift.iter()
+                .zip(&e)
+                .filter(|&(&r, _)| r)
+                .all(|(_, &v)| (v - 500.0).abs() < 0.01)
+        );
+        assert_eq!(e[5 * w + 35], 300.0);
+        assert!(e[..3].iter().all(|&v| v == -1000.0));
     }
 
     #[test]
@@ -2958,6 +3160,7 @@ mod tests {
                 dynamic_topography: None,
                 hotspot_sink: None,
                 taper: &self.zeros,
+                rift_floor: None,
             };
             let (elevation, low_cause, _) = broad_crust(
                 inputs,
@@ -3313,6 +3516,7 @@ mod tests {
             dynamic_topography: None,
             hotspot_sink: None,
             taper: &quiet.zeros,
+            rift_floor: None,
         };
         let (elevation, low_cause, _) =
             broad_crust(inputs, &grid(cells), &CrustParams::default(), None);
@@ -3366,6 +3570,7 @@ mod tests {
             dynamic_topography: Some(quiet.zeros.clone()),
             hotspot_sink: Some(sink),
             taper: &quiet.zeros,
+            rift_floor: None,
         };
         let (after, _, _) = broad_crust(inputs, &grid(cells), &CrustParams::default(), None);
         let (land, sea) = (mid + 3, mid + 20);

@@ -22,7 +22,78 @@
 
 use std::f64::consts::PI;
 
+use serde::{Deserialize, Serialize};
+
+use crate::params::{ParamError, resolve_section};
 use crate::stages::crust::{RHO_C, RHO_M};
+
+/// The world-only section the rift floor's fields live in.
+pub const RIFTS_SECTION: &str = "rifts";
+/// Code version of the rift floor, its stage entry in the world key.
+pub const RIFTS_CODE_VERSION: u32 = 1;
+
+/// How the broad pass draws rift floors (`rifts.floor`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FloorRule {
+    /// Today's floors, bit for bit: Airy isostasy on the crust the broad pass
+    /// floats, nothing else.
+    #[default]
+    Legacy,
+    /// The stretching model's floor and the tectonic fill (`floor_adjust_m`,
+    /// `stages::crust`'s rift fill).
+    Stretch,
+}
+
+/// The world-only `rifts` section. Its canonical bytes enter the world key
+/// (the `broad_rifts` stage) and the broad tiles' parameter hash only when it
+/// is not legacy, so every legacy key and file stays.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct RiftParams {
+    /// `legacy` (the default on every world) or `stretch`.
+    pub floor: FloorRule,
+    /// E-folding time of a rift basin's fill toward its spill point, Myr
+    /// (the crust stage's rift-lake fill time, 60 Myr).
+    pub fill_myr: f64,
+}
+
+impl Default for RiftParams {
+    fn default() -> Self {
+        Self {
+            floor: FloorRule::Legacy,
+            fill_myr: 60.0,
+        }
+    }
+}
+
+impl RiftParams {
+    /// Whether this is today's floor (the section left out of the key).
+    pub fn is_legacy(&self) -> bool {
+        self.floor == FloorRule::Legacy
+    }
+
+    /// The section `section` over the defaults, checked, with its canonical
+    /// bytes.
+    pub fn resolve(
+        section: Option<&serde_json::Value>,
+    ) -> Result<(RiftParams, Vec<u8>), ParamError> {
+        let (p, bytes): (RiftParams, Vec<u8>) = resolve_section(section, RIFTS_SECTION)?;
+        p.validate()?;
+        Ok((p, bytes))
+    }
+
+    /// Checks the ranges.
+    pub fn validate(&self) -> Result<(), ParamError> {
+        if !(1.0..=1000.0).contains(&self.fill_myr) {
+            return Err(ParamError {
+                field: format!("{RIFTS_SECTION}.fill_myr"),
+                message: format!("must be within 1..=1000, got {}", self.fill_myr),
+            });
+        }
+        Ok(())
+    }
+}
 
 /// Thickness of the lithosphere before stretching, m (McKenzie 1978).
 pub const LITHOSPHERE_M: f64 = 125_000.0;
@@ -55,6 +126,49 @@ pub fn thermal_subsidence_m(beta: f64, age_myr: f64) -> f64 {
     thermal_subsidence_full_m(beta) * (1.0 - libm::exp(-age_myr.max(0.0) / THERMAL_TAU_MYR))
 }
 
+/// The stretching model's floor against the crust the broad pass floats, m
+/// (positive raises): `Airy(t beta) - S_i - S_t(age) - Airy(t_used)`, with
+/// `t` the history's thinned crust (`t beta` the crust before stretching)
+/// and `t_used` the crust the broad pass floats (the thin sheet's, which
+/// may have spread crust into the rift). The reference thickness cancels.
+/// Air-loaded: the crust stage water-loads what falls below sea level.
+pub fn floor_adjust_m(beta: f64, age_myr: f64, t_history_m: f64, t_used_m: f64) -> f64 {
+    let beta = beta.max(1.0);
+    let pre = t_history_m * beta;
+    let airy = (RHO_M - RHO_C) / RHO_M;
+    airy * (pre - t_used_m) - initial_subsidence_m(beta, pre) - thermal_subsidence_m(beta, age_myr)
+}
+
+/// The history's stretching factor of a cell with summed extension
+/// `strain` (negative): `exp(-strain)`, since each thinning step adds
+/// `thinned / before - 1` (`tectonics::rules::thin`), about
+/// `ln(thinned / before)`; 1 where the cell was not extended.
+pub fn beta_of(strain: f64) -> f64 {
+    libm::exp(-strain.min(0.0))
+}
+
+/// `floor_adjust_m` on every continental rift cell of the history's domain
+/// (`n` x `n`), 0 elsewhere: `used` is the crust the broad pass floats.
+pub fn floor_field(h: &crate::stages::tectonics::history::WorldHistory, used: &[f64]) -> Vec<f64> {
+    use crate::stages::tectonics::history::{CONTINENTAL, EventKind};
+    let present = &h.present;
+    let rift = EventKind::Rift.code();
+    (0..h.n * h.n)
+        .map(|c| {
+            if present.orogeny_type[c] == rift && h.crust_type[c] == CONTINENTAL {
+                floor_adjust_m(
+                    beta_of(present.strain[c]),
+                    present.orogeny_age[c],
+                    present.thickness[c],
+                    used[c],
+                )
+            } else {
+                0.0
+            }
+        })
+        .collect()
+}
+
 /// Airy isostasy's subsidence of crust `tc_m` thinned by `beta`: what the
 /// crust stage's floating of the thinned crust already holds, m.
 pub fn airy_subsidence_m(beta: f64, tc_m: f64) -> f64 {
@@ -81,6 +195,42 @@ mod tests {
         // Half the thermal part after tau ln 2.
         let half = thermal_subsidence_m(2.0, THERMAL_TAU_MYR * libm::log(2.0));
         assert!((half - full / 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_floor_follows_the_stretching_and_its_age() {
+        let (t, beta) = (25_000.0, 1.4);
+        // On the history's own crust: a young rift stands higher than Airy by
+        // the thermal subsidence still to come; a very old one is Airy's.
+        let young = floor_adjust_m(beta, 0.0, t, t);
+        assert!(young > 500.0, "{young}");
+        let old = floor_adjust_m(beta, 2000.0, t, t);
+        assert!((young - old - thermal_subsidence_full_m(beta)).abs() < 1.0);
+        assert!(
+            old.abs() < 0.06 * airy_subsidence_m(beta, t * beta),
+            "{old}"
+        );
+        assert!(floor_adjust_m(beta, 30.0, t, t) < young);
+        // Crust the sheet spread into the rift is taken back out.
+        let spread = floor_adjust_m(beta, 30.0, t, t + 5000.0);
+        let airy = (RHO_M - RHO_C) / RHO_M;
+        assert!((floor_adjust_m(beta, 30.0, t, t) - spread - airy * 5000.0).abs() < 1e-6);
+        // Not stretched: only the spread crust moves the floor.
+        assert!(floor_adjust_m(1.0, 10.0, t, t).abs() < 1e-9);
+        assert_eq!(beta_of(0.3), 1.0);
+        assert!((beta_of(-0.5) - libm::exp(0.5)).abs() < 1e-12);
+        let (p, bytes) = RiftParams::resolve(None).expect("defaults resolve");
+        assert!(p.is_legacy() && !bytes.is_empty());
+        let (p, _) = RiftParams::resolve(Some(&serde_json::json!({ "floor": "stretch" })))
+            .expect("stretch resolves");
+        assert_eq!(p.floor, FloorRule::Stretch);
+        for bad in [
+            serde_json::json!({ "fill_myr": 0.0 }),
+            serde_json::json!({ "floor": "sink" }),
+            serde_json::json!({ "depth": 1.0 }),
+        ] {
+            assert!(RiftParams::resolve(Some(&bad)).is_err(), "{bad}");
+        }
     }
 
     #[test]
