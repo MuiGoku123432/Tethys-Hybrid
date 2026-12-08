@@ -1204,7 +1204,7 @@ fn the_stretched_rift_floor_moves_rift_ground_and_the_regions_follow() {
         down / moved.max(1) as f64
     );
     assert!(moved > 0, "the rift floor moved nothing");
-    assert!(filled == 0 || b.low_cause.iter().any(|&c| c == 3));
+    assert!(filled == 0 || b.low_cause.contains(&3));
     // The crust the broad pass floats is untouched: only its elevation moves.
     assert_eq!(a.body_thickness_m, b.body_thickness_m);
     // The regions sample the broad crust: at least one land region moves,
