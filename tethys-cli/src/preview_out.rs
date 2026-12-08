@@ -1346,6 +1346,29 @@ fn densest(input: &PreviewInput, setting: usize) -> Option<(usize, usize)> {
 mod tests {
     use super::*;
 
+    /// The 02.7 close-out: the median and the shares read only land cells,
+    /// with strict thresholds, and the median of an even count is the mean
+    /// of the two middle values.
+    #[test]
+    fn land_heights_read_only_land_with_strict_thresholds() {
+        // Sea cells (false) are deep or high so a leak would show.
+        let h = [
+            -4000.0, 100.0, 499.0, 500.0, 999.0, 9000.0, 1000.0, 2500.0, 3000.0, 3500.0,
+        ];
+        let land = [false, true, true, true, true, false, true, true, true, true];
+        let s = land_heights(&h, &land);
+        // Land: 100, 499, 500, 999, 1000, 2500, 3000, 3500 (eight cells).
+        assert!((s.median_m - 999.5).abs() < 1e-9, "{s:?}");
+        assert!((s.below_500 - 25.0).abs() < 1e-9, "{s:?}");
+        assert!((s.below_1000 - 50.0).abs() < 1e-9, "{s:?}");
+        assert!((s.above_3000 - 12.5).abs() < 1e-9, "{s:?}");
+        // An odd count takes the middle value; no land gives NaN and 0 %.
+        let odd = land_heights(&h[1..4], &land[1..4]);
+        assert_eq!(odd.median_m, 499.0);
+        let none = land_heights(&h, &[false; 10]);
+        assert!(none.median_m.is_nan() && none.below_500 == 0.0 && none.above_3000 == 0.0);
+    }
+
     #[test]
     fn a_what_if_run_is_measured_against_off_over_its_own_interval() {
         let bg = WhatIf {
