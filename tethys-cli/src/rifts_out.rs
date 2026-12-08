@@ -64,11 +64,11 @@ pub fn write(world: &World, seed: u64, dir: &Path) -> Result<RiftAudit, String> 
         "seed,bin,land_cells,rift_land_share,drowned_cells,age_p50,beta_p10,beta_p50,beta_p90,\
          thick_hist_km_p50,thick_body_km_p50,airy_hist_m_p50,airy_body_m_p50,crust_m_p50,\
          height_m_p10,height_m_p50,height_m_p90,around_m_p50,below_around_m_p10,\
-         below_around_m_p50,below_around_m_p90,mckenzie_m_p50\n",
+         below_around_m_p50,below_around_m_p90,mckenzie_m_p50,filled_cells\n",
     );
     for b in &audit.bins {
         println!(
-            "rift audit {}: {:.1} % of rift land ({} cells, {} below sea); beta p10/p50/p90 \
+            "rift audit {}: {:.1} % of rift land ({} cells, {} below sea, {} in a filled basin); beta p10/p50/p90 \
              {:.2}/{:.2}/{:.2}; crust p50 history {:.1} km, body {:.1} km; floor p10/p50/p90, m: \
              Airy history {}, Airy body {}, crust stage {}, height {}; around p50 {:.0} m; height \
              - around {}; McKenzie {}",
@@ -76,6 +76,7 @@ pub fn write(world: &World, seed: u64, dir: &Path) -> Result<RiftAudit, String> 
             100.0 * b.land as f64 / all.land.max(1) as f64,
             b.land,
             b.drowned,
+            b.filled,
             b.beta[0],
             b.beta[1],
             b.beta[2],
@@ -92,7 +93,7 @@ pub fn write(world: &World, seed: u64, dir: &Path) -> Result<RiftAudit, String> 
         writeln!(
             csv,
             "{seed},{},{},{:.4},{},{:.1},{:.3},{:.3},{:.3},{:.2},{:.2},{:.0},{:.0},{:.0},{:.0},\
-             {:.0},{:.0},{:.0},{:.0},{:.0},{:.0},{:.0}",
+             {:.0},{:.0},{:.0},{:.0},{:.0},{:.0},{:.0},{}",
             label(b),
             b.land,
             share(b.land) / 100.0,
@@ -114,6 +115,7 @@ pub fn write(world: &World, seed: u64, dir: &Path) -> Result<RiftAudit, String> 
             b.below_around_m[1],
             b.below_around_m[2],
             b.mckenzie_m[1],
+            b.filled,
         )
         .expect("string");
     }

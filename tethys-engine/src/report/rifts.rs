@@ -57,6 +57,9 @@ pub struct RiftCell {
     /// Mean height of non-rift land within `AROUND_KM`; NaN where none.
     pub around_m: f64,
     pub mckenzie_m: f64,
+    /// Whether most of its broad cells are land in a filled rift basin
+    /// (`low_cause` rift, above sea level: `rifts.floor = stretch`'s fill).
+    pub filled: bool,
 }
 
 /// p10, p50 and p90 of a column over the cells of a bin.
@@ -70,6 +73,8 @@ pub struct RiftBin {
     /// Rift land cells, and rift cells of the square below sea level.
     pub land: usize,
     pub drowned: usize,
+    /// Rift land cells in a filled rift basin.
+    pub filled: usize,
     pub age: Spread,
     pub beta: Spread,
     pub thickness_history_km: Spread,
@@ -169,6 +174,8 @@ pub fn rift_audit(world: &World) -> RiftAudit {
     let nb = geometry.broad_cells() as usize;
     let mut sums = vec![[0.0f64; 2]; m * m];
     let mut count = vec![0u32; m * m];
+    let mut basin = vec![0u32; m * m];
+    const LOW_CAUSE_RIFT: u8 = 3;
     for z in 0..nb {
         let j = ((z as i64 * cb + cb / 2) / COARSE_CELL_BLOCKS) as usize;
         for x in 0..nb {
@@ -179,6 +186,9 @@ pub fn rift_audit(world: &World) -> RiftAudit {
                 s[0] += f64::from(broad.height[b]);
                 s[1] += f64::from(broad.base_elevation[b]);
                 count[j * m + i] += 1;
+                if broad.low_cause[b] == LOW_CAUSE_RIFT && broad.height[b] > 0.0 {
+                    basin[j * m + i] += 1;
+                }
             }
         }
     }
@@ -236,6 +246,7 @@ pub fn rift_audit(world: &World) -> RiftAudit {
             mckenzie_m: airy(pre)
                 - initial_subsidence_m(beta, pre)
                 - thermal_subsidence_m(beta, age),
+            filled: 2 * basin[s] > count[s],
         });
     }
 
@@ -249,6 +260,7 @@ pub fn rift_audit(world: &World) -> RiftAudit {
             age_myr: (lo, hi),
             land: of.len(),
             drowned: drowned_ages.iter().filter(|&&a| a >= lo && a < hi).count(),
+            filled: of.iter().filter(|c| c.filled).count(),
             age: col(&|c| c.age_myr),
             beta: col(&|c| c.beta),
             thickness_history_km: col(&|c| c.thickness_history_m / 1000.0),
