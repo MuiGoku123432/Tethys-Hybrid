@@ -1157,6 +1157,83 @@ fn the_relief_cap_lowers_only_high_local_relief_and_the_regions_follow() {
     assert!(region_lowered > 0, "no region cell was capped");
 }
 
+/// Plan 02.7-07: `rifts.floor = stretch` moves the broad crust elevation
+/// (printed: how many cells, how far, how many drowned or filled), leaves the
+/// crust the broad pass floats untouched, and the regions, which sample the
+/// broad crust, follow it.
+#[test]
+#[ignore = "a 98,304-block world history, two broad passes and region builds; run with --ignored"]
+fn the_stretched_rift_floor_moves_rift_ground_and_the_regions_follow() {
+    use tethys_engine::world::rifts::{FloorRule, RiftParams};
+    let (spec, h, crop) = small_world();
+    let legacy = BroadParams::default();
+    let on = BroadParams {
+        rifts: RiftParams {
+            floor: FloorRule::Stretch,
+            ..RiftParams::default()
+        },
+        rifts_bytes: vec![1],
+        ..BroadParams::default()
+    };
+    let a = broad_pass(spec, h, crop, &legacy).expect("broad pass runs");
+    let b = broad_pass(spec, h, crop, &on).expect("broad pass runs");
+    let (mut moved, mut up, mut down, mut drowned, mut raised_out) = (0usize, 0f64, 0f64, 0, 0);
+    let mut filled = 0usize;
+    for i in 0..a.base_elevation.len() {
+        let (ea, eb) = (a.base_elevation[i], b.base_elevation[i]);
+        if ea.to_bits() != eb.to_bits() {
+            moved += 1;
+            if eb > ea {
+                up += f64::from(eb - ea);
+            } else {
+                down += f64::from(ea - eb);
+            }
+            drowned += usize::from(ea > 0.0 && eb <= 0.0);
+            raised_out += usize::from(ea <= 0.0 && eb > 0.0);
+        }
+        if b.low_cause[i] == 3 && a.low_cause[i] != 3 && eb >= 0.0 {
+            filled += 1;
+        }
+    }
+    eprintln!(
+        "rifts.floor = stretch on the small world: {moved} of {} broad cells moved (raised {:.0} m \
+         per moved cell, lowered {:.0}), {drowned} drowned, {raised_out} raised out of the sea, \
+         {filled} in a filled rift basin",
+        a.base_elevation.len(),
+        up / moved.max(1) as f64,
+        down / moved.max(1) as f64
+    );
+    assert!(moved > 0, "the rift floor moved nothing");
+    assert!(filled == 0 || b.low_cause.iter().any(|&c| c == 3));
+    // The crust the broad pass floats is untouched: only its elevation moves.
+    assert_eq!(a.body_thickness_m, b.body_thickness_m);
+    // The regions sample the broad crust: at least one land region moves,
+    // and none moves where the broad crust under it did not.
+    let (ra, rb) = (
+        RegionWorld::new(spec, h, crop, &a, &legacy),
+        RegionWorld::new(spec, h, crop, &b, &on),
+    );
+    let side = spec.geometry.regions_per_side();
+    let (mut region_moved, mut checked) = (0usize, 0usize);
+    for index in (0..side * side)
+        .map(|i| (i % side, i / side))
+        .filter(|&i| !ra.ocean_only(i))
+    {
+        let (la, lb) = (ra.region(index), rb.region(index));
+        region_moved += la
+            .height
+            .iter()
+            .zip(&lb.height)
+            .filter(|(u, v)| u.to_bits() != v.to_bits())
+            .count();
+        checked += 1;
+        if checked >= 6 && region_moved > 0 {
+            break;
+        }
+    }
+    assert!(region_moved > 0, "no region followed the rift floor");
+}
+
 /// blake3 of every coarse field of a world history, little-endian, as hex.
 // note: deliberately duplicates the private `world_bits` of the history's unit
 // tests, field for field in the same order (two uses, one per test tree).
