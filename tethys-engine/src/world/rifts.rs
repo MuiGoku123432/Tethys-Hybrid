@@ -19,6 +19,20 @@
 //! crust within about 4 % for `beta` up to 3: the crust stage already floats
 //! the thinned crust at that fully cooled level, so a young rift's floor
 //! stands higher than Airy by the thermal subsidence still to come.
+//!
+//! **The setting** (`rifts.floor`, world-only, [`RiftParams`]): `legacy` (the
+//! default on every world) leaves today's floors; `stretch` gives every
+//! continental rift cell the floor of [`floor_adjust_m`]: Airy on the
+//! history's own crust before stretching (`t beta`, `beta` from the history's
+//! extension, [`beta_of`]) less `S_i` and `S_t(age)`, against the crust the
+//! broad pass floats (the thin sheet's, which may have spread crust into the
+//! rift after the history). The crust stage adds it air-loaded before the sea
+//! correction ([`floor_field`], sampled like the trench depth), so a floor
+//! that falls below sea level takes the enclosed-water and inland-sea rules,
+//! and then fills rift basins above sea level toward their spill point by age
+//! (`stages::crust`'s rift fill, `fill_myr`): a tectonic rule standing in for
+//! sediment supply until Phase 3. The section's canonical bytes enter the
+//! world key (the `broad_rifts` stage) only when it is not legacy.
 
 use std::f64::consts::PI;
 
