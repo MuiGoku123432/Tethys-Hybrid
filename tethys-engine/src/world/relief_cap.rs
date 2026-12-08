@@ -11,7 +11,8 @@
 //! resolve the rest. Their canonical bytes enter the world key (the
 //! `broad_relief_cap` stage) and the broad tiles' parameter hash only when
 //! `relief.cap` is not `legacy`, so every legacy key and file stays; the
-//! default is `legacy` on every world.
+//! default is `on` under the proportional history and `legacy` elsewhere
+//! (below).
 //!
 //! The rule (`relief.cap = on`), on the broad pass's height (after uplift's
 //! folds, relief's age smoothing and noise):
@@ -19,15 +20,26 @@
 //!   passes whose full width at half maximum is `cap_body_m` (40 km, the
 //!   preview's pin-back body, `world::preview::smooth_box_cells`).
 //! - **Local relief above the body:** the surface minus the body. Its floor is
-//!   the least of it over the `cap_window_m` window around each cell (10 km,
-//!   the preview's relief window, `erosion::window_cells`), so the floor
-//!   follows the body's slope and the body's own rise is never counted.
+//!   the least of it over the land cells of the `cap_window_m` window around
+//!   each cell (10 km, the preview's relief window, `erosion::window_cells`),
+//!   so the floor follows the body's slope and the body's own rise is never
+//!   counted.
+//! - **Land only (plan 02.7-07, DEC-P25-25):** the sea is never the floor. A
+//!   window with land on one side of a coast takes its floor from that land
+//!   alone, so a high coast (a cliffed active margin) stands only as high
+//!   above the floor as its own lowest land in the window, and is not cut
+//!   back toward sea level. A window with no land at all has nothing to cap;
+//!   its floor level is set `cap_relief_m` above the body, so wherever the
+//!   floor level's B-spline reads it (only for windows narrower than the
+//!   spline's reach, about 5 km at the default grid) it can only raise the
+//!   level and lower less. At the default 10 km window no land cell reads
+//!   such a window.
 //! - **The floor level** `body + floor` is computed on a grid of
 //!   [`FLOOR_FACTOR`] x [`FLOOR_FACTOR`] broad cells (1.6 km at the 800 m broad
-//!   cell: the body from their mean, the floor from their lowest cell) and
-//!   kept as the `relief_cap_floor` world sidecar, so the broad tiles and the
-//!   regions (400 m) cap against the same level, sampled by the cubic B-spline
-//!   at their own cells.
+//!   cell: the body from their mean, the floor from their lowest land cell)
+//!   and kept as the `relief_cap_floor` world sidecar, so the broad tiles and
+//!   the regions (400 m) cap against the same level, sampled by the cubic
+//!   B-spline at their own cells.
 //! - **The cap:** a land cell's height above the floor level, x, passes
 //!   untouched up to the knee `cap_knee_m` (1,000 m); above it the surplus is
 //!   removed smoothly, `knee + (cap - knee) tanh((x - knee) / (cap - knee))`,
@@ -49,6 +61,11 @@
 //! Output is the same for any thread count: the body's sums are exact
 //! (`grid::exact_box_sum`), the minimum is exact, and every cell is capped on
 //! its own.
+//!
+//! **Default:** `on` under the proportional history (`--preset breathe`,
+//! DEC-P25-25; [`section_in_force`]), written into the section before it is
+//! resolved, so those worlds take the key of `relief.cap = on` spelled out;
+//! `legacy` on legacy and kinematic worlds, whose keys stay.
 
 use serde::{Deserialize, Serialize};
 
@@ -69,8 +86,9 @@ pub const CAP_FIELDS: [&str; 5] = [
     "cap_body_m",
     "cap_knee_m",
 ];
-/// Code version of the cap, its stage entry in the world key.
-pub const RELIEF_CAP_CODE_VERSION: u32 = 1;
+/// Code version of the cap, its stage entry in the world key (2: the floor
+/// over land only, plan 02.7-07).
+pub const RELIEF_CAP_CODE_VERSION: u32 = 2;
 /// Name of the floor level's world sidecar.
 pub const RELIEF_CAP_SIDECAR: &str = "relief_cap_floor";
 /// Broad cells a side per cell of the floor grid.
@@ -79,6 +97,33 @@ pub const FLOOR_FACTOR: usize = 2;
 const BODY_PASSES: usize = 3;
 /// Layout version of the sidecar's payload.
 const SIDECAR_LAYOUT: u32 = 1;
+
+/// The cap's fields as they are in force for `history`: under the
+/// proportional history (`--preset breathe`) a section that does not name
+/// `cap` takes `on` (DEC-P25-25), written into the section before it is
+/// resolved, so the world key moves to that of `relief.cap = on` spelled
+/// out; a named value stays, so `--set relief.cap=legacy` gives back the
+/// uncapped height and key. Legacy and kinematic worlds keep the fields as
+/// given (legacy by default).
+pub fn section_in_force(
+    fields: Option<&serde_json::Value>,
+    history: &crate::stages::tectonics::HistoryParams,
+) -> Option<serde_json::Value> {
+    use crate::stages::tectonics::Contact;
+    let mut fields = fields.cloned();
+    if history.contact == Contact::Proportional {
+        match &mut fields {
+            None => fields = Some(serde_json::json!({ "cap": "on" })),
+            Some(serde_json::Value::Object(map)) if !map.contains_key("cap") => {
+                map.insert("cap".to_owned(), serde_json::json!("on"));
+            }
+            // Fields naming the cap, or not an object (refused when they are
+            // resolved), stay as given.
+            Some(_) => {}
+        }
+    }
+    fields
+}
 
 /// Whether the tectonic height's local relief is capped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -302,6 +347,8 @@ pub fn floor_of(height: &[f32], cells: usize, mpc: f64, sea: f32, p: &ReliefCapP
     let (blocks, body) = blocks_and_body(height, cells, mpc, sea, p);
     let side = cells.div_ceil(FLOOR_FACTOR);
     let spacing = mpc * FLOOR_FACTOR as f64;
+    // A floor cell with no land holds infinity, so only land is ever the
+    // floor of a window.
     let above: Vec<f64> = blocks.iter().zip(&body).map(|(b, &m)| b.1 - m).collect();
     let window = erosion::window_cells(p.cap_window_m, spacing) / 2;
     let floor = box_min(&above, side, window);
@@ -311,7 +358,11 @@ pub fn floor_of(height: &[f32], cells: usize, mpc: f64, sea: f32, p: &ReliefCapP
         values: body
             .iter()
             .zip(&floor)
-            .map(|(&b, &m)| (b + m) as f32)
+            .map(|(&b, &m)| {
+                // A window with no land: nothing to cap (the module's rule).
+                let m = if m.is_finite() { m } else { p.cap_relief_m };
+                (b + m) as f32
+            })
             .collect(),
     }
 }
@@ -327,9 +378,10 @@ pub fn body_of(height: &[f32], cells: usize, mpc: f64, sea: f32, p: &ReliefCapPa
     }
 }
 
-/// The mean and lowest surface (land, sea at `sea`) of each floor cell's
-/// broad cells, and the body: the means smoothed by `BODY_PASSES` box
-/// passes whose full width at half maximum is `cap_body_m`.
+/// The mean surface (land, sea at `sea`) and the lowest land (infinity
+/// where none) of each floor cell's broad cells, and the body: the means
+/// smoothed by `BODY_PASSES` box passes whose full width at half maximum is
+/// `cap_body_m`.
 fn blocks_and_body(
     height: &[f32],
     cells: usize,
@@ -340,7 +392,7 @@ fn blocks_and_body(
     let f = FLOOR_FACTOR;
     let side = cells.div_ceil(f);
     let surface = |x: usize, z: usize| f64::from(height[z * cells + x].max(sea));
-    // Mean and lowest surface of each floor cell's broad cells.
+    // Mean surface and lowest land of each floor cell's broad cells.
     let blocks = par::map_ranges(side, |range| {
         let mut out = Vec::with_capacity(range.len() * side);
         for bz in range {
@@ -350,7 +402,9 @@ fn blocks_and_body(
                     for x in bx * f..((bx + 1) * f).min(cells) {
                         let s = surface(x, z);
                         sum += s;
-                        low = low.min(s);
+                        if height[z * cells + x] > sea {
+                            low = low.min(s);
+                        }
                         n += 1;
                     }
                 }
@@ -598,6 +652,66 @@ mod tests {
         // Far above: just under the cap.
         let v = capped(9000.0, 1000.0, 0.0, &p);
         assert!(v > 2499.0 && v <= 2500.0, "{v}");
+    }
+
+    /// Plan 02.7-07 (DEC-P25-25): the floor is taken over land only. A
+    /// plateau 2.5 km high meeting deep sea in a cliff keeps its coast bit
+    /// for bit (with the sea as floor the rim stood 2.5 km above it and was
+    /// cut); a spike far inland on the same plateau is still lowered. Every
+    /// floor value is finite, also over the open sea.
+    #[test]
+    fn a_high_coast_is_not_cut_and_an_inland_spike_still_is() {
+        let cells = 256;
+        let p = on();
+        let coast_x = 64usize;
+        let (sx, sz) = (190.0f64, 128.0f64);
+        let height: Vec<f32> = (0..cells * cells)
+            .map(|i| {
+                let (x, z) = ((i % cells) as f64, (i / cells) as f64);
+                if (x as usize) < coast_x {
+                    return -2000.0;
+                }
+                let r2 = ((x - sx) * (x - sx) + (z - sz) * (z - sz)) * MPC * MPC;
+                (2500.0 + 3000.0 * libm::exp(-0.5 * r2 / (1500.0 * 1500.0))) as f32
+            })
+            .collect();
+        let floor = floor_of(&height, cells, MPC, 0.0, &p);
+        assert!(floor.values.iter().all(|v| v.is_finite()));
+        let mut capped_h = height.clone();
+        let lost = cap_broad(&mut capped_h, cells, &floor, 0.0, &p);
+        // The coast and the plateau within 20 km of it: untouched.
+        for z in 0..cells {
+            for x in coast_x..coast_x + 25 {
+                let i = z * cells + x;
+                assert_eq!(
+                    capped_h[i].to_bits(),
+                    height[i].to_bits(),
+                    "cell ({x}, {z})"
+                );
+            }
+        }
+        // The spike's top is lowered, to at most the cap above its floor.
+        let top = 128 * cells + 190;
+        assert!(lost[top] > 500.0, "the spike lost {}", lost[top]);
+        assert!(f64::from(capped_h[top]) - floor.at(190.0, 128.0) <= p.cap_relief_m + 1e-3);
+        // The sea is untouched.
+        assert!(lost[..coast_x].iter().all(|&l| l == 0.0));
+
+        // The same cliff with the sea replaced by a beach at sea level (land
+        // whose surface equals plan 6's sea floor at 0 m): the floor drops to
+        // the beach and the rim is cut, as plan 6's rule cut every high coast.
+        let beach: Vec<f32> = height
+            .iter()
+            .map(|&h| if h < 0.0 { 0.5 } else { h })
+            .collect();
+        let floor = floor_of(&beach, cells, MPC, 0.0, &p);
+        let mut cut = beach.clone();
+        let lost = cap_broad(&mut cut, cells, &floor, 0.0, &p);
+        assert!(
+            lost[128 * cells + coast_x] > 300.0,
+            "{}",
+            lost[128 * cells + coast_x]
+        );
     }
 
     #[test]

@@ -105,10 +105,12 @@ impl WorldConfig {
         cut.validate()?;
         // Plan 02.7-06: the relief cap's world-only fields of the `relief`
         // section come out before the broad stages resolve the rest; hashed
-        // only when the cap is on.
+        // only when the cap is on. Plan 02.7-07 (DEC-P25-25): on by default
+        // under the proportional history, `relief_cap::section_in_force`.
         let (stage_overrides, cap_fields) =
             overrides.split_fields(relief_cap::RELIEF_SECTION, &relief_cap::CAP_FIELDS);
         let mut broad = BroadParams::resolve(&stage_overrides)?;
+        let cap_fields = relief_cap::section_in_force(cap_fields.as_ref(), &history);
         let (cap_params, cap_bytes) = relief_cap::ReliefCapParams::resolve(cap_fields.as_ref())?;
         if !cap_params.is_legacy() {
             broad.relief_cap_bytes = cap_bytes;
@@ -1430,20 +1432,24 @@ mod tests {
         assert_eq!(k.broad.residual.collision, Switch::Off);
     }
 
-    /// Plan 02.7-06: `relief.cap` is world-only and legacy by default; only
-    /// `relief.cap = on` moves the world key (the `broad_relief_cap` stage)
-    /// and the rest of the `relief` section still reaches the stage; the
-    /// per-tile relief stage refuses the field.
+    /// Plan 02.7-06: `relief.cap` is world-only; only `relief.cap = on` moves
+    /// the world key (the `broad_relief_cap` stage) and the rest of the
+    /// `relief` section still reaches the stage; the per-tile relief stage
+    /// refuses the field. Plan 02.7-07 (DEC-P25-25): on by default under the
+    /// proportional history, with the key of `relief.cap = on` spelled out;
+    /// legacy and kinematic worlds keep it off and their keys.
     #[test]
     fn only_the_relief_cap_on_moves_the_world_key() {
         use crate::pipeline::Stage;
         let mut prop = Overrides::default();
         prop.set("history.contact", "proportional").expect("valid");
-        let base = WorldConfig::resolve(5, &prop).expect("resolves");
-        assert!(base.broad.relief_cap.is_legacy() && base.broad.relief_cap_bytes.is_empty());
+        let default = WorldConfig::resolve(5, &prop).expect("resolves");
+        assert_eq!(default.broad.relief_cap.cap, relief_cap::Cap::On);
 
         let mut legacy = prop.clone();
         legacy.set("relief.cap", "legacy").expect("valid");
+        let base = WorldConfig::resolve(5, &legacy).expect("resolves");
+        assert!(base.broad.relief_cap.is_legacy() && base.broad.relief_cap_bytes.is_empty());
         legacy.set("relief.cap_knee_m", "900").expect("valid");
         let l = WorldConfig::resolve(5, &legacy).expect("resolves");
         assert!(l.broad.relief_cap_bytes.is_empty());
@@ -1455,6 +1461,22 @@ mod tests {
         assert_eq!(c.broad.relief_cap.cap, relief_cap::Cap::On);
         assert!(!c.broad.relief_cap_bytes.is_empty());
         assert_ne!(c.key(), base.key());
+        // The proportional default is `relief.cap = on` spelled out.
+        assert_eq!(default.key(), c.key());
+        assert_eq!(default.broad.relief_cap_bytes, c.broad.relief_cap_bytes);
+        // Another cap field keeps the default on.
+        let mut knee = prop.clone();
+        knee.set("relief.cap_knee_m", "900").expect("valid");
+        let k = WorldConfig::resolve(5, &knee).expect("resolves");
+        assert_eq!(k.broad.relief_cap.cap, relief_cap::Cap::On);
+        assert_eq!(k.broad.relief_cap.cap_knee_m, 900.0);
+        // Legacy and kinematic worlds keep the cap off and their keys.
+        let plain = WorldConfig::resolve(5, &Overrides::default()).expect("resolves");
+        assert!(plain.broad.relief_cap.is_legacy() && plain.broad.relief_cap_bytes.is_empty());
+        let mut kinematic = Overrides::default();
+        kinematic.set("physical.rules", "kinematic").expect("valid");
+        let kin = WorldConfig::resolve(5, &kinematic).expect("resolves");
+        assert!(kin.broad.relief_cap.is_legacy() && kin.broad.relief_cap_bytes.is_empty());
         // Only the cap's own bytes: the relief stage's section is unchanged.
         assert_eq!(c.broad.bytes, base.broad.bytes);
 
