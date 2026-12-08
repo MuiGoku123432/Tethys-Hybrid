@@ -776,6 +776,57 @@ fn pct(k: usize, of: usize) -> f64 {
     100.0 * k as f64 / of.max(1) as f64
 }
 
+/// How high the land stands on one height field (the 02.7 close-out,
+/// DEC-P25-27), over the cells `land` marks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LandHeights {
+    /// Median height of the land cells, m (the mean of the two middle
+    /// values when the count is even); NaN with no land.
+    median_m: f64,
+    /// Land below 500 m, % of land.
+    below_500: f64,
+    /// Land below 1,000 m, % of land.
+    below_1000: f64,
+    /// Land above 3 km, % of land (DEC-P25-12).
+    above_3000: f64,
+}
+
+/// The heights of `h` on the cells `land` marks: the same land and the same
+/// strict thresholds as the land-above-3-km line.
+fn land_heights(h: &[f32], land: &[bool]) -> LandHeights {
+    let mut v: Vec<f32> = h
+        .iter()
+        .zip(land)
+        .filter(|&(_, &l)| l)
+        .map(|(&x, _)| x)
+        .collect();
+    let all = v.len();
+    let count = |test: &dyn Fn(f32) -> bool| v.iter().filter(|&&x| test(x)).count();
+    let (below_500, below_1000, above_3000) = (
+        pct(count(&|x| x < 500.0), all),
+        pct(count(&|x| x < 1000.0), all),
+        pct(count(&|x| x > 3000.0), all),
+    );
+    let median_m = if all == 0 {
+        f64::NAN
+    } else {
+        let mid = all / 2;
+        let (lower, &mut upper, _) = v.select_nth_unstable_by(mid, f32::total_cmp);
+        if all % 2 == 1 {
+            f64::from(upper)
+        } else {
+            let below = lower.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            0.5 * (f64::from(below) + f64::from(upper))
+        }
+    };
+    LandHeights {
+        median_m,
+        below_500,
+        below_1000,
+        above_3000,
+    }
+}
+
 fn print_audit(a: &Audit, e: &ErodibilityParams, seconds: f64) {
     println!(
         "erodibility: rule {:?}; classes hard {} (cratons, platforms, collision cores), mixed {} \
@@ -940,16 +991,7 @@ fn print_run(
     );
     // Plan 02.7-05 (DEC-P25-12, 21): the share of land above 3 km, judged
     // after erosion.
-    let above = |h: &[f32]| {
-        let (mut hi, mut all) = (0usize, 0usize);
-        for (i, &v) in h.iter().enumerate() {
-            if input.land[i] {
-                all += 1;
-                hi += usize::from(v > 3000.0);
-            }
-        }
-        pct(hi, all)
-    };
+    let above = |h: &[f32]| land_heights(h, &input.land).above_3000;
     println!(
         "preview {label}, land above 3 km: tectonic {:.1} %, preview {:.1} %, the solver's \
          surface before the pin-back {:.1} % of land [land = preview cells whose mean tectonic \
@@ -957,6 +999,19 @@ fn print_run(
         above(&input.height),
         above(&run.height),
         above(&run.eroded)
+    );
+    // The 02.7 close-out (DEC-P25-27): how high the land stands, on the same
+    // land and fields as the line above.
+    let (t, e) = (
+        land_heights(&input.height, &input.land),
+        land_heights(&run.height, &input.land),
+    );
+    println!(
+        "preview {label}, how high the land stands: tectonic median {:.0} m, below 500 m {:.1} \
+         %, below 1,000 m {:.1} %; preview median {:.0} m, below 500 m {:.1} %, below 1,000 m \
+         {:.1} % of land [land as for land above 3 km; tectonic = the uneroded height, preview \
+         = after the erosion preview]",
+        t.median_m, t.below_500, t.below_1000, e.median_m, e.below_500, e.below_1000
     );
     let land = run.all.cells;
     let rows =
