@@ -25,8 +25,9 @@
 //! continental rift cell the floor of [`floor_adjust_m`]: Airy on the
 //! history's own crust before stretching (`t beta`, `beta` from the history's
 //! extension, [`beta_of`]) less `S_i` and `S_t(age)`, against the crust the
-//! broad pass floats (the thin sheet's, which may have spread crust into the
-//! rift after the history). The crust stage adds it air-loaded before the sea
+//! broad pass floats (the thin sheet's): crust the sheet spread into the rift
+//! after the history is taken back out, crust it spread out of a rift cell is
+//! not put back. The crust stage adds it air-loaded before the sea
 //! correction ([`floor_field`], sampled like the trench depth), so a floor
 //! that falls below sea level takes the enclosed-water and inland-sea rules,
 //! and then fills rift basins above sea level toward their spill point by age
@@ -141,16 +142,21 @@ pub fn thermal_subsidence_m(beta: f64, age_myr: f64) -> f64 {
 }
 
 /// The stretching model's floor against the crust the broad pass floats, m
-/// (positive raises): `Airy(t beta) - S_i - S_t(age) - Airy(t_used)`, with
-/// `t` the history's thinned crust (`t beta` the crust before stretching)
-/// and `t_used` the crust the broad pass floats (the thin sheet's, which
-/// may have spread crust into the rift). The reference thickness cancels.
-/// Air-loaded: the crust stage water-loads what falls below sea level.
+/// (positive raises): `Airy(t beta) - S_i - S_t(age) - Airy(max(t_used, t))`,
+/// with `t` the history's thinned crust (`t beta` the crust before
+/// stretching) and `t_used` the crust the broad pass floats (the thin
+/// sheet's). Crust the sheet spread into the rift is taken back out; crust it
+/// spread out of a rift cell is not put back (a rift-coded cell the history
+/// thickened after its rifting, which the sheet then let collapse, keeps the
+/// sheet's height). The reference thickness cancels. Air-loaded: the crust
+/// stage water-loads what falls below sea level.
 pub fn floor_adjust_m(beta: f64, age_myr: f64, t_history_m: f64, t_used_m: f64) -> f64 {
     let beta = beta.max(1.0);
     let pre = t_history_m * beta;
     let airy = (RHO_M - RHO_C) / RHO_M;
-    airy * (pre - t_used_m) - initial_subsidence_m(beta, pre) - thermal_subsidence_m(beta, age_myr)
+    airy * (pre - t_used_m.max(t_history_m))
+        - initial_subsidence_m(beta, pre)
+        - thermal_subsidence_m(beta, age_myr)
 }
 
 /// The history's stretching factor of a cell with summed extension
@@ -229,6 +235,12 @@ mod tests {
         let spread = floor_adjust_m(beta, 30.0, t, t + 5000.0);
         let airy = (RHO_M - RHO_C) / RHO_M;
         assert!((floor_adjust_m(beta, 30.0, t, t) - spread - airy * 5000.0).abs() < 1e-6);
+        // Crust the sheet spread out of a thickened rift cell is not put back.
+        assert_eq!(
+            floor_adjust_m(beta, 30.0, t, t - 8000.0),
+            floor_adjust_m(beta, 30.0, t, t)
+        );
+        assert!(floor_adjust_m(1.0, 10.0, 60_000.0, 41_000.0).abs() < 1e-9);
         // Not stretched: only the spread crust moves the floor.
         assert!(floor_adjust_m(1.0, 10.0, t, t).abs() < 1e-9);
         assert_eq!(beta_of(0.3), 1.0);
