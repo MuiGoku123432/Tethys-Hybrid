@@ -1234,6 +1234,110 @@ fn the_stretched_rift_floor_moves_rift_ground_and_the_regions_follow() {
     assert!(region_moved > 0, "no region followed the rift floor");
 }
 
+/// Plan 02.7-08: `rifts.shoulders = on` raises the broad crust elevation on
+/// rift flanks (printed: how many cells, how far, how many the water rules
+/// then lowered), by no more than the young footwall crest, leaves the crust
+/// the broad pass floats untouched, raises the kept rate (never lowers it),
+/// and the regions follow.
+#[test]
+#[ignore = "a 98,304-block world history, two broad passes and region builds; run with --ignored"]
+fn rift_shoulders_raise_the_flanks_and_their_kept_rate_and_the_regions_follow() {
+    use tethys_engine::world::rifts::{RiftParams, Shoulders};
+    use tethys_engine::world::uplift_epochs::UpliftEpochs;
+    let (spec, h, crop) = small_world();
+    let legacy = BroadParams {
+        keep_uplift: true,
+        ..BroadParams::default()
+    };
+    let on = BroadParams {
+        rifts: RiftParams {
+            shoulders: Shoulders::On,
+            ..RiftParams::default()
+        },
+        rifts_bytes: vec![1],
+        ..legacy.clone()
+    };
+    let a = broad_pass(spec, h, crop, &legacy).expect("broad pass runs");
+    let b = broad_pass(spec, h, crop, &on).expect("broad pass runs");
+    let (mut moved, mut up, mut top, mut lowered) = (0usize, 0f64, 0f64, 0usize);
+    // Raised past the young crest: only sea cells a shoulder walled off,
+    // which the enclosed-water rule then fills to a low plain (D-09).
+    let (mut walled, mut walled_land_bad) = (0usize, 0usize);
+    for (&ea, &eb) in a.base_elevation.iter().zip(&b.base_elevation) {
+        if ea.to_bits() != eb.to_bits() {
+            moved += 1;
+            let d = f64::from(eb) - f64::from(ea);
+            up += d.max(0.0);
+            lowered += usize::from(d < -1e-3);
+            if d > 1500.0 + 1.0 {
+                walled += 1;
+                walled_land_bad += usize::from(ea > 0.0);
+            } else {
+                top = top.max(d);
+            }
+        }
+    }
+    let (ra, rb) = (
+        a.uplift
+            .as_ref()
+            .and_then(UpliftEpochs::present)
+            .expect("kept"),
+        b.uplift
+            .as_ref()
+            .and_then(UpliftEpochs::present)
+            .expect("kept"),
+    );
+    let raised_rate = ra[0].iter().zip(&rb[0]).filter(|(x, y)| y > x).count();
+    assert!(
+        ra[0].iter().zip(&rb[0]).all(|(x, y)| y >= x),
+        "a kept rate fell"
+    );
+    // The fabric does not read the ground; the erodibility may (a low margin
+    // lifted out of the margin band is no longer soft).
+    assert!(same_bits(&ra[2], &rb[2]));
+    eprintln!(
+        "rifts.shoulders = on on the small world: {moved} of {} broad cells moved (raised {:.0} m \
+         per moved cell, at most {top:.0} m by a shoulder), {walled} sea cells walled off and \
+         filled by the enclosed-water rule, {lowered} lowered by the water rules; kept rate \
+         raised on {raised_rate} cells",
+        a.base_elevation.len(),
+        up / moved.max(1) as f64
+    );
+    assert!(moved > 0 && raised_rate > 0, "the shoulders moved nothing");
+    assert_eq!(
+        walled_land_bad, 0,
+        "land raised past the young crest (only walled-off sea may be)"
+    );
+    assert!(
+        walled * 100 < moved,
+        "walled-off sea is {walled} of {moved} moved cells"
+    );
+    assert_eq!(a.body_thickness_m, b.body_thickness_m);
+    let (wa, wb) = (
+        RegionWorld::new(spec, h, crop, &a, &legacy),
+        RegionWorld::new(spec, h, crop, &b, &on),
+    );
+    let side = spec.geometry.regions_per_side();
+    let (mut region_moved, mut checked) = (0usize, 0usize);
+    for index in (0..side * side)
+        .map(|i| (i % side, i / side))
+        .filter(|&i| !wa.ocean_only(i))
+    {
+        let (la, lb) = (wa.region(index), wb.region(index));
+        region_moved += la
+            .height
+            .iter()
+            .zip(&lb.height)
+            .filter(|(u, v)| u.to_bits() != v.to_bits())
+            .count();
+        checked += 1;
+        if checked >= 6 && region_moved > 0 {
+            break;
+        }
+    }
+    assert!(region_moved > 0, "no region followed the shoulders");
+}
+
 /// blake3 of every coarse field of a world history, little-endian, as hex.
 // note: deliberately duplicates the private `world_bits` of the history's unit
 // tests, field for field in the same order (two uses, one per test tree).
