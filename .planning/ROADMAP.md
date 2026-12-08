@@ -524,7 +524,7 @@ Plans:
 **Goal:** Land stops reading flat at Minecraft scale and belts rise as walls with foothills in front; mid-size continental islands and continuous island arcs exist; every range can be crossed. Carries the goal, baseline and scope of the superseded 02.7 (block-scale relief, foothills, old worn ranges, gentle uplands, passes, island arcs, mid-size islands, the microcontinent test), now on the kinematic history with the 02.7 sheet.
 **Requirements**: TBD
 **Depends on:** Phase 02.7
-**Plans:** 0 plans
+**Plans:** 3 plans (more to follow)
 
 **Carried from 02.6 (DEC-P25-11):** the 02.6 stranded-terrane weld turns small pieces into coast, not islands, so mid-size continental islands (V28.009) need their own source here (for example rifted slivers that stay offshore).
 
@@ -539,7 +539,16 @@ Plans:
 **Success Criteria** (draft): the superseded 02.7 criteria 1, 4, 5 and 6 (block-scale roughness, passes, old worn belt and domed upland, islands against the kinematic baseline), pins and ENG-08, and a three-seed before/after flyover judged on the five rules (human gate).
 
 Plans:
-- [ ] TBD (run /gsd-plan-phase 02.8 to break down)
+- [ ] 02.8-01-PLAN.md - Streams Reflowing interface spike: one day on a synthetic Y-junction, the three ownership options classified, verdict by DEC-P25-24's pass or fail; stops for the user (the real-terrain smoke test only on the user's word)
+- [ ] 02.8-02-PLAN.md - Measure only: report lines for block-scale roughness, pass crossings, the belt-front profile, landmasses by size with mid-size islands and their offshore gap, arc continuity, domes and old belts; the baseline on seeds 7401-7412 at today's defaults; candidate targets from real-terrain statistics; stops for the user to set targets (alongside plan 1 only in its own worktree)
+- [ ] 02.8-03-PLAN.md - Block-scale relief inside the 400 m cell at `block_height`, behind a world-only `detail` section, with legacy worlds, pins and ENG-08 unchanged; measured on the twelve seeds against plan 2's targets; stops for the user
+
+Later plans (written after plan 2's baseline and your targets):
+- 02.8-04 - Belt fronts and passes: a foreland step where the front profile asks for it; along-strike saddles only if the pass baseline shows belts that cannot be crossed
+- 02.8-05 - Interiors: domes over plumes with life cycles, rift inversion, reactivated and old worn belts, old-margin shoulders, the kept-rate floor if wanted; the mantle uplift-rate row put to the user
+- 02.8-06 - Islands: arc ridges joining the cones, the microcontinent test decision, a mid-size island source only if plan 2's census shows a gap
+- 02.8-07 - Record rift stretching in the history, only if the user asks (DEC-P25-26)
+- 02.8-08 - Re-measure, twelve-seed before and after flyover, full gate and close-out
 
 ### Phase 02.9: Strength with memory (INSERTED, optional, replanned 2026-12-02)
 
