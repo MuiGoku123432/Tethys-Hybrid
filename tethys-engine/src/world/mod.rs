@@ -150,7 +150,8 @@ impl WorldConfig {
         broad.belts = belt_params;
         // Plan 02.7-07: the rift floors; hashed only when not legacy. Plan
         // 02.7-08 (DEC-P25-26): `stretch` by default under the proportional
-        // history, legacy otherwise: `rifts::section_in_force`.
+        // history, legacy otherwise; the shoulders on by default there too
+        // (DEC-P25-27), off otherwise: `rifts::section_in_force`.
         let rifts_section =
             rifts::section_in_force(overrides.section(rifts::RIFTS_SECTION), &history);
         let (rift_params, rifts_bytes) = rifts::RiftParams::resolve(rifts_section.as_ref())?;
@@ -1514,11 +1515,14 @@ mod tests {
     /// moves the world key (the `broad_rifts` stage), and a bad field is
     /// refused. Plan 02.7-08 (DEC-P25-26): `stretch` by default under the
     /// proportional history, with the key of `rifts.floor = stretch` spelled
-    /// out; legacy and kinematic worlds keep it legacy and their keys.
+    /// out; legacy and kinematic worlds keep it legacy and their keys. The
+    /// shoulders are tested apart (on by default under the proportional
+    /// history, DEC-P25-27), so this test names `rifts.shoulders = off`.
     #[test]
     fn only_the_stretched_rift_floor_moves_the_world_key() {
         let mut prop = Overrides::default();
         prop.set("history.contact", "proportional").expect("valid");
+        prop.set("rifts.shoulders", "off").expect("valid");
         let default = WorldConfig::resolve(5, &prop).expect("resolves");
         assert_eq!(default.broad.rifts.floor, rifts::FloorRule::Stretch);
         let mut legacy = prop.clone();
@@ -1546,7 +1550,7 @@ mod tests {
         let f = WorldConfig::resolve(5, &fill_only).expect("resolves");
         assert_eq!(f.broad.rifts.floor, rifts::FloorRule::Stretch);
         assert_eq!(f.broad.rifts.fill_myr, 30.0);
-        // Plan 02.7-08: shoulders are off by default; on, they move the key,
+        // Plan 02.7-08: shoulders named off are off; on, they move the key,
         // with or without the stretched floor.
         assert!(!default.broad.rifts.has_shoulders());
         let mut sh = prop.clone();
@@ -1577,6 +1581,69 @@ mod tests {
         // Legacy worlds keep their key with the section left out.
         let plain = WorldConfig::resolve(5, &Overrides::default()).expect("resolves");
         assert!(plain.broad.rifts.is_legacy() && plain.broad.rifts_bytes.is_empty());
+    }
+
+    /// Plan 02.7 close-out (DEC-P25-27): `rifts.shoulders = on` is the
+    /// default under the proportional history, with the key of
+    /// `rifts.shoulders = on` spelled out (beside the stretched floor);
+    /// `--set rifts.shoulders=off` gives back the flanks and key without
+    /// them, another rift field keeps them, and legacy and kinematic worlds
+    /// keep no shoulders and their keys.
+    #[test]
+    fn rift_shoulders_are_on_by_default_under_the_proportional_history_only() {
+        let mut prop = Overrides::default();
+        prop.set("history.contact", "proportional").expect("valid");
+        let default = WorldConfig::resolve(5, &prop).expect("resolves");
+        assert!(default.broad.rifts.has_shoulders() && default.broad.rifts.stretches());
+        assert!(!default.broad.rifts_bytes.is_empty());
+        // The default is `rifts.shoulders = on` spelled out.
+        let mut on = prop.clone();
+        on.set("rifts.shoulders", "on").expect("valid");
+        let s = WorldConfig::resolve(5, &on).expect("resolves");
+        assert_eq!(default.key(), s.key());
+        assert_eq!(default.broad.rifts_bytes, s.broad.rifts_bytes);
+        assert_eq!(default.broad.bytes, s.broad.bytes);
+        // Named off: no shoulders, the key of plan 8's defaults (the
+        // stretched floor alone).
+        let mut off = prop.clone();
+        off.set("rifts.shoulders", "off").expect("valid");
+        let o = WorldConfig::resolve(5, &off).expect("resolves");
+        assert!(!o.broad.rifts.has_shoulders() && o.broad.rifts.stretches());
+        assert_ne!(o.key(), default.key());
+        let mut floor_only = prop.clone();
+        floor_only.set("rifts.floor", "stretch").expect("valid");
+        floor_only.set("rifts.shoulders", "off").expect("valid");
+        assert_eq!(
+            WorldConfig::resolve(5, &floor_only)
+                .expect("resolves")
+                .key(),
+            o.key()
+        );
+        // Another rift field keeps the shoulders on.
+        let mut fill_only = prop.clone();
+        fill_only.set("rifts.fill_myr", "30").expect("valid");
+        let f = WorldConfig::resolve(5, &fill_only).expect("resolves");
+        assert!(f.broad.rifts.has_shoulders() && f.broad.rifts.stretches());
+        assert_eq!(f.broad.rifts.fill_myr, 30.0);
+        // The floor named legacy keeps the shoulders' default (the two
+        // fields default apart); both named off and legacy is plan 7's
+        // legacy key with the section left out.
+        let mut legacy_floor = prop.clone();
+        legacy_floor.set("rifts.floor", "legacy").expect("valid");
+        let lf = WorldConfig::resolve(5, &legacy_floor).expect("resolves");
+        assert!(lf.broad.rifts.has_shoulders() && !lf.broad.rifts.stretches());
+        legacy_floor.set("rifts.shoulders", "off").expect("valid");
+        let both = WorldConfig::resolve(5, &legacy_floor).expect("resolves");
+        assert!(both.broad.rifts.is_legacy() && both.broad.rifts_bytes.is_empty());
+        // Legacy and kinematic worlds: no shoulders, the section left out of
+        // the key.
+        let plain = WorldConfig::resolve(5, &Overrides::default()).expect("resolves");
+        assert!(!plain.broad.rifts.has_shoulders() && plain.broad.rifts_bytes.is_empty());
+        let mut kinematic = Overrides::default();
+        kinematic.set("physical.rules", "kinematic").expect("valid");
+        let kin = WorldConfig::resolve(5, &kinematic).expect("resolves");
+        assert!(!kin.broad.rifts.has_shoulders() && kin.broad.rifts_bytes.is_empty());
+        assert!(kin.broad.rifts.is_legacy());
     }
 
     const SIDE: u32 = 4;

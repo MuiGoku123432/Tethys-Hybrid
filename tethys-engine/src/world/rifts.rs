@@ -86,8 +86,9 @@ pub struct RiftParams {
     /// E-folding time of a rift basin's fill toward its spill point, Myr
     /// (the crust stage's rift-lake fill time, 60 Myr).
     pub fill_myr: f64,
-    /// Rift shoulders (plan 02.7-08): `off` (the default on every world) or
-    /// `on` ([`shoulder_field`]).
+    /// Rift shoulders (plan 02.7-08): `off` (the default on legacy and
+    /// kinematic worlds) or `on` ([`shoulder_field`]; the default under the
+    /// proportional history, DEC-P25-27: [`section_in_force`]).
     pub shoulders: Shoulders,
     /// Footwall shoulder crest of a rift 0 Myr old, m.
     pub shoulder_young_m: f64,
@@ -204,11 +205,13 @@ impl RiftParams {
 
 /// The section as it is in force for `history`: under the proportional
 /// history (`--preset breathe`) a section that does not name `floor` takes
-/// `stretch` (DEC-P25-26), written into the section before it is resolved,
-/// so the world key moves to that of `rifts.floor = stretch` spelled out; a
-/// named value stays, so `--set rifts.floor=legacy` gives back today's floors
-/// and key. Legacy and kinematic worlds keep the section as given (legacy by
-/// default).
+/// `stretch` (DEC-P25-26) and one that does not name `shoulders` takes `on`
+/// (DEC-P25-27), each written into the section before it is resolved, so the
+/// world key moves to that of `rifts.floor = stretch` and `rifts.shoulders =
+/// on` spelled out; a named value stays, so `--set rifts.floor=legacy` gives
+/// back today's floors and `--set rifts.shoulders=off` today's flanks. Legacy
+/// and kinematic worlds keep the section as given (legacy floors and no
+/// shoulders by default).
 pub fn section_in_force(
     section: Option<&serde_json::Value>,
     history: &crate::stages::tectonics::HistoryParams,
@@ -216,14 +219,15 @@ pub fn section_in_force(
     use crate::stages::tectonics::Contact;
     let mut section = section.cloned();
     if history.contact == Contact::Proportional {
-        match &mut section {
-            None => section = Some(serde_json::json!({ "floor": "stretch" })),
-            Some(serde_json::Value::Object(map)) if !map.contains_key("floor") => {
-                map.insert("floor".to_owned(), serde_json::json!("stretch"));
+        let section = section.get_or_insert_with(|| serde_json::json!({}));
+        // A section that is not an object stays as given (refused when it is
+        // resolved).
+        if let serde_json::Value::Object(map) = section {
+            for (field, value) in [("floor", "stretch"), ("shoulders", "on")] {
+                if !map.contains_key(field) {
+                    map.insert(field.to_owned(), serde_json::json!(value));
+                }
             }
-            // A section naming the floor, or not an object (refused when it
-            // is resolved), stays as given.
-            Some(_) => {}
         }
     }
     section
