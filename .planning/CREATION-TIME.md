@@ -96,3 +96,17 @@ All times in seconds. Defaults since 02.7-05 checks: `belts.body = sheet`, `upli
   +2.2 s), stages the cap and the fixes do not touch, with the machine's load at 5-6 at each start rather than
   1.5-2.8: noise, not cost. Creation stays under the 12-20 min target (9.9-10.3 min).
 - **The thirteen others,** two at a time: 605-710 s (median 675 s).
+
+### 02.7-07: the relief cap over land away from the sea (default) and the rift floors (2026-12-08)
+
+- **The cap**, now on by default under `--preset breathe`: 0.51-0.57 s a world (seeds 1 and 7104 with the defaults;
+  0.40-0.77 s in plan 6), plus its 41 MB `relief_cap_floor` sidecar in the broad files (about 0.65 s). The floor
+  over land away from the sea adds one box minimum on the 1.6 km floor grid, under 0.1 s. Every proportional world
+  now pays it: about 1 s of creation.
+- **`rifts.floor = stretch`** (not a default): the floor field on the 4.8 km domain, its sampling onto the broad grid
+  and the basin fill add about 1-1.5 s to the broad crust stage ("sampling, crust and edifices" 7.5-8.7 s on fourteen worlds (13.3 s on seed 7104, beside the full gate)
+  against 6.9-7.9 s with the defaults); the fill itself, one priority flood over the 800 m broad grid,
+  takes 0.86-1.26 s and raises 63,500-159,000 broad cells a world.
+- **Creation** of the fifteen rift-floor worlds, two at a time and partly beside the full gate: 593-721 s, median 623 s (10.4 min). The
+  rift floors are not visible against the noise of two worlds and a gate sharing the machine.
+- **Not in creation:** the rift audit (`--rifts-out`) takes under 1 s.
