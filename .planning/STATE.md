@@ -28,6 +28,8 @@ See: .planning/PROJECT.md (updated 2026-11-21)
 
 ## Current Position
 
+Phase: 02.8 (Interiors, foothills, belt edges, islands) — plan 01 (Streams Reflowing interface spike) PAUSED 2026-12-09 for a user decision: the pinned jar (SHA-256 matched) carries its author's notice that he never grants permission to decompile, deobfuscate or read it; stopped before any SR code ran (about 6 minutes of the one-day box used); guarded `-Ptethys.srJar` block in `tethys-mod/build.gradle`; read-out `.planning/spikes/003-sr-interface/README.md` (decisions: stop with FAIL on terms grounds, go on as signed off, or a narrower run; contact the author or not). Plan 2 (measure-only lines) running in its own worktree.
+
 Phase: 02.8 (Interiors, foothills, belt edges, islands) — NOT STARTED; next: plan 02.8, opening with the Streams Reflowing interface spike
 Phase 02.7 (Thin-sheet belts) — COMPLETE 2026-12-08 (DEC-P25-27): signed off on the plan 8 flyover sheets as rendered; `rifts.shoulders = on` default under `--preset breathe` (3b9648d); world report: how high the land stands (5884bbe, 66df262); the 12 flyover worlds rebuilt at the new default equal plan 8's (land median 1,036-1,606 m uneroded, 1,062-1,617 m eroded; below 500 m 14.3-28.2 %; below 1,000 m 32.8-48.8 %); close-out `.planning/phases/02.7-thin-sheet-belts/02.7-CLOSEOUT.md` (final defaults, what passed and what did not, carry-forwards).
 
@@ -369,6 +371,7 @@ None yet.
 
 ### Blockers/Concerns
 
+- [Phase 02.8] Spike 003 (Streams Reflowing) paused: the jar's author states he never grants permission to decompile, deobfuscate or read it; user to decide whether the spike goes on, narrows, or ends FAIL on terms grounds (POC stays on Tethys-owned rivers either way)
 - [Phase 2] TerraBlender / Regions Unexplored hooking a Tethys-fed `MultiNoiseBiomeSource` is unverified; spike BIO-01, keep explicit climate-to-biome mapping as fallback
 - [Phase 2] Whether the column function reads map files or in-memory continent data at chunk time is undecided; record the choice in Phase 2
 - [Phase 3] oxscape's erosion path records no lakes and has no coast mask; own code needed. Speed estimates are unmeasured (no (M) data)
