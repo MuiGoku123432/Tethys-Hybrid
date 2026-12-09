@@ -339,10 +339,13 @@ pub fn write(
     }
     // DEC-P25-34: how high the land stands by setting, and its parts.
     crate::land_height::print_by_setting(&input, &input.height, "tectonic");
-    if let Some(r) = runs.iter().find(|r| r.label == format!("{rule} off")) {
+    let off_run = runs.iter().find(|r| r.label == format!("{rule} off"));
+    if let Some(r) = off_run {
         crate::land_height::print_by_setting(&input, &r.preview.height, "preview");
     }
     crate::land_height::print_parts(world, &input);
+    // DEC-P25-35: the means, so the crust budget is visible.
+    crate::land_height::print_means(world, &input, off_run.map(|r| r.preview.height.as_slice()));
     crate::land_height::print_variants(world, overrides, &input, height_variants)?;
     let base = |label: &str| runs.iter().find(|r| r.label == label);
     // Each what-if run against the rule's off run over the same interval.

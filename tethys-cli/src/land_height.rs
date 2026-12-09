@@ -13,7 +13,13 @@
 //! - with `--height-variant NAME:SETS`, the broad pass run again on the same
 //!   history and cut with the extra settings, and the same measures of its
 //!   land beside this world's, with the median change on this world's land
-//!   by setting.
+//!   by setting;
+//! - `land height means, <setting>` and `crust budget` (DEC-P25-35): the mean
+//!   land height and the mean crust thickness under the land (the history's
+//!   and the floated body's) per setting, and the mean continental crust of
+//!   the whole domain before and after the sheet. The sheet moves crust and
+//!   conserves it, so the mean, not the median, is the real budget; each
+//!   variant prints the same means.
 //!
 //! Land, settings and cells are those of the land-above-3-km line: 3.2 km
 //! preview cells whose mean tectonic height is above 0 m, the setting from
@@ -26,6 +32,7 @@ use tethys_engine::params::{COARSE_CELL_BLOCKS, Overrides};
 use tethys_engine::report::uplift::SETTINGS;
 use tethys_engine::stages::broad;
 use tethys_engine::stages::crust::{RHO_C, RHO_M};
+use tethys_engine::stages::tectonics::history::CONTINENTAL;
 use tethys_engine::world::preview::PreviewInput;
 use tethys_engine::world::{World, WorldConfig};
 
@@ -268,6 +275,96 @@ pub fn print_parts(world: &World, input: &PreviewInput) {
     }
 }
 
+/// The mean of `v`; NaN when empty.
+fn mean(v: &[f64]) -> f64 {
+    if v.is_empty() {
+        f64::NAN
+    } else {
+        v.iter().sum::<f64>() / v.len() as f64
+    }
+}
+
+/// The mean of `value` (one per preview cell) over all land, then over each
+/// `SETTINGS` entry's land; NaN for a setting with no land.
+pub fn setting_means(land: &[bool], setting: &[u8], value: &[f64]) -> Vec<f64> {
+    (0..=SETTINGS.len())
+        .map(|s| {
+            let v: Vec<f64> = (0..value.len())
+                .filter(|&i| land[i] && (s == 0 || usize::from(setting[i]) + 1 == s))
+                .map(|i| value[i])
+                .collect();
+            mean(&v)
+        })
+        .collect()
+}
+
+/// The mean continental crust of the whole domain, km, and its cell count:
+/// `thickness` (m) over the cells whose `crust_type` is continental.
+pub fn crust_budget_km(thickness: &[f64], crust_type: &[u8]) -> (f64, usize) {
+    let v: Vec<f64> = thickness
+        .iter()
+        .zip(crust_type)
+        .filter(|&(_, &t)| t == CONTINENTAL)
+        .map(|(&m, _)| m / 1000.0)
+        .collect();
+    (mean(&v), v.len())
+}
+
+/// The floated crust of a broad pass: its body, or the history's present
+/// thickness under the legacy body.
+fn floated<'a>(world: &'a World, body: &'a [f64]) -> &'a [f64] {
+    if body.is_empty() {
+        &world.history.present.thickness
+    } else {
+        body
+    }
+}
+
+/// `thickness` (m) of the coarse cell under each preview cell, km.
+fn sampled_km(thickness: &[f64], coarse: &[usize]) -> Vec<f64> {
+    coarse.iter().map(|&c| thickness[c] / 1000.0).collect()
+}
+
+/// Prints the `land height means` lines and the `crust budget` line
+/// (DEC-P25-35): per setting the mean land height (tectonic, and after the
+/// erosion preview when `preview` is given) and the mean crust under the land,
+/// and the mean continental crust of the whole domain before and after the
+/// sheet.
+pub fn print_means(world: &World, input: &PreviewInput, preview: Option<&[f32]>) {
+    let (side, factor) = (input.grid.width, input.factor);
+    let coarse = coarse_cells(world, side, factor);
+    let history = &world.history.present.thickness;
+    let body = floated(world, &world.broad.body_thickness_m);
+    let (land, setting) = (&input.land, &input.setting);
+    let as_f64 = |h: &[f32]| h.iter().map(|&v| f64::from(v)).collect::<Vec<f64>>();
+    let tectonic = setting_means(land, setting, &as_f64(&input.height));
+    let eroded = preview.map(|p| setting_means(land, setting, &as_f64(p)));
+    let t_hist = setting_means(land, setting, &sampled_km(history, &coarse));
+    let t_body = setting_means(land, setting, &sampled_km(body, &coarse));
+    for (s, name) in names().enumerate() {
+        let after = eroded
+            .as_ref()
+            .map(|e| format!(", {:.0} m after the erosion preview", e[s]))
+            .unwrap_or_default();
+        println!(
+            "land height means, {name}: mean height {:.0} m tectonic{after}; crust mean {:.2} km \
+             in the history, {:.2} km floated (the belt body) [land cells as in the land by \
+             setting line; thickness of the coarse history cell under the centre; means, not \
+             medians: the sheet moves crust without adding or removing any]",
+            tectonic[s], t_hist[s], t_body[s]
+        );
+    }
+    let crust_type = &world.history.crust_type;
+    let (before, cells) = crust_budget_km(history, crust_type);
+    let (after, _) = crust_budget_km(body, crust_type);
+    println!(
+        "crust budget: continental crust mean {before:.3} km in the history, {after:.3} km \
+         floated, change {:+.4} km, over {cells} continental coarse cells of the whole domain \
+         [the sheet conserves crust, so the change is 0 up to rounding; a sink would show here]",
+        after - before
+    );
+}
+
 /// Whether `v` makes the same history and cut as `base`: only the broad
 /// pass may differ.
 fn same_history(base: &WorldConfig, v: &WorldConfig) -> bool {
@@ -292,6 +389,10 @@ pub fn print_variants(
     let apron = (-b.spec.origin / b.spec.cell_blocks) as usize;
     let (side, factor) = (input.grid.width, input.factor);
     let base_land = pct(input.land.iter().filter(|&&l| l).count(), input.land.len());
+    let coarse = coarse_cells(world, side, factor);
+    let crust_type = &world.history.crust_type;
+    let (history_km, _) = crust_budget_km(&world.history.present.thickness, crust_type);
+    let (world_km, _) = crust_budget_km(floated(world, &b.body_thickness_m), crust_type);
     for v in variants {
         let mut o = overrides.clone();
         for (path, raw) in &v.sets {
@@ -322,6 +423,9 @@ pub fn print_variants(
             .map_err(|e| format!("--height-variant {}: {e}", v.name))?;
         let seconds = started.elapsed().as_secs_f64();
         let height = preview_mean(&vb.height, cells, apron, side, factor);
+        let v_body = floated(world, &vb.body_thickness_m);
+        let v_crust = setting_means(&input.land, &input.setting, &sampled_km(v_body, &coarse));
+        let (v_budget, _) = crust_budget_km(v_body, crust_type);
         drop(vb);
         let land: Vec<bool> = height.iter().map(|&h| h > 0.0).collect();
         let own = by_setting(&height, &land, &input.setting);
@@ -369,6 +473,27 @@ pub fn print_variants(
              world's land by setting line; change = the variant's height minus this world's, per \
              cell]",
             v.name
+        );
+        let as_f64 = height.iter().map(|&h| f64::from(h)).collect::<Vec<f64>>();
+        let own_mean = setting_means(&land, &input.setting, &as_f64)[0];
+        let mean_on_base = setting_means(&input.land, &input.setting, &as_f64);
+        let means = names()
+            .enumerate()
+            .map(|(s, name)| {
+                format!(
+                    "{name} mean height {:.0} m, crust mean {:.2} km floated",
+                    mean_on_base[s], v_crust[s]
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        println!(
+            "land height variant {}, means: its own land mean height {own_mean:.0} m; on this \
+             world's land: {means}; continental crust mean {v_budget:.3} km floated (this world \
+             {world_km:.3} km, the history {history_km:.3} km, change from this world {:+.4} km) \
+             [as the land height means and crust budget lines]",
+            v.name,
+            v_budget - world_km
         );
     }
     Ok(())
@@ -426,6 +551,34 @@ mod tests {
             text.starts_with("all land 100.0 % of land, median 1000 m"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn setting_means_average_each_setting_over_its_land_only() {
+        // Settings: 0 collision, 4 craton or platform; one sea cell.
+        let value = [3000.0, 1200.0, 400.0, 800.0, -100.0];
+        let land = [true, true, true, true, false];
+        let setting = [0, 4, 4, 4, 4];
+        let m = setting_means(&land, &setting, &value);
+        assert_eq!(m.len(), SETTINGS.len() + 1);
+        assert!((m[0] - 1350.0).abs() < 1e-9);
+        assert!((m[1] - 3000.0).abs() < 1e-9);
+        assert!((m[5] - 800.0).abs() < 1e-9);
+        // No arc land: no mean.
+        assert!(m[2].is_nan());
+    }
+
+    #[test]
+    fn the_crust_budget_is_the_mean_continental_crust_in_km() {
+        let thickness = [35_000.0, 45_000.0, 7_000.0, 40_000.0];
+        let crust_type = [CONTINENTAL, CONTINENTAL, 0, CONTINENTAL];
+        let (km, cells) = crust_budget_km(&thickness, &crust_type);
+        assert_eq!(cells, 3);
+        assert!((km - 40.0).abs() < 1e-12);
+        // Moving crust between continental cells leaves the budget alone.
+        let moved = [40_000.0, 40_000.0, 7_000.0, 40_000.0];
+        assert!((crust_budget_km(&moved, &crust_type).0 - km).abs() < 1e-12);
+        assert!(crust_budget_km(&[7_000.0], &[0]).0.is_nan());
     }
 
     #[test]
