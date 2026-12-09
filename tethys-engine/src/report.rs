@@ -6,6 +6,7 @@
 pub mod body;
 pub mod breathe;
 pub mod cut_options;
+pub mod islands;
 pub mod rifts;
 pub mod uplift;
 pub mod world;

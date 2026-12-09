@@ -29,6 +29,7 @@ use crate::world::{RegionJobs, World, WorldRegions};
 
 use super::breathe::{AfterCut, BreatheReport, Frame, after_cut, breathe_report};
 use super::components;
+use super::islands::{ArcChain, ArcCone, Landmasses, arc_chains, landmasses};
 use crate::stages::crust::ABYSS_DEPTH_M;
 use crate::world::cut_choice_ranked;
 use crate::world::cut_rule::{CoastRank, CutChoice, CutRule};
@@ -308,7 +309,7 @@ pub struct RangeGrid<'a> {
 /// Principal-axis length (km) of 4-connected `cells` of a `width`-wide grid
 /// of `cell_km` cells: the length of the uniform rectangle with the same
 /// second moments (a cell counts as a square, not a point).
-fn length_km(cells: &[usize], width: usize, cell_km: f64) -> f64 {
+pub(super) fn length_km(cells: &[usize], width: usize, cell_km: f64) -> f64 {
     let m = cells.len() as f64;
     let (mut sx, mut sz, mut sxx, mut szz, mut sxz) = (0.0, 0.0, 0.0, 0.0, 0.0);
     for &c in cells {
@@ -1157,6 +1158,11 @@ pub struct WorldReport {
     /// Share of the playable square above sea level.
     pub land_share: f64,
     pub census: Census,
+    /// The census's landmasses by size, with the mid-size islands (plan
+    /// 02.8-02).
+    pub landmasses: Landmasses,
+    /// The arc chains of the playable square (plan 02.8-02).
+    pub arc_chains: Vec<ArcChain>,
     /// Share of the playable square in each `HYPSOMETRY_EDGES_M` band.
     pub hypsometry: Vec<f64>,
     /// Share of land cells (broad height above `SEA_LEVEL_M`) in each
@@ -1434,7 +1440,7 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
             Some((place(f.at.1, oz)? * n + place(f.at.0, ox)?, f.kind))
         })
         .collect();
-    let (census, continent) = census_labelled(&CensusGrid {
+    let census_grid = CensusGrid {
         w: n,
         h: n,
         cell_blocks: cb,
@@ -1442,7 +1448,28 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
         continental: &continental,
         rifted: &rifted,
         volcanoes: &volcanoes,
-    });
+    };
+    let (census, continent) = census_labelled(&census_grid);
+    // Plan 02.8-02: landmasses by size and the arc chains, beside the census.
+    let landmasses = landmasses(&census_grid);
+    let arc_cones: Vec<ArcCone> = h
+        .features
+        .iter()
+        .filter(|f| f.kind == FeatureKind::Arc)
+        .filter_map(|f| {
+            let place = |at: f64, offset: i64| {
+                let p = wrap_period(at * cell - offset as f64, domain as f64) / cb as f64;
+                (p < n as f64).then_some(p)
+            };
+            Some(ArcCone {
+                at: (place(f.at.0, ox)?, place(f.at.1, oz)?),
+                plate: f.plate,
+                age_myr: h.t_end_myr - f.birth_myr,
+            })
+        })
+        .collect();
+    let arc_chains = arc_chains(&arc_cones, &land, n, cell_km);
+    drop(arc_cones);
     let land_hypsometry = hypsometry(
         playable_heights
             .iter()
@@ -1589,6 +1616,8 @@ pub fn world_report(world: &World, shade: Shade) -> Result<WorldReport, EngineEr
         regions_built,
         land_share,
         census,
+        landmasses,
+        arc_chains,
         hypsometry,
         land_hypsometry,
         ranges,

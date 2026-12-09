@@ -16,6 +16,7 @@ use tethys_engine::report::breathe::{
     SEAM_RING_EDGES, SPEED_BAND_MM_YR, STALL_BAR_AT_MYR, SUTURE_NEAR_KM, SpeedWindow, TAIL_KM,
     TAIL_LIST, TERRANE_LARGE_KM2, stall_bars,
 };
+use tethys_engine::report::islands;
 use tethys_engine::report::uplift;
 use tethys_engine::report::world::CONTINENT_KM2;
 use tethys_engine::report::world::{
@@ -358,6 +359,7 @@ fn print_report(r: &WorldReport) {
         i.other,
         CONTINENT_KM2
     );
+    print_landmasses(r, &over);
     let band_label = |k: usize| match k {
         0 => format!("below {} m", HYPSOMETRY_EDGES_M[0]),
         k if k == HYPSOMETRY_EDGES_M.len() => {
@@ -734,6 +736,104 @@ fn print_report(r: &WorldReport) {
         r.broad_bytes as f64 / MIB,
         r.regions_built,
         r.region_bytes as f64 / MIB
+    );
+}
+
+/// p50 and max of `values` (nearest rank); zeros when empty.
+fn median_max(values: &[f64]) -> (f64, f64) {
+    if values.is_empty() {
+        return (0.0, 0.0);
+    }
+    let mut v = values.to_vec();
+    v.sort_by(f64::total_cmp);
+    (v[(v.len() - 1) / 2], v[v.len() - 1])
+}
+
+/// Plan 02.8-02's island lines: landmasses by size band, every landmass of
+/// 1,000 km2 or more, the mid-size islands, and the arc chains.
+fn print_landmasses(r: &WorldReport, over: &str) {
+    let m = &r.landmasses;
+    let edge = |k: usize| format!("{:.0}", islands::SIZE_BANDS_KM2[k]);
+    let bands: Vec<String> = m
+        .bands
+        .iter()
+        .enumerate()
+        .map(|(k, count)| match k {
+            0 => format!("under {} km2 {count}", edge(0)),
+            5 => format!("{} km2 or more {count}", edge(4)),
+            k => format!("{}-{} km2 {count}", edge(k - 1), edge(k)),
+        })
+        .collect();
+    println!(
+        "landmasses by size: {} [the census's landmasses: broad height above 0 m {over}, \
+         4-connected; the continent line's {CONTINENT_KM2:.0} km2 rule is unchanged]",
+        bands.join(", ")
+    );
+    println!(
+        "landmasses of {:.0} km2 or more: {} [largest first; across as for continents; \
+         continental: share of its cells on continental crust; rifted: most of its continental \
+         cells on a plate a microcontinent rift tore off (the sliver rule); gap: the shortest \
+         distance between the centres of its cells and those of any larger landmass less one \
+         cell, searched to {:.0} km]",
+        islands::LISTED_MIN_KM2,
+        m.listed.len(),
+        islands::GAP_SEARCH_KM
+    );
+    for (k, l) in m.listed.iter().enumerate() {
+        let gap = match l.gap {
+            islands::Gap::Largest => "none (largest)".to_owned(),
+            islands::Gap::Km(g) => format!("{g:.0} km"),
+            islands::Gap::Beyond => format!("over {:.0} km", islands::GAP_SEARCH_KM),
+        };
+        println!(
+            "landmass {}: {:.0} km2, {:.0} km across, continental {:.0} %, rifted {}, gap to a \
+             larger landmass {gap}",
+            k + 1,
+            l.area_km2,
+            l.across_km,
+            100.0 * l.continental_share,
+            if l.rifted { "yes" } else { "no" },
+        );
+    }
+    println!(
+        "mid-size islands ({:.0}-{:.0} km across, V28.009): {} offshore of {} in the size range \
+         [landmasses of at least {:.0} km2 other than the largest whose extent is {:.0}-{:.0} km; \
+         offshore: a sea gap of at least {:.0} km (a proposal) to every larger landmass]",
+        islands::MID_SIZE_ACROSS_KM.0,
+        islands::MID_SIZE_ACROSS_KM.1,
+        m.mid_size_offshore,
+        m.mid_size_in_range,
+        islands::LISTED_MIN_KM2,
+        islands::MID_SIZE_ACROSS_KM.0,
+        islands::MID_SIZE_ACROSS_KM.1,
+        islands::OFFSHORE_GAP_KM
+    );
+    let chains = &r.arc_chains;
+    let shares: Vec<f64> = chains.iter().map(|c| c.above_share).collect();
+    let runs: Vec<f64> = chains.iter().map(|c| c.longest_above_km).collect();
+    let lengths: Vec<f64> = chains.iter().map(|c| c.length_km).collect();
+    let (share_p50, _) = median_max(&shares);
+    let (run_p50, run_max) = median_max(&runs);
+    let (length_p50, length_max) = median_max(&lengths);
+    println!(
+        "arc chains: {} of at least {CHAIN_MIN_VOLCANOES} cones ({} cones); length p50 {:.0} km, \
+         max {:.0} km; share above sea p50 {:.1} %; longest run above sea p50 {:.0} km, max \
+         {:.0} km; arc islands {} [arc volcanoes in the playable square, linked when on one \
+         plate, at most {:.0} km apart (the arc spacing cap, 3 x 65 km) and at most {:.0} Myr \
+         apart in age (a proposal); a chain is a linked group, its spine the longest path of \
+         its minimum spanning tree; above sea: broad height above 0 m along the straight \
+         segments between the spine's cones, once per broad cell; arc islands as in the \
+         islands line]",
+        chains.len(),
+        chains.iter().map(|c| c.cones).sum::<usize>(),
+        length_p50,
+        length_max,
+        100.0 * share_p50,
+        run_p50,
+        run_max,
+        r.census.islands.arc,
+        islands::ARC_LINK_KM,
+        islands::ARC_AGE_WINDOW_MYR
     );
 }
 
