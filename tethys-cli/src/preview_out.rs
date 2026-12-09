@@ -114,6 +114,9 @@ pub struct Runs<'a> {
     /// Also the off run's solver surface and drainage area (plan 02.7-05
     /// checks).
     pub drainage: bool,
+    /// The land-height variants (DEC-P25-34): the broad pass again on the
+    /// same history with extra settings.
+    pub variants: &'a [crate::land_height::Variant],
 }
 
 /// Runs the preview of `world` and writes its files into `dir`.
@@ -130,6 +133,7 @@ pub fn write(
         compare_pins,
         residual: with_residual,
         drainage,
+        variants: height_variants,
     } = asked;
     let p = PreviewParams::resolve(overrides).map_err(|e| e.to_string())?;
     // The erodibility the world kept (plan 02.7-04): its rule was applied in
@@ -333,6 +337,13 @@ pub fn write(
     if let Some(u) = &uncapped {
         print_summits(world, u, "uncapped");
     }
+    // DEC-P25-34: how high the land stands by setting, and its parts.
+    crate::land_height::print_by_setting(&input, &input.height, "tectonic");
+    if let Some(r) = runs.iter().find(|r| r.label == format!("{rule} off")) {
+        crate::land_height::print_by_setting(&input, &r.preview.height, "preview");
+    }
+    crate::land_height::print_parts(world, &input);
+    crate::land_height::print_variants(world, overrides, &input, height_variants)?;
     let base = |label: &str| runs.iter().find(|r| r.label == label);
     // Each what-if run against the rule's off run over the same interval.
     for r in runs
@@ -772,28 +783,28 @@ fn print_summits(world: &World, input: &PreviewInput, which: &str) {
     );
 }
 
-fn pct(k: usize, of: usize) -> f64 {
+pub(crate) fn pct(k: usize, of: usize) -> f64 {
     100.0 * k as f64 / of.max(1) as f64
 }
 
 /// How high the land stands on one height field (the 02.7 close-out,
 /// DEC-P25-27), over the cells `land` marks.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct LandHeights {
+pub(crate) struct LandHeights {
     /// Median height of the land cells, m (the mean of the two middle
     /// values when the count is even); NaN with no land.
-    median_m: f64,
+    pub(crate) median_m: f64,
     /// Land below 500 m, % of land.
-    below_500: f64,
+    pub(crate) below_500: f64,
     /// Land below 1,000 m, % of land.
-    below_1000: f64,
+    pub(crate) below_1000: f64,
     /// Land above 3 km, % of land (DEC-P25-12).
-    above_3000: f64,
+    pub(crate) above_3000: f64,
 }
 
 /// The heights of `h` on the cells `land` marks: the same land and the same
 /// strict thresholds as the land-above-3-km line.
-fn land_heights(h: &[f32], land: &[bool]) -> LandHeights {
+pub(crate) fn land_heights(h: &[f32], land: &[bool]) -> LandHeights {
     let mut v: Vec<f32> = h
         .iter()
         .zip(land)

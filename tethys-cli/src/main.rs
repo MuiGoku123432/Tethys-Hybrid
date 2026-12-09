@@ -3,6 +3,7 @@
 mod blocks_out;
 mod body_out;
 mod breathe_out;
+mod land_height;
 mod preview_out;
 mod rifts_out;
 mod serve;
@@ -385,6 +386,14 @@ struct ReportArgs {
     /// (`s<seed>_area_<run>.f32`, km2), for the drainage overlays.
     #[arg(long, requires = "preview_out")]
     preview_drainage: bool,
+    /// With --preview-out (DEC-P25-34, measure only): also run the broad
+    /// pass again on this world's history and cut with these extra settings
+    /// and print how high its land stands, by setting, beside this world's:
+    /// NAME:SECTION.FIELD=VALUE[,SECTION.FIELD=VALUE...], repeatable. A
+    /// setting that changes the history or the cut is refused. Changes no
+    /// world.
+    #[arg(long = "height-variant", value_name = "NAME:SETS", requires = "preview_out", value_parser = crate::land_height::parse_variant)]
+    height_variant: Vec<crate::land_height::Variant>,
     /// With --world (diagnostic, plan 02.7-05): print every collision belt's
     /// body (peak, median and width from the history's thickness to the
     /// broad height) and the convergence it absorbed, and write them as

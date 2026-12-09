@@ -214,6 +214,7 @@ fn report(args: &ReportArgs) -> Result<bool, String> {
                 compare_pins: args.preview_compare_pins,
                 residual: args.preview_residual,
                 drainage: args.preview_drainage,
+                variants: &args.height_variant,
             },
             args.workers,
         )?;
