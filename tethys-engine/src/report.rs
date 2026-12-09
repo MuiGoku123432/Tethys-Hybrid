@@ -3,10 +3,13 @@
 //! images and river checks. Nothing is written into a continent directory beyond
 //! what `generate` itself writes.
 
+pub mod blocks;
 pub mod body;
 pub mod breathe;
 pub mod cut_options;
+pub mod interiors;
 pub mod islands;
+pub mod passes;
 pub mod rifts;
 pub mod uplift;
 pub mod world;

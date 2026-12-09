@@ -1,8 +1,10 @@
 //! `tethys report --world` and `tethys check-determinism --world`: the world
 //! numbers with their filters, and the region build-order check.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Mutex;
 use std::time::Instant;
 
 use tethys_engine::determinism::check_world_determinism;
@@ -16,7 +18,6 @@ use tethys_engine::report::breathe::{
     SEAM_RING_EDGES, SPEED_BAND_MM_YR, STALL_BAR_AT_MYR, SUTURE_NEAR_KM, SpeedWindow, TAIL_KM,
     TAIL_LIST, TERRANE_LARGE_KM2, stall_bars,
 };
-use tethys_engine::report::islands;
 use tethys_engine::report::uplift;
 use tethys_engine::report::world::CONTINENT_KM2;
 use tethys_engine::report::world::{
@@ -27,6 +28,7 @@ use tethys_engine::report::world::{
     SEAM_SLACK_M, SLOW_PLATE_MM_YR, SWAP_MAX_M, SWAP_MEAN_M, SWAP_WINDOW_M, SWELL_MIN_M, Upland,
     WorldReport, world_report,
 };
+use tethys_engine::report::{blocks, interiors, islands, passes};
 use tethys_engine::stages::tectonics::history::{
     AFTER_CONTACT_WINDOW_MYR, EventKind, FIRM_CONTACT_KM, FIRM_CONTACT_SHARE, LATE_TRAVEL_KM,
     LENGTH_MIN_STEP_CELLS, NEAR_CONTACT_KM, OVERLAP_BALANCE_TOLERANCE, RECENT_MOTION_MYR,
@@ -44,6 +46,8 @@ use crate::{OverrideArgs, ReportArgs, build_options, build_overrides, set_thread
 
 pub(crate) const GIB: f64 = (1u64 << 30) as f64;
 const MIB: f64 = (1u64 << 20) as f64;
+/// Each region's start and, once built, its build time in seconds.
+type RegionTimes = BTreeMap<(u32, u32), (Instant, Option<f64>)>;
 /// The most swells the report lists, largest first.
 const MAX_SWELL_LINES: usize = 8;
 
@@ -115,25 +119,62 @@ fn report(args: &ReportArgs) -> Result<bool, String> {
     );
 
     set_threads(0, args.workers);
+    // Plan 02.8-02: the playable grid the pass, front and dome lines read, and
+    // the block sample regions (built only with --blocks-out).
+    let started = Instant::now();
+    let grid = passes::playable_grid(&world);
+    let samples = {
+        let land: Vec<bool> = grid.height.iter().map(|&h| h > 0.0).collect();
+        blocks::sample_regions(&world, &land, &grid.setting, grid.n, blocks::SAMPLE_REGIONS)
+    };
+    let grid_s = started.elapsed().as_secs_f64();
+    let mut selected = args.only.clone();
+    if args.blocks_out.is_some() {
+        for s in &samples {
+            if !selected.contains(&s.index) {
+                selected.push(s.index);
+            }
+        }
+    }
     let centre = world.config.spec.geometry.playable_blocks / 2;
     let control = world::BuildControl::new((centre, centre));
     let opts = build_options(args.workers, args.min_free_gb);
     let all = world::WorldRegions::new(&world);
-    world::check_in_grid(&args.only, world.config.spec.geometry.regions_per_side())
+    world::check_in_grid(&selected, world.config.spec.geometry.regions_per_side())
         .map_err(|e| format!("--only: {e}"))?;
-    let only = world::OnlyRegions::new(&all, &args.only);
-    let jobs: &dyn world::RegionJobs = if args.only.is_empty() { &all } else { &only };
+    let only = world::OnlyRegions::new(&all, &selected);
+    let jobs: &dyn world::RegionJobs = if selected.is_empty() { &all } else { &only };
+    // Each region's build time, from its start and built events.
+    let times: Mutex<RegionTimes> = Mutex::new(BTreeMap::new());
+    let events = |e: &world::BuildEvent| {
+        match e {
+            world::BuildEvent::Started { index } => {
+                times
+                    .lock()
+                    .expect("region times")
+                    .insert(*index, (Instant::now(), None));
+            }
+            world::BuildEvent::Built { index, .. } => {
+                if let Some(t) = times.lock().expect("region times").get_mut(index) {
+                    t.1 = Some(t.0.elapsed().as_secs_f64());
+                }
+            }
+            _ => {}
+        }
+        print_event(e);
+    };
     let started = Instant::now();
     let summary =
-        world::build_regions(jobs, &control, &opts, &print_event).map_err(|e| e.to_string())?;
+        world::build_regions(jobs, &control, &opts, &events).map_err(|e| e.to_string())?;
     let built_in = started.elapsed().as_secs_f64();
+    let times = times.into_inner().expect("region times");
     let shade =
         |h: &[f32], w: usize, hh: usize, m: f64| render::hillshade(h, w as u32, hh as u32, m);
     let r = world_report(&world, &shade).map_err(|e| e.to_string())?;
-    let selection = if args.only.is_empty() {
+    let selection = if selected.is_empty() {
         String::new()
     } else {
-        format!(" ({} selected)", args.only.len())
+        format!(" ({} selected)", selected.len())
     };
     println!(
         "regions: {}{selection}: {} built in {built_in:.1} s on {} workers, {} cached, {} failed; \
@@ -148,6 +189,8 @@ fn report(args: &ReportArgs) -> Result<bool, String> {
         memory()
     );
     print_report(&r);
+    print_measures(&world, &grid, samples, &times, grid_s, args)?;
+    drop(grid);
     if let Some(budget) = uplift::uplift_budget(&world) {
         print_uplift(&budget, uplift::broad_cell_km(&world));
     }
@@ -747,6 +790,349 @@ fn median_max(values: &[f64]) -> (f64, f64) {
     let mut v = values.to_vec();
     v.sort_by(f64::total_cmp);
     (v[(v.len() - 1) / 2], v[v.len() - 1])
+}
+
+/// p10, p50 and p90 of `values` (nearest rank); zeros when empty.
+fn deciles(values: &[f64]) -> [f64; 3] {
+    if values.is_empty() {
+        return [0.0; 3];
+    }
+    let mut v = values.to_vec();
+    v.sort_by(f64::total_cmp);
+    [0.1, 0.5, 0.9].map(|q| v[((v.len() - 1) as f64 * q).round() as usize])
+}
+
+/// Share of `a` in `b` as a percentage, 0 when `b` is 0.
+fn pct(a: usize, b: usize) -> f64 {
+    if b == 0 {
+        0.0
+    } else {
+        100.0 * a as f64 / b as f64
+    }
+}
+
+/// Plan 02.8-02's measure lines after the census: the block sample regions
+/// and their build times, block-scale roughness by setting, pass crossings
+/// and fronts of long belts, and dome candidates; with --blocks-out, the
+/// hillshades and the window table.
+fn print_measures(
+    world: &world::World,
+    grid: &passes::PlayableGrid,
+    samples: Vec<blocks::SampleRegion>,
+    times: &RegionTimes,
+    grid_s: f64,
+    args: &ReportArgs,
+) -> Result<(), String> {
+    for (index, (_, t)) in times {
+        if let Some(t) = t {
+            println!(
+                "region ({}, {}) built in {t:.1} s [wall time from its start to its file, with \
+                 the other regions building beside it]",
+                index.0, index.1
+            );
+        }
+    }
+    let names: Vec<String> = samples
+        .iter()
+        .map(|s| {
+            format!(
+                "({}, {}) {} land {:.0} %",
+                s.index.0,
+                s.index.1,
+                s.for_setting.map_or("by hash", |k| uplift::SETTINGS[k]),
+                100.0 * s.land_share
+            )
+        })
+        .collect();
+    println!(
+        "block sample regions: {} [per setting, the region with the most broad land of it, then \
+         regions by a hash of the seed, up to {}, each with at least {:.0} % of its core on \
+         land; built only with --blocks-out; playable grid and choice in {grid_s:.1} s]",
+        names.join("; "),
+        blocks::SAMPLE_REGIONS,
+        100.0 * blocks::SAMPLE_REGION_LAND_MIN
+    );
+    let started = Instant::now();
+    let scale = blocks::block_scale(world, samples).map_err(|e| e.to_string())?;
+    let blocks_s = started.elapsed().as_secs_f64();
+    print_blocks(&scale, blocks_s);
+    let started = Instant::now();
+    let belts = passes::belt_lines(grid);
+    let passes_s = started.elapsed().as_secs_f64();
+    print_passes(&belts, grid.cell_km, passes_s);
+    let started = Instant::now();
+    let domes = interiors::dome_candidates(grid);
+    print_domes(&domes, started.elapsed().as_secs_f64());
+    if let Some(dir) = &args.blocks_out {
+        crate::blocks_out::write(world, &scale, dir)?;
+    }
+    Ok(())
+}
+
+fn print_blocks(scale: &blocks::BlockScale, seconds: f64) {
+    if scale.built.is_empty() {
+        println!(
+            "blocks: not measured: no block sample region is built (ask for them with \
+             --blocks-out)"
+        );
+        return;
+    }
+    let built: Vec<String> = scale
+        .built
+        .iter()
+        .map(|i| format!("({}, {})", i.0, i.1))
+        .collect();
+    println!(
+        "blocks: {} windows of {} blocks kept of {} tries in {} sample regions ({}) in \
+         {seconds:.1} s [windows placed by a hash of the seed and try inside the built sample \
+         regions, aligned to the 16-block cells, kept with at least {:.0} % land; columns from \
+         world_column at 5 m a block (what the game builds), land = dry columns; setting = \
+         setting_of on the detail cell's orogeny type and age; gentle: lattice points {} blocks \
+         apart rising at most 1 and at most 2 blocks; relief: highest minus lowest land surface \
+         in each {}-block tile (tiles at least half land), the whole window, each 16-block cell \
+         all on land, and the {}-block square around the window (the relief cap's block-scale \
+         case, bar {} blocks up); steps: adjacent columns; high: land at least {} blocks above \
+         the sea surface (3 km); window-level numbers are filed under the window's main \
+         setting]",
+        scale.windows.len(),
+        blocks::WINDOW_BLOCKS,
+        scale.tries,
+        scale.built.len(),
+        built.join(", "),
+        100.0 * blocks::WINDOW_LAND_MIN,
+        blocks::SLOPE_BLOCKS,
+        blocks::RELIEF_BLOCKS,
+        blocks::CAP_BLOCKS,
+        blocks::CAP_RISE_BLOCKS,
+        blocks::HIGH_BLOCKS,
+    );
+    let ints = |v: &[i32]| v.iter().map(|&x| f64::from(x)).collect::<Vec<f64>>();
+    for (k, s) in scale.settings.iter().enumerate() {
+        let name = uplift::SETTINGS.get(k).copied().unwrap_or("all land");
+        if s.columns == 0 {
+            println!("blocks, {name}: no land columns");
+            continue;
+        }
+        let pairs: usize = s.steps.iter().sum();
+        let tile = deciles(&ints(&s.relief_tiles));
+        let window = deciles(&ints(&s.window_relief));
+        let cell = deciles(&ints(&s.cell_relief));
+        let cap = ints(&s.cap_relief);
+        let (cap_p50, cap_max) = median_max(&cap);
+        let over = s
+            .cap_relief
+            .iter()
+            .filter(|&&r| r > blocks::CAP_RISE_BLOCKS)
+            .count();
+        println!(
+            "blocks, {name}: {} land columns, {} windows; gentle at most 1 per 16 {:.1} %, at \
+             most 2 per 16 {:.1} % ({} samples); relief p50 within 64 blocks {:.0}, within the \
+             window {:.0}; steps 0/1/2/3+ {:.1}/{:.1}/{:.1}/{:.1} %; relief within a 16-block \
+             cell p50/p90 {:.0}/{:.0}; steepest step {}; relief over 400 blocks p50 {:.0}, max \
+             {:.0}, over {} in {} windows; high {:.2} %",
+            s.columns,
+            s.window_relief.len(),
+            pct(s.gentle[0], s.slope_samples),
+            pct(s.gentle[1], s.slope_samples),
+            s.slope_samples,
+            tile[1],
+            window[1],
+            pct(s.steps[0], pairs),
+            pct(s.steps[1], pairs),
+            pct(s.steps[2], pairs),
+            pct(s.steps[3], pairs),
+            cell[1],
+            cell[2],
+            s.steepest,
+            cap_p50,
+            cap_max,
+            blocks::CAP_RISE_BLOCKS,
+            over,
+            pct(s.high, s.columns),
+        );
+    }
+}
+
+fn print_passes(belts: &[passes::BeltLine], cell_km: f64, seconds: f64) {
+    println!(
+        "long belts: {} young, {} relict in {seconds:.1} s [4-connected land of belt codes \
+         (collision, arc, terrane, retro-arc) at the {:.0} m broad cell, young and relict \
+         (ended over 10 Myr ago) apart, principal-axis length at least {RANGE_MIN_LENGTH_KM:.0} \
+         km and length over mean width at least {RANGE_MIN_ELONGATION}; transects every {:.0} \
+         km along the axis, corridor {:.0} km along strike reaching {:.0} km past the belt \
+         (proposals S, W, M); pass: the lowest height joining land beyond the belt on both \
+         sides through the corridor's land; crest: the highest belt cell on the transect line; \
+         grade: the gentlest route's steepest grade between neighbouring cells at or under the \
+         pass height; a transect is skipped where the belt spans over {:.0} km across it; \
+         front: foreland = median height of land of no belt code {:.0}-{:.0} km outside, rise \
+         = inward distance where the median height in {:.0} km bins first passes foreland + \
+         500, + 1,000, + 2,000 m (on belt cells nearer that land than the sea), body = median \
+         height at least {:.0} km inside]",
+        belts.iter().filter(|b| b.young).count(),
+        belts.iter().filter(|b| !b.young).count(),
+        cell_km * 1000.0,
+        passes::TRANSECT_SPACING_KM,
+        passes::CORRIDOR_WIDTH_KM,
+        passes::CORRIDOR_REACH_KM,
+        passes::CORRIDOR_MAX_ACROSS_KM,
+        passes::FORELAND_KM.0,
+        passes::FORELAND_KM.1,
+        passes::FRONT_BIN_KM,
+        passes::BODY_INSIDE_KM,
+    );
+    let km = |v: Option<f64>| v.map_or_else(|| "-".to_owned(), |d| format!("{d:.0}"));
+    for (k, b) in belts.iter().enumerate() {
+        let crossed: Vec<&passes::Transect> =
+            b.transects.iter().filter(|t| t.pass_m.is_some()).collect();
+        let ratios: Vec<f64> = crossed
+            .iter()
+            .map(|t| f64::from(t.pass_m.unwrap_or(0.0)) / f64::from(t.crest_m))
+            .collect();
+        let low = ratios
+            .iter()
+            .filter(|&&r| r <= passes::PASS_FRACTION)
+            .count();
+        let grades: Vec<f64> = crossed.iter().filter_map(|t| t.grade_pct).collect();
+        let r = deciles(&ratios);
+        let g = deciles(&grades);
+        let front = b.front.map_or_else(
+            || "front: none (no land of no belt code beside it)".to_owned(),
+            |f| {
+                format!(
+                    "front: foreland {:.0} m, +500 m at {} km, +1,000 m at {} km, +2,000 m at \
+                     {} km, body {} m",
+                    f.foreland_m,
+                    km(f.rise_km[0]),
+                    km(f.rise_km[1]),
+                    km(f.rise_km[2]),
+                    km(f.body_m)
+                )
+            },
+        );
+        println!(
+            "long belt {} ({}, {:.0} km, {:.0} km2): {} transects, {} skipped, {} with no land \
+             crossing, {} with pass at most {} x crest; pass/crest p10/p50/p90 \
+             {:.2}/{:.2}/{:.2}; grade p50/p90 {:.1}/{:.1} %; {front}",
+            k + 1,
+            if b.young { "young" } else { "relict" },
+            b.length_km,
+            b.area_km2,
+            b.transects.len(),
+            b.skipped,
+            b.transects.len() - crossed.len(),
+            low,
+            passes::PASS_FRACTION,
+            r[0],
+            r[1],
+            r[2],
+            g[1],
+            g[2],
+        );
+    }
+    for young in [true, false] {
+        let set: Vec<&passes::BeltLine> = belts.iter().filter(|b| b.young == young).collect();
+        let all: Vec<&passes::Transect> = set.iter().flat_map(|b| &b.transects).collect();
+        let crossed: Vec<&&passes::Transect> = all.iter().filter(|t| t.pass_m.is_some()).collect();
+        let ratios: Vec<f64> = crossed
+            .iter()
+            .map(|t| f64::from(t.pass_m.unwrap_or(0.0)) / f64::from(t.crest_m))
+            .collect();
+        let low = ratios
+            .iter()
+            .filter(|&&r| r <= passes::PASS_FRACTION)
+            .count();
+        let grades: Vec<f64> = crossed.iter().filter_map(|t| t.grade_pct).collect();
+        let fronts: Vec<passes::Front> = set.iter().filter_map(|b| b.front).collect();
+        let rise = |k: usize| -> Vec<f64> { fronts.iter().filter_map(|f| f.rise_km[k]).collect() };
+        let bodies: Vec<f64> = fronts.iter().filter_map(|f| f.body_m).collect();
+        let forelands: Vec<f64> = fronts.iter().map(|f| f.foreland_m).collect();
+        let r = deciles(&ratios);
+        let g = deciles(&grades);
+        let (r500, r1000, r2000) = (deciles(&rise(0)), deciles(&rise(1)), deciles(&rise(2)));
+        let body = deciles(&bodies);
+        let foreland = deciles(&forelands);
+        println!(
+            "passes, {} belts: {} belts, {} transects, {} with no land crossing ({:.1} %), {} \
+             with pass at most {} x crest ({:.1} % of crossings); pass/crest p10/p50/p90 \
+             {:.2}/{:.2}/{:.2}; grade p50/p90 {:.1}/{:.1} %",
+            if young { "young" } else { "relict" },
+            set.len(),
+            all.len(),
+            all.len() - crossed.len(),
+            pct(all.len() - crossed.len(), all.len()),
+            low,
+            passes::PASS_FRACTION,
+            pct(low, crossed.len()),
+            r[0],
+            r[1],
+            r[2],
+            g[1],
+            g[2],
+        );
+        println!(
+            "fronts, {} belts: {} with a front; foreland p50 {:.0} m; +500 m at p50/p90 \
+             {:.0}/{:.0} km ({} reached), +1,000 m at {:.0}/{:.0} km ({}), +2,000 m at \
+             {:.0}/{:.0} km ({}); body p50/p90 {:.0}/{:.0} m ({})",
+            if young { "young" } else { "relict" },
+            fronts.len(),
+            foreland[1],
+            r500[1],
+            r500[2],
+            rise(0).len(),
+            r1000[1],
+            r1000[2],
+            rise(1).len(),
+            r2000[1],
+            r2000[2],
+            rise(2).len(),
+            body[1],
+            body[2],
+            bodies.len(),
+        );
+    }
+}
+
+fn print_domes(domes: &[interiors::DomeCandidate], seconds: f64) {
+    let found: Vec<&interiors::DomeCandidate> = domes.iter().filter(|d| d.is_dome()).collect();
+    println!(
+        "domes: {} of {} candidates in {seconds:.1} s [interior land (craton or platform, or \
+         relict belt) averaged on {:.0} km cells; candidate: connected interior cells whose \
+         {:.0} km mean stands above their {:.0} km mean (both over interior land only), at \
+         least {:.0} m above it somewhere (a proposal); dome: {:.0}-{:.0} km across (bounding \
+         box) with median {:.0} km relief at most {:.0} m]",
+        found.len(),
+        domes.len(),
+        interiors::DOME_CELL_KM,
+        interiors::DOME_INNER_KM,
+        interiors::DOME_OUTER_KM,
+        interiors::DOME_RISE_M,
+        interiors::DOME_ACROSS_KM.0,
+        interiors::DOME_ACROSS_KM.1,
+        interiors::DOME_RELIEF_WINDOW_KM,
+        interiors::DOME_RELIEF_M,
+    );
+    let listed_km = interiors::DOME_ACROSS_KM.0 / 2.0;
+    let small = domes.iter().filter(|d| d.across_km < listed_km).count();
+    println!(
+        "dome candidates under {listed_km:.0} km across: {small} (not listed one by one) [as \
+         for domes]"
+    );
+    for (k, d) in domes.iter().enumerate() {
+        if d.across_km < listed_km {
+            continue;
+        }
+        println!(
+            "dome candidate {}: {:.0} km across, {:.0} km2, rise {:.0} m, relief p50 {:.0} m, \
+             relict belt {:.0} % of it, {}",
+            k + 1,
+            d.across_km,
+            d.area_km2,
+            d.rise_m,
+            d.relief_m,
+            100.0 * d.relict_share,
+            if d.is_dome() { "dome" } else { "not a dome" }
+        );
+    }
 }
 
 /// Plan 02.8-02's island lines: landmasses by size band, every landmass of

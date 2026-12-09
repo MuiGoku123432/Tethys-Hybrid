@@ -1,5 +1,6 @@
 //! `tethys`: command-line front door to the Tethys engine.
 
+mod blocks_out;
 mod body_out;
 mod breathe_out;
 mod preview_out;
@@ -397,6 +398,14 @@ struct ReportArgs {
     /// directory. Changes no world.
     #[arg(long, requires = "world")]
     rifts_out: Option<PathBuf>,
+    /// With --world (diagnostic, plan 02.8-02): build the block sample regions
+    /// (one per setting, then hashed ones, beside any --only; without --only,
+    /// instead of every region), and write a hillshade of one 1,024-block
+    /// window per setting and `s<seed>_blocks.csv` of the block windows'
+    /// numbers into this directory. The block-scale lines are printed
+    /// whenever the sample regions are built. Changes no world.
+    #[arg(long, requires = "world")]
+    blocks_out: Option<PathBuf>,
     /// With --world (plan 02.7-05): keep the uplift rate, erodibility and
     /// fabric and write them as the `uplift_epochs` sidecar (worlds off the
     /// legacy history only), and print the uplift budget. --uplift-out and
