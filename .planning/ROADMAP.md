@@ -653,6 +653,8 @@ Plans:
 
 ### Phase 3: Rivers Drain the Continent
 
+**Changed 2026-12-09 (DEC-P25-30, DEC-P25-31):** Tethys owns its rivers; the 02.8 spike verdict was LATER and SR is revisited after the biome and climate work (BIO-02, Phase 4), not at this gate. Phase 3 plans Tethys-owned drainage without waiting on SR. The text below is kept for the record.
+
 **Planning gate — Streams Reflowing basin/confluence spike (scheduled 2026-12-07).** Before writing the detailed implementation plan or fixing river data ownership, consume the Phase 02.8 interface-spike report and a stable terrain snapshot after the relevant Phase 02.8 work. Compare the viable SR integration options against Tethys-owned drainage on the same basin, terrain, seed and outlet constraints. A comparison harness and a minimal reference route are sufficient; completed Phase 3 drainage is not a prerequisite for this experiment.
 
 - Include a tributary joining a trunk at unequal elevations, a confluence crossing an SR planning-domain boundary and a Tethys sampling/region boundary, a river entering a lake or sea, and a closed basin. Check that the chosen network agrees with the terrain's valleys and intended outlets, with no second competing river network.
@@ -689,6 +691,7 @@ Plans:
 **Goal**: Climate, glaciation, sea-level change and sediment turn drainage into complete landscapes, so a glaciated fjord coast (Scene A) and a river basin to a delta or estuary (Scene C) appear on seeds that have the right conditions, found by survey and not authored, and show up in game as vanilla biomes.
 **Depends on**: Phase 3 (and Phase 2 for the in-game biome source)
 **Requirements**: WAT-05, WAT-06, WAT-07, CLM-01, CLM-02, CLM-03, BIO-02, EMG-01
+**Streams Reflowing revisit (DEC-P25-31):** once BIO-02 makes the noise-router climate agree with Tethys's chunk biomes, rerun the SR spike's test 6b on a Tethys world (harness kept in `.planning/spikes/003-sr-interface/`, jar git-ignored in `tethys-mod/run/sr-download/`) and work the compatibility outlook items 1-3 there (climate agrees with biomes; Tethys rivers and lakes as SR outlets, `no_streams` where Tethys owns small streams; safe, exact height reads). Item 5 (hand small streams to SR when installed) is a later option. Also study how other river mods build 3D rivers for insight (user named "ftf" and "Portolans"; identities to confirm).
 **Success Criteria** (what must be TRUE):
   1. The viewer shows temperature, rainfall and humidity layers with wet windward coasts and dry rain-shadow leeward sides of ranges, and a humidity band along rivers so dry regions have green river valleys.
   2. Stepping through the stages on a cold, wet, mountainous coast shows glacial U-valleys with hanging valleys, then fjords with skerries once sea level rises; on a large humid lowland that drains to the sea it shows a delta or estuary built from deposited sediment.
