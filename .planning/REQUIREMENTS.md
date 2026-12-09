@@ -65,6 +65,7 @@ Scope of milestone v1.0 (the POC, DEC-05). Each maps to exactly one roadmap phas
 - [ ] **COL-04**: All water is placed explicitly (the sea, lakes at their own levels, rivers); no vanilla aquifers are used; carvers, features and lighting remain vanilla.
 - [ ] **COL-05**: Chunk-time refinement along recorded river and coast vectors makes rivers, fjords, estuary channels and islets that are only a few cells wide render correctly at 1:1 blocks.
 - [ ] **COL-06**: A water-safety mask keeps vanilla-style caves from forming within N blocks under sea, lake or river beds (N is a parameter).
+- [ ] **COL-07**: Rivers flow in game. Each river column stores a flow direction and speed from the river network (along the channel toward its sea mouth, lake or terminal basin; faster on steeper reaches, slower toward the banks, damped in lakes, never zero on flat reaches). The mod applies it so boats, swimming players, mobs and items are carried downstream; waterfalls and cascades are placed where the river profile steepens (falling water for drops of more than one block). Flow particles are optional; a sloped water-surface renderer is a later option. (User, 2026-12-09, DEC-P25-33.)
 - [ ] **CHK-01**: A block-level check over a generated area counts leaking river blocks and reports 0.
 - [x] **FWG-01**: Creating a Tethys world in game opens the seed's finite world in the game process (created on first open, reopened from stored data after); the mod no longer opens per-continent tiles; a per-tile save is refused with the `tethys.error.old_save` message.
 - [x] **FWG-02**: The world history fields regions read are persisted beside the broad files, so reopening skips the history, and a region built from the stored data is byte-identical to one built from the fresh history.
@@ -193,6 +194,7 @@ Which phases cover which requirements. Each requirement maps to exactly one phas
 | COL-04 | Phase 5 | Pending |
 | COL-05 | Phase 5 | Pending |
 | COL-06 | Phase 5 | Pending |
+| COL-07 | Phase 5 | Pending |
 | CHK-01 | Phase 5 | Pending |
 | VWR-10 | Phase 6 | Pending |
 | VWR-11 | Phase 6 | Pending |
@@ -235,8 +237,8 @@ VWR-02, VWR-03 and VWR-04 were refined for the native viewer in Phase 01.1 (D-14
 COL-02's per-continent lookup is superseded for the mod by FWG-01 and FWG-03 (Phase 02.3); the engine per-tile path stays as a test harness.
 
 **Coverage:**
-- v1 requirements: 77 total
-- Mapped to phases: 77
+- v1 requirements: 78 total
+- Mapped to phases: 78
 - Unmapped: 0
 
 ---

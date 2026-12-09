@@ -682,7 +682,7 @@ Plans:
 
   6. Review river quality on seeds held out from tuning. Compare surveyed Tethys basins with FTF Uplift, Rolling Highlands and field examples at comparable scales. Record where each produces the more plausible river and where evidence is inconclusive. Compare channel and valley profiles, junctions, and lake outlets using the [Phase 3 comparison protocol](research/phase-3-erosion-sources.md#how-to-judge-tethys-rivers). Include a river crossing a regional boundary and check that its outlet, discharge and water elevation agree from either side.
 
-**Handoff to Minecraft.** Phase 5 samples the recorded river route, bed and water surface when placing blocks (COL-04 and COL-05). The downstream link also gives a direction through flat reaches and bends if gameplay currents are added later. Boat forces and flow particles are optional gameplay work.
+**Handoff to Minecraft.** Phase 5 samples the recorded river route, bed and water surface when placing blocks (COL-04 and COL-05). The downstream link gives the flow direction through flat reaches and bends; Phase 3 stores per-column flow direction and speed, and Phase 5 applies it as currents (COL-07, DEC-P25-33). Flow particles stay optional.
 
 **Plans**: TBD
 **UI hint**: yes
@@ -705,11 +705,12 @@ Plans:
 ### Phase 5: Block-Scale World
 **Goal**: What the engine simulated holds at block resolution in game: water sits where the maps say, rock strata show in cliffs and headlands, caves never drain water, and nothing leaks.
 **Depends on**: Phase 2, Phase 4
-**Requirements**: GEO-02, COL-04, COL-05, COL-06, CHK-01
+**Requirements**: GEO-02, COL-04, COL-05, COL-06, COL-07, CHK-01
 **Success Criteria** (what must be TRUE):
   1. Walking a river in game, it is cut into the land, lakes sit at their own levels with the river leaving at the outlet level, and the sea is at sea level, with no vanilla aquifer-placed water; a block-level check over a generated area counts 0 leaking river blocks.
   2. Narrow fjords, estuary channels and islets that are only a few cells wide on the map read correctly at 1:1, both in game and in a 1:1 `tethys render` of the column function's output.
   3. Cliffs, headlands and waterfalls show layered rock: block materials follow the rock layer at depth, hard bands stand as cliffs, and stone types vary with the layer.
+  4. Rivers flow (COL-07): a boat or a swimming player left in a river is carried downstream toward the sea or the lake it drains to, faster on steep reaches and slower in lakes, including on flat reaches; occasional waterfalls and cascades stand where the river profile steepens.
   4. Vanilla-style caves still generate, but a scan finds none within N blocks under sea, lake or river beds.
   5. Beaches follow the Phase 4 coast types in game: sand, gravel, cobble or rock by type, with smooth block-scale gradients from water to land and no steps or terraces on sandy shores.
 **Plans**: TBD
