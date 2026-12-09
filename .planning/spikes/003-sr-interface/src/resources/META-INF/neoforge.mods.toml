@@ -1,0 +1,24 @@
+modLoader = "javafml"
+loaderVersion = "[4,)"
+license = "All Rights Reserved"
+
+# Throwaway spike mod (Phase 02.8 plan 01): builds Streams Reflowing's RiverEngine on a synthetic
+# terrain sampler in a headless dev server, writes name=value lines and halts. Never shipped.
+[[mods]]
+modId = "tethys_sr_spike"
+version = "0.0.1"
+displayName = "Tethys SR interface spike"
+
+[[dependencies.tethys_sr_spike]]
+modId = "neoforge"
+type = "required"
+versionRange = "[21.1.0,)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.tethys_sr_spike]]
+modId = "minecraft"
+type = "required"
+versionRange = "[1.21.1]"
+ordering = "NONE"
+side = "BOTH"

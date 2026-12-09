@@ -1,0 +1,10 @@
+timebox start: 2026-12-09T02:11:50Z (2026-12-08 20:11:50 CST); budget 8 hours of work across Tasks 1-2
+2026-12-09T02:12Z  Modrinth API, version 9Phpmmh2: "2.17.5 - 1.21.1 NeoForge", game 1.21.1, loader neoforge, published 2026-11-15T23:20:31Z, file StreamsReflowing-1.21.1-neoforge-2.17.5.jar, 3,540,813 bytes, Modrinth sha1 2f378b6569ce216126eec41dde35b4eaa8122e52
+2026-12-09T02:15Z  downloaded into a new empty tethys-mod/run/sr-download/ (gitignored by /tethys-mod/run)
+2026-12-09T02:15Z  shasum -a 256 = bac3ca024434359d70ce920cddb6b374616a49ff1134da0717110ad0152422c4 (equals the pin); shasum -a 1 equals Modrinth's sha1
+2026-12-09T02:15Z  archive metadata: neoforge.mods.toml modId streamsreflowing, version 2.17.5, NeoForge [21.1.173,), Minecraft [1.21.1,1.21.2), license All Rights Reserved, one mixin config
+2026-12-09T02:15Z  tethys-mod/build.gradle: guarded -Ptethys.srJar block added (srSpike source set, tethys_sr_spike mod, srStandalone JavaExec for attempt A, runSrProbeServer + prepareSrRun with the SHA-256 pin check for attempt B)
+2026-12-09T02:16Z  the jar carries an explicit proprietary notice from its author (public string constants and a META-INF notice it names): the author states he never grants permission to decompile, deobfuscate or read the jars, that authorised collaborators receive the source directly, and gives a contact for developers who want to collaborate. This goes beyond the "All Rights Reserved" label the sign-off (DEC-P25-28) and the 2026-12-07 research recorded.
+2026-12-09T02:16Z  STOPPED analysing the jar here, pending the user's decision. The scratch public-signature listing made a minute earlier was deleted unread beyond the notice; nothing from it is in git. No SR code was run; RiverEngine was never constructed; tests 1-7 not started.
+2026-12-09T02:17Z  ./gradlew compileJava without the property: BUILD SUCCESSFUL (main build unchanged); with the property the srStandalone, prepareSrRun and runSrProbeServer tasks configure. run/sr was never created.
+paused (not end of timebox): 2026-12-09T02:17Z, about 6 minutes of the 8-hour box used

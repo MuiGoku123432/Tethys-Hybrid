@@ -1,0 +1,11 @@
+Spike 003 blockers (2026-12-09)
+
+Attempt A (plain main outside Minecraft): not started.
+Attempt B (headless dev server): not started.
+
+Stop reason, not a technical blocker: the pinned SR 2.17.5 jar carries an explicit notice from its author
+that he never grants permission to decompile, deobfuscate or read the jars; authorised collaborators get
+the source directly; developers wanting to collaborate are asked to contact him. The plan's binding terms
+(DEC-P25-24, DEC-P25-28) already forbid decompiling and allow public interfaces only, but test 5 asks for a
+`javap -public` scan of SR's packages and the harness codes against undocumented classes, which the notice
+does not permit. Whether to go on (and how far) is the user's call.

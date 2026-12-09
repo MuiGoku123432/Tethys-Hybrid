@@ -235,3 +235,105 @@ if (dhJar.isPresent()) {
         }
     }
 }
+
+// Streams Reflowing (SR) interface spike, Phase 02.8 plan 01 (../.planning/spikes/003-sr-interface): a
+// throwaway mod (mod id tethys_sr_spike) that builds SR's RiverEngine on a synthetic terrain sampler. It
+// compiles against the SR 2.17.5 jar given with -Ptethys.srJar=<jar>; that jar is All Rights Reserved, never a
+// dependency of the Tethys mod, never committed, and is used only after its SHA-256 equals the pin below.
+// Without the property none of this exists. `srStandalone` is attempt A (a plain main outside Minecraft);
+// `runSrProbeServer` is attempt B (a headless dev server in run/sr with only the spike mod and SR loaded).
+def srJar = providers.gradleProperty('tethys.srJar')
+if (srJar.isPresent()) {
+    def srPinSha256 = 'bac3ca024434359d70ce920cddb6b374616a49ff1134da0717110ad0152422c4'
+    def checkSrJar = {
+        def jar = file(srJar.get())
+        if (!jar.isFile()) {
+            throw new GradleException("tethys.srJar is not a file: ${srJar.get()}")
+        }
+        def digest = java.security.MessageDigest.getInstance('SHA-256')
+        jar.withInputStream { stream ->
+            byte[] buffer = new byte[65536]
+            int read
+            while ((read = stream.read(buffer)) > 0) {
+                digest.update(buffer, 0, read)
+            }
+        }
+        def actual = digest.digest().encodeHex().toString()
+        if (actual != srPinSha256) {
+            throw new GradleException("tethys.srJar SHA-256 ${actual} does not equal the pin ${srPinSha256}")
+        }
+        return jar
+    }
+    def srArgs = providers.gradleProperty('tethys.srArgs').getOrElse('construct')
+    def srOut = file('run/sr/out')
+
+    sourceSets {
+        srSpike {
+            java.srcDirs = ['../.planning/spikes/003-sr-interface/src/java']
+            resources.srcDirs = ['../.planning/spikes/003-sr-interface/src/resources']
+        }
+    }
+    neoForge {
+        addModdingDependenciesTo(sourceSets.srSpike)
+        mods {
+            tethys_sr_spike {
+                sourceSet sourceSets.srSpike
+            }
+        }
+        runs {
+            srProbeServer {
+                server()
+                programArgument '--nogui'
+                gameDirectory = file('run/sr')
+                sourceSet = sourceSets.srSpike
+                loadedMods = [neoForge.mods.tethys_sr_spike]
+                systemProperty 'tethys.srspike.out', srOut.absolutePath
+                systemProperty 'tethys.srspike.args', srArgs
+                systemProperty 'tethys.srspike.exit', 'true'
+                jvmArgument '-Xmx4g'
+            }
+        }
+    }
+    dependencies {
+        srSpikeCompileOnly files(srJar.get())
+    }
+
+    // Attempt A: the spike's plain main on the spike's runtime classpath (Minecraft and NeoForge libraries
+    // included) plus the SR jar, outside any running game.
+    tasks.register('srStandalone', JavaExec) {
+        dependsOn 'srSpikeClasses'
+        javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+        mainClass = 'dev.tethys.srspike.SrSpike'
+        classpath = sourceSets.srSpike.runtimeClasspath + files(srJar.get())
+        args(srArgs.split(',') as List)
+        systemProperty 'tethys.srspike.out', srOut.absolutePath
+        maxHeapSize = '4g'
+        doFirst {
+            checkSrJar()
+            srOut.mkdirs()
+        }
+    }
+
+    // Fresh run folder for every probe; the pinned jar is the only third-party mod in it.
+    tasks.register('prepareSrRun') {
+        def srDir = file('run/sr')
+        doLast {
+            def jar = checkSrJar()
+            new File(srDir, 'world').deleteDir()
+            srOut.mkdirs()
+            def modsDir = new File(srDir, 'mods')
+            modsDir.deleteDir()
+            modsDir.mkdirs()
+            java.nio.file.Files.copy(jar.toPath(), new File(modsDir, jar.name).toPath())
+            new File(srDir, 'eula.txt').text = 'eula=true\n'
+            new File(srDir, 'server.properties').text = [
+                    'level-seed=' + providers.gradleProperty('tethys.srSeed').getOrElse('1'),
+                    'online-mode=false',
+                    'spawn-protection=0',
+                    'view-distance=4',
+                    'simulation-distance=4',
+            ].join('\n') + '\n'
+        }
+    }
+    tasks.matching { it.name == 'runSrProbeServer' }.configureEach { dependsOn 'prepareSrRun' }
+}
