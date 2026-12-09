@@ -3,12 +3,12 @@ gsd_state_version: "1.0"
 milestone: v1.0
 current_phase: "02.8"
 current_phase_name: "Interiors, foothills, belt edges, islands"
-status: not_started
-stopped_at: "Phase 02.7 complete (DEC-P25-27): signed off on the plan 8 flyover sheets (7401-7412, shoulders on); rifts.shoulders = on is the default under --preset breathe (3b9648d; keys of proportional worlds move, legacy and kinematic do not); the world report gives how high the land stands (median land height, land below 500 m and 1,000 m, uneroded and eroded; 5884bbe, 66df262); the 12 flyover worlds rebuilt at the new default equal plan 8 byte for byte (land median 1.0-1.6 km, below 500 m 14-28 %, below 1,000 m 33-49 %); full gate on 66df262 against bb74e3a passed; 02.7-CLOSEOUT.md; next: plan 02.8, opening with the Streams Reflowing interface spike"
-last_updated: "2026-12-08T23:30:00.000Z"
-last_activity: 2026-12-08
-last_activity_desc: "02.7 close-out (DEC-P25-27): rifts.shoulders default (3b9648d), land-height report line (5884bbe, 66df262), 12 flyover worlds rebuilt and matched, full gate, 02.7-CLOSEOUT.md; ROADMAP, KINEMATIC-REPLAN and PROJECT updated"
-state_head: 66df262
+status: in_progress
+stopped_at: "02.8 plans 1 and 2 complete. Plan 1 (SR spike) verdict LATER (DEC-P25-31). Plan 2 (measure only) accepted (DEC-P25-34): report lines for landmasses, mid-size islands, arc chains, block-scale roughness, passes, belt fronts and domes (98b0100, 9ea1eca); 12-seed baseline 02.8-BASELINE.md (5c565ba); all seeds exit 0 and gate pass; existing lines unchanged; gate on 5349833 passed 834/0/44. Targets set. Next: land-height breakdown by setting for plan 5, then plan 3 re-presented (in-game walk at its stop)"
+last_updated: "2026-12-09T12:00:00.000Z"
+last_activity: 2026-12-09
+last_activity_desc: "02.8 plan 2 cherry-picked onto the branch (98b0100, 9ea1eca, 5c565ba) and accepted with targets (DEC-P25-34)"
+state_head: 5c565ba
 progress:
   total_phases: 17
   completed_phases: 6
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-11-21)
 
 Phase: 02.8 (Interiors, foothills, belt edges, islands) — plan 01 (Streams Reflowing interface spike) COMPLETE 2026-12-09, verdict LATER (DEC-P25-24 rule: deterministic export of SR's per-column plan, tests 3 and 7 pass; 6b on a Tethys world not run). Resumed under DEC-P25-29 (decompiling allowed, no SR code used) and re-weighted by DEC-P25-30 (Tethys owns its rivers, SR gets first-class compatibility). Results: SR runs outside Minecraft (test 1); on the Y fixture it ignores the carved valleys and makes streams only within about one 768-block watershed of an outlet (test 2 fail); determinism pass; cold plate builds up to 3.0 s per 16x16 window (test 4); no route input (test 5); 6a on vanilla: 98.49 % raw, 100 % excluding pre-existing water, water level within 1 block 100 %; export pass. Compatibility: SR classifies land, river and ocean from the noise router, which is all zeros in Tethys and gives minecraft:river everywhere, so SR is predicted to misread today's Tethys worlds until BIO-02. Read-out `.planning/spikes/003-sr-interface/README.md` (ranked compatibility outlook, decisions: 6b now or at the Phase 3 gate, upstream contact, harness, jar). Waiting for the user. Plan 2 runs in its own worktree.
 
-Phase: 02.8 (Interiors, foothills, belt edges, islands) — NOT STARTED; next: plan 02.8, opening with the Streams Reflowing interface spike
+Phase: 02.8 (Interiors, foothills, belt edges, islands) — plan 02 (measure only) COMPLETE 2026-12-09, accepted (DEC-P25-34). Ran in its own worktree, cherry-picked as 98b0100, 9ea1eca, 5c565ba. Seeds 7401-7412 all exit 0 and pass; every existing report line equals the 02.7 close-out log; gate on 5349833 passed (834 passed, 0 failed, 44 ignored). Baseline `.planning/phases/02.8-interiors-foothills-islands/02.8-BASELINE.md`: block scale 55.8 % of land at most 1 block per 16; young belt fronts are walls (+500 m about 2 km inside); 59 % of young belts have a pass at most half the crest; arc chains 5 % above sea; 4 offshore mid-size islands per world; 3.5 domes in the target window. Targets set by DEC-P25-34. Next: land height by setting and where it comes from (for plan 5; land stands too high, 19 % below 500 m against Earth's roughly 56 %), then plan 3 re-presented with the in-game walk at its stop.
 Phase 02.7 (Thin-sheet belts) — COMPLETE 2026-12-08 (DEC-P25-27): signed off on the plan 8 flyover sheets as rendered; `rifts.shoulders = on` default under `--preset breathe` (3b9648d); world report: how high the land stands (5884bbe, 66df262); the 12 flyover worlds rebuilt at the new default equal plan 8's (land median 1,036-1,606 m uneroded, 1,062-1,617 m eroded; below 500 m 14.3-28.2 %; below 1,000 m 32.8-48.8 %); close-out `.planning/phases/02.7-thin-sheet-belts/02.7-CLOSEOUT.md` (final defaults, what passed and what did not, carry-forwards).
 
 Phase: 02.7 (Thin-sheet belts) — plan 08 (rift shoulders, re-measures, flyover) COMPLETE 2026-12-08; waiting for the user (02.7 sign-off)
@@ -371,7 +371,8 @@ None yet.
 
 ### Blockers/Concerns
 
-- [Phase 02.8] Spike 003 (SR) verdict LATER: SR would misread Tethys worlds while the noise router is all zeros (classification gives minecraft:river everywhere); compatibility needs BIO-02 router climate, river/lake outlet tags and safe getBaseHeight for SR's threads; 6b smoke test awaits the user
+- [Phase 02.8] Land stands too high (DEC-P25-34): median land about 1,265 m, 19 % below 500 m and 41 % below 1,000 m against Earth's roughly 56 % and 75 %; breakdown by setting and cheapest fix before plan 5
+- [Phase 02.8] Spike 003 (SR) verdict LATER: SR would misread Tethys worlds while the noise router is all zeros (classification gives minecraft:river everywhere); compatibility needs BIO-02 router climate, river/lake outlet tags and safe getBaseHeight for SR's threads; 6b smoke test after BIO-02 (DEC-P25-31)
 - [Phase 2] TerraBlender / Regions Unexplored hooking a Tethys-fed `MultiNoiseBiomeSource` is unverified; spike BIO-01, keep explicit climate-to-biome mapping as fallback
 - [Phase 2] Whether the column function reads map files or in-memory continent data at chunk time is undecided; record the choice in Phase 2
 - [Phase 3] oxscape's erosion path records no lakes and has no coast mask; own code needed. Speed estimates are unmeasured (no (M) data)
