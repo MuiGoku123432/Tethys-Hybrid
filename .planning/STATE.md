@@ -406,6 +406,7 @@ Items acknowledged and deferred at milestone close, most recent first:
 | Category | Item | Status | Deferred At | Milestone |
 |----------|------|--------|-------------|-----------|
 | Tuning | Known high worlds: seeds 2 (19.0 %) and 7104 (19.3 %) of land above 3 km after erosion with shoulders on (band 5-15 %), and 7202 (19.7 %) noted beside them; seed 7104's strike-slip relief of 1,558 m per 10 km (bar 1,500) accepted; sheet strength stays 0.25 (DEC-P25-25, DEC-P25-27) | Post-POC tuning | 2026-12-08 | v1.0 |
+| Landform | Salt flats (playas) in closed basins: dry lake beds where a terminal lake evaporates; fits the Phase 3 lake model (closed basins, fill-spill-merge) once Phase 4 climate gives a water budget. User is open to it (2026-12-09). | Post-POC | 2026-12-09 | v1.x |
 | Tuning | Over-tall plateaus on about a quarter of worlds (7401, 7403, 7410 on the 02.7 sheet: 20.5-23.0 % of land above 3 km); watched in 02.8 against the land-height baseline (02.7-CLOSEOUT.md) | Post-POC tuning | 2026-12-08 | v1.0 |
 | Scope | Compatibility with F&F Terra pack, structures, LOD mods (DEC-D01) | Deferred | 2026-11-18 | v1.0 |
 | Scope | Build height above y 1024 (DEC-D02) | Deferred | 2026-11-18 | v1.0 |

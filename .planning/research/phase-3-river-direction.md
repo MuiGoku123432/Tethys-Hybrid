@@ -69,6 +69,7 @@ Tethys moves toward Portolan's approach. Rivers are **simulated over the whole b
 4. **Pools or smooth surface,** and how a one-block step reads at about 5 m per block. Needs the viewer and an in-game look.
 5. **Lakes before climate.** What water budget to use for closed basins before Phase 4.
 6. **Deltas.** Neither mod builds them, so they are out of scope for now.
+   Salt flats (playas), the dry beds of closed basins where water evaporates, are also post-POC. The user is open to them. They would come from this lake model once climate gives a water budget (STATE deferred items).
 7. **Rerouting after erosion.** Does erosion change the drainage enough to need iterating routing and erosion more than once?
 
 Further research is being run separately (see the Codex brief recorded with DEC-P25-32).
