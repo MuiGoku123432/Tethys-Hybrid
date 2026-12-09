@@ -1,0 +1,25 @@
+generator=net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator
+engine.present=true
+engine.config=StreamsConfig[seeAiNotice1=63, niceJohn1=768.0, noDecompilePermission1=0.45, sourceGivenToAuthorizedOnly1=16, licensed1=32, allRightsReserved1=8, notForAnalysis1=4, proprietary2=3, seeAiNotice2=false, niceJohn2=true, noDecompilePermission2=6.0, sourceGivenToAuthorizedOnly2=0.4, maxWidth=16.0, allRightsReserved2=1.0, streamDepth=0.24, proprietary3=1, bankWidth=2.0, bankSlope=0.2, noDecompilePermission3=0.21, sourceGivenToAuthorizedOnly3=3.5, licensed3=3.0, allRightsReserved3=1.0, notForAnalysis3=0.0, proprietary4=3, seeAiNotice4=1.2, niceJohn4=128, noDecompilePermission4=96.0, sourceGivenToAuthorizedOnly4=0.2, licensed4=0.7, allRightsReserved4=false, notForAnalysis4=24.0, proprietary5=false, seeAiNotice5=true, niceJohn5=0.75, noDecompilePermission5=false, sourceGivenToAuthorizedOnly5=true, licensed5=0.8, allRightsReserved5=0.1, notForAnalysis5=4, proprietary6=2, seeAiNotice6=1024.0, niceJohn6=0.0, noDecompilePermission6=#minecraft:is_river,#minecraft:is_ocean,#c:is_swamp, hydraulics=HydraulicGeometry[widthSlope=0.5, widthClimate=0.5, widthVariation=0.5, licensed1=0.5, allRightsReserved1=0.5, channelBars=0.5, proprietary2=0.5]]
+engine.sampler_class=dev.streamsreflowing.core.terrain.SeeAiNoticeConstant_001
+engine.sampler_batch_capable=false
+spawn=112,176
+zero_climate_biome=minecraft:river
+zero_climate_biome.is_river=true
+zero_climate_biome.is_ocean=false
+biome_source=net.minecraft.world.level.biome.MultiNoiseBiomeSource
+mouth.found=320,104
+mouth.window=272,56 size 96 step 2
+mouth.sr_channel_samples=93
+mouth.river_biome_samples=612
+mouth.sr_channel_inside_river_biome=12
+search.ms=0
+search.channel_found=240,304
+chunks.generate_ms=4737
+6a.window=176,240 size 128
+6a.plan_channel_columns=1100
+6a.placed_wet_columns=1341
+6a.agree_in_channel=98.49%
+6a.both_channel=1097
+6a.water_within_1_of_plan=100.00% (1097 of 1097)
+6a.placed_minus_plan_water_hist=-5:0 -4:0 -3:0 -2:0 -1:20 0:1077 1:0 2:0 3:0 4:0 5:0

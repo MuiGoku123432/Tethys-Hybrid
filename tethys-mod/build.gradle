@@ -266,6 +266,10 @@ if (srJar.isPresent()) {
     }
     def srArgs = providers.gradleProperty('tethys.srArgs').getOrElse('construct')
     def srOut = file('run/sr/out')
+    def srCommit = providers.exec {
+        commandLine 'git', 'rev-parse', '--short', 'HEAD'
+        ignoreExitValue = true
+    }.standardOutput.asText
 
     sourceSets {
         srSpike {
@@ -307,10 +311,18 @@ if (srJar.isPresent()) {
         classpath = sourceSets.srSpike.runtimeClasspath + files(srJar.get())
         args(srArgs.split(',') as List)
         systemProperty 'tethys.srspike.out', srOut.absolutePath
+        // -Ptethys.srConfig=<probe result file> uses the in-game config attempt B recorded; -Ptethys.srMode picks the
+        // fixture's land / river / ocean classification (PLAIN, OCEAN or RIVER).
+        systemProperty 'tethys.srspike.config', providers.gradleProperty('tethys.srConfig').getOrElse('')
+        systemProperty 'tethys.srspike.mode', providers.gradleProperty('tethys.srMode').getOrElse('PLAIN')
+        systemProperty 'tethys.srspike.flags', providers.gradleProperty('tethys.srFlags').getOrElse('false')
+        systemProperty 'tethys.srspike.seaEdge', providers.gradleProperty('tethys.srSeaEdge').getOrElse('6000')
+        systemProperty 'tethys.srspike.taper', providers.gradleProperty('tethys.srTaper').getOrElse('false')
         maxHeapSize = '4g'
         doFirst {
             checkSrJar()
             srOut.mkdirs()
+            systemProperty 'tethys.commit', srCommit.get().trim()
         }
     }
 

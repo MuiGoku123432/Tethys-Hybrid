@@ -1,0 +1,40 @@
+Test 5: route input and channel export in SR 2.17.5's public API (2026-12-09)
+
+Method: javap -public listing of SR's non-proprietary packages, then (after the user's decision) the
+decompiled view in the session scratchpad to understand what each public entry point does. Names and
+signatures only below; behaviour in our own words; no SR code copied.
+
+Route input (something that accepts a path, polyline, segment list, network or route provider and makes
+SR carve it):
+- RiverEngine: no method takes routes. Its per-plate networks live in private caches filled by SR's own
+  planner; there is no public setter or provider hook for them.
+- RiverNetwork has public constructors taking (PlateKey, List<segment record>, spatial index, List<Lake>
+  [, List<Sink>]), and the planner class has public static factories that build a RiverNetwork from a
+  caller's segment list. So a network can be built from outside data, but no public path installs it into
+  an engine or into worldgen. Using it would need private access (excluded) or the author.
+- api.ResurgenceResolver.reach(Sink, TerrainSampler, int, long) -> double: returns a reach distance for a
+  stream that dead-ends; it cannot name a destination. api.Resurgence.route() is SR's own traced path,
+  produced internally, not an input.
+- api.DeadEndResolver.keep(Sink, TerrainSampler, long) -> boolean: keep or drop a dead-end stream.
+- api.FootprintVeto.blocks(ServerLevel, RiverEngine, 6 ints) -> boolean, set by
+  StreamsWorldgen.setFootprintVeto: decides whether a structure's footprint counts as blocked; it does not
+  veto SR's carving.
+- The Carve Wand (an in-game item) accepts paths, but it is a player tool, not an API.
+Result: no supported route-input interface in the inspected public API. (This does not prove it is
+impossible; it would need SR's author.)
+
+Channel export (reading SR's result):
+- RiverEngine.plan(int, int) -> ColumnPlan (record of 23 values; six have readable accessors:
+  inChannel, inCorridor, bedY, waterSurfaceY, flowDirX, flowDirZ). Deterministic (test 3), matches placed
+  water on vanilla terrain (test 6a). Used by PlanDump (test 7).
+- RiverEngine.networkFor(PlateKey) -> RiverNetwork; RiverNetwork.sample(x, z, r) -> RiverSample (dirX,
+  dirZ). A built-network listener (an obfuscated-name public method taking Consumer<RiverNetwork>) and an
+  onBuilt(PlateKey, int, int, double, int) callback exist: a network-level export path, unnamed and
+  version-tied.
+- worldgen.ExactHeights (heightsForStreams, heightsExact, terrainModColumns, helperWorld, helperHeights):
+  public static methods that answer only callers whose jar is signed by a certificate on SR's built-in
+  allow-list; for anyone else they return false. Partner-only; Tethys cannot use them without the author.
+
+Trunks to tributaries (resolver try): not tried on the fixture, because neither resolver accepts or
+returns coordinates. Classified from the signatures. In game the effect comes from biome tags instead:
+see vanilla-river-mouth-map.txt (an SR stream ends a few blocks inside a vanilla river biome).

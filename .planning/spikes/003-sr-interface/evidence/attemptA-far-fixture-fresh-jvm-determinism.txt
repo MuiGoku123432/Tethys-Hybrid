@@ -1,0 +1,7 @@
+determinism.repeat.channel_columns=3282
+determinism.repeat.sha256=47525f049cfd4fe315f2ff4ef6247c5479f2bed1f85f9ef0fbfa72436c2284eb
+determinism.repeat_same_engine.sha256=47525f049cfd4fe315f2ff4ef6247c5479f2bed1f85f9ef0fbfa72436c2284eb
+determinism.repeat_new_engine.sha256=47525f049cfd4fe315f2ff4ef6247c5479f2bed1f85f9ef0fbfa72436c2284eb
+--- SR [SR-NETHASH] plate summary: 2 plates built, 2 with streams
+  plate PlateKey[cx=-1, cz=7] segs=13789 lakes=0 shape=05c8f911d682b4a1
+  plate PlateKey[cx=-1, cz=7] segs=13789 lakes=0 shape=05c8f911d682b4a1

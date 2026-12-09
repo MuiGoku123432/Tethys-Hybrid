@@ -1,0 +1,3 @@
+coast1024: downstream steps 25502, bed rises >1 block: 0 (0.000%), water rises >1: 0, max bed rise 0
+junction1024: downstream steps 7559, bed rises >1 block: 0 (0.000%), water rises >1: 0, max bed rise 0
+coast1024: downstream steps 24092, bed rises >1 block: 0 (0.000%), water rises >1: 0, max bed rise 1

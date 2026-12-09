@@ -1,0 +1,14 @@
+{
+  "format": "tethys-sr-spike-plan-dump-1",
+  "origin_block": [-512, 1488],
+  "size_columns": [1024, 1024],
+  "step_blocks": 1,
+  "order": "row-major, z outer, x inner",
+  "endianness": "little",
+  "units": {"bed_y": "block y", "water_surface_y": "block y", "flow_dir": "unit vector, x east, z south", "ground_y": "block y (fixture)"},
+  "layers": {"in_channel": "u8", "in_corridor": "u8", "bed_y": "i32", "water_surface_y": "i32", "flow_dir_x": "f64", "flow_dir_z": "f64", "ground_y": "f64"},
+  "source": {"mod": "Streams Reflowing", "version": "2.17.5", "jar_sha256": "bac3ca024434359d70ce920cddb6b374616a49ff1134da0717110ad0152422c4", "config": "StreamsConfig defaults", "seed": 1},
+  "fixture": "YFixtureSampler (synthetic Y-junction)",
+  "tethys_commit": "7b39b73",
+  "all_components_sha256": "01b7778ef2ac5324441b4e8d791ccc9f5e4aead08f2e678ba0b01744c293d799"
+}

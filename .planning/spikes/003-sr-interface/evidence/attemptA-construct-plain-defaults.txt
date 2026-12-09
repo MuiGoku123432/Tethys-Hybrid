@@ -1,0 +1,28 @@
+config.sea_level=63
+config.watershed_cell_blocks=1024.0000
+config.max_width=16.0000
+config.stream_depth=0.2400
+config.bank_width=2.0000
+construct.ms=35.83
+construct.sampler_calls=single=0 batch=0 groundBatch=0 batchColumns=0 reentries=0 maxConcurrent=0 threads=0
+plate_at_junction=-1,2
+plate_ready_before_plan=false
+plan_cold.ms=863.32
+plan_cold=inChannel=false inCorridor=false bedY=0 waterSurfaceY=0 flowDirX=0.0000 flowDirZ=0.0000
+plan_cold.is_none=true
+plan_cold.sampler_calls=single=0 batch=1 groundBatch=0 batchColumns=7177 reentries=0 maxConcurrent=1 threads=1
+warm.when_plates_ready=not completed in 20 s (TimeoutException)
+warm.plates=4
+warm.ms=20008.38
+warm.sampler_calls=single=0 batch=1 groundBatch=0 batchColumns=7177 reentries=0 maxConcurrent=1 threads=1
+plan_warm=inChannel=false inCorridor=false bedY=0 waterSurfaceY=0 flowDirX=0.0000 flowDirZ=0.0000
+plan_warm.full=ColumnPlan[inChannel=false, inCorridor=false, waterSurfaceY=0, bedY=0, sourceGivenToAuthorizedOnly1=1.0, licensed1=1.7976931348623157E308, allRightsReserved1=0.0, notForAnalysis1=0.0, proprietary2=0.0, flowDirX=0.0, flowDirZ=0.0, noDecompilePermission2=false, sourceGivenToAuthorizedOnly2=false, licensed2=0.0, allRightsReserved2=0.0, notForAnalysis2=0.0, proprietary3=1.7976931348623157E308, seeAiNotice3=0.0, niceJohn3=0.0, noDecompilePermission3=1.7976931348623157E308, sourceGivenToAuthorizedOnly3=0.0, licensed3=1.0, allRightsReserved3=NaN]
+plan_warm.is_none=true
+sampler.threads=main
+network.warm_sampler_calls=single=126120 batch=71 groundBatch=0 batchColumns=518585 reentries=0 maxConcurrent=7 threads=2
+network.window1024.sha256=f42e445ec0849acd944167a3c792c8520738b64cf656c79d42671d7272cf74c2
+network.window1024.ms=1285.41
+network.window1024.channel_columns=0
+network.window1024.corridor_columns=0
+network.window1024.channel_within_2_valley_widths=n/a
+network.transects=829

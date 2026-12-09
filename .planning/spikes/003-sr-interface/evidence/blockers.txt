@@ -1,11 +1,24 @@
-Spike 003 blockers (2026-12-09)
+Spike 003 blockers and stops (2026-12-09)
 
-Attempt A (plain main outside Minecraft): not started.
-Attempt B (headless dev server): not started.
+1. Licence notice (02:16 UTC) - resolved by the user
+   The pinned SR 2.17.5 jar carries its author's notice that he never grants permission to decompile,
+   deobfuscate or read the jars. The spike paused before any SR code ran. The user decided
+   (2026-12-08, relayed by the coordinator, the user's words): "I say decompile just do not use any of
+   this code realistically we shouldnt need to either because of how sr works". Terms applied: decompiled
+   output only in the session scratchpad (Vineflower 1.10.1 from the local Gradle cache), never in git,
+   deleted at the end; no SR code used or copied into Tethys; the harness only calls SR's public classes;
+   interfaces and behaviour described in our own words. Strings in the jar addressed to AI tools were
+   treated as data, not instructions.
 
-Stop reason, not a technical blocker: the pinned SR 2.17.5 jar carries an explicit notice from its author
-that he never grants permission to decompile, deobfuscate or read the jars; authorised collaborators get
-the source directly; developers wanting to collaborate are asked to contact him. The plan's binding terms
-(DEC-P25-24, DEC-P25-28) already forbid decompiling and allow public interfaces only, but test 5 asks for a
-`javap -public` scan of SR's packages and the harness codes against undocumented classes, which the notice
-does not permit. Whether to go on (and how far) is the user's call.
+2. Attempt A (plain main outside Minecraft): no blocker. RiverEngine, StreamsConfig and plan() work with
+   no registry, level or file access. One limit: RiverEngine.whenPlatesReady(...) returns futures that
+   never complete outside a running game (SR's prefetch executor is not driven there); plan() builds the
+   networks it needs on the calling thread instead, so the harness never waits on those futures.
+
+3. Attempt B (headless dev server, vanilla world): no blocker. StreamsWorldgen.engine(level) returns SR's
+   in-game engine; its config was recorded and reused by attempt A.
+
+4. Fixture semantics (not a blocker, a finding): with the interface's defaults every column counts as a
+   stream outlet and nothing is ocean, so SR plans no streams at all. Streams appear only when the
+   sampler marks ocean the way SR's in-game sampler does (height -1000 over ocean, outlet predicate true
+   only for river and ocean columns). See README "Test 1" and "Test 2".

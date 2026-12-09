@@ -1,0 +1,41 @@
+config.source=/private/tmp/claude-501/-Users-cfanch06-repos-mine-JavaApps-Tethys/86799d35-71bb-4fec-b5cf-b57c9007f052/scratchpad/sr-run/probe.txt
+config.text=StreamsConfig[seeAiNotice1=63, niceJohn1=768.0, noDecompilePermission1=0.45, sourceGivenToAuthorizedOnly1=16, licensed1=32, allRightsReserved1=8, notForAnalysis1=4, proprietary2=3, seeAiNotice2=false, niceJohn2=true, noDecompilePermission2=6.0, sourceGivenToAuthorizedOnly2=0.4, maxWidth=16.0, allRightsReserved2=1.0, streamDepth=0.24, proprietary3=1, bankWidth=2.0, bankSlope=0.2, noDecompilePermission3=0.21, sourceGivenToAuthorizedOnly3=3.5, licensed3=3.0, allRightsReserved3=1.0, notForAnalysis3=0.0, proprietary4=3, seeAiNotice4=1.2, niceJohn4=128, noDecompilePermission4=96.0, sourceGivenToAuthorizedOnly4=0.2, licensed4=0.7, allRightsReserved4=false, notForAnalysis4=24.0, proprietary5=false, seeAiNotice5=true, niceJohn5=0.75, noDecompilePermission5=false, sourceGivenToAuthorizedOnly5=true, licensed5=0.8, allRightsReserved5=0.1, notForAnalysis5=4, proprietary6=2, seeAiNotice6=1024.0, niceJohn6=0.0, noDecompilePermission6=#minecraft:is_river,#minecraft:is_ocean,#c:is_swamp, hydraulics=HydraulicGeometry[widthSlope=0.5, widthClimate=0.5, widthVariation=0.5, licensed1=0.5, allRightsReserved1=0.5, channelBars=0.5, proprietary2=0.5]]
+fixture.mode=RIVER
+config.sea_level=63
+config.watershed_cell_blocks=768.0000
+config.max_width=16.0000
+config.stream_depth=0.2400
+config.bank_width=2.0000
+construct.ms=94.75
+construct.sampler_calls=single=0 batch=0 groundBatch=0 batchColumns=0 classify=0 reentries=0 maxConcurrent=0 threads=0
+plate_at_junction=-1,2
+plate_ready_before_plan=false
+plan_cold.ms=444.29
+plan_cold=inChannel=false inCorridor=false bedY=0 waterSurfaceY=0 flowDirX=0.0000 flowDirZ=0.0000
+plan_cold.is_none=true
+plan_cold.sampler_calls=single=11 batch=3 groundBatch=0 batchColumns=1426 classify=3920 reentries=0 maxConcurrent=2 threads=2
+warm.when_plates_ready=not completed in 20 s (TimeoutException)
+warm.plates=7
+warm.ms=20003.87
+warm.sampler_calls=single=11 batch=3 groundBatch=0 batchColumns=1426 classify=3920 reentries=0 maxConcurrent=2 threads=2
+plan_warm=inChannel=false inCorridor=false bedY=0 waterSurfaceY=0 flowDirX=0.0000 flowDirZ=0.0000
+plan_warm.is_none=true
+sampler.threads=streamsreflowing-sampler main
+network.warm_sampler_calls=single=85823 batch=159 groundBatch=0 batchColumns=105887 classify=243979 reentries=0 maxConcurrent=10 threads=2
+network.window1024.sha256=f42e445ec0849acd944167a3c792c8520738b64cf656c79d42671d7272cf74c2
+network.window1024.ms=1079.64
+network.window1024.channel_columns=0
+network.window1024.corridor_columns=0
+network.window1024.channel_within_2_valley_widths=n/a
+network.transects=829
+--- SR [SR-NETHASH] plate summary: 121 plates built, 10 with streams
+  plate PlateKey[cx=-2, cz=6] segs=29262 lakes=0 shape=71c47a01c0d61043
+  plate PlateKey[cx=-2, cz=7] segs=4685 lakes=0 shape=87de1d253eda63ca
+  plate PlateKey[cx=3, cz=7] segs=28449 lakes=0 shape=b59d6809d2ea1a7f
+  plate PlateKey[cx=-1, cz=7] segs=13789 lakes=0 shape=05c8f911d682b4a1
+  plate PlateKey[cx=0, cz=7] segs=11497 lakes=0 shape=c9eebac1044057e4
+  plate PlateKey[cx=2, cz=7] segs=18639 lakes=0 shape=deb75ae299cbf0c1
+  plate PlateKey[cx=1, cz=7] segs=1609 lakes=0 shape=52ffef8f74b5d924
+  plate PlateKey[cx=-4, cz=7] segs=874 lakes=0 shape=349610cfd943840d
+  plate PlateKey[cx=-4, cz=8] segs=618 lakes=0 shape=3b677945c2433504
+  plate PlateKey[cx=-5, cz=8] segs=377 lakes=0 shape=445b05028e1066bc

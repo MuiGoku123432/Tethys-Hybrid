@@ -1,0 +1,88 @@
+config.source=/private/tmp/claude-501/-Users-cfanch06-repos-mine-JavaApps-Tethys/86799d35-71bb-4fec-b5cf-b57c9007f052/scratchpad/sr-run/probe.txt
+config.text=StreamsConfig[seeAiNotice1=63, niceJohn1=768.0, noDecompilePermission1=0.45, sourceGivenToAuthorizedOnly1=16, licensed1=32, allRightsReserved1=8, notForAnalysis1=4, proprietary2=3, seeAiNotice2=false, niceJohn2=true, noDecompilePermission2=6.0, sourceGivenToAuthorizedOnly2=0.4, maxWidth=16.0, allRightsReserved2=1.0, streamDepth=0.24, proprietary3=1, bankWidth=2.0, bankSlope=0.2, noDecompilePermission3=0.21, sourceGivenToAuthorizedOnly3=3.5, licensed3=3.0, allRightsReserved3=1.0, notForAnalysis3=0.0, proprietary4=3, seeAiNotice4=1.2, niceJohn4=128, noDecompilePermission4=96.0, sourceGivenToAuthorizedOnly4=0.2, licensed4=0.7, allRightsReserved4=false, notForAnalysis4=24.0, proprietary5=false, seeAiNotice5=true, niceJohn5=0.75, noDecompilePermission5=false, sourceGivenToAuthorizedOnly5=true, licensed5=0.8, allRightsReserved5=0.1, notForAnalysis5=4, proprietary6=2, seeAiNotice6=1024.0, niceJohn6=0.0, noDecompilePermission6=#minecraft:is_river,#minecraft:is_ocean,#c:is_swamp, hydraulics=HydraulicGeometry[widthSlope=0.5, widthClimate=0.5, widthVariation=0.5, licensed1=0.5, allRightsReserved1=0.5, channelBars=0.5, proprietary2=0.5]]
+fixture.mode=OCEAN
+config.sea_level=63
+config.watershed_cell_blocks=768.0000
+config.max_width=16.0000
+config.stream_depth=0.2400
+config.bank_width=2.0000
+construct.ms=105.00
+construct.sampler_calls=single=0 batch=0 groundBatch=0 batchColumns=0 classify=0 reentries=0 maxConcurrent=0 threads=0
+plate_at_junction=-1,2
+plate_ready_before_plan=false
+plan_cold.ms=430.09
+plan_cold=inChannel=false inCorridor=false bedY=0 waterSurfaceY=0 flowDirX=0.0000 flowDirZ=0.0000
+plan_cold.is_none=true
+plan_cold.sampler_calls=single=0 batch=3 groundBatch=0 batchColumns=1426 classify=3913 reentries=0 maxConcurrent=1 threads=1
+warm.when_plates_ready=not completed in 20 s (TimeoutException)
+warm.plates=7
+warm.ms=20001.15
+warm.sampler_calls=single=0 batch=3 groundBatch=0 batchColumns=1426 classify=3913 reentries=0 maxConcurrent=1 threads=1
+plan_warm=inChannel=false inCorridor=false bedY=0 waterSurfaceY=0 flowDirX=0.0000 flowDirZ=0.0000
+plan_warm.is_none=true
+sampler.threads=main
+network.warm_sampler_calls=single=76337 batch=159 groundBatch=0 batchColumns=105887 classify=243658 reentries=0 maxConcurrent=9 threads=2
+network.window1024.sha256=f42e445ec0849acd944167a3c792c8520738b64cf656c79d42671d7272cf74c2
+network.window1024.ms=816.20
+network.window1024.channel_columns=0
+network.window1024.corridor_columns=0
+network.window1024.channel_within_2_valley_widths=n/a
+network.coast1024.sha256=977d5ed625b7cbc84ec953fea1874db4dc5d8081b7a5a156c72d0c7a4af8f142
+network.coast1024.ms=5745.96
+network.coast1024.channel_columns=27772
+network.coast1024.corridor_columns=100131
+network.coast1024.channel_within_2_valley_widths=26.66% (7403 of 27772)
+network.transects=829
+determinism.repeat.channel_columns=3282
+determinism.repeat.sha256=47525f049cfd4fe315f2ff4ef6247c5479f2bed1f85f9ef0fbfa72436c2284eb
+determinism.repeat_same_engine.sha256=47525f049cfd4fe315f2ff4ef6247c5479f2bed1f85f9ef0fbfa72436c2284eb
+determinism.repeat_new_engine.sha256=47525f049cfd4fe315f2ff4ef6247c5479f2bed1f85f9ef0fbfa72436c2284eb
+determinism.reverse.channel_columns=3282
+determinism.reverse.sha256=47525f049cfd4fe315f2ff4ef6247c5479f2bed1f85f9ef0fbfa72436c2284eb
+determinism.cold.channel_columns=3282
+determinism.cold.sha256=47525f049cfd4fe315f2ff4ef6247c5479f2bed1f85f9ef0fbfa72436c2284eb
+determinism.cold_no_warm.sha256=47525f049cfd4fe315f2ff4ef6247c5479f2bed1f85f9ef0fbfa72436c2284eb
+timing.cold_window16.ms=811.93
+timing.cold_window16.sampler=single=9408 batch=2 groundBatch=0 batchColumns=1401 classify=1985 reentries=0 maxConcurrent=7 threads=2
+timing.warm_window16.mean_ms=0.67
+timing.warm_window16.max_ms=6.79
+timing.fresh_area_window16.max_ms=3029.21
+timing.sampler=single=73928 batch=21 groundBatch=0 batchColumns=11887 classify=24075 reentries=0 maxConcurrent=10 threads=2
+timing.sampler_threads=streamsreflowing-sampler main
+timing.peak_heap_mb=230
+timing_nobatch.cold_window16.ms=804.36
+timing_nobatch.cold_window16.sampler=single=10809 batch=0 groundBatch=0 batchColumns=0 classify=1985 reentries=0 maxConcurrent=9 threads=2
+timing_nobatch.warm_window16.mean_ms=0.64
+timing_nobatch.warm_window16.max_ms=6.76
+timing_nobatch.fresh_area_window16.max_ms=2988.81
+timing_nobatch.sampler=single=85815 batch=0 groundBatch=0 batchColumns=0 classify=24075 reentries=0 maxConcurrent=10 threads=2
+timing_nobatch.sampler_threads=streamsreflowing-sampler main
+timing_nobatch.peak_heap_mb=250
+--- SR [SR-NETHASH] plate summary: 150 plates built, 27 with streams
+  plate PlateKey[cx=-2, cz=6] segs=29262 lakes=0 shape=71c47a01c0d61043
+  plate PlateKey[cx=-2, cz=7] segs=4685 lakes=0 shape=87de1d253eda63ca
+  plate PlateKey[cx=3, cz=7] segs=28449 lakes=0 shape=b59d6809d2ea1a7f
+  plate PlateKey[cx=-1, cz=7] segs=13789 lakes=0 shape=05c8f911d682b4a1
+  plate PlateKey[cx=0, cz=7] segs=11497 lakes=0 shape=c9eebac1044057e4
+  plate PlateKey[cx=2, cz=7] segs=18639 lakes=0 shape=deb75ae299cbf0c1
+  plate PlateKey[cx=1, cz=7] segs=1609 lakes=0 shape=52ffef8f74b5d924
+  plate PlateKey[cx=-4, cz=7] segs=874 lakes=0 shape=349610cfd943840d
+  plate PlateKey[cx=-4, cz=8] segs=618 lakes=0 shape=3b677945c2433504
+  plate PlateKey[cx=-5, cz=8] segs=377 lakes=0 shape=445b05028e1066bc
+  plate PlateKey[cx=-1, cz=7] segs=13789 lakes=0 shape=05c8f911d682b4a1
+  plate PlateKey[cx=-1, cz=7] segs=13789 lakes=0 shape=05c8f911d682b4a1
+  plate PlateKey[cx=-1, cz=7] segs=13789 lakes=0 shape=05c8f911d682b4a1
+  plate PlateKey[cx=-1, cz=7] segs=13789 lakes=0 shape=05c8f911d682b4a1
+  plate PlateKey[cx=-1, cz=7] segs=13789 lakes=0 shape=05c8f911d682b4a1
+  plate PlateKey[cx=-1, cz=7] segs=13789 lakes=0 shape=05c8f911d682b4a1
+  plate PlateKey[cx=-2, cz=6] segs=29262 lakes=0 shape=71c47a01c0d61043
+  plate PlateKey[cx=0, cz=7] segs=11497 lakes=0 shape=c9eebac1044057e4
+  plate PlateKey[cx=-2, cz=7] segs=4685 lakes=0 shape=87de1d253eda63ca
+  plate PlateKey[cx=2, cz=7] segs=18639 lakes=0 shape=deb75ae299cbf0c1
+  plate PlateKey[cx=3, cz=7] segs=28449 lakes=0 shape=b59d6809d2ea1a7f
+  plate PlateKey[cx=-1, cz=7] segs=13789 lakes=0 shape=05c8f911d682b4a1
+  plate PlateKey[cx=-2, cz=6] segs=29262 lakes=0 shape=71c47a01c0d61043
+  plate PlateKey[cx=0, cz=7] segs=11497 lakes=0 shape=c9eebac1044057e4
+  plate PlateKey[cx=-2, cz=7] segs=4685 lakes=0 shape=87de1d253eda63ca
+  plate PlateKey[cx=2, cz=7] segs=18639 lakes=0 shape=deb75ae299cbf0c1
+  plate PlateKey[cx=3, cz=7] segs=28449 lakes=0 shape=b59d6809d2ea1a7f
