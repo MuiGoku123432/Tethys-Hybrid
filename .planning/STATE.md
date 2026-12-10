@@ -8,7 +8,7 @@ stopped_at: "02.8 plans 1 and 2 complete. Plan 1 (SR spike) verdict LATER (DEC-P
 last_updated: "2026-12-09T12:00:00.000Z"
 last_activity: 2026-12-09
 last_activity_desc: "02.8 plan 2 cherry-picked onto the branch (98b0100, 9ea1eca, 5c565ba) and accepted with targets (DEC-P25-34)"
-state_head: 1da491f
+state_head: e5ead98
 progress:
   total_phases: 17
   completed_phases: 6
@@ -371,7 +371,7 @@ None yet.
 
 ### Blockers/Concerns
 
-- [Phase 02.8] Land stands too high (DEC-P25-34, DEC-P25-35): breakdown done (`02.8-LAND-HEIGHT.md`, a8a7c55, cc683fc): the height is isostatic crust thickness, the sheet's spread onto interiors the largest source. Target and levers set by DEC-P25-35; one-seed trial on 7401 (interior stiffness plus crust sink) before plan 5; trial done (02.8-TRIAL-7401.md, 1da491f): best setting meets the per-world bars on 7401 but lowers belt bodies to 1.7 km; DEC-P25-36: sink spares young belts and arcs, rerun 7401 and 7408 at 500 m and 1,000 m start, scaled relict residual, 5 % floor judged after erosion
+- [Phase 02.8] Land stands too high (DEC-P25-34, DEC-P25-35): breakdown done (`02.8-LAND-HEIGHT.md`, a8a7c55, cc683fc): the height is isostatic crust thickness, the sheet's spread onto interiors the largest source. Target and levers set by DEC-P25-35; one-seed trial on 7401 (interior stiffness plus crust sink) before plan 5; trial done (02.8-TRIAL-7401.md, 1da491f): best setting meets the per-world bars on 7401 but lowers belt bodies to 1.7 km; DEC-P25-36: sink spares young belts and arcs, rerun 7401 and 7408 at 500 m and 1,000 m start, scaled relict residual, 5 % floor judged after erosion; sparing trial done (02.8-TRIAL-SPARE.md, e5ead98); DEC-P25-37: 500 m, 4 Myr, bars provisional; combined walls trial, then 12 worlds and a 7401 in-game comparison
 - [Phase 02.8] Spike 003 (SR) verdict LATER: SR would misread Tethys worlds while the noise router is all zeros (classification gives minecraft:river everywhere); compatibility needs BIO-02 router climate, river/lake outlet tags and safe getBaseHeight for SR's threads; 6b smoke test after BIO-02 (DEC-P25-31)
 - [Phase 2] TerraBlender / Regions Unexplored hooking a Tethys-fed `MultiNoiseBiomeSource` is unverified; spike BIO-01, keep explicit climate-to-biome mapping as fallback
 - [Phase 2] Whether the column function reads map files or in-memory continent data at chunk time is undecided; record the choice in Phase 2
