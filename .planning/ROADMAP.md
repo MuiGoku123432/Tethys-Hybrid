@@ -554,6 +554,39 @@ Later plans (written after plan 2's baseline and your targets):
 - ~~02.8-07 - Record rift stretching in the history~~: not requested; after the POC (DEC-P25-34)
 - 02.8-08 - Re-measure, twelve-seed before and after flyover, full gate and close-out
 
+**Trimmed plan list (proposed 2026-12-10, awaiting the user's approval).** This is the stop rule against scope creep: 02.8 finishes with what Phase 3 needs, and every new idea goes to STATE Deferred Items. No height tuning happens before rivers. Widths, relief and the lowland guides are judged again only after Phase 3 erosion.
+
+In order:
+1. **02.8-05 (re-scoped): scale and crust defaults.**
+   - Pick a rough lateral scale factor from the scale trial (`02.8-TRIAL-SCALE.md`) and one flyover. Don't split hairs.
+   - Make it the default on breathe worlds, together with:
+     - the sink form `m0x20t25`;
+     - stiffness contrast 8;
+     - the margin shoulder retired;
+     - the scaled relict residual;
+     - the fold texture off.
+   - All world-only keys; legacy worlds, byte pins and ENG-08 unchanged.
+   - Ship the JNI bridge change so the game accepts the `belts` section, plus breathe world types in the mod.
+   - Re-measure the twelve seeds.
+2. **02.8-03 (kept small): block-scale relief.**
+   - Re-presented at the new scale.
+   - Opt-in, judged in game at its stop.
+   - Leaves room for Phase 3 channels: detail masked inside channels.
+3. **02.8-04 (trimmed): passes check.**
+   - Re-measure passes at the new scale against DEC-P25-34's bar.
+   - Along-strike saddles only if belts cannot be crossed.
+   - The foreland step is dropped; erosion shapes belt fronts.
+4. **02.8-08: close-out.**
+   - Twelve-seed re-measure.
+   - Before/after flyover.
+   - Full gate, then close-out.
+
+**Moved out of 02.8 to the post-POC list:**
+- From plan 5: domes over plumes, rift inversion, reactivated and old worn belts, old-margin shoulders, belt width (sideways spread), and the per-setting overshoots (7407 wall, craton and relict on the high worlds, 7412's high interiors).
+- **Plan 6, islands**, together with the rest of the island work: arc ridges, mid-size continental islands (rifted slivers) and volcanic archipelagos.
+- Fjords, skerries and coastal archipelagos stay in Phase 4 (Scene A), as already planned.
+- Plan 7 is already dropped.
+
 ### Phase 02.9: Strength with memory (INSERTED, optional, replanned 2026-12-02)
 
 **Goal:** Strength weakens with strain and heals, applied to the 02.7 sheet, so rifts reuse old sutures and old belts reactivate without a rule. Started only by a user decision after 02.8.
