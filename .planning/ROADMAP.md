@@ -554,7 +554,7 @@ Later plans (written after plan 2's baseline and your targets):
 - ~~02.8-07 - Record rift stretching in the history~~: not requested; after the POC (DEC-P25-34)
 - 02.8-08 - Re-measure, twelve-seed before and after flyover, full gate and close-out
 
-**Trimmed plan list (proposed 2026-12-10, awaiting the user's approval).** This is the stop rule against scope creep: 02.8 finishes with what Phase 3 needs, and every new idea goes to STATE Deferred Items. No height tuning happens before rivers. Widths, relief and the lowland guides are judged again only after Phase 3 erosion.
+**Trimmed plan list (approved 2026-12-10, DEC-P25-41).** This is the stop rule against scope creep: 02.8 finishes with what Phase 3 needs, and every new idea goes to STATE Deferred Items. No height tuning happens before rivers. Widths, relief and the lowland guides are judged again only after Phase 3 erosion.
 
 In order:
 1. **02.8-05 (re-scoped): scale and crust defaults.**
