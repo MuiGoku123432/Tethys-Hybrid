@@ -71,5 +71,18 @@ Tethys moves toward Portolan's approach. Rivers are **simulated over the whole b
 6. **Deltas.** Neither mod builds them, so they are out of scope for now.
    Salt flats (playas), the dry beds of closed basins where water evaporates, are also post-POC. The user is open to them. They would come from this lake model once climate gives a water budget (STATE deferred items).
 7. **Rerouting after erosion.** Does erosion change the drainage enough to need iterating routing and erosion more than once?
+8. **Erosion inside the tectonic history, replacing the 02.8 crust sink** (user, 2026-12-10, DEC-P25-40). Plan 5's crust sink is a simple elevation-dependent denudation rule run during the 20 Myr sheet spread: crust above a threshold height wears away at a rate set by a timescale, with active belts spared. A coupled design would run stream-power erosion on the history grid (about 4.8 km cells), with isostatic rebound as crust is removed. Regional heights and landforms would then come from one process, and the sink's hand-set thresholds would go. Possible gains:
+   - antecedent rivers cutting water gaps through rising ranges (passes for railways);
+   - ranges that are wet on one side and dry on the other, once Phase 4 climate exists;
+   - ridges and valleys that follow rock hardness instead of a fold texture;
+   - erosion feeding back on belt width and height (the DEC-P25-39 "too wide" problem).
+
+   Costs and open points:
+   - The history grid only resolves the trunk network, so the 800/400 m fluvial pass above is still needed.
+   - The extra per-step cost on the history grid has to be measured.
+   - Coupling moves coast cuts, belt widths and heights, so the 02.7/02.8 baselines would need re-measuring.
+   - It probably needs a phase of its own.
+
+   Research question: what does it cost at the history grid, and does it improve passes and belt widths enough to replace the sink? Deferred past the POC; the sink stays for the POC.
 
 Further research is being run separately (see the Codex brief recorded with DEC-P25-32).

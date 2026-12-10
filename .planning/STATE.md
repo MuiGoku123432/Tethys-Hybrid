@@ -413,6 +413,7 @@ Items acknowledged and deferred at milestone close, most recent first:
 | Scope | Build height above y 1024 (DEC-D02) | Deferred | 2026-11-18 | v1.0 |
 | Scope | FFM, Fabric, Tauri, MCP server (DEC-D03) | Deferred | 2026-11-18 | v1.0 |
 | Scope | Landform families beyond POC, far-terrain, compat API (DEC-D04) | Deferred | 2026-11-18 | v1.0 |
+| Scope | Erosion inside the tectonic history (stream power plus isostatic rebound on the history grid) to replace the 02.8 crust sink; gains: water gaps and passes, wet and dry sides of ranges, ridges from rock hardness, feedback on belt width; costs: history-grid resolution, run time, re-measuring 02.7/02.8 baselines. Researched in Phase 3 (phase-3-river-direction.md open question 8); the sink stays for the POC (DEC-P25-40) | Post-POC | 2026-12-10 | v1.0 |
 | Scope | Background continent simulation trigger; open-ocean islands; real-dataset realism metrics | Deferred | 2026-11-18 | v1.0 |
 
 ## Session Continuity
