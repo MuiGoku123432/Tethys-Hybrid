@@ -1,0 +1,333 @@
+gate: rust-toolchain.toml channel 1.98.1
+gate: rustc 1.98.1 (48a229cea 2026-09-01)
+gate: cargo 1.98.1 (797e8a9bc 2026-08-05)
+gate: clippy 0.1.98 (48a229ceae 2026-09-01)
+gate: rustfmt 1.9.0-stable (48a229ceae 2026-09-01)
+gate: versions OK (all from /home/cfanch06/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin)
+gate: $ cargo build --release --locked
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling cfg-if v1.0.5
+   Compiling bitflags v2.13.2
+   Compiling once_cell v1.21.4
+   Compiling libc v0.2.191
+   Compiling log v0.4.35
+   Compiling smallvec v1.16.6
+   Compiling pin-project-lite v0.2.17
+   Compiling rustix v1.1.6
+   Compiling autocfg v1.5.1
+   Compiling serde v1.0.229
+   Compiling pkg-config v0.3.34
+   Compiling linux-raw-sys v0.12.1
+   Compiling serde_core v1.0.229
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.15
+   Compiling libm v0.2.16
+   Compiling foldhash v0.2.0
+   Compiling thiserror v2.0.21
+   Compiling futures-core v0.3.34
+   Compiling winnow v1.0.5
+   Compiling hashbrown v0.17.1
+   Compiling equivalent v1.0.3
+   Compiling arrayvec v0.7.8
+   Compiling slab v0.4.12
+   Compiling toml_datetime v1.1.3+spec-1.1.0
+   Compiling downcast-rs v1.2.1
+   Compiling cfg_aliases v0.2.2
+   Compiling libloading v0.8.9
+   Compiling scoped-tls v1.0.1
+   Compiling memchr v2.8.3
+   Compiling wayland-client v0.31.15
+   Compiling parking v2.2.1
+   Compiling simd-adler32 v0.3.10
+   Compiling zerocopy v0.8.63
+   Compiling crossbeam-utils v0.8.23
+   Compiling cc v1.11.2
+   Compiling crc32fast v1.5.5
+   Compiling static_assertions v1.1.0
+   Compiling adler2 v2.0.1
+   Compiling dlib v0.5.3
+   Compiling tracing-core v0.1.36
+   Compiling fastrand v2.5.0
+   Compiling futures-io v0.3.34
+   Compiling event-listener v5.4.2
+   Compiling endi v1.1.1
+   Compiling atomic-waker v1.1.2
+   Compiling parking_lot_core v0.9.12
+   Compiling fdeflate v0.3.7
+   Compiling allocator-api2 v0.2.21
+   Compiling miniz_oxide v0.9.1
+   Compiling miniz_oxide v0.8.9
+   Compiling itoa v1.0.19
+   Compiling num-traits v0.2.19
+   Compiling async-io v2.6.0
+   Compiling scopeguard v1.2.0
+   Compiling async-task v4.7.1
+   Compiling polycool v0.4.0
+   Compiling lock_api v0.4.14
+   Compiling version_check v0.9.5
+   Compiling futures-lite v2.6.1
+   Compiling event-listener-strategy v0.5.4
+   Compiling raw-window-handle v0.6.2
+   Compiling getrandom v0.3.4
+   Compiling linebender_resource_handle v0.1.1
+   Compiling piper v0.2.5
+   Compiling wayland-sys v0.31.11
+   Compiling async-lock v3.5.0
+   Compiling bytes v1.12.2
+   Compiling percent-encoding v2.3.2
+   Compiling kurbo v0.13.1
+   Compiling profiling v1.0.18
+   Compiling quick-xml v0.41.0
+   Compiling ahash v0.8.12
+   Compiling rustc-hash v1.1.0
+   Compiling rustix v0.38.44
+   Compiling concurrent-queue v2.5.0
+   Compiling thiserror v1.0.69
+   Compiling indexmap v2.14.2
+   Compiling async-broadcast v0.7.2
+   Compiling naga v30.0.2
+   Compiling flate2 v1.1.11
+   Compiling syn v3.0.10
+   Compiling syn v2.0.119
+   Compiling async-channel v2.5.0
+   Compiling ordered-stream v0.2.0
+   Compiling cursor-icon v1.2.0
+   Compiling siphasher v1.0.4
+   Compiling ash v0.38.0+1.3.281
+   Compiling bit-vec v0.9.1
+   Compiling unicode-width v0.2.3
+   Compiling xkeysym v0.2.1
+   Compiling hex v0.4.3
+   Compiling linux-raw-sys v0.4.15
+   Compiling xcursor v0.3.11
+   Compiling fearless_simd v0.4.1
+   Compiling codespan-reporting v0.13.1
+   Compiling png v0.18.1
+   Compiling async-executor v1.14.1
+   Compiling blocking v1.7.0
+   Compiling bit-set v0.10.0
+   Compiling phf_shared v0.14.0
+   Compiling toml_parser v1.1.5+spec-1.1.0
+   Compiling errno v0.3.15
+   Compiling memmap2 v0.9.12
+   Compiling signal-hook-registry v1.4.8
+   Compiling spirv v0.4.0+sdk-1.4.341.0
+   Compiling unicode-general-category v1.1.0
+   Compiling khronos-egl v6.0.0
+   Compiling futures-task v0.3.34
+   Compiling zmij v1.0.23
+   Compiling parking_lot v0.12.5
+   Compiling phf_generator v0.14.0
+   Compiling hashbrown v0.16.1
+   Compiling x11-dl v2.21.0
+   Compiling wgpu-hal v30.0.2
+   Compiling as-raw-xcb-connection v1.0.1
+   Compiling toml_edit v0.25.19+spec-1.1.0
+   Compiling serde_json v1.0.154
+   Compiling x11rb-protocol v0.13.2
+   Compiling litrs v1.0.1
+   Compiling foldhash v0.1.5
+   Compiling presser v0.3.1
+   Compiling smithay-client-toolkit v0.19.2
+   Compiling wayland-scanner v0.31.11
+   Compiling hashbrown v0.15.5
+   Compiling http v1.5.0
+   Compiling winit v0.30.13
+   Compiling renderdoc-sys v1.1.0
+   Compiling unicode-segmentation v1.13.3
+   Compiling glow v0.17.0
+   Compiling nohash-hasher v0.2.0
+   Compiling euclid v0.22.14
+   Compiling ordered-float v5.5.1
+   Compiling fixedbitset v0.5.7
+   Compiling self_cell v1.3.0
+   Compiling unicode-properties v0.1.5
+   Compiling wayland-backend v0.3.17
+   Compiling blake3 v1.8.7
+   Compiling xkbcommon-dl v0.4.2
+   Compiling socket2 v0.6.5
+   Compiling proc-macro-crate v3.5.0
+   Compiling document-features v0.2.12
+   Compiling mio v1.2.5
+   Compiling nom v8.0.0
+   Compiling yeslogic-fontconfig-sys v6.0.1
+   Compiling wgpu-core v30.0.2
+   Compiling semver v1.0.28
+   Compiling either v1.19.0
+   Compiling utf8parse v0.2.2
+   Compiling smithay-client-toolkit v0.20.0
+   Compiling cpufeatures v0.3.1
+   Compiling httparse v1.10.1
+   Compiling constant_time_eq v0.4.2
+   Compiling smol_str v0.2.2
+   Compiling pxfm v0.1.30
+   Compiling petgraph v0.8.2
+   Compiling dpi v0.1.2
+   Compiling itertools v0.15.0
+   Compiling rustc_version v0.4.1
+   Compiling guillotiere v0.7.0
+   Compiling anstyle-parse v1.0.0
+   Compiling os_pipe v1.2.3
+   Compiling wgpu v30.0.2
+   Compiling same-file v1.0.6
+   Compiling anstyle-query v1.1.5
+   Compiling colorchoice v1.0.5
+   Compiling anstyle v1.0.14
+   Compiling uuid v1.29.3
+   Compiling byteorder-lite v0.1.0
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling tower-service v0.3.3
+   Compiling walkdir v2.5.0
+   Compiling web-time v1.1.0
+   Compiling http-body v1.1.0
+   Compiling rustc-hash v2.1.3
+   Compiling parlance v0.1.1
+   Compiling jni-macros v0.22.4
+   Compiling anstream v1.0.0
+   Compiling tower-layer v0.3.3
+   Compiling clap_lex v1.1.2
+   Compiling httpdate v1.0.3
+   Compiling strsim v0.11.1
+   Compiling heck v0.5.0
+   Compiling sync_wrapper v1.0.2
+   Compiling simdutf8 v0.1.5
+   Compiling accesskit v0.25.2
+   Compiling jni v0.22.4
+   Compiling http-body-util v0.1.5
+   Compiling type-map v0.5.1
+   Compiling poll-promise v0.3.0
+   Compiling form_urlencoded v1.2.2
+   Compiling unicode-script v0.5.9
+   Compiling simd_cesu8 v1.2.0
+   Compiling clap_builder v4.6.7
+   Compiling sys-locale v0.3.2
+   Compiling ryu v1.0.23
+   Compiling mime v0.3.18
+   Compiling serde_path_to_error v0.1.20
+   Compiling combine v4.6.9
+   Compiling matchit v0.8.4
+   Compiling pollster v1.0.2
+   Compiling accesskit_consumer v0.39.2
+   Compiling axum-core v0.5.6
+   Compiling enumflags2_derive v0.7.12
+   Compiling zerocopy-derive v0.8.63
+   Compiling tracing-attributes v0.1.31
+   Compiling thiserror-impl v1.0.69
+   Compiling phf_macros v0.14.0
+   Compiling jni-sys-macros v0.4.1
+   Compiling jni-sys v0.4.1
+   Compiling serde_derive v1.0.229
+   Compiling bytemuck_derive v1.12.1
+   Compiling thiserror-impl v2.0.21
+   Compiling async-trait v0.1.92
+   Compiling async-recursion v1.2.0
+   Compiling serde_repr v0.1.21
+   Compiling futures-macro v0.3.34
+   Compiling tokio-macros v2.7.2
+   Compiling clap_derive v4.6.8
+   Compiling phf v0.14.0
+   Compiling tracing v0.1.44
+   Compiling tokio v1.54.1
+   Compiling futures-util v0.3.34
+   Compiling polling v3.11.0
+   Compiling gethostname v1.1.0
+   Compiling calloop v0.13.0
+   Compiling calloop v0.14.5
+   Compiling bytemuck v1.25.2
+   Compiling naga-types v30.0.2
+   Compiling tree_magic_mini v3.2.2
+   Compiling moxcms v0.8.1
+   Compiling font-types v0.12.7
+   Compiling color v0.3.3
+   Compiling wgpu-types v30.0.2
+   Compiling emath v0.37.0
+   Compiling async-signal v0.2.14
+   Compiling async-process v2.5.0
+   Compiling clap v4.6.8
+   Compiling ecolor v0.37.0
+   Compiling read-fonts v0.41.0
+   Compiling peniko v0.6.1
+   Compiling vello_common v0.2.0
+   Compiling wayland-csd-frame v0.3.0
+   Compiling zvariant_utils v4.2.0
+   Compiling zcheapstr v1.2.0
+   Compiling enumflags2 v0.7.12
+   Compiling tethys-engine v0.1.0 (/home/cfanch06/repos/mine/JavaApps/tethys-original/tethys-engine)
+   Compiling serde_urlencoded v0.7.1
+   Compiling zvariant_derive v5.15.1
+   Compiling wayland-protocols v0.32.13
+   Compiling wayland-cursor v0.31.14
+   Compiling calloop-wayland-source v0.3.0
+   Compiling calloop-wayland-source v0.4.1
+   Compiling zvariant v5.15.1
+   Compiling hyper v1.12.0
+   Compiling tower v0.5.3
+   Compiling image v0.25.10
+   Compiling zbus_names v4.3.5
+   Compiling hyper-util v0.1.21
+   Compiling zbus_xml v5.2.1
+   Compiling zbus_macros v5.19.0
+   Compiling axum v0.8.9
+   Compiling half v2.7.1
+   Compiling zbus-lockstep v0.5.2
+   Compiling zbus-lockstep-macros v0.5.2
+   Compiling skrifa v0.44.0
+   Compiling harfrust v0.12.0
+   Compiling fontique v0.11.1
+   Compiling gpu-allocator v0.28.0
+   Compiling zbus v5.19.0
+   Compiling wayland-protocols-wlr v0.3.12
+   Compiling wayland-protocols-plasma v0.3.12
+   Compiling wayland-protocols-misc v0.3.12
+   Compiling wayland-protocols-experimental v20250721.0.1
+   Compiling x11rb v0.13.2
+   Compiling glifo v0.3.0
+   Compiling wl-clipboard-rs v0.9.5
+   Compiling vello_cpu v0.2.0
+   Compiling arboard v3.6.1
+   Compiling smithay-clipboard v0.7.3
+   Compiling epaint v0.37.0
+   Compiling egui v0.37.0
+   Compiling egui_system_font_provider v0.37.0
+   Compiling tethys-render v0.1.0 (/home/cfanch06/repos/mine/JavaApps/tethys-original/tethys-render)
+   Compiling atspi-common v0.13.0
+   Compiling atspi-proxies v0.13.0
+   Compiling accesskit_atspi_common v0.21.1
+   Compiling wgpu-naga-bridge v30.0.2
+   Compiling atspi v0.29.0
+   Compiling accesskit_unix v0.24.1
+   Compiling wgpu-core-deps-windows-linux-android v30.0.2
+   Compiling accesskit_winit v0.34.2
+   Compiling egui-winit v0.37.0
+   Compiling egui-wgpu v0.37.0
+   Compiling eframe v0.37.0
+   Compiling tethys-viewer v0.1.0 (/home/cfanch06/repos/mine/JavaApps/tethys-original/tethys-viewer)
+   Compiling tethys-cli v0.1.0 (/home/cfanch06/repos/mine/JavaApps/tethys-original/tethys-cli)
+   Compiling tethys-jni v0.1.0 (/home/cfanch06/repos/mine/JavaApps/tethys-original/tethys-jni)
+    Finished `release` profile [optimized] target(s) in 1m 06s
+	Command being timed: "scripts/gate.sh cargo build --release --locked"
+	User time (seconds): 656.11
+	System time (seconds): 27.40
+	Percent of CPU this job got: 1021%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 1:06.88
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 2285736
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 253
+	Minor (reclaiming a frame) page faults: 12507753
+	Voluntary context switches: 53032
+	Involuntary context switches: 52953
+	Swaps: 0
+	File system inputs: 385016
+	File system outputs: 3856024
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0
+exit=0

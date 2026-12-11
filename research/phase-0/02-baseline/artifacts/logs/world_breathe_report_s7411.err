@@ -1,0 +1,14 @@
+note: world_map.world_width_blocks 200000 snapped to 196608 (16 region cores of 12288 blocks, 1024 coarse cells)
+stage time: world history 813.17 s
+stage time: cut 161.51 s
+stage time: broad: belt bodies (sheet) 620.83 s
+stage time: broad: world flexure 4.48 s
+stage time: broad: rift shoulders (field) 0.30 s
+stage time: broad: rift basin fill (160411 cells) 4.13 s
+stage time: broad: sampling, crust and edifices 17.84 s
+stage time: broad: zones and belt widths 2.90 s
+stage time: broad: uplift and relief tiles 33.71 s
+stage time: broad: relief cap 1.99 s
+stage time: broad: kept uplift (classes, residual) 1.62 s
+stage time: broad pass (all) 683.46 s
+stage time: broad files (write) 4.24 s

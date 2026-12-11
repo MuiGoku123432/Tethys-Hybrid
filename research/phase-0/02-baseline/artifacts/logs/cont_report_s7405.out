@@ -1,0 +1,94 @@
+k=0,0
+PASS coast_step: max step 260 m at (840, 227) over 38858 coast-band cells, limit 400 m
+PASS build_top: 0 cells at or above the build top y 2031 (surface y 63 + floor(height above sea / 5 m), before the column clamp); highest unclamped surface y 1150 at (461, 357)
+PASS enclosed_water: 1 enclosed patches (rift 0, foreland 1, thin crust 0), 0 unexplained
+PASS belts_traced: 58 belts (238064 cells), 0 untraced
+PASS criterion5: zero noise, zero fold amplitude and zero age smoothing give height equal to crust elevation bit for bit: 0 cells differ; high ground: 109124 cells >= 1500 m, 0 not on thickened crust with a logged event; speed_max_mm_yr 60 -> 40: 63016 cells >= 1000 m change; fold_wavelength_m 5000 -> 7000 and collision_cover_ratio 8 -> 12: 1468 cells >= 200 m/Myr change
+stat tallest_peak: 5437 m above sea level at (461, 357), surface y 1150 at 5 m/block (sea level y 64)
+stat retro_arc_belts: 25585 cells, 4094 km2
+stat mean_slope: active orogenic land 0.0988 m/m over 173569 cells, older than 300 Myr 0.0267 m/m over 14169 cells
+stat peak_orogeny: orogeny code 2 at the tallest peak
+stat slope_foothill: median 4.0 deg physical, 19.1 deg in blocks (x5.00) over 49055 cells; young orogenic land (orogeny or deformation age 0, four land neighbours) below 1000 m above sea level, Euclidean radius
+stat slope_flank: median 6.8 deg physical, 31.0 deg in blocks (x5.00) over 69402 cells; young orogenic land (orogeny or deformation age 0, four land neighbours) from 1000 m, more than 150 m below the highest height within 2000 m above sea level, Euclidean radius
+stat slope_crest: median 3.3 deg physical, 16.0 deg in blocks (x5.00) over 55112 cells; young orogenic land (orogeny or deformation age 0, four land neighbours) from 1000 m, within 150 m of the highest height within 2000 m above sea level, Euclidean radius
+stat young_belt_width_1000m: median 26.7 km, widest 39.7 km at (826, 533) (704 medial of 124514 cells); young orogenic land at least 1000 m above sea level; width twice the Euclidean distance to its edge less one cell at the medial cells, median over all cells by their nearest medial cell
+stat young_belt_width_2000m: median 10.8 km, widest 32.2 km at (775, 644) (439 medial of 42579 cells); young orogenic land at least 2000 m above sea level; width twice the Euclidean distance to its edge less one cell at the medial cells, median over all cells by their nearest medial cell
+stat regime_share: shortening 0.31, neutral 0.40, extending 0.29 of 321 active trench cells (3.0 km cells, a proxy for margin length) in the coarse plate history
+stat back_arc: 1579 km2, 1230 km2 below sea level; continental rift cells (orogeny code 3) whose nearest subduction front is extending
+stat foreland: 13209 km2, 4605 km2 below sea level, median width 89.3 km, widest 89.3 km at (565, 571); continental cells whose flexural correction is below -50 m, Euclidean width
+stat wedge_vs_shortening: 4 shortening trench cells (2 with a wedge), mean wedge width 0.0 km below the median shortening 195 km, 15.6 km above; width to the farthest active wedge cell with crust 1000 m above normal, Euclidean from the arc-side edge
+stat collision_fold_band: 1598 transects, crest spacing median 8.0 km (p10 6.0, p90 16.4) over 4106 spacings, crest-to-trough fold relief p10 130 m, median 291 m, p90 527 m, max 628 m over 5698 crests; young collision cells (orogeny code 1, orogeny age below 50 Myr) in the outer fold band (belt position at least uplift.collision_fold_core), every 5th cell starting a transect normal to the fold strike across a run of at least 32 km of band; profile is the fold term of height (fold amplitude x age factor x uplift/fold_relief), crests are maxima at least 0.05 of the fold amplitude high and highest within 3.2 km, relief is a crest above the mean of the lowest points to its neighbouring crests or the run end
+stat type_boundary_jump: added jump median -0.0 m, 99th percentile 2.7 m, largest 11.2 m over 19033 pairs; 4-adjacent land pairs with a cell bordering land of the other kind (orogenic code 1, 2, 5 or 6 against any other), jump in the age-smoothed surface (fold and noise terms off) less the jump in crust elevation
+stat shortening_interior: crust p10 0.0 km, median 0.0 km, p90 0.0 km; surface median 0.00 km, p90 0.00 km above sea level, over 0 cells; continental cells with wedge position above 0 and at most 0.5, nearest subduction front shortening, orogeny code 2, 5 or 6 at orogeny or deformation age 0, accumulated shortening at least 300 km, at least tectonics.margin_taper_m plus the 2.5-cell upsampling reach from oceanic crust or crust thinner than normal (Euclidean)
+event id kind plates start_myr end_myr peak_mm_yr
+event 1 strike-slip 0-1 0.0 100.0 15.3
+event 2 strike-slip 1-2 0.0 500.0 92.9
+event 3 strike-slip 0-5 0.0 500.0 88.1
+event 4 strike-slip 3-5 0.0 500.0 43.9
+event 5 strike-slip 1-4 0.0 250.0 57.0
+event 6 strike-slip 4-5 0.0 500.0 59.6
+event 7 strike-slip 3-4 0.0 500.0 49.8
+event 8 collision 3-5 0.0 350.0 35.1
+event 9 subduction 1-0 0.0 100.0 8.0
+event 10 subduction 0-5 0.0 100.0 14.3
+event 11 subduction 4-1 0.0 50.0 29.0
+event 12 subduction 4-3 0.0 100.0 49.8
+event 13 rift 0-5 0.0 100.0 6.1
+event 14 rift 1-5 0.0 118.0 0.2
+event 15 strike-slip 0-3 36.0 38.0 51.5
+event 16 strike-slip 0-3 50.0 500.0 78.2
+event 17 strike-slip 2-4 50.0 300.0 96.2
+event 18 collision 3-4 50.0 100.0 9.0
+event 19 subduction 1-2 50.0 150.0 41.3
+event 20 subduction 0-3 50.0 100.0 14.4
+event 21 rift 0-3 50.0 100.0 17.2
+event 22 rift 4-3 50.0 100.0 14.6
+event 23 accretion 1-2 84.0 92.0 65.5
+event 24 collision 1-2 98.0 500.0 56.5
+event 25 subduction 5-0 118.0 232.0 62.3
+event 26 subduction 3-5 118.0 150.0 18.2
+event 27 subduction 3-0 118.0 250.0 62.4
+event 28 collision 1-5 150.0 250.0 42.1
+event 29 subduction 1-0 150.0 200.0 70.8
+event 30 subduction 5-1 150.0 152.0 26.2
+event 31 subduction 4-1 150.0 250.0 49.2
+event 32 subduction 4-2 150.0 250.0 88.7
+event 33 subduction 4-5 150.0 250.0 37.1
+event 34 subduction 4-3 150.0 300.0 38.0
+event 35 rift 4-3 150.0 200.0 6.5
+event 36 strike-slip 0-1 158.0 250.0 93.5
+event 37 subduction 2-1 162.0 500.0 52.8
+event 38 strike-slip 1-5 192.0 250.0 44.7
+event 39 subduction 1-5 200.0 250.0 36.4
+event 40 strike-slip 5-6 250.0 500.0 56.8
+event 41 strike-slip 4-6 250.0 500.0 51.8
+event 42 subduction 1-0 250.0 300.0 26.4
+event 43 subduction 0-5 250.0 500.0 82.5
+event 44 subduction 5-3 250.0 300.0 11.4
+event 45 subduction 4-6 250.0 300.0 27.0
+event 46 rift 5-3 250.0 300.0 19.0
+event 47 rift 4-3 250.0 300.0 27.5
+event 48 rift 1-6 250.0 320.0 0.4
+event 49 collision 3-4 252.0 300.0 36.5
+event 50 accretion 5-0 274.0 500.0 82.5
+event 51 collision 0-5 278.0 500.0 65.7
+event 52 accretion 1-2 300.0 302.0 15.8
+event 53 rift 0-5 300.0 320.0 4.1
+event 54 rift 2-1 300.0 320.0 4.1
+event 55 collision 5-6 320.0 500.0 30.8
+event 56 subduction 4-6 320.0 500.0 37.9
+event 57 strike-slip 2-4 350.0 500.0 110.7
+event 58 subduction 6-5 350.0 500.0 25.6
+event 59 subduction 4-5 350.0 500.0 37.5
+event 60 subduction 4-3 350.0 500.0 19.6
+event 61 rift 0-5 350.0 376.0 9.0
+event 62 collision 1-6 376.0 500.0 51.5
+event 63 collision 3-5 376.0 500.0 22.9
+event 64 subduction 1-0 376.0 500.0 58.0
+event 65 subduction 6-1 376.0 500.0 52.8
+event 66 subduction 0-3 376.0 500.0 45.5
+event 67 subduction 4-2 376.0 500.0 110.4
+event 68 rift 0-3 376.0 500.0 4.1
+event 69 rift 4-3 376.0 500.0 6.8
+SKIP determinism: --orders 0
+checks failed: 0

@@ -1,0 +1,4 @@
+{"id": "B01", "seed": 7401, "x0": 76000, "z0": 88000, "size": 2048, "land_pct": 100.0, "surface_y_min": 731, "surface_y_max": 1115, "neighbour_step_pct": {"0": 63.14, "1": 32.50, "2": 4.24, "3": 0.13, "4+": 0.000}}
+{"id": "B02", "seed": 7401, "x0": 64000, "z0": 126000, "size": 2048, "land_pct": 100.0, "surface_y_min": 157, "surface_y_max": 320, "neighbour_step_pct": {"0": 92.56, "1": 7.44, "2": 0.00, "3": 0.00, "4+": 0.000}}
+{"id": "B03", "seed": 7401, "x0": 93152, "z0": 100800, "size": 2048, "land_pct": 52.0, "surface_y_min": -16, "surface_y_max": 631, "neighbour_step_pct": {"0": 72.40, "1": 23.08, "2": 4.29, "3": 0.23, "4+": 0.000}}
+{"id": "B04", "seed": 7401, "x0": 177600, "z0": 151888, "size": 2048, "land_pct": 20.5, "surface_y_min": -189, "surface_y_max": 127, "neighbour_step_pct": {"0": 83.69, "1": 16.00, "2": 0.31, "3": 0.00, "4+": 0.000}}

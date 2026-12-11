@@ -1,0 +1,15 @@
+{
+ "fno_compact": [
+  "ConversionError: Failed to decompose the FX graph for ONNX compatibility. This is step 2/3 of exporting the model to ONNX. Next steps: ... (Refer to the full stack trace above for more information.)",
+  "NotImplementedError: slice_scatter does not support automatic differentiation for outputs with complex dtype. ... Use tlparse to see full graph. (https://github.com/pytorch/tlparse?tab=readme-ov-file#tlparse-parse-structured-pt2-logs)"
+ ],
+ "neuralop_fno": [
+  "ConversionError: Failed to decompose the FX graph for ONNX compatibility. This is step 2/3 of exporting the model to ONNX. Next steps: ... (Refer to the full stack trace above for more information.)",
+  "NotImplementedError: slice_scatter does not support automatic differentiation for outputs with complex dtype. ... Use tlparse to see full graph. (https://github.com/pytorch/tlparse?tab=readme-ov-file#tlparse-parse-structured-pt2-logs)"
+ ],
+ "physicsnemo_fno": [
+  "ConversionError: Failed to convert the exported program to an ONNX model. This is step 3/3 of exporting the model to ONNX. Next steps: ... (Refer to the full stack trace above for more information.)",
+  "ConversionError: Error when translating node %einsum : [num_users=1] = call_function[target=torch.ops.aten.einsum.default](args = (bixy,ioxy->boxy, [%clone, %view_as_complex]), kwargs = {}). See the stack trace for more information. ... Error when translating node %einsum : [num_users=1] = call_function[target=torch.ops.aten.einsum.default](args = (bixy,ioxy->boxy, [%clone, %view_as_complex]), kwargs = {}). See the stack trace for more information.",
+  "DispatchError: No ONNX function found for <OpOverload(op='aten.einsum', overload='default')>. Failure message: No decompositions registered for the complex-valued input ... No ONNX function found for <OpOverload(op='aten.einsum', overload='default')>. Failure message: No decompositions registered for the complex-valued input"
+ ]
+}

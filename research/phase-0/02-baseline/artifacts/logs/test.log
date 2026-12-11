@@ -1,0 +1,1094 @@
+gate: rust-toolchain.toml channel 1.98.1
+gate: rustc 1.98.1 (48a229cea 2026-09-01)
+gate: cargo 1.98.1 (797e8a9bc 2026-08-05)
+gate: clippy 0.1.98 (48a229ceae 2026-09-01)
+gate: rustfmt 1.9.0-stable (48a229ceae 2026-09-01)
+gate: versions OK (all from /home/cfanch06/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin)
+gate: $ cargo test --release --workspace
+   Compiling tethys-cli v0.1.0 (/home/cfanch06/repos/mine/JavaApps/tethys-original/tethys-cli)
+   Compiling tethys-render v0.1.0 (/home/cfanch06/repos/mine/JavaApps/tethys-original/tethys-render)
+   Compiling tethys-engine v0.1.0 (/home/cfanch06/repos/mine/JavaApps/tethys-original/tethys-engine)
+   Compiling tethys-jni v0.1.0 (/home/cfanch06/repos/mine/JavaApps/tethys-original/tethys-jni)
+   Compiling tethys-viewer v0.1.0 (/home/cfanch06/repos/mine/JavaApps/tethys-original/tethys-viewer)
+    Finished `release` profile [optimized] target(s) in 59.35s
+     Running unittests src/main.rs (target/release/deps/tethys-a70b57dadf45ec84)
+
+running 9 tests
+test land_height::tests::a_variant_reads_its_name_and_settings ... ok
+test land_height::tests::setting_means_average_each_setting_over_its_land_only ... ok
+test land_height::tests::the_median_of_an_even_count_is_the_mean_of_the_middle_two ... ok
+test land_height::tests::the_preview_mean_averages_each_block_of_broad_cells_inside_the_apron ... ok
+test land_height::tests::settings_split_land_and_the_high_land_by_share ... ok
+test land_height::tests::the_crust_budget_is_the_mean_continental_crust_in_km ... ok
+test preview_out::tests::a_what_if_run_is_measured_against_off_over_its_own_interval ... ok
+test preview_out::tests::land_heights_read_only_land_with_strict_thresholds ... ok
+test serve::world::tests::world_query_needs_a_seed_and_rejects_unknown_keys ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/determinism.rs (target/release/deps/determinism-7e4e69e2ae1a609c)
+
+running 1 test
+test grid_is_byte_identical_across_orders_and_processes has been running for over 60 seconds
+test grid_is_byte_identical_across_orders_and_processes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 242.77s
+
+     Running tests/manifest.rs (target/release/deps/manifest-ba47cba0d4227d21)
+
+running 3 tests
+test manifest_of_a_missing_dir_fails ... ok
+test manifest_of_an_empty_dir_fails ... ok
+test manifest_lists_every_file_sorted_with_blake3 ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.15s
+
+     Running tests/render.rs (target/release/deps/render-0ec7ce21b0a4c853)
+
+running 9 tests
+test height_like_layers_are_in_metres ... ok
+test layers_json_lists_stages_in_pipeline_order_with_layer_specs ... ok
+test unknown_layer_exits_1_lists_valid_names_and_writes_nothing ... ok
+test fold_direction_defaults_to_the_cyclic_colour_map_over_0_to_180 ... ok
+test tectonics_boundary_type_uses_categorical_colour_map ... ok
+test relief_height_png_matches_sidecar_and_sidecar_has_every_key ... ok
+test erosion_preview_renders_with_hillshade_from_its_own_heights ... ok
+test stages_before_the_preview_keep_relief_hillshade ... ok
+test cmap_cyclic_is_accepted_on_a_scalar_layer ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.32s
+
+     Running tests/report.rs (target/release/deps/report-4591d27bc64e5210)
+
+running 4 tests
+test the_world_report_prints_every_number_with_its_filter_and_the_world_renders ... ignored, a 98,304-block world creation and two regions; run with --ignored
+test orders_0_skips_determinism_and_orders_1_is_rejected ... ok
+test library_report_passes_on_seeds_2_and_3 ... ok
+test report_passes_on_seed_1_with_determinism_and_lists_every_event has been running for over 60 seconds
+test report_passes_on_seed_1_with_determinism_and_lists_every_event ... ok
+
+test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 141.33s
+
+     Running tests/serve.rs (target/release/deps/serve-8bce1a723dc052d4)
+
+running 20 tests
+test foreign_host_or_wrong_port_gets_421 ... ok
+test error_responses_carry_security_headers ... ok
+test cell_missing_or_malformed_coordinates_return_400_naming_the_field ... ok
+test cross_site_requests_get_403_and_generate_nothing ... ok
+test bad_query_values_return_400_naming_the_field ... ok
+test bad_render_options_return_400_naming_the_field ... ok
+test log_scale_on_signed_height_is_refused_naming_log ... ok
+test catalogue_lists_stages_and_page_url_reproduces_the_view ... ok
+test map_png_matches_twin_dimensions_and_has_json_sidecar ... ok
+test json_twin_has_string_seed_and_dimensions ... ok
+test noise_override_changes_relief_key_but_not_crust_or_uplift ... ok
+test twin_carries_sorted_overrides_flat_and_canonical_urls ... ok
+test cell_json_lists_stages_and_layers_in_catalogue_order ... ok
+test cell_accepts_last_column_and_rejects_one_past_naming_the_axis ... ok
+test root_and_cell_answer_json_without_accept ... ok
+test range_colour_map_and_hillshade_reach_the_sidecar ... ok
+test empty_query_falls_back_to_defaults ... ok
+test legend_png_is_as_tall_as_the_map_and_has_a_sidecar ... ok
+test view_keys_in_any_order_give_the_same_twin_with_canonical_urls ... ok
+test concurrent_map_requests_return_identical_png_and_one_cache_file ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.79s
+
+     Running tests/sheet.rs (target/release/deps/sheet-7626fc2bcfa5aa1a)
+
+running 2 tests
+test the_sheet_reads_only_its_own_section ... ok
+test the_sheet_writes_reports_renders_and_fields_and_repeats_bit_for_bit ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 20.06s
+
+     Running tests/world.rs (target/release/deps/world-7bc9063f8c2b07ac)
+
+running 1 test
+test cache_prune_keeps_the_newest_world_of_each_seed_and_reports_bytes_freed ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/deps/tethys_engine-63721615932f965e)
+
+running 552 tests
+test column::tests::find_spawn_breaks_ties_by_lower_row_major_index ... ok
+test column::tests::find_spawn_on_an_all_sea_map_is_none ... ok
+test continent::tests::default_continents_are_400_m_cells_and_at_least_8192_blocks_wide ... ok
+test continent::tests::old_scale_reproduces_the_50_m_per_block_specs ... ok
+test continent::tests::negative_blocks_map_to_negative_cells ... ok
+test continent::tests::largest_continent_is_2048_cells_and_fits_a_map_file ... ok
+test continent::tests::specs_are_independent_of_visit_order ... ok
+test determinism::tests::compare_trees_reports_changed_removed_and_added_paths ... ok
+test determinism::tests::visit_orders_are_reproducible_distinct_permutations_of_the_grid ... ok
+test erosion::tests::every_cell_drains_to_base_level_and_pits_are_routed_over ... ok
+test grid::tests::a_constant_field_downsamples_to_that_constant ... ok
+test grid::tests::a_constant_field_upsamples_to_exactly_that_constant ... ok
+test grid::tests::downsample_then_upsample_keeps_a_smooth_ramp ... ok
+test grid::tests::largest_adjacent_step_skips_row_wraps_and_filtered_cells ... ok
+test grid::tests::upsampled_values_stay_inside_the_coarse_range ... ok
+test hash::tests::unit_f32_stays_below_one ... ok
+test determinism::tests::hash_tree_changes_only_the_flipped_file ... ok
+test mapfile::tests::encode_then_decode_round_trips ... ok
+test mapfile::tests::empty_bad_magic_and_wrong_schema_are_rejected ... ok
+test hash::tests::hash_distinguishes_negative_cells ... ok
+test hash::tests::splitmix64_matches_reference_values ... ok
+test mapfile::tests::oversized_layer_table_is_rejected ... ok
+test mapfile::tests::nan_is_rejected_naming_stage_layer_and_index ... ok
+test continent::tests::placement_sweep_stays_inside_cell_with_gap ... ok
+test mapfile::tests::truncated_files_are_rejected ... ok
+test mapfile::tests::infinity_is_rejected ... ok
+test mapfile::tests::wrong_layer_length_or_offset_past_end_is_rejected ... ok
+test mapfile::tests::out_of_range_values_are_rejected ... ok
+test grid::tests::exact_box_sums_do_not_depend_on_where_the_grid_starts ... ok
+test noise::tests::smoothstep_clamps_and_eases ... ok
+test grid::tests::exact_box_sums_match_a_brute_force_sum_over_each_clipped_window ... ok
+test noise::tests::periodic_fbm_tiles_the_unit_square ... ok
+test mapfile::tests::write_then_read_round_trips_and_returns_blake3 ... ok
+test params::tests::check_sections_names_unknown_section ... ok
+test params::tests::defaults_are_25_m_blocks_in_400_m_cells_with_doubled_size_bounds ... ok
+test params::tests::experimental_small_sizes_lowers_floor_to_256 ... ok
+test params::tests::ill_typed_field_is_named ... ok
+test params::tests::range_ends_snap_to_98304_and_393216 ... ok
+test params::tests::resolve_without_overrides_gives_defaults ... ok
+test params::tests::a_width_whose_nearest_multiple_is_not_smooth_snaps_to_the_nearest_smooth_one ... ok
+test params::tests::set_requires_section_dot_field ... ok
+test params::tests::set_parses_json_or_falls_back_to_string ... ok
+test params::tests::unknown_field_is_named ... ok
+test params::tests::validate_bounds_jitter_scale_and_sea_level ... ok
+test params::tests::validate_rejects_min_above_max ... ok
+test params::tests::validate_rejects_continents_wider_than_a_map_file ... ok
+test params::tests::broad_cell_doubles_above_294912_blocks_unless_set ... ok
+test params::tests::validate_rejects_sizes_not_a_whole_number_of_cells ... ok
+test params::tests::validate_rejects_sizes_outside_bounds ... ok
+test params::tests::every_snapped_width_lines_up_all_three_grids_with_a_smooth_coarse_count ... ok
+test params::tests::validate_rejects_spacing_without_margin ... ok
+test params::tests::widths_outside_100k_to_400k_are_rejected_by_name ... ok
+test params::tests::default_width_snaps_to_196608_with_1024_coarse_cells_and_16_regions ... ok
+test par::tests::ranges_join_in_order_for_any_thread_count ... ok
+test params::tests::validate_accepts_only_powers_of_two_from_4_to_32_blocks_per_cell ... ok
+test report::breathe::tests::speed_rules_count_stalled_and_slowed_per_window ... ok
+test report::body::tests::spearman_reads_order_not_size ... ok
+test report::breathe::tests::stall_bars_leave_out_firm_collisions ... ok
+test report::body::tests::a_strip_reads_its_own_width_and_the_reach_bounds_it ... ok
+test report::breathe::tests::meetings_across_the_far_seam_are_wrapped ... ok
+test report::breathe::tests::the_motion_bar_leaves_out_plates_in_a_firm_collision ... ok
+test report::cut_options::tests::covering_arcs_wrap ... ok
+test report::breathe::tests::land_only_along_the_far_seam_fills_only_the_last_ring ... ok
+test report::breathe::tests::far_seam_rings_wrap_across_the_edge ... ok
+test par::tests::runs_fill_the_same_for_any_thread_count ... ok
+test report::breathe::tests::middle_and_rim_split_the_window_in_half ... ok
+test erosion::tests::a_tilted_plane_erodes_to_the_analytic_n1_steady_state ... ok
+test report::cut_options::tests::a_continent_across_the_border_is_sliced_and_options_avoid_it ... ok
+test report::islands::tests::a_bent_chain_follows_its_cones ... ok
+test report::islands::tests::a_larger_landmass_beyond_the_search_is_reported_beyond ... ok
+test noise::tests::fbm_is_bounded_varied_and_repeatable ... ok
+test report::islands::tests::other_plates_old_cones_and_far_cones_do_not_link ... ok
+test report::islands::tests::separate_cones_give_a_short_run_and_a_ridge_the_whole_chain ... ok
+test report::rifts::tests::the_masked_box_mean_counts_only_the_mask ... ok
+test report::tests::a_cliff_outside_the_coast_band_passes ... ok
+test report::tests::a_coastal_cliff_fails_and_is_named ... ok
+test report::tests::a_saturated_event_log_fails_belts_traced ... ok
+test report::tests::a_rift_lake_passes_and_border_water_is_ignored ... ok
+test report::tests::area_counts_cells_and_the_part_below_sea ... ok
+test report::tests::an_unexplained_lake_fails_and_is_named ... ok
+test report::tests::belts_trace_to_a_logged_event ... ok
+test report::tests::belts_fail_on_a_missing_event_or_no_event ... ok
+test report::tests::band_width_is_euclidean_across_a_band ... ok
+test report::tests::boundary_jump_counts_pairs_at_orogen_edges_on_land ... ok
+test report::tests::build_top_fails_on_one_clamped_cell_and_passes_without ... ok
+test report::tests::interiors_follow_their_filter ... ok
+test report::blocks::tests::sea_columns_are_left_out ... ok
+test report::tests::regime_share_counts_active_trench_cells_by_regime ... ok
+test report::passes::tests::short_or_round_belts_are_not_long ... ok
+test report::tests::statistics_take_the_tallest_cell_through_the_column_rule ... ok
+test report::tests::spread_takes_nearest_rank_percentiles ... ok
+test report::tests::young_orogenic_land_takes_the_younger_of_orogeny_and_deformation_age ... ok
+test report::tests::wedge_width_is_split_at_the_median_shortening ... ok
+test report::uplift::tests::rates_fall_in_their_class_bins_and_codes_in_their_settings ... ok
+test report::uplift::tests::a_creeping_belt_feeds_little_and_the_young_residual_fades_to_the_old ... ok
+test report::uplift::tests::deciles_pick_the_nearest_rank ... ok
+test report::tests::slope_classes_split_foothill_flank_and_crest_by_height_and_summit ... ok
+test report::world::tests::a_long_ridge_is_a_range_and_a_round_massif_is_a_massif ... ok
+test report::islands::tests::continental_share_and_the_rifted_flag_come_from_the_masks ... ok
+test report::world::tests::census_labelled_names_each_continent_cell_by_its_sorted_index ... ok
+test report::blocks::tests::a_three_block_step_is_the_steepest ... ok
+test report::world::tests::dip_arc_takes_percentiles_of_the_recorded_margins ... ok
+test report::world::tests::four_separate_landmasses_are_four_continents_with_exact_areas ... ok
+test report::islands::tests::one_landmass_lands_in_each_size_band ... ok
+test report::blocks::tests::high_land_and_settings_are_counted_per_column ... ok
+test report::world::tests::hypsometry_shares_each_band ... ok
+test report::world::tests::level_cells_mark_flat_high_ground_and_clip_the_window_at_the_edge ... ok
+test report::world::tests::onsets_and_chains_are_summarised ... ok
+test report::world::tests::one_island_of_each_type_is_classified_by_what_made_it ... ok
+test report::world::tests::swells_trace_each_region_to_its_source_and_layer ... ok
+test report::blocks::tests::a_plane_rising_one_block_per_16_is_all_gentle_with_known_steps ... ok
+test report::world::tests::half_height_width_matches_the_analytic_gaussian_fwhm ... ok
+test report::world::tests::grid_steps_flag_steps_on_the_history_grid_and_pass_smooth_ground ... ok
+test report::world::tests::regime_cause_km_counts_front_cells_by_regime_and_cause ... ok
+test report::world::tests::stalled_plates_count_only_plates_that_own_cells ... ok
+test report::world::tests::stalled_trench_shares_split_by_which_plate_is_stalled ... ok
+test report::world::tests::the_plume_summary_spans_births_and_fluxes ... ok
+test report::world::tests::the_seam_statistic_is_zero_on_one_window_and_positive_at_an_offset_edge ... ok
+test stages::broad::tests::retro_arc_folds_fade_into_wide_belt_interiors_and_nothing_else_changes ... ok
+test report::islands::tests::a_landmass_80_km_offshore_is_a_mid_size_island_and_20_km_is_not ... ok
+test stages::crust::flexure::tests::fft_of_a_unit_impulse_is_all_ones ... ok
+test report::world::tests::the_swap_statistic_reports_height_and_hillshade_differences_over_8_km_windows ... ok
+test stages::crust::flexure::tests::te_for_flexural_parameter_inverts_it ... ok
+test stages::crust::flexure::tests::mixed_radix_rejects_a_size_with_another_prime_factor ... ok
+test stages::crust::flexure::tests::fft2_round_trip_returns_the_field ... ok
+test stages::crust::flexure::tests::te_levels_span_the_field_evenly_in_log_te ... ok
+test report::passes::tests::a_belt_reaching_the_sea_has_no_land_crossing ... ok
+test stages::crust::tests::a_volcano_drowns_after_thirty_myr ... ok
+test stages::crust::flexure::tests::mixed_radix_round_trip_returns_the_signal ... ok
+test stages::crust::tests::a_hotspot_sink_lowers_continental_ground_through_the_broad_crust ... ok
+test stages::crust::flexure::tests::mixed_radix_matches_a_naive_dft ... ok
+test stages::broad::tests::world_crust_keeps_a_straight_coast_and_extends_each_type ... ok
+test stages::crust::flexure::tests::mixed_radix_2d_round_trip_is_bit_identical_across_two_runs ... ok
+test stages::crust::tests::box_mean_ramps_across_a_type_boundary ... ok
+test report::breathe::tests::two_squares_at_a_known_gap ... ok
+test stages::crust::flexure::tests::uniform_anomaly_gives_the_airy_elevation ... ok
+test stages::crust::tests::coast_roughness_is_capped_at_the_step_budget ... ok
+test stages::crust::tests::check_spec_caps_the_forebulge_by_the_continent_side ... ok
+test erosion::tests::newton_per_cell_reaches_the_analytic_steady_state_for_n_2 ... ok
+test stages::crust::tests::broad_seafloor_depth_follows_age ... ok
+test report::interiors::tests::a_rough_bump_is_a_candidate_but_not_a_dome ... ok
+test erosion::tests::a_fast_cone_meets_the_relief_limit_and_no_step_exceeds_it ... ok
+test report::breathe::tests::coast_faces_open_sea_by_the_distance_to_the_other_continent ... ok
+test stages::crust::tests::crust_types_meet_without_a_step ... ok
+test stages::crust::tests::default_octaves_are_not_capped_at_default_cells ... ok
+test stages::crust::tests::defaults_pass ... ok
+test stages::crust::tests::elastic_thickness_follows_age_setting_and_thickness ... ok
+test stages::crust::tests::elevation_is_continuous_across_sea_level ... ok
+test stages::crust::tests::enclosed_patch_causes_follow_rift_foreland_thin_priority ... ok
+test stages::crust::tests::enclosed_patches_are_tagged_thin_crust_or_raised ... ok
+test stages::crust::tests::every_field_is_range_checked ... ok
+test stages::crust::tests::margin_wedge_foreland_stays_on_the_land_of_an_8192_block_continent ... ignored, U15 and U20 measured: the moat ends 95.2 km and the forebulge crest lies 118.4 km east of the wedge, past the 84.8 km of land (HEAD's uniform 6 km plate: 91.2 km and 113.6 km). The cap holds te at 7.06 km (forebulge distance 71.7 km), but the 40 km flow_length_m low-pass, not the stiffness, sets the moat width here
+test stages::crust::tests::margin_profile_is_a_continuous_shelf_and_slope ... ok
+test report::tests::a_band_around_the_torus_touches_itself_and_a_seam_crosser_does_not ... ok
+test stages::crust::tests::old_interior_widens_the_foreland_several_times_at_the_defaults ... ignored, U15 and U20 measured 2.96x at the defaults (moat 239.2 km beside 40 km old interior vs 80.8 km beside 6 km young crust): the 40 km flow_length_m low-pass widens the young moat to 81 km (line-load oracle 48 km), and te_old_m 40 km is the most the 0.35 forebulge cap allows even on the largest continent (45 km); the U16 survey found no default that passes it and keeps criterion 5
+test stages::crust::tests::normal_continental_crust_sits_near_250_m ... ok
+test stages::crust::tests::padded_flexure_transform_is_pinned_at_1024 ... ok
+test stages::crust::tests::separate_edge_waters_stay_open_and_a_diagonal_basin_stays_enclosed ... ok
+test stages::crust::tests::the_local_ground_is_the_mean_of_the_land_in_the_window ... ok
+test stages::crust::tests::the_passive_margin_shoulder_rises_to_a_crest_inland_and_covers_part_of_the_coast ... ok
+test stages::crust::tests::the_plateau_lift_aims_at_a_target_top_and_never_lowers_ground ... ok
+test stages::crust::tests::the_track_sink_takes_at_most_half_the_ground_under_it ... ok
+test stages::crust::tests::rift_basins_fill_toward_their_spill_point_with_age ... ok
+test stages::crust::tests::young_ocean_sits_at_ridge_depth ... ok
+test stages::preview::tests::defaults_pass_and_unbounded_work_is_rejected ... ok
+test stages::crust::tests::the_platform_plateau_lifts_inland_stable_ground_flat_on_part_of_the_land ... ok
+test stages::preview::tests::every_cell_of_a_bowl_drains_over_the_rim_to_an_outlet ... ok
+test report::interiors::tests::a_gaussian_dome_400_km_across_is_found_and_a_plain_is_not ... ok
+test stages::crust::tests::seafloor_depth_has_no_jump ... ok
+test report::tests::fold_band_measures_crest_spacing_and_relief_in_the_outer_band_only ... ok
+test stages::crust::tests::smoothing_keeps_a_uniform_field_exact_and_spreads_a_step ... ok
+test stages::preview::tests::heap_keys_pop_lowest_height_then_lowest_index ... ok
+test stages::region::tests::a_sampled_age_never_falls_below_zero ... ok
+test stages::region::tests::broad_nearest_takes_the_cell_holding_the_block ... ok
+test report::breathe::tests::a_single_blob_fails_breakup_and_three_pass ... ok
+test report::passes::tests::a_saddle_is_the_pass_and_without_one_the_crest ... ok
+test report::breathe::tests::a_wrapped_gap_is_measured_across_the_wrap ... ok
+test stages::crust::flexure::tests::lower_crustal_flow_keeps_a_narrow_load_near_airy ... ok
+test report::passes::tests::the_corridor_stops_a_route_round_the_belts_end ... ok
+test report::passes::tests::a_linear_ramp_gives_its_rise_distances ... ok
+test stages::relief::tests::collision_folds_take_a_gain_of_one ... ok
+test stages::relief::tests::defaults_pass_and_too_many_octaves_are_rejected ... ok
+test stages::relief::tests::fold_height_saturates_at_the_full_fold_strain ... ok
+test stages::relief::tests::gaussian_box_keeps_constants_and_exact_zeros ... ok
+test stages::relief::tests::default_age_curves_follow_the_range_age_table ... ok
+test stages::relief::tests::out_of_range_age_and_fold_settings_are_rejected ... ok
+test stages::sheet::gpe::tests::gpe_matches_closed_forms ... ok
+test stages::crust::tests::margin_wedge_moat_ends_inside_an_8192_block_continent ... ok
+test stages::crust::tests::coast_roughness_stays_within_its_amplitude ... ok
+test stages::sheet::grid::tests::operator_is_symmetric ... ok
+test stages::sheet::grid::tests::thin_sheet_has_the_three_grad_div_term ... ok
+test stages::relief::tests::a_low_old_belt_at_a_coast_is_not_lifted ... ok
+test stages::crust::flexure::tests::blend_takes_each_cells_own_solution_and_interpolates_between ... ok
+test stages::sheet::measure::tests::a_plateau_box_passes_the_belt_bar ... ok
+test stages::sheet::multigrid::tests::grids_that_halve_to_a_small_coarsest_grid_are_supported ... ok
+test stages::sheet::measure::tests::a_thinning_trough_passes_the_rift_bar ... ok
+test erosion::tests::a_correction_keeps_the_relief_limit_on_the_fast_cone ... ok
+test stages::sheet::multigrid::tests::prolongation_carries_rigid_motions_exactly ... ok
+test stages::sheet::multigrid::tests::the_assembled_matrix_is_the_operator ... ok
+test stages::sheet::params::tests::defaults_pass_validation ... ok
+test stages::sheet::params::tests::a_grid_that_is_not_2_3_5_smooth_is_rejected ... ok
+test stages::relief::tests::an_old_belt_an_active_belt_and_a_rift_meet_without_a_step ... ok
+test stages::sheet::params::tests::nan_fails_range_checks_and_names_the_field ... ok
+test stages::sheet::params::tests::unknown_fields_are_rejected ... ok
+test stages::sheet::setups::tests::only_the_houseman_england_run_at_ar_0_switches_the_gpe_off ... ok
+test stages::relief::tests::an_old_belt_is_not_lifted_toward_an_active_wedge_inside_it ... ok
+test stages::sheet::params::tests::the_solver_is_read_from_its_section_and_checks_the_grid ... ok
+test stages::sheet::gpe::tests::gpe_relaxation_rate_is_wavelength_free ... ok
+test report::tests::the_outline_gate_scores_a_disc_and_a_square_as_blobs ... ok
+test stages::relief::tests::a_rift_far_from_any_orogen_keeps_the_plain_correction ... ok
+test stages::relief::tests::an_old_belt_meets_an_old_rift_without_a_step ... ok
+test stages::sheet::setups::tests::the_landform_setups_fit_the_small_domain ... ok
+test stages::sheet::solver::tests::power_law_viscosity_matches_the_analytic_value ... ok
+test stages::sheet::solver::tests::preconditioner_inverts_the_constant_operator ... ok
+test stages::crust::flexure::tests::line_load_moat_changes_sign_where_the_gflex_oracle_does ... ok
+test stages::sheet::solver::tests::the_clamp_bounds_the_contrast ... ok
+test stages::sheet::solver::tests::the_strength_factor_scales_the_viscosity_the_passes_move_to ... ok
+test stages::relief::tests::lowland_lift_beside_an_old_range_tapers_without_a_step ... ok
+test stages::sheet::tests::a_grid_that_is_not_the_parameters_grid_is_rejected ... ok
+test report::tests::the_outline_gate_passes_a_ragged_coast_and_fills_inland_seas ... ok
+test stages::crust::tests::uniform_te_gives_the_single_solve_correction_bit_for_bit ... ok
+test stages::region::tests::broad_bspline_keeps_a_constant_and_reproduces_a_ramp ... ok
+test stages::crust::tests::an_enclosed_inland_sea_is_labelled_not_filled ... ok
+test stages::sheet::transport::tests::a_uniform_stream_carries_a_bump_without_losing_thickness ... ok
+test stages::sheet::solver::tests::cg_recovers_a_known_field ... ok
+test stages::relief::tests::adjacent_belts_of_different_ages_meet_without_a_step ... ok
+test stages::tectonics::contact::tests::full_head_on_contact_leaves_a_small_residual ... ok
+test stages::tectonics::contact::tests::length_counts_a_short_contact_the_same_on_any_front ... ok
+test stages::tectonics::contact::tests::one_cell_of_contact_leaves_the_factor_near_one ... ok
+test stages::tectonics::contact::tests::the_factor_falls_smoothly_with_contact ... ok
+test stages::tectonics::contact::tests::travel_after_contact_runs_from_the_first_contact_to_the_stall ... ok
+test stages::tectonics::features::tests::a_continental_track_sinks_with_the_square_root_of_age ... ok
+test stages::crust::tests::a_large_foreland_moat_is_a_foreland_lake ... ok
+test stages::tectonics::features::tests::a_volcano_carried_onto_a_trench_goes_on_the_step_its_cell_subducts ... ok
+test stages::tectonics::features::tests::a_track_age_is_never_negative ... ok
+test stages::tectonics::features::tests::a_volcano_on_a_rifted_sliver_moves_to_the_sliver ... ok
+test stages::tectonics::features::tests::hotspot_tracks_record_position_and_age_per_point ... ok
+test stages::relief::tests::a_world_window_matches_the_whole_grid_on_its_core ... ok
+test stages::tectonics::features::tests::no_sink_is_drawn_between_volcanoes_on_different_plates ... ok
+test stages::tectonics::features::tests::the_sink_ribbon_follows_the_track_polyline ... ok
+test stages::sheet::solver::tests::multigrid_cg_recovers_a_known_field_with_prescribed_faces ... ok
+test stages::sheet::transport::tests::thickness_is_conserved ... ok
+test stages::sheet::transport::tests::a_shortening_patch_thickens_exponentially ... ok
+test stages::sheet::multigrid::tests::the_v_cycle_is_symmetric_and_reduces_the_error ... ok
+test report::breathe::tests::a_narrow_neck_fuses_and_a_strait_does_not ... ok
+test report::tests::foreland_and_back_arc_areas_follow_their_filters ... ok
+test stages::crust::tests::an_inland_sea_takes_the_open_sea_margin_and_a_capped_floor ... ok
+test stages::tectonics::features::tests::a_plate_over_a_plume_leaves_a_straight_chain_aging_along_its_motion ... ok
+test stages::tectonics::features::tests::arc_volcanoes_along_a_2000_km_front_are_50_to_80_km_apart_on_average ... ok
+test stages::tectonics::features::tests::an_emergent_plume_leaves_a_chain_aging_along_plate_motion ... ok
+test report::breathe::tests::narrow_water_does_not_separate ... ok
+test stages::tectonics::history::tests::nnr_frame_counts_a_split_plate_from_the_step_it_moves ... ok
+test stages::tectonics::history::tests::nnr_frame_of_one_rigid_motion_is_that_motion ... ok
+test stages::tectonics::history::tests::nnr_frame_weights_plates_by_owned_cells ... ok
+test stages::tectonics::history::tests::non_radial_headings_keep_opposite_pieces_apart_at_the_far_seam ... ok
+test stages::tectonics::history::tests::one_world_step_at_the_default_domain_is_timed ... ignored, timing baseline; run explicitly
+test stages::tectonics::history::tests::overlapping_continents_thicken_volume_for_volume ... ok
+test stages::sheet::tests::a_closing_vice_thickens_the_sheet_and_a_rerun_is_identical ... ok
+test stages::tectonics::history::tests::snapshot_steps_are_integers_from_the_step_count ... ok
+test stages::preview::tests::a_tilted_plane_converges_to_the_steady_state_profile ... ok
+test stages::sheet::solver::tests::row_parallel_fft_matches_transform2_bit_for_bit ... ok
+test stages::tectonics::history::tests::the_drift_budget_switches_a_piece_to_free_drift ... ok
+test stages::tectonics::history::tests::the_late_phase_draws_the_reorganised_motions ... ok
+test stages::tectonics::history::tests::the_arc_front_beside_a_back_arc_basin_keeps_its_height ... ok
+test stages::crust::tests::old_interior_widens_the_foreland_several_times_at_the_stiff_end ... ok
+test stages::crust::tests::old_interior_widens_the_foreland_at_the_defaults ... ok
+test stages::tectonics::history::tests::the_window_gathers_its_share_of_continents_nearest_its_centre ... ok
+test stages::tectonics::history::tests::the_overlap_cap_returns_what_finds_no_room_near_the_contact ... ok
+test stages::tectonics::history::tests::world_boundaries_are_classified_across_the_seam ... ok
+test stages::tectonics::history::tests::world_params_of_the_defaults_are_bit_identical_to_the_pinned_values ... ok
+test stages::tectonics::history::tests::world_params_stay_inside_the_validator_bounds_for_valid_shared_values ... ok
+test stages::tectonics::history::tests::world_params_widen_the_wedge_and_clamp_to_valid_values ... ok
+test stages::tectonics::history::tests::world_taper_overrides_steer_across_the_valid_range ... ok
+test stages::tectonics::history_params::tests::dispersal_settings_parse_validate_and_leave_legacy_alone ... ok
+test stages::tectonics::history_params::tests::stiff_and_its_residual_parse_and_validate ... ok
+test stages::tectonics::history_params::tests::the_contact_length_settings_parse_and_validate ... ok
+test stages::tectonics::history_params::tests::the_default_is_legacy_and_proportional_parses ... ok
+test stages::tectonics::history_params::tests::the_fusing_options_parse_validate_and_leave_legacy_alone ... ok
+test stages::tectonics::history_params::tests::the_late_settings_parse_validate_and_default_to_centres_under_proportional ... ok
+test stages::tectonics::history_params::tests::the_weld_settings_parse_validate_and_default_to_the_terrane_weld ... ok
+test stages::tectonics::history_params::tests::unknown_fields_and_values_are_rejected ... ok
+test stages::tectonics::late::tests::every_option_is_deterministic_for_a_seed ... ok
+test stages::sheet::solver::tests::manufactured_solution_converges ... ok
+test stages::tectonics::late::tests::present_pairs_class_every_edge_of_a_boundary ... ok
+test stages::tectonics::late::tests::slab_pull_heads_for_the_trench ... ok
+test stages::tectonics::late::tests::the_late_centres_stand_apart_and_away_from_the_old_centre ... ok
+test stages::tectonics::late::tests::the_mix_hits_its_target_on_a_grid_of_plates ... ok
+test stages::tectonics::late::tests::the_pair_classifier_reads_head_on_apart_and_sideways ... ok
+test stages::tectonics::history::tests::stiff_caps_near_the_contact_and_still_fills_the_belt ... ok
+test stages::tectonics::history::tests::pieces_that_never_parted_are_not_welded ... ok
+test stages::tectonics::mantle::tests::a_lid_layer_load_is_isostatic ... ok
+test stages::tectonics::mantle::tests::a_heavy_blob_depresses_and_its_traction_points_toward_it ... ok
+test stages::tectonics::mantle::tests::a_heavy_blob_depresses_the_surface_above_it ... ok
+test stages::tectonics::mantle::tests::kernel_matches_the_reference_values ... ok
+test stages::tectonics::mantle::tests::rate_is_the_snapshot_difference_over_the_window ... ok
+test stages::tectonics::mantle::tests::a_single_harmonic_solves_to_its_kernel ... ok
+test stages::tectonics::mantle::tests::a_light_deep_blob_upwells_above_itself ... ok
+test stages::tectonics::mantle::tests::the_solve_grid_is_a_smooth_divisor_of_the_domain ... ok
+test stages::tectonics::mantle::tests::topography_depends_on_viscosity_contrasts_only ... ok
+test stages::tectonics::mantle::tests::traction_of_a_single_harmonic_matches_its_kernel ... ok
+test stages::tectonics::mantle::tests::uniform_viscosity_sheet_matches_the_closed_form ... ok
+test stages::tectonics::mantle::tests::the_band_pass_drops_long_modes_and_smooths_short_ones ... ok
+test stages::tectonics::mantle::tests::uplift_age_counts_consecutive_uplifted_snapshots ... ok
+test stages::tectonics::physical::tests::defaults_pass_validation ... ok
+test stages::tectonics::physical::tests::nan_fails_range_checks ... ok
+test stages::tectonics::physical::tests::rules_parse_from_snake_case_text ... ok
+test stages::tectonics::physical::tests::unknown_fields_are_rejected ... ok
+test stages::tectonics::plates::row_image_tests::row_images_give_each_cell_its_footprint_images ... ok
+test stages::tectonics::mantle::tests::slab_and_plume_parts_sum_to_the_total ... ok
+test stages::tectonics::plates::tests::a_plate_translated_by_one_domain_width_is_bit_identical ... ok
+test stages::tectonics::plates::tests::a_plate_raster_is_sized_to_its_extent ... ok
+test stages::tectonics::late::tests::late_centres_stand_where_the_place_says ... ok
+test stages::tectonics::plates::tests::accretion_past_the_raster_edge_grows_it_without_shifting_cells ... ok
+test stages::tectonics::plates::tests::a_young_speck_does_not_plough_through_older_floor ... ok
+test stages::tectonics::plates::tests::healing_closes_suture_holes_and_keeps_inland_seas ... ok
+test stages::tectonics::plates::tests::plates_overlapping_at_the_seam_resolve_as_in_the_interior ... ok
+test stages::tectonics::plates::tests::seafloor_age_grows_away_from_a_spreading_ridge_on_both_sides ... ok
+test stages::tectonics::rules::tests::a_full_wedge_sends_all_its_crust_to_widening ... ok
+test stages::tectonics::rules::tests::a_constant_shortening_margin_widens_its_belt ... ok
+test stages::tectonics::rules::tests::a_long_lived_strong_margin_builds_a_high_interior ... ok
+test stages::tectonics::rules::tests::a_neutral_margin_arc_stays_under_cascades_thickness ... ok
+test stages::tectonics::rules::tests::a_neutral_margin_keeps_only_its_arc ... ok
+test stages::tectonics::rules::tests::a_physical_margin_places_its_volcanic_front_at_its_own_arc_distance ... ok
+test stages::tectonics::rules::tests::a_physical_margin_with_zero_gain_matches_the_kinematic_margin ... ok
+test stages::tectonics::rules::tests::a_seeded_episode_keeps_its_times_and_is_never_extended ... ok
+test stages::tectonics::rules::tests::a_shortening_margin_builds_a_thick_arc_root ... ok
+test stages::tectonics::rules::tests::a_single_cell_strip_fills_only_to_its_ceiling ... ok
+test stages::tectonics::rules::tests::a_wedge_keeps_the_crust_its_shortening_absorbs ... ok
+test stages::tectonics::rules::tests::a_margin_straddling_the_seam_builds_the_same_wedge_as_when_centred ... ok
+test stages::tectonics::rules::tests::active_collision_crust_the_arc_adds_nothing_to_still_relaxes ... ok
+test stages::tectonics::rules::tests::along_a_trench_neighbouring_arcs_differ_by_at_most_one_cell ... ok
+test stages::tectonics::rules::tests::a_wedge_tapers_toward_unshortened_crust_along_strike ... ok
+test stages::tectonics::rules::tests::an_extending_margin_thins_a_back_arc_band_and_forms_no_belt ... ok
+test stages::tectonics::rules::tests::arc_stamps_inactive_belts_under_its_band ... ok
+test stages::tectonics::rules::tests::arc_thickens_active_collision_and_terrane_crust_without_relabelling ... ok
+test stages::tectonics::rules::tests::clipped_wedge_crust_goes_to_widening ... ok
+test stages::tectonics::rules::tests::coupling_follows_the_overriding_plate ... ok
+test stages::tectonics::rules::tests::an_extending_margin_keeps_its_basin_behind_the_massif ... ok
+test stages::tectonics::rules::tests::deformed_arc_crust_relaxes_only_after_its_last_thickening ... ok
+test stages::tectonics::rules::tests::distance_only_matches_feature_distances_for_every_three_by_three_mask ... ok
+test stages::tectonics::rules::tests::empty_mask_is_infinitely_far ... ok
+test stages::tectonics::rules::tests::episode_widening_accumulates_clamps_and_closes_with_the_episode ... ok
+test stages::tectonics::rules::tests::episodes_merge_consecutive_steps_and_split_after_a_gap ... ok
+test stages::tectonics::rules::tests::event_log_is_capped_at_255_with_reuse ... ok
+test stages::tectonics::rules::tests::each_strip_keeps_its_own_shortening ... ok
+test stages::tectonics::rules::tests::feature_transform_is_exact ... ok
+test stages::tectonics::rules::tests::regime_follows_hand_built_plate_motion ... ok
+test stages::tectonics::rules::tests::shortening_grows_with_r ... ok
+test stages::tectonics::rules::tests::shortening_thickens_old_arc_crust_without_restamping_it ... ok
+test stages::tectonics::rules::tests::massif_addition_skips_cells_thinned_this_step ... ok
+test stages::tectonics::rules::tests::the_physical_wedge_moves_with_its_own_arc ... ok
+test stages::tectonics::rules::tests::the_reference_continent_takes_any_regime_in_the_nnr_frame ... ok
+test stages::tectonics::rules::tests::the_world_event_log_keeps_distinct_ids_past_255 ... ok
+test stages::tectonics::rules::tests::vertical_ties_choose_the_earlier_site_in_the_padded_column ... ok
+test stages::tectonics::rules::tests::wedge_thickness_falls_from_the_arc_to_the_front_across_an_old_terrane ... ok
+test stages::tectonics::rules::tests::wedge_width_follows_shortening_cover_and_taper ... ok
+test stages::tectonics::rules::tests::world_neighbours_wrap_in_the_same_order ... ok
+test stages::tectonics::slabs::tests::a_deposit_sinks_along_its_dip_then_slows_below_660_km ... ok
+test stages::tectonics::slabs::tests::a_ledger_wraps_across_the_seam ... ok
+test stages::tectonics::rules::tests::the_massif_is_several_times_wider_than_the_volcanic_front ... ok
+test stages::tectonics::history::tests::two_continents_meeting_conserve_crust_volume ... ok
+test stages::tectonics::slabs::tests::a_site_needs_a_rising_unfiltered_upwelling ... ok
+test stages::tectonics::slabs::tests::no_plume_rises_within_the_slab_clearance ... ok
+test stages::tectonics::slabs::tests::plume_head_mass_follows_flux_over_plate_speed ... ok
+test stages::tectonics::slabs::tests::plume_sites_are_separated_capped_and_deterministic ... ok
+test stages::tectonics::slabs::tests::rasterisation_conserves_mass ... ok
+test stages::tectonics::slabs::tests::stalled_deposits_are_tracked_through_the_layers ... ok
+test stages::tectonics::slabs::tests::the_plume_count_band_scales_with_area ... ok
+test stages::tectonics::slabs::tests::too_few_maxima_above_the_threshold_fall_back_to_the_best_maxima ... ok
+test stages::tectonics::plates::tests::a_plate_crossing_the_seam_keeps_its_full_area ... ok
+test stages::tectonics::subduction::tests::arc_distance_varies_with_dip ... ok
+test stages::tectonics::subduction::tests::dip_follows_age_rate_and_upper_plate_motion ... ok
+test stages::tectonics::subduction::tests::reduces_to_the_kinematic_rule ... ok
+test stages::tectonics::subduction::tests::regime_cause_names_the_larger_term ... ok
+test stages::tectonics::subduction::tests::rollback_grows_linearly_with_slab_buoyancy_and_is_capped ... ok
+test stages::tectonics::subduction::tests::trench_velocity_is_clamped_to_50_mm_yr ... ok
+test stages::tectonics::tests::axial_angle_stays_in_0_to_180 ... ok
+test stages::tectonics::tests::axial_blend_crosses_the_wrap_at_0_not_90 ... ok
+test stages::tectonics::tests::axial_upsampling_keeps_the_wrap ... ok
+test stages::tectonics::tests::code_keys_pack_the_three_code_layers ... ok
+test stages::tectonics::tests::defaults_pass_validation ... ok
+test stages::tectonics::tests::nan_fails_range_checks ... ok
+test stages::tectonics::tests::plates_min_above_max_is_rejected ... ok
+test stages::tectonics::history::tests::a_pair_stalled_in_firm_contact_welds_and_moves_as_one ... ok
+test stages::tectonics::tests::too_many_steps_names_step_myr ... ok
+test stages::tectonics::tests::warped_code_index_stays_within_one_coarse_cell ... ok
+test stages::tectonics::tests::code_votes_keep_uniform_areas_and_thin_strips_and_drop_lone_cells ... ok
+test stages::tectonics::history::tests::a_head_on_pair_gains_the_overlap_volume_once ... ok
+test stages::tectonics::world_layout::tests::relict_belts_are_smooth_repeatable_and_wrap ... ok
+test stages::tectonics::plates::tests::a_spinning_circle_keeps_its_outline ... ok
+test stages::tectonics::tests::the_field_warp_is_bounded_bends_runs_and_does_not_fold ... ok
+test stages::tectonics::history::tests::a_short_contact_on_a_long_front_slows_firmly_by_length ... ok
+test stages::uplift::structure::tests::centred_ridges_average_zero_across_strike ... ok
+test stages::uplift::structure::tests::classified_bends_match_the_turned_stretch ... ok
+test stages::uplift::structure::tests::a_curved_rift_shows_no_half_graben_seam ... ok
+test stages::uplift::structure::tests::crests_repeat_at_the_fold_wavelength ... ok
+test stages::tectonics::history::tests::a_welded_pair_slows_together_and_does_not_stop ... ok
+test stages::uplift::structure::tests::fold_segments_plunge_out_at_both_ends ... ok
+test stages::uplift::structure::tests::foothill_trains_space_crests_at_their_wavelengths ... ok
+test stages::uplift::structure::tests::graben_polarity_alternates_along_the_rift ... ok
+test stages::uplift::structure::tests::volcanic_front_peaks_on_the_band_centre ... ok
+test stages::uplift::structure::tests::wedge_fold_hands_over_from_interior_to_foothill_trains ... ok
+test stages::uplift::structure::tests::wedge_folds_average_zero_across_strike ... ok
+test stages::uplift::structure::tests::zone_blend_and_cover_change_add_no_step ... ok
+test stages::tectonics::history::tests::a_head_on_collision_fires_at_two_cells_a_step_as_at_one ... ok
+test stages::uplift::tests::collision_envelope_is_zero_in_the_core_and_at_the_edge ... ok
+test stages::uplift::tests::erodibility_orders_hard_plain_and_soft_rock ... ok
+test stages::uplift::tests::fabric_grows_with_strain_magnitude ... ok
+test stages::uplift::tests::parameters_are_range_checked ... ok
+test stages::uplift::tests::world_band_widths_equal_the_per_tile_widths ... ok
+test tests::hex_is_lowercase_and_zero_padded ... ok
+test torus::tests::a_blob_crossing_the_seam_is_one_component ... ok
+test torus::tests::a_constant_field_samples_to_that_constant ... ok
+test torus::tests::a_seed_at_the_corner_is_one_cell_from_both_sides_of_the_seam ... ok
+test torus::tests::an_empty_mask_is_infinitely_far ... ok
+test stages::tectonics::history::tests::a_small_partner_welds_on_and_keeps_its_area ... ok
+test torus::tests::neighbours_wrap_at_every_edge ... ok
+test torus::tests::outputs_are_bit_identical_across_two_runs ... ok
+test torus::tests::the_bspline_is_continuous_across_the_seam ... ok
+test stages::uplift::structure::tests::fold_relief_is_continuous_across_troughs ... ok
+test world::belts::tests::a_grid_that_does_not_divide_the_domain_is_refused ... ok
+test world::belts::tests::level_fills_the_thinnest_first_and_cuts_the_thickest_first ... ok
+test world::belts::tests::the_section_defaults_to_legacy_and_checks_its_ranges ... ok
+test torus::tests::wrap_period_equals_rem_euclid_bit_for_bit ... ok
+test stages::uplift::tests::a_window_reads_the_whole_grid_zone_depth_of_a_wide_belt ... ok
+test world::cut::tests::a_continent_across_the_seam_ends_up_whole_inside_the_window ... ok
+test world::cut::tests::a_crop_with_a_border_round_trips_and_tapers_by_its_weights ... ok
+test world::cut::tests::a_lone_island_is_framed_by_the_farthest_edges ... ok
+test world::cut::tests::a_ring_no_window_avoids_is_drowned_into_a_ragged_coast ... ok
+test stages::tectonics::history::tests::a_large_partner_is_consumed_as_before ... ok
+test world::cut::tests::the_crop_round_trips_through_its_sidecar ... ok
+test world::cut::tests::the_taper_is_full_at_the_edge_and_absent_inside_the_band ... ok
+test world::cut::tests::the_window_edges_fall_in_the_one_ocean_strip ... ok
+test world::cut_rule::tests::coast_keeps_or_drowns_each_piece_whole ... ok
+test stages::tectonics::history::tests::a_large_plate_in_a_long_head_on_collision_travels_further ... ok
+test torus::tests::distance_transform_equals_wrapped_brute_force ... ok
+test world::cut_rule::tests::low_necks_drown_to_a_strait_and_high_ones_stay ... ok
+test world::cut_rule::tests::no_slice_finds_a_window_slicing_nothing ... ok
+test world::cut_rule::tests::the_cut_section_parses_and_the_default_is_legacy ... ok
+test world::cut_rule::tests::the_fusing_cut_settings_parse_and_validate ... ok
+test world::cut_rule::tests::the_legacy_rule_keeps_todays_window ... ok
+test world::erodibility::tests::a_suture_through_a_hard_core_is_softer_than_the_flanks_beside_it ... ok
+test world::erodibility::tests::each_class_lands_in_its_range_on_a_synthetic_layout ... ok
+test world::erodibility::tests::the_belt_position_blends_over_its_own_episode_only ... ok
+test world::erodibility::tests::the_core_to_flank_edge_blends_over_the_ramp_and_zero_is_the_step ... ok
+test world::erodibility::tests::the_legacy_rule_is_the_default_and_reads_the_kept_field ... ok
+test world::erodibility::tests::the_rule_defaults_to_classes_under_the_proportional_history_only ... ok
+test world::erodibility::tests::the_weakening_softens_from_the_flank_and_is_held_to_one_to_three ... ok
+test world::inputs::tests::a_sidecar_that_is_not_this_worlds_current_layout_is_refused_by_name ... ok
+test stages::tectonics::world_layout::tests::the_layout_seeds_plates_a_supercontinent_and_attractors ... ok
+test world::inputs::tests::inputs_round_trip_through_their_sidecar_bit_for_bit ... ok
+test stages::sheet::measure::tests::values_at_the_bar_pass ... ok
+test world::preview::tests::negative_rates_clamp_and_the_switches_lift_only_their_settings ... ok
+test world::preview::tests::a_longer_interval_holds_k_and_limits_active_belts_to_their_own_time ... ok
+test world::cut_rule::tests::coast_ranks_a_broken_up_window_with_wide_gaps_over_a_crowded_one ... ok
+test world::cut::tests::the_choice_is_repeatable_and_snapped_to_the_coarse_cell ... ok
+test stages::tectonics::world_layout::tests::fewer_pieces_seed_fewer_continental_plates ... ok
+test world::preview::tests::the_base_erodibility_matches_half_the_interval ... ok
+test world::preview::tests::the_fold_bands_are_low_passed_before_the_preview_mean ... ok
+test world::preview::tests::rebound_raises_only_by_its_share_of_the_smoothed_lowering ... ok
+test world::preview::tests::the_background_lifts_quiet_land_over_the_whole_longer_interval ... ok
+test world::cut_rule::tests::coast_ranked_not_fused_first_takes_the_separate_pieces ... ok
+test world::preview::tests::the_rank_correlation_reads_order_and_ties ... ok
+test world::preview::tests::the_long_run_at_the_base_interval_is_the_base_run ... ok
+test world::relief_cap::tests::sea_stays_and_land_never_drowns ... ok
+test world::relief_cap::tests::a_high_coast_is_not_cut_and_an_inland_spike_still_is ... ok
+test world::relief_cap::tests::the_cap_is_legacy_by_default_and_checks_its_fields ... ok
+test world::preview::tests::the_pin_back_leaves_the_smoothed_height_equal_to_the_body ... ok
+test world::residual::tests::apply_raises_only_the_belts_collision_cells_and_never_lowers ... ok
+test world::residual::tests::the_share_fades_from_half_to_the_frozen_residual ... ok
+test world::rifts::tests::fully_cooled_mckenzie_is_airy_on_the_thinned_crust ... ok
+test world::rifts::tests::mckenzie_numbers_match_the_published_ones ... ok
+test world::relief_cap::tests::the_floor_round_trips_through_its_sidecar ... ok
+test world::rifts::tests::shoulders_stand_outside_the_rift_higher_on_the_footwall_and_fade_with_age ... ok
+test world::rifts::tests::the_floor_follows_the_stretching_and_its_age ... ok
+test stages::tectonics::slabs::tests::a_plume_over_a_slow_plate_makes_a_round_wider_swell ... ok
+test world::sample::tests::one_chunk_reads_three_detail_cells_an_axis ... ok
+test world::rifts::tests::specks_of_rift_code_and_holes_in_a_rift_carry_no_shoulders ... ok
+test world::sample::tests::tap_cells_are_the_cells_block_height_reads ... ok
+test world::rifts::tests::the_shoulder_profile_height_and_rate_follow_the_rule ... ok
+test world::seas::tests::the_section_defaults_to_legacy_and_shelf_under_the_proportional_history ... ok
+test world::session::tests::a_flat_dry_square_spawns_at_its_centre ... ok
+test world::session::tests::a_landmass_under_the_continent_area_is_an_island ... ok
+test world::session::tests::a_lod_read_takes_only_the_regions_that_are_done ... ok
+test world::session::tests::a_slope_over_six_blocks_in_the_window_is_not_calm ... ok
+test world::sample::tests::with_grid_and_new_give_the_same_heights ... ok
+test world::session::tests::a_warm_radius_outside_the_playable_square_is_a_parameter_error ... ok
+test world::session::tests::a_world_of_sea_has_no_spawn_cells ... ok
+test world::sample::tests::outside_the_playable_square_is_open_ocean ... ok
+test world::session::tests::an_insert_that_lost_the_race_returns_the_kept_heights ... ok
+test world::session::tests::beaches_mountains_and_steep_cells_are_not_spawn_cells ... ok
+test world::session::tests::lod_samples_sit_at_voxel_centres ... ok
+test world::session::tests::the_builder_state_counts_regions_not_served_by_the_broad_pass ... ok
+test world::session::tests::the_lru_drops_the_least_recently_used_region ... ok
+test world::session::tests::the_nearest_calm_dry_soil_block_wins_and_ties_go_to_the_lower_row ... ok
+test world::session::tests::warm_regions_are_those_the_area_reads_nearest_first ... ok
+test world::session::tests::warm_regions_leave_out_what_the_broad_pass_serves ... ok
+test world::tests::a_demanded_region_is_taken_before_nearer_ones ... ok
+test world::tests::a_selection_off_the_region_grid_is_refused ... ok
+test world::session::tests::island_land_is_a_fallback_after_the_continents ... ok
+test world::tests::fail_wakes_a_waiter_before_the_states_exist ... ok
+test world::session::tests::a_spawn_cell_is_gentle_land_of_a_continent_nearest_the_centre ... ok
+test world::tests::cancel_wakes_a_waiter_on_a_queued_region_with_an_error ... ok
+test world::tests::no_foci_keep_the_last_ones ... ok
+test world::tests::only_a_sheet_body_moves_the_world_key ... ok
+test world::tests::only_the_relief_cap_on_moves_the_world_key ... ok
+test world::tests::progress_percent_follows_the_stage_bands ... ok
+test world::tests::only_the_stretched_rift_floor_moves_the_world_key ... ok
+test world::tests::progress_percent_never_passes_100 ... ok
+test world::tests::paused_reports_the_low_disk_pause ... ok
+test world::tests::stage_codes_are_the_ids_the_mod_maps ... ok
+test world::tests::rift_shoulders_are_on_by_default_under_the_proportional_history_only ... ok
+test world::tests::the_creation_stages_run_in_one_rising_scale ... ok
+test world::relief_cap::tests::tall_folds_on_a_belt_are_capped_and_the_body_is_untouched ... ok
+test world::tests::the_inland_shelf_is_the_default_under_the_proportional_history ... ok
+test world::tests::set_focus_is_set_foci_of_one ... ok
+test world::tests::the_coast_cut_is_the_default_under_the_proportional_history ... ok
+test world::tests::the_legacy_cut_keeps_the_key_and_other_rules_move_it ... ok
+test world::uplift_epochs::tests::a_layout_1_sidecar_is_read_and_quantised ... ok
+test world::tests::three_foci_order_the_grid_by_the_nearest_focus ... ok
+test world::tests::wait_on_a_region_off_the_grid_is_an_error ... ok
+test world::uplift_epochs::tests::the_quantised_planes_stay_within_their_steps ... ok
+test world::uplift_epochs::tests::the_uplift_sidecar_round_trips_with_only_the_active_epoch_filled ... ok
+test world::tests::wait_returns_each_regions_final_state ... ok
+test stages::tectonics::world_layout::tests::several_landmasses_stand_apart_and_split_the_area_exactly ... ok
+test stages::tectonics::history::tests::the_share_measure_ignores_the_length_settings ... ok
+test stages::sheet::setups::tests::picard_converges_from_a_warm_start_in_few_passes ... ok
+test stages::tectonics::history::tests::fragment_outlines_are_warped ... ok
+test stages::tectonics::slabs::tests::a_plume_head_raises_a_swell_in_the_target_band ... ok
+test stages::uplift::structure::tests::collision_fold_domes_are_at_least_20_km_long ... ok
+test world::preview::tests::a_tilted_plane_with_a_long_body_bump_keeps_no_reversed_reach_in_the_loop ... ok
+test stages::sheet::measure::tests::components_crossing_the_seam_are_measured_whole ... ok
+test world::preview::tests::one_and_many_threads_give_identical_previews ... ok
+test world::preview::tests::rebound_raises_less_than_the_loop ... ok
+test world::preview::tests::the_loop_leaves_the_smoothed_height_equal_to_the_body ... ok
+test stages::tectonics::history::tests::a_rift_tears_a_microcontinent_off_a_large_continent ... ok
+test world::belts::tests::the_sheet_spreads_a_belt_wider_and_lower_and_keeps_the_crust ... ok
+test stages::sheet::measure::tests::a_gaussian_ridge_with_both_sides_relief_passes_the_range_bar ... ok
+test stages::preview::tests::passes_are_iterations_times_levels_whatever_the_terrain ... ok
+test world::belts::tests::the_spreading_is_the_same_on_one_and_four_threads ... ok
+test stages::tectonics::world_layout::tests::attractors_gather_in_the_window_and_one_in_the_cropped_ocean ... ok
+test stages::sheet::setups::tests::the_rift_thins_and_the_weak_zone_thickens_inside_the_box ... ok
+test stages::sheet::tests::both_solver_paths_are_bit_identical_on_one_and_four_threads ... ok
+test stages::sheet::setups::tests::an_indenter_thickens_the_sheet_and_a_rerun_is_identical ... ok
+test stages::tectonics::history::tests::a_world_history_is_bit_identical_across_runs_and_thread_counts ... ok
+test stages::preview::tests::every_land_cell_of_an_8192_block_preview_drains_to_an_outlet ... ok
+test stages::tectonics::history::tests::kinematic_rules_match_the_pinned_baseline ... ok
+test stages::sheet::tests::the_multigrid_path_meets_the_picard_stop_and_matches_the_fft_path ... ok
+test stages::tectonics::history::tests::the_late_settings_leave_the_attractors_alone_and_change_the_late_history ... ok
+test stages::sheet::setups::tests::the_multigrid_path_meets_the_picard_stop_on_the_indenter ... ok
+test report::tests::criterion5_fails_when_the_zero_detail_variant_keeps_fold_amplitude ... ok
+test stages::preview::tests::every_land_cell_of_a_16k_preview_drains_to_an_outlet ... ok
+
+test result: ok. 549 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 53.61s
+
+     Running tests/column.rs (target/release/deps/column-6d4a31af7a473a42)
+
+running 12 tests
+test floor_clamp_applies_only_below_min_y ... ok
+test interpolant_equals_the_cell_value_at_every_cell_centre ... ok
+test default_settings_put_sea_level_at_y_63_and_5_m_per_block ... ok
+test outside_domain_is_open_ocean_without_simulation ... ok
+test per_block_slope_has_no_kink_at_cell_boundaries ... ok
+test validate_rejects_bad_settings ... ok
+test interpolant_keeps_a_single_cell_peak_at_full_height_on_its_centre ... ok
+test interpolant_stays_within_the_corner_cells_on_a_sharp_step ... ok
+test domain_edge_is_half_open ... ok
+test column_matches_relief_height_between_cell_centres ... ok
+test columns_are_continuous_across_chunk_borders ... ok
+test find_spawn_is_dry_land_and_repeatable ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.61s
+
+     Running tests/continent.rs (target/release/deps/continent-f4f81665c63cc726)
+
+running 25 tests
+test every_height_layer_is_in_metres ... ok
+test flexure_transform_size_is_pinned_at_1024 ... ok
+test unknown_section_is_rejected_by_name ... ok
+test invalid_world_value_is_rejected_by_name ... ok
+test unknown_crust_field_is_rejected_by_name ... ok
+test invalid_crust_value_is_rejected_by_name ... ok
+test unknown_world_field_is_rejected_by_name ... ok
+test edge_fade_is_pinned_at_a_fifth_of_the_side ... ok
+test trenches_deepen_the_seafloor_at_16k ... ok
+test second_identical_run_reuses_the_cached_crust_file ... ok
+test flexure_digs_a_moat_beside_the_belt_at_16k ... ok
+test continent_dir_holds_only_continent_json_and_map_files ... ok
+test no_cache_recomputes_a_byte_identical_file ... ok
+test empty_and_absent_overrides_give_the_same_stage_keys ... ok
+test changed_crust_parameter_adds_a_second_file_beside_the_first ... ok
+test empty_and_absent_overrides_give_the_same_path ... ok
+test override_key_order_does_not_change_stage_keys ... ok
+test every_continent_of_the_3x3_grid_is_closed_by_ocean ... ok
+test override_key_order_does_not_change_the_path ... ok
+test enclosed_water_is_explained_or_absent ... ok
+test no_land_within_half_the_edge_fade_band ... ok
+test coastal_steps_stay_below_1000_m ... ok
+test thinned_margins_become_a_shelf ... ok
+test margins_have_a_continuous_slope ... ok
+test coastal_steps_stay_within_the_limit_at_every_roughness has been running for over 60 seconds
+test coastal_steps_stay_within_the_limit_at_every_roughness ... ok
+
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 60.51s
+
+     Running tests/preview.rs (target/release/deps/preview-a813e2d983e44bf3)
+
+running 7 tests
+test no_stage_reads_the_erosion_preview ... ok
+test preview_layer_says_preview_and_not_phase_3 ... ok
+test land_stays_under_its_uplifted_height_and_mostly_changes ... ok
+test sea_cells_keep_their_relief_height_exactly ... ok
+test two_uncached_generates_write_the_same_preview_file ... ok
+test preview_alone_at_16k_runs_in_bounded_time ... ok
+test full_size_previews_are_in_range_keep_outlets_and_repeat has been running for over 60 seconds
+test full_size_previews_are_in_range_keep_outlets_and_repeat ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 87.46s
+
+     Running tests/tectonics.rs (target/release/deps/tectonics-bdb87853505429ca)
+
+running 51 tests
+test a_failing_spec_check_writes_no_file ... ok
+test coarse_cell_count_is_pinned_at_eight_per_side ... ok
+test later_stages_accept_through_the_default_spec_check ... ok
+test edge_band_is_pinned_at_a_fifth_of_the_side ... ok
+test every_layer_has_one_value_per_cell ... ok
+test history_runs_are_bit_identical ... ok
+test plate_motion_depends_on_the_cycle_length ... ok
+test a_no_cache_repeat_gives_the_same_file_hash ... ok
+test plate_edge_distance_is_smooth_at_16k ... ok
+test event_ids_link_cells_to_the_log_at_4096 ... ok
+test shortening_never_restamps_an_older_belt_at_16k ... ignored, U20 re-measured (as at U11): seed 1 has 1 cell (8853) of a collision belt 124 Myr old in the run without shortening (event (0, 4) from 256 Myr) that is active retro-arc crust (wedge position 0.58) in the default run; with the arc massif the two runs' histories part and the collision's extent differs between them. The wedge holding older arc and terrane crust is covered by the rules' unit tests shortening_thickens_old_arc_crust_without_restamping_it and wedge_thickness_falls_from_the_arc_to_the_front_across_an_old_terrane
+test crust_type_holds_both_codes_and_plate_count_is_in_range ... ok
+test plate_edge_distance_is_zero_on_boundaries_and_smooth ... ok
+test subduction_margins_have_a_100_km_unshortened_segment_at_16k ... ignored, U20 re-measured: longest unshortened active arc segment on seeds 1..=4 is 81 km under the plate-motion regime (bar 100 km); older belts from earlier regimes back the rest
+test fold_direction_layer_is_an_axial_angle ... ok
+test per_tile_histories_match_the_pre_physical_baseline ... ok
+test codes_move_at_most_one_coarse_cell ... ok
+test cover_is_bare_on_oceanic_crust_and_thick_on_old_platform_at_16k ... ok
+test wedge_width_rises_with_accumulated_shortening_at_16k ... ignored, U20 re-measured: the review seed ends with 5 active shortening trench cells (the bar needs 10 segments); mean wedges 17.7 km below and 11.8 km above the median shortening (1629 km), so width does not rise with shortening across those 5
+test review_seed_old_range_keeps_its_type_and_age ... ok
+test event_log_stays_bounded_at_the_largest_history ... ok
+test edge_band_ocean_is_old ... ok
+test collision_cells_record_their_belt_position_at_16k ... ok
+test review_seed_arc_and_belt_meet_without_a_saddle ... ok
+test high_crust_beside_retro_arc_belts_carries_an_event_at_16k ... ok
+test an_8192_block_continent_grows_a_wedge_wider_than_the_old_band ... ok
+test wilson_cycle_count_changes_the_event_list ... ok
+test extending_margins_open_back_arc_rifts_without_belts_at_16k ... ok
+test retro_arc_folds_follow_their_belt_at_16k ... ok
+test retro_arc_belts_lie_inland_of_the_arc_at_16k ... ok
+test each_survey_seed_has_a_mixed_regime_margin_at_16k ... ok
+test retro_arc_strain_and_thickness_grow_with_the_gain_at_16k ... ok
+test orogeny_age_grows_after_an_episode_ends_at_16k ... ok
+test every_declared_boundary_code_appears_across_seeds ... ok
+test subduction_margins_mix_strong_and_weak_shortening_at_16k ... ok
+test history_at_16k_keeps_continents_inside_and_forms_new_seafloor ... ok
+test a_docked_microcontinent_leaves_no_plate_behind_at_16k has been running for over 60 seconds
+test active_arcs_sit_at_the_arc_distance_from_the_trench_at_16k has been running for over 60 seconds
+test collision_belts_taper_away_from_the_suture_at_16k has been running for over 60 seconds
+test collisions_are_logged_and_thicken_continental_crust_at_16k has been running for over 60 seconds
+test continental_crust_is_never_consumed_at_16k has been running for over 60 seconds
+test every_continent_meets_a_convergent_margin has been running for over 60 seconds
+test fold_direction_follows_the_suture_strike_at_16k has been running for over 60 seconds
+test no_coupling_gives_no_retro_arc_belt_and_the_same_arcs has been running for over 60 seconds
+test old_orogens_are_lower_than_young_ones_at_16k has been running for over 60 seconds
+test upper_plate_regimes_mix_across_the_survey_seeds_at_16k ... ok
+test active_arcs_sit_at_the_arc_distance_from_the_trench_at_16k ... ok
+test fold_direction_follows_the_suture_strike_at_16k ... ok
+test collisions_are_logged_and_thicken_continental_crust_at_16k ... ok
+test old_orogens_are_lower_than_young_ones_at_16k ... ok
+test continental_crust_is_never_consumed_at_16k ... ok
+test a_docked_microcontinent_leaves_no_plate_behind_at_16k ... ok
+test strain_is_shortening_in_collisions_and_extension_in_rifts_at_16k ... ok
+test subduction_and_collision_arise_from_the_history_at_16k ... ok
+test terranes_accrete_onto_their_continent_at_16k ... ok
+test rifts_failed_rifts_and_strike_slip_appear_across_seeds_at_16k has been running for over 60 seconds
+test trenches_lie_on_the_downgoing_plate_and_taper_at_16k ... ok
+test collision_belts_taper_away_from_the_suture_at_16k ... ok
+test no_coupling_gives_no_retro_arc_belt_and_the_same_arcs ... ok
+test rifts_failed_rifts_and_strike_slip_appear_across_seeds_at_16k ... ok
+test every_continent_meets_a_convergent_margin ... ok
+
+test result: ok. 48 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 112.78s
+
+     Running tests/uplift_relief.rs (target/release/deps/uplift_relief-9d7fd76f8c5458e7)
+
+running 35 tests
+test foothill_folds_are_spaced_wider_than_interior_folds ... ignored, U20 re-measured: foothill median 6800 m vs interior 5200 m on seed 1 (1.31x, bar 1.5x; 374 transects, 305 foothill and 349 interior spacings)
+test fold_relief_layer_declares_units_and_range ... ok
+test young_retro_arc_belts_show_fold_ridges_in_height ... ignored, U20 re-measured: seed 3 has 45 interior-zone retro-arc transects of 30 km or more (bar 100), 5 of them with fewer than 3 ridge maxima (bar 3); median ridge spacing 4800 m
+test metre_layers_declare_units_m ... ok
+test relief_only_change_restarts_from_relief ... ok
+test belts_show_no_straight_step_runs ... ok
+test zero_detail_height_is_crust_elevation_bit_for_bit ... ok
+test detail_terms_are_bounded_and_never_cross_sea_level ... ok
+test collision_folds_blend_into_terrane_and_retro_arc_folds ... ok
+test arcs_peak_along_their_volcanic_front ... ok
+test rifts_have_grabens_and_shoulders ... ok
+test young_collisions_uplift_faster_than_old_ones ... ok
+test old_orogens_band_erodibility_along_the_grain ... ok
+test fold_relief_crosses_retro_arc_belts_at_fold_spacing ... ok
+test collision_cores_keep_their_uplift ... ok
+test collision_folds_fall_to_zero_at_the_belt_edge ... ok
+test old_arcs_inside_active_wedges_carry_fold_relief ... ok
+test strike_slip_bends_push_up_and_pull_apart ... ok
+test fold_trains_cross_collision_belts_at_fold_spacing ... ok
+test young_compressed_belts_show_fold_ridges_in_height ... ok
+test age_smoothing_spares_young_belts_and_has_no_edge_step has been running for over 60 seconds
+test criterion5_holds_across_seeds_and_sizes has been running for over 60 seconds
+test erodibility_is_hard_in_cratons_and_soft_in_fills has been running for over 60 seconds
+test fast_uplift_traces_to_an_event has been running for over 60 seconds
+test fold_relief_is_zero_mean_on_belts_and_zero_elsewhere has been running for over 60 seconds
+test fold_wavelength_moves_the_fold_relief_maxima has been running for over 60 seconds
+test fold_wavelength_moves_the_uplift_belts has been running for over 60 seconds
+test foothill_wavelength_moves_only_the_foothill_folds has been running for over 60 seconds
+test high_ground_stands_on_thickened_crust has been running for over 60 seconds
+test no_uplift_far_from_orogens_and_boundaries has been running for over 60 seconds
+test ocean_ring_holds_on_final_height has been running for over 60 seconds
+test old_belts_are_gentler_and_smoother_than_active_ones has been running for over 60 seconds
+test old_belts_keep_a_faint_fold_signal has been running for over 60 seconds
+test orogens_meet_land_without_an_orogeny_without_a_step has been running for over 60 seconds
+test ranges_move_with_tectonics_and_uplift_parameters has been running for over 60 seconds
+test fold_wavelength_moves_the_uplift_belts ... ok
+test fold_wavelength_moves_the_fold_relief_maxima ... ok
+test fold_relief_is_zero_mean_on_belts_and_zero_elsewhere ... ok
+test ranges_move_with_tectonics_and_uplift_parameters ... ok
+test high_ground_stands_on_thickened_crust ... ok
+test erodibility_is_hard_in_cratons_and_soft_in_fills ... ok
+test no_uplift_far_from_orogens_and_boundaries ... ok
+test fast_uplift_traces_to_an_event ... ok
+test foothill_wavelength_moves_only_the_foothill_folds ... ok
+test ocean_ring_holds_on_final_height ... ok
+test orogens_meet_land_without_an_orogeny_without_a_step ... ok
+test old_belts_are_gentler_and_smoother_than_active_ones ... ok
+test age_smoothing_spares_young_belts_and_has_no_edge_step ... ok
+test old_belts_keep_a_faint_fold_signal ... ok
+test criterion5_holds_across_seeds_and_sizes ... ok
+
+test result: ok. 33 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 203.23s
+
+     Running tests/world.rs (target/release/deps/world-1ac38f48ebcb30ed)
+
+running 54 tests
+test a_sheet_body_keeps_the_crust_and_lowers_the_thickest_belts ... ignored, a 98,304-block world history and two broad passes; run with --ignored
+test all_three_regimes_occur_on_the_gate_seeds ... ignored, three world histories at the gate width; run with --ignored
+test arc_distance_varies_along_strike_on_the_gate_seeds ... ignored, three world histories at the gate width; run with --ignored
+test broad_pass_repeats_and_its_tiles_match_the_whole_grid ... ignored, a 98,304-block world history and three broad passes; run with --ignored
+test deep_ocean_regions_are_skipped_and_a_volcano_keeps_its_region ... ignored, a 98,304-block world and its broad pass; run with --ignored
+test emergent_plumes_are_earth_like_in_number ... ignored, three world histories at the gate width; run with --ignored
+test every_region_builds_alike_with_one_or_four_workers_and_after_a_restart ... ignored, three 98,304-block world creations and two builds of every region; run with --ignored
+test from_inputs_over_the_history_sidecar_equals_new_over_the_history ... ignored, a 98,304-block world, its broad pass and three region builds; run with --ignored
+test hotspot_swells_land_in_the_target_band ... ignored, three world histories at the gate width; run with --ignored
+test hotspot_tracks_are_recorded_on_the_gate_seeds ... ignored, three world histories at the gate width; run with --ignored
+test kept_uplift_matches_the_whole_grid_and_moves_no_broad_byte ... ignored, a 98,304-block world history and three broad passes; run with --ignored
+test kinematic_broad_heights_match_the_pinned_baseline ... ignored, a 98,304-block world history and a broad pass; run with --ignored
+test kinematic_histories_match_the_pinned_baseline_on_the_gate_seeds ... ignored, three 98,304-block world histories; run with --ignored
+test one_window_over_three_by_three_cores_equals_the_nine_cores ... ignored, a 98,304-block world, its broad pass and ten region windows; run with --ignored
+test physical_dynamic_topography_is_finite_and_bounded_on_the_gate_seeds ... ignored, three world histories at the gate width; run with --ignored
+test physical_legacy_broad_heights_match_the_pinned_baseline ... ignored, a 98,304-block physical world history and a broad pass; run with --ignored
+test physical_legacy_histories_match_the_pinned_baseline_on_the_gate_seeds ... ignored, three 98,304-block physical world histories; run with --ignored
+test present_day_land_share_lands_in_band_on_most_seeds ... ignored, ten default-width world histories; run with --ignored
+test region_folds_keep_to_collision_foothills ... ignored, a 98,304-block world, its broad pass and every region; run with --ignored
+test regions_build_alike_in_any_order_meet_without_seams_and_match_the_broad_pass ... ignored, a 98,304-block world, its broad pass and three builds of every region; run with --ignored
+test relict_belts_survive_to_the_present_as_old_collision_orogens ... ignored, one 98,304-block world history; run with --ignored
+test rift_shoulders_raise_the_flanks_and_their_kept_rate_and_the_regions_follow ... ignored, a 98,304-block world history, two broad passes and region builds; run with --ignored
+test stalls_and_hotspot_chains_over_the_whole_history_on_the_gate_seeds ... ignored, three world histories at the gate width; run with --ignored
+test swell_at_against_the_mantle_swells_on_the_gate_seeds ... ignored, three world histories and six broad passes at the gate width; run with --ignored
+test the_border_band_drowns_little_land_on_the_gate_seeds ... ignored, three default-width world histories; run with --ignored
+test every_spec_reports_its_grid_and_mode ... ok
+test per_tile_map_file_bytes_are_unchanged ... ok
+test the_breathe_preset_gives_the_key_of_its_four_settings_spelled_out ... ok
+test a_build_of_only_some_regions_builds_just_those ... ok
+test region_cores_tile_the_playable_world_with_no_gap_or_overlap ... ok
+test a_stale_temp_file_is_removed_on_start ... ok
+test physical_rules_resolve_from_set_text ... ok
+test the_classes_rule_changes_only_the_kept_erodibility ... ignored, a 98,304-block world history and two broad passes; run with --ignored
+test the_relief_cap_lowers_only_high_local_relief_and_the_regions_follow ... ignored, a 98,304-block world history, two broad passes and region builds; run with --ignored
+test the_stretched_rift_floor_moves_rift_ground_and_the_regions_follow ... ignored, a 98,304-block world history, two broad passes and region builds; run with --ignored
+test the_world_determinism_check_passes_and_catches_an_altered_region_file ... ignored, two 98,304-block world creations and three regions each; run with --ignored
+test uplift_rate_and_age_land_in_the_target_band ... ignored, three world histories at the gate width; run with --ignored
+test world_histories_keep_distinct_event_ids_and_trace_thickened_crust ... ignored, one 98,304-block world history; run with --ignored
+test world_history_is_bit_identical_on_two_runs ... ignored, two 98,304-block world histories; run with --ignored
+test world_tectonics_gate_passes_at_the_default_width ... ignored, the world tectonics gate: several minutes per seed; run with --ignored
+test zero_noise_and_folds_leave_the_broad_height_at_the_crust_elevation ... ignored, a 98,304-block world history and a broad pass; run with --ignored
+test the_world_key_hashes_the_tectonics_parameters_the_world_runs_with ... ok
+test the_history_section_is_keyed_only_when_it_is_not_legacy ... ok
+test the_world_key_hashes_the_physical_parameters ... ok
+test u16_layers_are_world_file_only ... ok
+test world_key_covers_seed_geometry_section_bytes_and_stages ... ok
+test the_builder_pauses_before_the_first_region_when_free_space_is_low ... ok
+test a_failed_region_is_marked_failed_and_the_others_still_build ... ok
+test moving_the_focus_makes_the_next_region_the_nearest_to_the_new_focus ... ok
+test sidecars_round_trip_and_one_byte_changes_the_region_key ... ok
+test a_restart_builds_only_the_regions_not_yet_cached ... ok
+test the_first_four_regions_built_are_the_four_nearest_the_focus ... ok
+test broad_tiles_round_trip_bit_identical_and_carry_index_and_origin ... ok
+test per_tile_world_bytes_and_cache_keys_are_unchanged ... ok
+
+test result: ok. 20 passed; 0 failed; 34 ignored; 0 measured; 0 filtered out; finished in 4.71s
+
+     Running unittests src/lib.rs (target/release/deps/tethys_jni-9dd845c07ca99163)
+
+running 10 tests
+test engine::tests::a_new_guard_forgets_the_last_open ... ok
+test engine::tests::progress_reads_the_stage_percent_and_active_while_a_guard_lives ... ok
+test engine::tests::unknown_handles_are_errors ... ok
+test engine::tests::a_per_tile_pin_is_refused_as_an_old_save_and_the_save_is_untouched ... ok
+test engine::tests::a_v2_pin_of_another_world_is_a_pin_mismatch_not_an_old_save ... ok
+test engine::tests::an_unknown_override_section_fails_before_the_pin_is_written ... ok
+test engine::tests::physical_overrides_pass_the_section_check ... ok
+test engine::tests::the_active_flag_clears_when_creation_panics ... ok
+test engine::tests::the_active_flag_clears_when_creation_succeeds_or_fails ... ok
+test engine::tests::world_pin_is_written_accepted_and_refuses_another_world ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/deps/tethys_render-991ecca7b823b959)
+
+running 27 tests
+test profile::tests::sample_line_at_one_block_per_cell_returns_the_cell_values ... ok
+test profile::tests::vertical_exaggeration_is_metres_per_block_over_vertical_scale ... ok
+test profile::tests::vertical_m_per_block_default_is_seven ... ok
+test tables::tests::cyclic_is_smooth_and_wraps_without_a_seam ... ok
+test tests::axial_layers_default_to_cyclic_over_0_to_180_unless_a_map_is_given ... ok
+test profile::tests::sample_line_caps_a_long_line_at_evenly_spaced_blocks ... ok
+test tests::cyclic_renders_from_the_cyclic_table_and_its_ends_match ... ok
+test tests::draw_text_maps_non_ascii_to_question_mark ... ok
+test profile::tests::sample_line_samples_every_block_at_the_interpolant ... ok
+test tests::elevation_maps_share_the_3d_colours_at_sea_level_and_in_the_highlands ... ok
+test view::tests::canonical_query_orders_keys_and_omits_default_render_keys ... ok
+test view::tests::parse_k_accepts_negative_cells ... ok
+test view::tests::parse_k_rejects_malformed_input ... ok
+test view::tests::pct_matches_encode_uri_component_except_comma ... ok
+test profile::tests::sample_line_clamps_endpoints_to_the_edge_blocks ... ok
+test profile::tests::sample_line_of_a_constant_field_is_that_constant ... ok
+test tests::flat_layer_widens_range_and_renders ... ok
+test tests::height_legend_labels_show_metres ... ok
+test tables::tests::cyclic_matches_its_documented_construction ... ok
+test tests::hillshade_lights_north_west_facing_slopes ... ok
+test tests::hillshade_source_is_the_preview_itself_and_relief_for_every_other_stage ... ok
+test tests::signed_default_range_is_symmetric_vik_centred_on_zero ... ok
+test tests::log_is_refused_for_nonpositive_ranges_and_code_layers ... ok
+test tests::cyclic_parses_and_prints_as_cyclic ... ok
+test tests::scaling_maps_range_ends_and_clamps ... ok
+test view::tests::canonical_query_writes_range_and_log_and_drops_hs_when_on ... ok
+test tests::legend_matches_map_height_and_compose_appends_strip ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/cell.rs (target/release/deps/cell-d9c6481d950a9bec)
+
+running 4 tests
+test centre_block_column_is_the_interpolant_at_its_fractional_cell_coordinate ... ok
+test read_cell_accepts_the_last_cell_and_rejects_one_past_naming_the_axis ... ok
+test read_cell_is_idempotent_and_regeneration_reuses_every_stage ... ok
+test read_cell_lists_stages_and_layers_in_pipeline_order_at_the_cell_centre ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.45s
+
+     Running tests/game_columns.rs (target/release/deps/game_columns-c77ea472c96db537)
+
+running 1 test
+test game_columns_equal_viewer_profile_columns ... ignored, creates a real finite world: minutes and several GB
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/profile.rs (target/release/deps/profile-df54057ef8cd4f0a)
+
+running 3 tests
+test default_vertical_exaggeration_is_25_m_blocks_over_5_m ... ok
+test long_profile_caps_at_evenly_spaced_blocks_and_matches_chunk_columns ... ok
+test short_profile_samples_every_block_and_matches_chunk_columns ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.53s
+
+     Running tests/world_tiles.rs (target/release/deps/world_tiles-2308eb4830e98ec8)
+
+running 12 tests
+test each_stage_lists_its_stored_layers_and_the_default_is_region_height ... ok
+test every_width_draws_through_the_three_levels_within_the_gpu_limit ... ok
+test unbuilt_regions_fall_back_by_stage_and_layer ... ok
+test a_world_profile_samples_the_drawn_heights_block_by_block ... ok
+test a_broad_layer_at_detail_zoom_is_nearest_for_codes_and_bilinear_otherwise ... ok
+test nan_cells_show_the_grid_underneath ... ok
+test the_colour_range_comes_from_the_chosen_layer_over_the_playable_square ... ok
+test greyed_fallback_and_region_layer_tiles_draw ... ok
+test an_unbuilt_neighbour_lends_its_apron_from_the_broad_pass ... ok
+test adjacent_region_tiles_with_aprons_stitch_to_one_window ... ok
+test the_overview_of_a_98304_world_fits_the_gpu_texture_limit ... ok
+test the_world_cell_reader_takes_the_region_where_built_and_the_broad_pass_elsewhere ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.22s
+
+     Running unittests src/main.rs (target/release/deps/tethys_viewer-c4ef4064756a01d9)
+
+running 42 tests
+test legend::tests::swatches_list_codes_ascending_capped_at_sixteen ... ok
+test params::tests::edits_become_sorted_overrides_built_with_set ... ok
+test app::panel::tests::exaggeration_readout_at_defaults_is_25_m_blocks_over_7_m ... ok
+test params::tests::bool_default_is_a_checkbox_writing_true_or_false ... ok
+test params::tests::default_text_or_reset_removes_the_edit ... ok
+test inspector::tests::the_shown_layer_value_is_read_from_its_stage ... ok
+test legend::tests::ticks_ascend_from_bottom_to_top ... ok
+test section::tests::chart_size_fits_the_width_when_the_height_fits ... ok
+test section::tests::chart_size_survives_a_zero_length_line ... ok
+test section::tests::height_label_shows_metres_or_surface_y ... ok
+test legend::tests::value_at_is_the_exact_inverse_of_colour_index ... ok
+test terrain::tests::comparison_holds_the_datum_fixed_when_an_entire_plateau_rises ... ok
+test params::tests::errors_go_under_a_form_field_or_to_the_top ... ok
+test params::tests::for_world_lists_world_map_tectonics_physical_then_the_world_stages ... ok
+test params::tests::sections_are_world_then_pipeline_with_their_default_keys ... ok
+test section::tests::chart_size_scales_both_axes_down_when_the_height_overflows ... ok
+test view::tests::agent_url_is_the_serve_canonical_url ... ok
+test section::tests::height_range_skips_non_finite_values ... ok
+test view::tests::cell_at_floors_inside_the_map_and_rejects_the_rest ... ok
+test view::tests::equal_range_passes_here_and_is_refused_by_resolve ... ok
+test view::tests::randomize_seed_gives_a_valid_new_seed_and_keeps_k ... ok
+test view::tests::new_controls_start_at_the_last_stage_first_layer ... ok
+test view::tests::range_is_both_or_neither_and_finite ... ok
+test view::tests::render_command_reproduces_the_view ... ok
+test view::tests::scene_rect_resets_only_when_the_size_changes ... ok
+test terrain::tests::narrow_features_survive_between_geometry_samples_in_the_shaded_texture ... ok
+test view::tests::seed_and_k_parse_strictly ... ok
+test view::tests::sh_quotes_anything_outside_the_safe_set ... ok
+test view::tests::stage_and_layer_changes_reset_colours_and_keep_hillshade ... ok
+test view::tests::step_clamps_without_wrapping ... ok
+test worker::tests::bad_world_override_names_its_field ... ok
+test worker::tests::coalesce_keeps_the_newest_profile_job_beside_view_and_cell ... ok
+test worker::tests::coalesce_keeps_the_newest_view_and_the_newest_cell_job ... ok
+test worker::tests::coalesce_keeps_the_newest_view_job ... ok
+test world::tests::a_failure_during_creation_shows_the_error_panel_naming_the_stage ... ok
+test world::tests::creation_cancelled_before_a_step_does_not_run_it ... ok
+test world::tests::progress_counts_done_and_skipped_and_lists_failures ... ok
+test world::tests::a_low_disk_pause_shows_the_banner ... ok
+test terrain::tests::sampling_preserves_the_extent_and_bounds_the_mesh_cost ... ok
+test worker::tests::profile_job_samples_every_block_of_the_line ... ok
+test worker::tests::run_cell_reads_every_stage_and_names_the_axis_outside_the_map ... ok
+test worker::tests::view_job_renders_the_generated_continent ... ok
+
+test result: ok. 42 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.33s
+
+   Doc-tests tethys_engine
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests tethys_render
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+	Command being timed: "scripts/gate.sh test"
+	User time (seconds): 5588.26
+	System time (seconds): 389.82
+	Percent of CPU this job got: 588%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 16:56.19
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 33228668
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 235
+	Minor (reclaiming a frame) page faults: 194764453
+	Voluntary context switches: 2935920
+	Involuntary context switches: 327366
+	Swaps: 0
+	File system inputs: 5906872
+	File system outputs: 113473152
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0
+exit=0

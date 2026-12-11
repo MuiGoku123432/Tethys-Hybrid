@@ -1,0 +1,24 @@
+{
+ "date": "2026-12-10",
+ "os": "Linux 7.3.6-200.fc44.x86_64",
+ "cpu": "Intel(R) Core(TM) i9-14900F",
+ "logical_cpus": 32,
+ "cores_per_socket": "24",
+ "ram_gib": "62",
+ "gpu": "NVIDIA GeForce RTX 4080 SUPER, 16376 MiB, 620.73.04",
+ "python": "3.12.13",
+ "packages": {
+  "torch": "2.15.0",
+  "numpy": "2.5.5",
+  "onnx": "1.23.2",
+  "onnxruntime": "1.32.0",
+  "onnxscript": "0.7.2",
+  "neuraloperator": "2.0.0",
+  "nvidia-physicsnemo": "2.3.0",
+  "fastscapelib": "0.3.0",
+  "landlab": "2.12.0",
+  "warp-lang": "1.20.0"
+ },
+ "torch_cuda": "13.2",
+ "notes": "venv at /tmp/claude-1000/s/455378919419/scratchpad/ai/venv (uv, CPython 3.12.13); venv size 6.6 GiB after installing all packages. landlab installed but not benchmarked (time box). onnxruntime is the CPU wheel: no CUDA EP."
+}

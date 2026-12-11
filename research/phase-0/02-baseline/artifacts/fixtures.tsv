@@ -1,0 +1,42 @@
+# Phase-0 visual fixtures. One row per fixed view; render_fixtures.sh re-renders every row.
+# Columns (tab-separated):
+#   id       fixture id (also the image file name under images/fixtures/)
+#   mode     cont  = per-continent ("endless ocean") path, `tethys render --seed S --k 0,0 --stage ST --layer LY`,
+#                    default parameters; crop is WxH+X+Y in pixels of the native render = cells of 400 m
+#                    (the map starts at pixel 0,0; the legend strip is to its right)
+#            wover = finite world, `tethys render --world` overview (whole playable square from the 800 m broad pass)
+#            wreg  = finite world, `tethys render --world --region X,Z` (768 x 768 cells of 400 m = 12,288 blocks)
+#            wblk  = finite world, block scale: chunkbench/blockview, 1 pixel per block column (25 m), the
+#                    surface `OpenWorld::fill_chunk` gives the game; view is X0,Z0,SIZE in playable blocks
+#   seed     world seed
+#   preset   - (default parameters) or breathe (`--preset breathe`, the project's working world settings)
+#   layer    stage/layer for cont; - otherwise
+#   view     crop (cont), - (wover), region X,Z (wreg), X0,Z0,SIZE (wblk)
+#   what     what the view is for
+C01	cont	42	-	relief/height	full	whole continent, unseen seed
+C02	cont	42	-	relief/height	500x500+900+400	mountain belt beside a coast
+C03	cont	42	-	erosion_preview/preview_height	500x500+900+400	the same window after the erosion preview
+C04	cont	7404	-	relief/height	500x500+450+250	wall belt, fold plateau and coast
+C05	cont	7404	-	erosion_preview/preview_height	500x500+450+250	the same window after the erosion preview
+C06	cont	7410	-	relief/height	500x500+250+700	coast and continental interior
+C07	cont	7401	-	relief/height	400x400+60+140	offshore islands
+C08	cont	1337	-	relief/height	full	whole continent, unseen seed (small)
+C09	cont	20261210	-	relief/height	500x500+850+450	belt, interior sea coast, unseen seed
+C10	cont	20261210	-	erosion_preview/preview_height	500x500+850+450	the same window after the erosion preview
+C11	cont	7411	-	relief/height	500x500+300+700	interior lowland and south coast
+C12	cont	42	-	tectonics/plate_id	full	plates (coarse history upsampled)
+C13	cont	42	-	uplift/uplift_rate	full	uplift rate
+C14	cont	42	-	uplift/erodibility	full	erodibility (fold stripes)
+W01	wover	7401	breathe	broad/height	full	whole finite world (800 m broad pass)
+W02	wreg	7401	breathe	region/height	6,7	mountain belt interior (400 m)
+W03	wreg	7401	breathe	region/height	7,8	plateau edge and coast (400 m)
+W04	wreg	7401	breathe	region/height	5,10	continental interior lowland (400 m)
+W05	wreg	7401	breathe	region/height	14,12	offshore island (400 m)
+B01	wblk	7401	breathe	blocks	76000,88000,2048	mountain belt, 1 px per block
+B02	wblk	7401	breathe	blocks	64000,126000,2048	interior lowland, 1 px per block
+B03	wblk	7401	breathe	blocks	93152,100800,2048	coast, 1 px per block
+B04	wblk	7401	breathe	blocks	177600,151900,2048	island, 1 px per block
+W06	wreg	7408	breathe	region/height	2,12	narrow straits and smooth coasts (400 m)
+W07	wreg	7408	breathe	region/height	3,13	fold-ripple plateau, dome pits (400 m)
+W08	wreg	7404	breathe	region/height	8,5	sliver land and ocean floor (400 m)
+W09	wreg	1	breathe	region/height	9,6	interior basin and plateau (400 m)

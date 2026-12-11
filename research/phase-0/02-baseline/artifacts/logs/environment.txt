@@ -1,0 +1,12 @@
+Linux fedora 7.3.6-200.fc44.x86_64 #1 SMP PREEMPT_DYNAMIC Mon Nov 23 20:01:19 UTC 2026 x86_64 GNU/Linux
+               total        used        free      shared  buff/cache   available
+Mem:            62Gi       7.8Gi        36Gi       1.5Gi        20Gi        54Gi
+Swap:          8.0Gi       2.0Gi       6.0Gi
+name, memory.total [MiB], driver_version
+NVIDIA GeForce RTX 4080 SUPER, 16376 MiB, 620.73.04
+rustc 1.98.1 (48a229cea 2026-09-01)
+openjdk version "21.0.13.1" 2026-11-17 LTS
+OpenJDK Runtime Environment Temurin-21.0.13.1+2 (build 21.0.13.1+2-LTS)
+OpenJDK 64-Bit Server VM Temurin-21.0.13.1+2 (build 21.0.13.1+2-LTS, mixed mode, sharing)
+49c22d4daabb73afeba38cb443e2b8e5088d5f39
+?? research/

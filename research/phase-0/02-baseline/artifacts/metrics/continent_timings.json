@@ -1,0 +1,678 @@
+[
+ {
+  "label": "cont_gen_s1",
+  "cmd": "target/release/tethys generate --seed 1 --k 0,0 --out target/phase0/cont",
+  "exit": 0,
+  "wall_s": 3.73,
+  "user_s": 3.57,
+  "sys_s": 0.15,
+  "cpu_s": 3.72,
+  "max_rss_mib": 192.2,
+  "load1_start": 12.52,
+  "load1_end": 11.68,
+  "busiest_other": [
+   "99.8% python",
+   "7.5% claude"
+  ],
+  "seed": 1,
+  "variant": "first",
+  "stage_ms": {
+   "tectonics": 2243,
+   "crust": 73,
+   "uplift": 106,
+   "relief": 412,
+   "erosion_preview": 894
+  },
+  "cache_bytes": 56436432
+ },
+ {
+  "label": "cont_gen_s1337",
+  "cmd": "target/release/tethys generate --seed 1337 --k 0,0 --out target/phase0/cont",
+  "exit": 0,
+  "wall_s": 3.37,
+  "user_s": 3.24,
+  "sys_s": 0.12,
+  "cpu_s": 3.36,
+  "max_rss_mib": 157.5,
+  "load1_start": 12.55,
+  "load1_end": 12.55,
+  "busiest_other": [
+   "99.8% python",
+   "7.4% claude"
+  ],
+  "seed": 1337,
+  "variant": "first",
+  "stage_ms": {
+   "tectonics": 2218,
+   "crust": 59,
+   "uplift": 84,
+   "relief": 287,
+   "erosion_preview": 718
+  },
+  "cache_bytes": 44312501
+ },
+ {
+  "label": "cont_gen_s1337_1cpu",
+  "cmd": "taskset -c 2 target/release/tethys generate --seed 1337 --k 0,0 --out target/phase0/cont --no-cache",
+  "exit": 0,
+  "wall_s": 4.69,
+  "user_s": 4.42,
+  "sys_s": 0.22,
+  "cpu_s": 4.64,
+  "max_rss_mib": 155.7,
+  "load1_start": 14.16,
+  "load1_end": 13.75,
+  "busiest_other": [
+   "2795% python",
+   "7.1% claude"
+  ],
+  "seed": 1337,
+  "variant": "1cpu",
+  "stage_ms": {
+   "tectonics": 2755,
+   "crust": 73,
+   "uplift": 111,
+   "relief": 479,
+   "erosion_preview": 1261
+  },
+  "cache_bytes": null
+ },
+ {
+  "label": "cont_gen_s20261210",
+  "cmd": "target/release/tethys generate --seed 20261210 --k 0,0 --out target/phase0/cont",
+  "exit": 0,
+  "wall_s": 6.59,
+  "user_s": 6.14,
+  "sys_s": 0.44,
+  "cpu_s": 6.58,
+  "max_rss_mib": 801.3,
+  "load1_start": 11.01,
+  "load1_end": 9.62,
+  "busiest_other": [
+   "99.7% python",
+   "7.3% claude"
+  ],
+  "seed": 20261210,
+  "variant": "first",
+  "stage_ms": {
+   "tectonics": 2213,
+   "crust": 334,
+   "uplift": 541,
+   "relief": 2028,
+   "erosion_preview": 1464
+  },
+  "cache_bytes": 246834825
+ },
+ {
+  "label": "cont_gen_s42",
+  "cmd": "target/release/tethys generate --seed 42 --k 0,0 --out target/phase0/cont",
+  "exit": 0,
+  "wall_s": 8.85,
+  "user_s": 8.17,
+  "sys_s": 0.56,
+  "cpu_s": 8.73,
+  "max_rss_mib": 849.0,
+  "load1_start": 17.81,
+  "load1_end": 17.1,
+  "busiest_other": [
+   "2351% python",
+   "7.5% claude"
+  ],
+  "seed": 42,
+  "variant": "first",
+  "stage_ms": {
+   "tectonics": 3569,
+   "crust": 360,
+   "uplift": 481,
+   "relief": 2804,
+   "erosion_preview": 1625
+  },
+  "cache_bytes": 263037061
+ },
+ {
+  "label": "cont_gen_s42_1cpu",
+  "cmd": "taskset -c 2 target/release/tethys generate --seed 42 --k 0,0 --out target/phase0/cont --no-cache",
+  "exit": 0,
+  "wall_s": 9.17,
+  "user_s": 8.43,
+  "sys_s": 0.63,
+  "cpu_s": 9.06,
+  "max_rss_mib": 852.5,
+  "load1_start": 12.41,
+  "load1_end": 11.33,
+  "busiest_other": [
+   "706% python",
+   "7.1% claude"
+  ],
+  "seed": 42,
+  "variant": "1cpu",
+  "stage_ms": {
+   "tectonics": 4254,
+   "crust": 372,
+   "uplift": 485,
+   "relief": 2540,
+   "erosion_preview": 1498
+  },
+  "cache_bytes": null
+ },
+ {
+  "label": "cont_gen_s42_rep2",
+  "cmd": "target/release/tethys generate --seed 42 --k 0,0 --out target/phase0/cont --no-cache",
+  "exit": 0,
+  "wall_s": 12.34,
+  "user_s": 11.18,
+  "sys_s": 0.75,
+  "cpu_s": 11.93,
+  "max_rss_mib": 849.6,
+  "load1_start": 10.1,
+  "load1_end": 13.22,
+  "busiest_other": [
+   "2173% python",
+   "100% ps"
+  ],
+  "seed": 42,
+  "variant": "rep2",
+  "stage_ms": {
+   "tectonics": 4103,
+   "crust": 668,
+   "uplift": 803,
+   "relief": 4442,
+   "erosion_preview": 2308
+  },
+  "cache_bytes": null
+ },
+ {
+  "label": "cont_gen_s42_rep3",
+  "cmd": "target/release/tethys generate --seed 42 --k 0,0 --out target/phase0/cont --no-cache",
+  "exit": 0,
+  "wall_s": 10.66,
+  "user_s": 9.44,
+  "sys_s": 0.74,
+  "cpu_s": 10.18,
+  "max_rss_mib": 850.7,
+  "load1_start": 13.22,
+  "load1_end": 13.78,
+  "busiest_other": [
+   "2190% python",
+   "7.2% claude"
+  ],
+  "seed": 42,
+  "variant": "rep3",
+  "stage_ms": {
+   "tectonics": 4166,
+   "crust": 620,
+   "uplift": 841,
+   "relief": 3320,
+   "erosion_preview": 1702
+  },
+  "cache_bytes": null
+ },
+ {
+  "label": "cont_gen_s42_rep4",
+  "cmd": "target/release/tethys generate --seed 42 --k 0,0 --out target/phase0/cont --no-cache",
+  "exit": 0,
+  "wall_s": 10.54,
+  "user_s": 9.82,
+  "sys_s": 0.6,
+  "cpu_s": 10.42,
+  "max_rss_mib": 851.2,
+  "load1_start": 13.78,
+  "load1_end": 13.04,
+  "busiest_other": [
+   "563% python",
+   "7.2% claude"
+  ],
+  "seed": 42,
+  "variant": "rep4",
+  "stage_ms": {
+   "tectonics": 2725,
+   "crust": 423,
+   "uplift": 571,
+   "relief": 4499,
+   "erosion_preview": 2293
+  },
+  "cache_bytes": null
+ },
+ {
+  "label": "cont_gen_s7401",
+  "cmd": "target/release/tethys generate --seed 7401 --k 0,0 --out target/phase0/cont",
+  "exit": 0,
+  "wall_s": 6.98,
+  "user_s": 6.53,
+  "sys_s": 0.39,
+  "cpu_s": 6.92,
+  "max_rss_mib": 633.8,
+  "load1_start": 8.48,
+  "load1_end": 7.96,
+  "busiest_other": [
+   "99.7% python",
+   "8.3% claude"
+  ],
+  "seed": 7401,
+  "variant": "first",
+  "stage_ms": {
+   "tectonics": 2705,
+   "crust": 265,
+   "uplift": 381,
+   "relief": 1775,
+   "erosion_preview": 1830
+  },
+  "cache_bytes": 191557183
+ },
+ {
+  "label": "cont_gen_s7401_1cpu",
+  "cmd": "taskset -c 2 target/release/tethys generate --seed 7401 --k 0,0 --out target/phase0/cont --no-cache",
+  "exit": 0,
+  "wall_s": 6.62,
+  "user_s": 6.23,
+  "sys_s": 0.31,
+  "cpu_s": 6.54,
+  "max_rss_mib": 632.0,
+  "load1_start": 11.33,
+  "load1_end": 10.74,
+  "busiest_other": [
+   "99.6% python",
+   "7.1% claude"
+  ],
+  "seed": 7401,
+  "variant": "1cpu",
+  "stage_ms": {
+   "tectonics": 2669,
+   "crust": 277,
+   "uplift": 387,
+   "relief": 1827,
+   "erosion_preview": 1450
+  },
+  "cache_bytes": null
+ },
+ {
+  "label": "cont_gen_s7401_rep2",
+  "cmd": "target/release/tethys generate --seed 7401 --k 0,0 --out target/phase0/cont --no-cache",
+  "exit": 0,
+  "wall_s": 9.78,
+  "user_s": 9.25,
+  "sys_s": 0.42,
+  "cpu_s": 9.67,
+  "max_rss_mib": 629.6,
+  "load1_start": 13.04,
+  "load1_end": 12.57,
+  "busiest_other": [
+   "619% python",
+   "7.2% claude"
+  ],
+  "seed": 7401,
+  "variant": "rep2",
+  "stage_ms": {
+   "tectonics": 3702,
+   "crust": 355,
+   "uplift": 741,
+   "relief": 3557,
+   "erosion_preview": 1418
+  },
+  "cache_bytes": null
+ },
+ {
+  "label": "cont_gen_s7401_rep3",
+  "cmd": "target/release/tethys generate --seed 7401 --k 0,0 --out target/phase0/cont --no-cache",
+  "exit": 0,
+  "wall_s": 6.71,
+  "user_s": 6.29,
+  "sys_s": 0.34,
+  "cpu_s": 6.63,
+  "max_rss_mib": 631.2,
+  "load1_start": 12.57,
+  "load1_end": 11.72,
+  "busiest_other": [
+   "200% pgrep",
+   "100% python"
+  ],
+  "seed": 7401,
+  "variant": "rep3",
+  "stage_ms": {
+   "tectonics": 2728,
+   "crust": 281,
+   "uplift": 407,
+   "relief": 1822,
+   "erosion_preview": 1463
+  },
+  "cache_bytes": null
+ },
+ {
+  "label": "cont_gen_s7401_rep4",
+  "cmd": "target/release/tethys generate --seed 7401 --k 0,0 --out target/phase0/cont --no-cache",
+  "exit": 0,
+  "wall_s": 11.58,
+  "user_s": 9.22,
+  "sys_s": 0.45,
+  "cpu_s": 9.67,
+  "max_rss_mib": 630.0,
+  "load1_start": 11.72,
+  "load1_end": 12.41,
+  "busiest_other": [
+   "99.8% python",
+   "7.2% claude"
+  ],
+  "seed": 7401,
+  "variant": "rep4",
+  "stage_ms": {
+   "tectonics": 3104,
+   "crust": 782,
+   "uplift": 1905,
+   "relief": 2967,
+   "erosion_preview": 2801
+  },
+  "cache_bytes": null
+ },
+ {
+  "label": "cont_gen_s7402",
+  "cmd": "target/release/tethys generate --seed 7402 --k 0,0 --out target/phase0/cont",
+  "exit": 0,
+  "wall_s": 3.68,
+  "user_s": 3.5,
+  "sys_s": 0.17,
+  "cpu_s": 3.67,
+  "max_rss_mib": 148.8,
+  "load1_start": 9.48,
+  "load1_end": 8.88,
+  "busiest_other": [
+   "99.7% python",
+   "8.3% claude"
+  ],
+  "seed": 7402,
+  "variant": "first",
+  "stage_ms": {
+   "tectonics": 2594,
+   "crust": 54,
+   "uplift": 86,
+   "relief": 298,
+   "erosion_preview": 651
+  },
+  "cache_bytes": 42218456
+ },
+ {
+  "label": "cont_gen_s7403",
+  "cmd": "target/release/tethys generate --seed 7403 --k 0,0 --out target/phase0/cont",
+  "exit": 0,
+  "wall_s": 5.79,
+  "user_s": 5.5,
+  "sys_s": 0.27,
+  "cpu_s": 5.77,
+  "max_rss_mib": 468.4,
+  "load1_start": 7.82,
+  "load1_end": 7.52,
+  "busiest_other": [
+   "99.7% python",
+   "8.3% claude"
+  ],
+  "seed": 7403,
+  "variant": "first",
+  "stage_ms": {
+   "tectonics": 2437,
+   "crust": 190,
+   "uplift": 286,
+   "relief": 1411,
+   "erosion_preview": 1457
+  },
+  "cache_bytes": 140905615
+ },
+ {
+  "label": "cont_gen_s7404",
+  "cmd": "target/release/tethys generate --seed 7404 --k 0,0 --out target/phase0/cont",
+  "exit": 0,
+  "wall_s": 6.55,
+  "user_s": 6.07,
+  "sys_s": 0.46,
+  "cpu_s": 6.53,
+  "max_rss_mib": 770.3,
+  "load1_start": 6.51,
+  "load1_end": 5.89,
+  "busiest_other": [
+   "99.7% python",
+   "8.2% claude"
+  ],
+  "seed": 7404,
+  "variant": "first",
+  "stage_ms": {
+   "tectonics": 2059,
+   "crust": 321,
+   "uplift": 424,
+   "relief": 2250,
+   "erosion_preview": 1483
+  },
+  "cache_bytes": 237851463
+ },
+ {
+  "label": "cont_gen_s7404_1cpu",
+  "cmd": "taskset -c 2 target/release/tethys generate --seed 7404 --k 0,0 --out target/phase0/cont --no-cache",
+  "exit": 0,
+  "wall_s": 9.24,
+  "user_s": 8.31,
+  "sys_s": 0.63,
+  "cpu_s": 8.94,
+  "max_rss_mib": 775.4,
+  "load1_start": 10.74,
+  "load1_end": 14.16,
+  "busiest_other": [
+   "1927% python",
+   "7.1% claude"
+  ],
+  "seed": 7404,
+  "variant": "1cpu",
+  "stage_ms": {
+   "tectonics": 2577,
+   "crust": 521,
+   "uplift": 660,
+   "relief": 3161,
+   "erosion_preview": 2302
+  },
+  "cache_bytes": null
+ },
+ {
+  "label": "cont_gen_s7405",
+  "cmd": "target/release/tethys generate --seed 7405 --k 0,0 --out target/phase0/cont",
+  "exit": 0,
+  "wall_s": 7.37,
+  "user_s": 6.83,
+  "sys_s": 0.4,
+  "cpu_s": 7.23,
+  "max_rss_mib": 482.3,
+  "load1_start": 5.18,
+  "load1_end": 4.69,
+  "busiest_other": [
+   "99.7% python",
+   "8.1% claude"
+  ],
+  "seed": 7405,
+  "variant": "first",
+  "stage_ms": {
+   "tectonics": 2360,
+   "crust": 199,
+   "uplift": 392,
+   "relief": 2005,
+   "erosion_preview": 2402
+  },
+  "cache_bytes": 146150239
+ },
+ {
+  "label": "cont_gen_s7406",
+  "cmd": "target/release/tethys generate --seed 7406 --k 0,0 --out target/phase0/cont",
+  "exit": 0,
+  "wall_s": 13.18,
+  "user_s": 12.26,
+  "sys_s": 0.88,
+  "cpu_s": 13.14,
+  "max_rss_mib": 1212.7,
+  "load1_start": 11.44,
+  "load1_end": 11.06,
+  "busiest_other": [
+   "589% python",
+   "133% magick"
+  ],
+  "seed": 7406,
+  "variant": "first",
+  "stage_ms": {
+   "tectonics": 5615,
+   "crust": 906,
+   "uplift": 801,
+   "relief": 4167,
+   "erosion_preview": 1664
+  },
+  "cache_bytes": 373368998
+ },
+ {
+  "label": "cont_gen_s7407",
+  "cmd": "target/release/tethys generate --seed 7407 --k 0,0 --out target/phase0/cont",
+  "exit": 0,
+  "wall_s": 6.01,
+  "user_s": 5.61,
+  "sys_s": 0.38,
+  "cpu_s": 5.99,
+  "max_rss_mib": 564.9,
+  "load1_start": 11.94,
+  "load1_end": 11.22,
+  "busiest_other": [
+   "755% python",
+   "7.9% claude"
+  ],
+  "seed": 7407,
+  "variant": "first",
+  "stage_ms": {
+   "tectonics": 2361,
+   "crust": 240,
+   "uplift": 330,
+   "relief": 1608,
+   "erosion_preview": 1457
+  },
+  "cache_bytes": 173024681
+ },
+ {
+  "label": "cont_gen_s7408",
+  "cmd": "target/release/tethys generate --seed 7408 --k 0,0 --out target/phase0/cont",
+  "exit": 0,
+  "wall_s": 4.22,
+  "user_s": 3.99,
+  "sys_s": 0.22,
+  "cpu_s": 4.21,
+  "max_rss_mib": 159.2,
+  "load1_start": 13.02,
+  "load1_end": 12.7,
+  "busiest_other": [
+   "724% python",
+   "7.8% claude"
+  ],
+  "seed": 7408,
+  "variant": "first",
+  "stage_ms": {
+   "tectonics": 3148,
+   "crust": 69,
+   "uplift": 95,
+   "relief": 243,
+   "erosion_preview": 668
+  },
+  "cache_bytes": 45244587
+ },
+ {
+  "label": "cont_gen_s7409",
+  "cmd": "target/release/tethys generate --seed 7409 --k 0,0 --out target/phase0/cont",
+  "exit": 0,
+  "wall_s": 3.14,
+  "user_s": 2.93,
+  "sys_s": 0.2,
+  "cpu_s": 3.13,
+  "max_rss_mib": 209.6,
+  "load1_start": 11.05,
+  "load1_end": 10.33,
+  "busiest_other": [
+   "99.8% python",
+   "7.8% claude"
+  ],
+  "seed": 7409,
+  "variant": "first",
+  "stage_ms": {
+   "tectonics": 1768,
+   "crust": 78,
+   "uplift": 107,
+   "relief": 330,
+   "erosion_preview": 854
+  },
+  "cache_bytes": 60390102
+ },
+ {
+  "label": "cont_gen_s7410",
+  "cmd": "target/release/tethys generate --seed 7410 --k 0,0 --out target/phase0/cont",
+  "exit": 0,
+  "wall_s": 12.59,
+  "user_s": 11.41,
+  "sys_s": 0.57,
+  "cpu_s": 11.98,
+  "max_rss_mib": 685.5,
+  "load1_start": 11.53,
+  "load1_end": 15.06,
+  "busiest_other": [
+   "1981% python",
+   "7.7% claude"
+  ],
+  "seed": 7410,
+  "variant": "first",
+  "stage_ms": {
+   "tectonics": 4344,
+   "crust": 681,
+   "uplift": 701,
+   "relief": 4131,
+   "erosion_preview": 2717
+  },
+  "cache_bytes": 207577660
+ },
+ {
+  "label": "cont_gen_s7411",
+  "cmd": "target/release/tethys generate --seed 7411 --k 0,0 --out target/phase0/cont",
+  "exit": 0,
+  "wall_s": 5.37,
+  "user_s": 5.06,
+  "sys_s": 0.3,
+  "cpu_s": 5.36,
+  "max_rss_mib": 441.0,
+  "load1_start": 11.65,
+  "load1_end": 10.88,
+  "busiest_other": [
+   "99.8% python",
+   "7.6% claude"
+  ],
+  "seed": 7411,
+  "variant": "first",
+  "stage_ms": {
+   "tectonics": 2335,
+   "crust": 180,
+   "uplift": 250,
+   "relief": 1150,
+   "erosion_preview": 1441
+  },
+  "cache_bytes": 129342414
+ },
+ {
+  "label": "cont_gen_s7412",
+  "cmd": "target/release/tethys generate --seed 7412 --k 0,0 --out target/phase0/cont",
+  "exit": 0,
+  "wall_s": 4.89,
+  "user_s": 4.61,
+  "sys_s": 0.26,
+  "cpu_s": 4.87,
+  "max_rss_mib": 322.4,
+  "load1_start": 14.81,
+  "load1_end": 14.35,
+  "busiest_other": [
+   "496% python",
+   "7.6% claude"
+  ],
+  "seed": 7412,
+  "variant": "first",
+  "stage_ms": {
+   "tectonics": 2383,
+   "crust": 138,
+   "uplift": 192,
+   "relief": 684,
+   "erosion_preview": 1490
+  },
+  "cache_bytes": 94695877
+ }
+]

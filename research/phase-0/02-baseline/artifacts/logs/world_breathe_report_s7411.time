@@ -1,0 +1,23 @@
+	Command being timed: "target/release/tethys report --world --seed 7411 --preset breathe --workers 4 --out target/phase0/cache-breathe --preview-out target/phase0/preview/breathe"
+	User time (seconds): 6506.03
+	System time (seconds): 691.94
+	Percent of CPU this job got: 308%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 38:54.24
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 7200328
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 0
+	Minor (reclaiming a frame) page faults: 378010602
+	Voluntary context switches: 1609058
+	Involuntary context switches: 1396409
+	Swaps: 0
+	File system inputs: 1216080
+	File system outputs: 5688064
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0

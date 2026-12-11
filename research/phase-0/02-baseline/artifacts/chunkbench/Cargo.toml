@@ -1,0 +1,19 @@
+# Phase-0 baseline: out-of-tree chunk sampling benchmark. Not a workspace member; it only
+# depends on tethys-engine by path and never changes a tracked file.
+# Build (from the repo root):
+#   CARGO_TARGET_DIR=target/phase0/chunkbench-target scripts/gate.sh cargo build --release \
+#     --manifest-path research/phase-0/02-baseline/artifacts/chunkbench/Cargo.toml
+[workspace]
+
+[package]
+name = "chunkbench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+tethys-engine = { path = "../../../../../tethys-engine" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

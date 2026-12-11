@@ -1,0 +1,142 @@
+Downloading https://services.gradle.org/distributions/gradle-9.2.1-bin.zip
+............10%.............20%.............30%.............40%.............50%.............60%.............70%.............80%.............90%.............100%
+
+Welcome to Gradle 9.2.1!
+
+Here are the highlights of this release:
+ - Windows ARM support
+ - Improved publishing APIs
+ - Better guidance for dependency verification failures
+
+For more details see https://docs.gradle.org/9.2.1/release-notes.html
+
+Starting a Gradle Daemon (subsequent builds will be faster)
+
+> Task :createMinecraftArtifacts
+Loaded 131 artifacts from /home/cfanch06/repos/mine/JavaApps/tethys-original/tethys-mod/build/tmp/createMinecraftArtifacts/nfrt_artifact_manifest.properties
+[1m*** Started working on [4mdownloadJson[23;0m[23;0m
+  ↓ https://piston-meta.mojang.com/mc/game/version_manifest_v2.json
+  ↓ https://piston-meta.mojang.com/v1/packages/c3450e3aea95635510c29b470bb2b720023876e5/1.21.1.json
+ [1m[92m✓[23;0m Completed [4mdownloadJson[23;0m in 0.24s
+[1m*** Started working on [4mdownloadClient[23;0m[23;0m
+[1m*** Started working on [4mdownloadClientMappings[23;0m[23;0m
+[1m*** Started working on [4mdownloadServer[23;0m[23;0m
+  ↓ https://piston-data.mojang.com/v1/objects/59353fb40c36d304f2035d51e7d6e6baa98dc05c/server.jar
+  ↓ https://piston-data.mojang.com/v1/objects/30c73b1c5da787909b2f73340419fdf13b9def88/client.jar
+  ↓ https://piston-data.mojang.com/v1/objects/2244b6f072256667bcd9a73df124d6c58de77992/client.txt
+ [1m[92m✓[23;0m Completed [4mdownloadClientMappings[23;0m in 0.55s
+[1m*** Started working on [4mmergeMappings[23;0m[23;0m
+ ↳ Running external tool net.neoforged.installertools:installertools:2.1.2:fatjar
+ [1m[92m✓[23;0m Completed [4mdownloadClient[23;0m in 0.83s
+[1m*** Started working on [4mstripClient[23;0m[23;0m
+ [1m[92m✓[23;0m Completed [4mdownloadServer[23;0m in 1.16s
+[1m*** Started working on [4mextractServer[23;0m[23;0m
+ ↳ Running external tool net.neoforged.installertools:installertools:2.1.2:fatjar
+ [1m[92m✓[23;0m Completed [4mextractServer[23;0m in 0.27s
+[1m*** Started working on [4mstripServer[23;0m[23;0m
+ [1m[92m✓[23;0m Completed [4mmergeMappings[23;0m in 1.08s
+ [1m[92m✓[23;0m Completed [4mstripClient[23;0m in 1.54s
+ [1m[92m✓[23;0m Completed [4mstripServer[23;0m in 0.96s
+[1m*** Started working on [4mmerge[23;0m[23;0m
+ ↳ Running external tool net.neoforged:mergetool:2.0.3:fatjar
+ [1m[92m✓[23;0m Completed [4mmerge[23;0m in 2.13s
+[1m*** Started working on [4mrename[23;0m[23;0m
+ ↳ Running external tool net.neoforged:AutoRenamingTool:2.0.3:all
+ [1m[92m✓[23;0m Completed [4mrename[23;0m in 2.60s
+[1m*** Started working on [4mdecompile[23;0m[23;0m
+ ↳ Running external tool org.vineflower:vineflower:1.10.1
+ [1m[92m✓[23;0m Completed [4mdecompile[23;0m in 12.72s
+[1m*** Started working on [4minject[23;0m[23;0m
+ [1m[92m✓[23;0m Completed [4minject[23;0m in 1.03s
+[1m*** Started working on [4mpatch[23;0m[23;0m
+ ↳ Running external tool io.codechicken:DiffPatch:2.0.0.36:all
+ [1m[92m✓[23;0m Completed [4mpatch[23;0m in 1.24s
+[1m*** Started working on [4mapplyNeoforgePatches[23;0m[23;0m
+ ↳ Running external tool io.codechicken:DiffPatch:2.0.0.36:all
+ [1m[92m✓[23;0m Completed [4mapplyNeoforgePatches[23;0m in 1.19s
+[1m*** Started working on [4mtransformSources[23;0m[23;0m
+ ↳ Running external tool net.neoforged.jst:jst-cli-bundle:2.0.11
+ [1m[92m✓[23;0m Completed [4mtransformSources[23;0m in 2.73s
+[1m*** Started working on [4mrecompile[23;0m[23;0m
+ 96 items on the compile classpath
+ 0 items on the sourcepath
+[1m*** Started working on [4msourcesWithNeoForge[23;0m[23;0m
+ Compiling 5364 source files
+ [1m[92m✓[23;0m Completed [4msourcesWithNeoForge[23;0m in 1.67s
+Copied 0 resource files
+ [1m[92m✓[23;0m Completed [4mrecompile[23;0m in 17.41s
+[1m*** Started working on [4mcompiledWithNeoForge[23;0m[23;0m
+ [1m[92m✓[23;0m Completed [4mcompiledWithNeoForge[23;0m in 2.72s
+[1m*** Started working on [4msourcesAndCompiledWithNeoForge[23;0m[23;0m
+ [1m[92m✓[23;0m Completed [4msourcesAndCompiledWithNeoForge[23;0m in 1.87s
+Total runtime: 48.81s
+
+
+> Task :compileJava
+> Task :processResources
+> Task :classes
+> Task :jarJar NO-SOURCE
+> Task :jar
+> Task :assemble
+
+> Task :cargoBuildJni
+   Compiling memchr v2.8.3
+   Compiling serde_core v1.0.229
+   Compiling serde_json v1.0.154
+   Compiling log v0.4.35
+   Compiling syn v3.0.10
+   Compiling syn v2.0.119
+   Compiling combine v4.6.9
+   Compiling thiserror-impl v2.0.21
+   Compiling serde_derive v1.0.229
+   Compiling jni-sys-macros v0.4.1
+   Compiling jni-macros v0.22.4
+   Compiling thiserror v2.0.21
+   Compiling jni-sys v0.4.1
+   Compiling serde v1.0.229
+   Compiling jni v0.22.4
+   Compiling tethys-engine v0.1.0 (/home/cfanch06/repos/mine/JavaApps/tethys-original/tethys-engine)
+   Compiling tethys-jni v0.1.0 (/home/cfanch06/repos/mine/JavaApps/tethys-original/tethys-jni)
+    Finished `release` profile [optimized] target(s) in 1m 07s
+
+> Task :compileTestJava
+> Task :processTestResources NO-SOURCE
+> Task :testClasses
+
+thread '<unnamed>' (2256592) panicked at tethys-jni/src/lib.rs:75:18:
+tethys self-test panic
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread '<unnamed>' (2256592) panicked at tethys-jni/src/lib.rs:75:18:
+tethys self-test panic
+> Task :test
+> Task :check
+> Task :build
+
+BUILD SUCCESSFUL in 2m 26s
+7 actionable tasks: 7 executed
+Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.2.1/userguide/configuration_cache_enabling.html
+	Command being timed: "./gradlew --console=plain build"
+	User time (seconds): 3.62
+	System time (seconds): 0.42
+	Percent of CPU this job got: 2%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 2:27.13
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 167172
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 36
+	Minor (reclaiming a frame) page faults: 47594
+	Voluntary context switches: 24004
+	Involuntary context switches: 654
+	Swaps: 0
+	File system inputs: 94344
+	File system outputs: 560208
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0
+exit: 0
