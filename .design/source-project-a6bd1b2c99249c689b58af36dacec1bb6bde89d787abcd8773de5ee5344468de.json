@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "id": "source-project-a6bd1b2c99249c689b58af36dacec1bb6bde89d787abcd8773de5ee5344468de",
+  "kind": "source",
+  "text": "docs/STORAGE_AND_SAMPLING.md — One world on disk, one terrain interface",
+  "body": ".design/source-project-a6bd1b2c99249c689b58af36dacec1bb6bde89d787abcd8773de5ee5344468de.md",
+  "source": {
+    "identifier": "git:3dbef3e3f8bc97a96e6decfd6c57869ae0c09139:docs/STORAGE_AND_SAMPLING.md",
+    "retrieved": "2026-12-11"
+  }
+}

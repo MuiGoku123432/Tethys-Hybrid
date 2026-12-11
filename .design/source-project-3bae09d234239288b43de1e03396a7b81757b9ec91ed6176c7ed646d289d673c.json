@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "id": "source-project-3bae09d234239288b43de1e03396a7b81757b9ec91ed6176c7ed646d289d673c",
+  "kind": "source",
+  "text": "README.md — \u003cp align=\"center\"\u003e\u003cimg src=\"docs/assets/tethys-banner.jpg\" width=\"100%\" alt=\"Tethys concept artwork\"\u003e\u003c/p\u003e",
+  "body": ".design/source-project-3bae09d234239288b43de1e03396a7b81757b9ec91ed6176c7ed646d289d673c.md",
+  "source": {
+    "identifier": "git:3dbef3e3f8bc97a96e6decfd6c57869ae0c09139:README.md",
+    "retrieved": "2026-12-11"
+  }
+}
