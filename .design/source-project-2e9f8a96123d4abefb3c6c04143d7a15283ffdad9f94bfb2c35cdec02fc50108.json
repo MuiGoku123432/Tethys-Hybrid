@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "id": "source-project-2e9f8a96123d4abefb3c6c04143d7a15283ffdad9f94bfb2c35cdec02fc50108",
+  "kind": "source",
+  "text": "tethys-engine/src/stages.rs — //! The ordered stage list (D-05). Adding a stage means a new file under `stages/`,",
+  "body": ".design/source-project-2e9f8a96123d4abefb3c6c04143d7a15283ffdad9f94bfb2c35cdec02fc50108.md",
+  "source": {
+    "identifier": "git:49c22d4daabb73afeba38cb443e2b8e5088d5f39:tethys-engine/src/stages.rs",
+    "retrieved": "2026-12-10"
+  }
+}

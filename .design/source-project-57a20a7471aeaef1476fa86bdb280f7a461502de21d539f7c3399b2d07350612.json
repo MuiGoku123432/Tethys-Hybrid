@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "id": "source-project-57a20a7471aeaef1476fa86bdb280f7a461502de21d539f7c3399b2d07350612",
+  "kind": "source",
+  "text": "tethys-engine/src/determinism.rs — //! Visit-order determinism check (ENG-05, D-07): generate the 3x3 continent grid in",
+  "body": ".design/source-project-57a20a7471aeaef1476fa86bdb280f7a461502de21d539f7c3399b2d07350612.md",
+  "source": {
+    "identifier": "git:49c22d4daabb73afeba38cb443e2b8e5088d5f39:tethys-engine/src/determinism.rs",
+    "retrieved": "2026-12-10"
+  }
+}

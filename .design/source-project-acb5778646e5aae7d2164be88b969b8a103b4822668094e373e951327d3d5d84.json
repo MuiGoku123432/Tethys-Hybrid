@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "id": "source-project-acb5778646e5aae7d2164be88b969b8a103b4822668094e373e951327d3d5d84",
+  "kind": "source",
+  "text": "tethys-engine/src/lib.rs — //! Tethys deterministic world engine: continent placement, parameters and the",
+  "body": ".design/source-project-acb5778646e5aae7d2164be88b969b8a103b4822668094e373e951327d3d5d84.md",
+  "source": {
+    "identifier": "git:49c22d4daabb73afeba38cb443e2b8e5088d5f39:tethys-engine/src/lib.rs",
+    "retrieved": "2026-12-10"
+  }
+}

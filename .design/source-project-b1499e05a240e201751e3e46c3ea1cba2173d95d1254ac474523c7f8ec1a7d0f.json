@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "id": "source-project-b1499e05a240e201751e3e46c3ea1cba2173d95d1254ac474523c7f8ec1a7d0f",
+  "kind": "source",
+  "text": "docs/research/2026-11-28-physical-engine-decisions.md — New engine section (Phases 02.4 to 02.8): decisions so far",
+  "body": ".design/source-project-b1499e05a240e201751e3e46c3ea1cba2173d95d1254ac474523c7f8ec1a7d0f.md",
+  "source": {
+    "identifier": "git:49c22d4daabb73afeba38cb443e2b8e5088d5f39:docs/research/2026-11-28-physical-engine-decisions.md",
+    "retrieved": "2026-12-10"
+  }
+}

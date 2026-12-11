@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "id": "source-project-7f0b5f77bc5f79c8bc888bb8bdc61703043166750d8e77de582619fbc6ecf50e",
+  "kind": "source",
+  "text": "tethys-engine/src/stages/sheet/mod.rs — //! The plate-free thin sheet: a vertically integrated power-law thin viscous",
+  "body": ".design/source-project-7f0b5f77bc5f79c8bc888bb8bdc61703043166750d8e77de582619fbc6ecf50e.md",
+  "source": {
+    "identifier": "git:49c22d4daabb73afeba38cb443e2b8e5088d5f39:tethys-engine/src/stages/sheet/mod.rs",
+    "retrieved": "2026-12-10"
+  }
+}

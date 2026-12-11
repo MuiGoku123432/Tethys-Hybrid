@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "id": "source-project-5eb48f626fe86bb3d1afc10c1566a468a5f0e0b2c99d7054c11afa2149f4a338",
+  "kind": "source",
+  "text": "tethys-engine/src/world/mod.rs — //! Finite-world steps that run after whole-world tectonics, and the world",
+  "body": ".design/source-project-5eb48f626fe86bb3d1afc10c1566a468a5f0e0b2c99d7054c11afa2149f4a338.md",
+  "source": {
+    "identifier": "git:49c22d4daabb73afeba38cb443e2b8e5088d5f39:tethys-engine/src/world/mod.rs",
+    "retrieved": "2026-12-10"
+  }
+}

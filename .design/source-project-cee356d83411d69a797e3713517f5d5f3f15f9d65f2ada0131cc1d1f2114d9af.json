@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "id": "source-project-cee356d83411d69a797e3713517f5d5f3f15f9d65f2ada0131cc1d1f2114d9af",
+  "kind": "source",
+  "text": ".planning/KINEMATIC-REPLAN.md — Replan: improving the kinematic engine (proposal, 2026-12-02)",
+  "body": ".design/source-project-cee356d83411d69a797e3713517f5d5f3f15f9d65f2ada0131cc1d1f2114d9af.md",
+  "source": {
+    "identifier": "git:49c22d4daabb73afeba38cb443e2b8e5088d5f39:.planning/KINEMATIC-REPLAN.md",
+    "retrieved": "2026-12-10"
+  }
+}

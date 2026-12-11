@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "id": "source-project-39bb66daa622e08fad4e621a280abcc8fdc4c94dc0875cb618551d43c5fc58fb",
+  "kind": "source",
+  "text": ".planning/REQUIREMENTS.md — Requirements: Tethys",
+  "body": ".design/source-project-39bb66daa622e08fad4e621a280abcc8fdc4c94dc0875cb618551d43c5fc58fb.md",
+  "source": {
+    "identifier": "git:49c22d4daabb73afeba38cb443e2b8e5088d5f39:.planning/REQUIREMENTS.md",
+    "retrieved": "2026-12-10"
+  }
+}

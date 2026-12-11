@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "id": "source-project-8caa757259d99f9b1f495254656e22da819bf53e54075eae6e27ea888bd96ec0",
+  "kind": "source",
+  "text": "docs/reviews/2026-11-19-rust-review.md — Rust review: Tethys workspace (2026-11-19)",
+  "body": ".design/source-project-8caa757259d99f9b1f495254656e22da819bf53e54075eae6e27ea888bd96ec0.md",
+  "source": {
+    "identifier": "git:49c22d4daabb73afeba38cb443e2b8e5088d5f39:docs/reviews/2026-11-19-rust-review.md",
+    "retrieved": "2026-12-10"
+  }
+}

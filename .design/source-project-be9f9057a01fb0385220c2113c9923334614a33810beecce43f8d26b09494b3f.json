@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "id": "source-project-be9f9057a01fb0385220c2113c9923334614a33810beecce43f8d26b09494b3f",
+  "kind": "source",
+  "text": ".planning/INGEST-CONFLICTS.md — Conflict Detection Report",
+  "body": ".design/source-project-be9f9057a01fb0385220c2113c9923334614a33810beecce43f8d26b09494b3f.md",
+  "source": {
+    "identifier": "git:49c22d4daabb73afeba38cb443e2b8e5088d5f39:.planning/INGEST-CONFLICTS.md",
+    "retrieved": "2026-12-10"
+  }
+}

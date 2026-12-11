@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "id": "source-project-e789675a03dcddd8ca7a0ca209e1ea7b3a0b6b22d39ea5738fbeeda6993bd2ba",
+  "kind": "source",
+  "text": "tethys-jni/Cargo.toml — [package]",
+  "body": ".design/source-project-e789675a03dcddd8ca7a0ca209e1ea7b3a0b6b22d39ea5738fbeeda6993bd2ba.md",
+  "source": {
+    "identifier": "git:49c22d4daabb73afeba38cb443e2b8e5088d5f39:tethys-jni/Cargo.toml",
+    "retrieved": "2026-12-10"
+  }
+}

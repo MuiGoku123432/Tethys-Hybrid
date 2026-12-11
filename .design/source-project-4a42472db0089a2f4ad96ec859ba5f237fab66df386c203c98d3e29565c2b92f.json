@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "id": "source-project-4a42472db0089a2f4ad96ec859ba5f237fab66df386c203c98d3e29565c2b92f",
+  "kind": "source",
+  "text": "tethys-engine/src/stages/tectonics/plates.rs — //! Rigid plates with their own padded local rasters (RESEARCH Pattern 2). A plate",
+  "body": ".design/source-project-4a42472db0089a2f4ad96ec859ba5f237fab66df386c203c98d3e29565c2b92f.md",
+  "source": {
+    "identifier": "git:49c22d4daabb73afeba38cb443e2b8e5088d5f39:tethys-engine/src/stages/tectonics/plates.rs",
+    "retrieved": "2026-12-10"
+  }
+}

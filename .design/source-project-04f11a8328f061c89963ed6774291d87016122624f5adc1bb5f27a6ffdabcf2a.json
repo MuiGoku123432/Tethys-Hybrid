@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "id": "source-project-04f11a8328f061c89963ed6774291d87016122624f5adc1bb5f27a6ffdabcf2a",
+  "kind": "source",
+  "text": "tethys-mod/build.gradle — plugins {",
+  "body": ".design/source-project-04f11a8328f061c89963ed6774291d87016122624f5adc1bb5f27a6ffdabcf2a.md",
+  "source": {
+    "identifier": "git:49c22d4daabb73afeba38cb443e2b8e5088d5f39:tethys-mod/build.gradle",
+    "retrieved": "2026-12-10"
+  }
+}

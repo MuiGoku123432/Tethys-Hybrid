@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "id": "source-project-421b9e5a126016c9dbf518b70c32aece08b20b255ad57decf918cb6431b1183b",
+  "kind": "source",
+  "text": "Cargo.toml — [workspace]",
+  "body": ".design/source-project-421b9e5a126016c9dbf518b70c32aece08b20b255ad57decf918cb6431b1183b.md",
+  "source": {
+    "identifier": "git:49c22d4daabb73afeba38cb443e2b8e5088d5f39:Cargo.toml",
+    "retrieved": "2026-12-10"
+  }
+}

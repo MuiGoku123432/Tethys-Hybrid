@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "id": "source-project-b588308ccd76c9d72ae30bd2553a4a85082a75d632c0f2fc16b4b00ebd2bd9c4",
+  "kind": "source",
+  "text": ".planning/CREATION-TIME.md — World creation time ledger",
+  "body": ".design/source-project-b588308ccd76c9d72ae30bd2553a4a85082a75d632c0f2fc16b4b00ebd2bd9c4.md",
+  "source": {
+    "identifier": "git:49c22d4daabb73afeba38cb443e2b8e5088d5f39:.planning/CREATION-TIME.md",
+    "retrieved": "2026-12-10"
+  }
+}

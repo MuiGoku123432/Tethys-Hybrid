@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "id": "source-project-38e330592d0acf379170a25b53a9281b03cdb6eae7040b424f03c431b2298ab0",
+  "kind": "source",
+  "text": "docs/research/2026-11-17-rust-world-engine-search.md — Research brief: an existing Rust world engine (or something close)",
+  "body": ".design/source-project-38e330592d0acf379170a25b53a9281b03cdb6eae7040b424f03c431b2298ab0.md",
+  "source": {
+    "identifier": "git:49c22d4daabb73afeba38cb443e2b8e5088d5f39:docs/research/2026-11-17-rust-world-engine-search.md",
+    "retrieved": "2026-12-10"
+  }
+}

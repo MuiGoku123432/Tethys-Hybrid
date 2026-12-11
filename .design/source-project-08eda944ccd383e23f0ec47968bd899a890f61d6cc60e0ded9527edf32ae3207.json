@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "id": "source-project-08eda944ccd383e23f0ec47968bd899a890f61d6cc60e0ded9527edf32ae3207",
+  "kind": "source",
+  "text": "tethys-engine/src/stages/tectonics/subduction.rs — //! The subduction module: per trench front cell, the trench velocity that",
+  "body": ".design/source-project-08eda944ccd383e23f0ec47968bd899a890f61d6cc60e0ded9527edf32ae3207.md",
+  "source": {
+    "identifier": "git:49c22d4daabb73afeba38cb443e2b8e5088d5f39:tethys-engine/src/stages/tectonics/subduction.rs",
+    "retrieved": "2026-12-10"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "id": "source-project-f69ef8d7dc63e27a3b9ae0980694035e1f00dd1769b5d2bf197ba0708363c682",
+  "kind": "source",
+  "text": "tethys-engine/src/stages/sheet/solver.rs — //! The linear solve of the thin sheet: conjugate gradients on the free faces,",
+  "body": ".design/source-project-f69ef8d7dc63e27a3b9ae0980694035e1f00dd1769b5d2bf197ba0708363c682.md",
+  "source": {
+    "identifier": "git:49c22d4daabb73afeba38cb443e2b8e5088d5f39:tethys-engine/src/stages/sheet/solver.rs",
+    "retrieved": "2026-12-10"
+  }
+}

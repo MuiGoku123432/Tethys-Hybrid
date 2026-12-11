@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "id": "source-project-b1ddde406fb34e294feea7350409d7130140ac8c3f154f828bd867242e351e14",
+  "kind": "source",
+  "text": "tethys-engine/src/pipeline.rs — //! The generate entry point: resolves parameters, places the continent, writes its",
+  "body": ".design/source-project-b1ddde406fb34e294feea7350409d7130140ac8c3f154f828bd867242e351e14.md",
+  "source": {
+    "identifier": "git:49c22d4daabb73afeba38cb443e2b8e5088d5f39:tethys-engine/src/pipeline.rs",
+    "retrieved": "2026-12-10"
+  }
+}

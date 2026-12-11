@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "id": "source-project-8bcd5a726ca46159e48b211c4ed7e23b8e9033c704db871ba3a6b35566d2b343",
+  "kind": "source",
+  "text": "tethys-engine/src/erosion.rs — //! Implicit stream-power river incision (Braun and Willett 2013), with a",
+  "body": ".design/source-project-8bcd5a726ca46159e48b211c4ed7e23b8e9033c704db871ba3a6b35566d2b343.md",
+  "source": {
+    "identifier": "git:49c22d4daabb73afeba38cb443e2b8e5088d5f39:tethys-engine/src/erosion.rs",
+    "retrieved": "2026-12-10"
+  }
+}

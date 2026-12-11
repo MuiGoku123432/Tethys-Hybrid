@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "id": "source-project-55b8b42aea44e963a0b6a285d5faa39ded365867ffea25ff21037b88f44c2191",
+  "kind": "source",
+  "text": "docs/research/2026-11-17-resources-crates-and-datasets.md — Resources: Rust crates and reference datasets",
+  "body": ".design/source-project-55b8b42aea44e963a0b6a285d5faa39ded365867ffea25ff21037b88f44c2191.md",
+  "source": {
+    "identifier": "git:49c22d4daabb73afeba38cb443e2b8e5088d5f39:docs/research/2026-11-17-resources-crates-and-datasets.md",
+    "retrieved": "2026-12-10"
+  }
+}

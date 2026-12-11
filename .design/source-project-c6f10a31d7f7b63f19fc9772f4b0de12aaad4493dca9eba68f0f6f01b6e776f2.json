@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "id": "source-project-c6f10a31d7f7b63f19fc9772f4b0de12aaad4493dca9eba68f0f6f01b6e776f2",
+  "kind": "source",
+  "text": "tethys-engine/src/stages/tectonics.rs — //! Tectonics stage (D-10): the first pipeline stage, a coarse kinematic plate",
+  "body": ".design/source-project-c6f10a31d7f7b63f19fc9772f4b0de12aaad4493dca9eba68f0f6f01b6e776f2.md",
+  "source": {
+    "identifier": "git:49c22d4daabb73afeba38cb443e2b8e5088d5f39:tethys-engine/src/stages/tectonics.rs",
+    "retrieved": "2026-12-10"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "id": "source-project-f274592d7d0d13e1be9f12ad7a0592e35a22a4bdc98ab4dde7608ac1a99e1210",
+  "kind": "source",
+  "text": "rust-toolchain.toml — [toolchain]",
+  "body": ".design/source-project-f274592d7d0d13e1be9f12ad7a0592e35a22a4bdc98ab4dde7608ac1a99e1210.md",
+  "source": {
+    "identifier": "git:49c22d4daabb73afeba38cb443e2b8e5088d5f39:rust-toolchain.toml",
+    "retrieved": "2026-12-10"
+  }
+}

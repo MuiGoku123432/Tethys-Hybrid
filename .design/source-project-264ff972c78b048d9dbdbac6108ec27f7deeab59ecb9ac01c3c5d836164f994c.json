@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "id": "source-project-264ff972c78b048d9dbdbac6108ec27f7deeab59ecb9ac01c3c5d836164f994c",
+  "kind": "source",
+  "text": "tethys-engine/src/stages/tectonics/physical.rs — //! The world-only `physical` parameter section: which rules drive the world",
+  "body": ".design/source-project-264ff972c78b048d9dbdbac6108ec27f7deeab59ecb9ac01c3c5d836164f994c.md",
+  "source": {
+    "identifier": "git:49c22d4daabb73afeba38cb443e2b8e5088d5f39:tethys-engine/src/stages/tectonics/physical.rs",
+    "retrieved": "2026-12-10"
+  }
+}
