@@ -12,4 +12,4 @@
 | Multiple continents and feature families | Hierarchy findings, scale walk and viable disk/latency envelope | Explore across settled boundaries and seas, measure independent geographical histories. Add volcanic, climatic, glacial, coastal and saline cases with process-specific budgets. |
 | Wider release | Proven geographic and game slices | Published compatibility matrix, model/data credits, upgrade/backup tests, cross-platform and pack qualification. |
 
-Work follows evidence gates. The [Living Watershed plan](plans/PHASE_1_LIVING_WATERSHED.md) explains parallel starts and which failure can stop a particular track. The next implementation task is the reader and probe. The WIP foundation contains neither production solver nor distributable mod.
+Work follows evidence gates. The [Living Watershed plan](plans/PHASE_1_LIVING_WATERSHED.md) explains parallel starts and which failure can stop a particular track. The reader and probe are implemented and await the owner's contract review; the next implementation task is the Track A reference simulation. The repository contains neither production solver nor distributable mod.

@@ -1,0 +1,61 @@
+{
+  "schema": "tethys.fixture/1",
+  "id": "tiny-fall-v1",
+  "origin": "authored-contract-example",
+  "generation": {
+    "engine": "authored/1",
+    "parameters": "literal field tables",
+    "model": null,
+    "parents": []
+  },
+  "axes": "x east, y up, z south",
+  "datum": "fixture-local zero",
+  "grid": {
+    "xz_min": [
+      -2,
+      0
+    ],
+    "xz_max_exclusive": [
+      2,
+      1
+    ],
+    "spacing_m": 1,
+    "order": "z then x, x fastest",
+    "sample": "cell centre"
+  },
+  "block_mapping": {
+    "id": "unit-box/1",
+    "horizontal_m_per_block": 1,
+    "vertical_m_per_block": 1,
+    "origin_m": [
+      0,
+      0,
+      0
+    ],
+    "min_y": -4,
+    "max_y_exclusive": 8
+  },
+  "default_solid": {
+    "material": "rock",
+    "from_block_y": -4,
+    "to_exclusive": "ground_m"
+  },
+  "fluid": "fresh water spans [ground_m,water_top_m) on wet cells",
+  "declared_fields": [
+    "ground_m",
+    "water_top_m",
+    "water_body",
+    "receiver",
+    "discharge_m3_s",
+    "solid_occupancy",
+    "material"
+  ],
+  "checkpoints": [
+    {
+      "id": "c0",
+      "elapsed_years": 0,
+      "file": "c0.json",
+      "sha256": "674806acf47b6d18a84bee2f3bde754adc1e1ced2442f52b358bafc5d181acf3"
+    }
+  ]
+}

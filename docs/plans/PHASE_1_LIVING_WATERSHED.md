@@ -26,6 +26,8 @@ The [fixture and sampling contract](../STORAGE_AND_SAMPLING.md) defines physical
 
 ## Recommended next implementation prompt
 
+**Status, 2026-12-11:** implemented in `crates/tethys-core` and `crates/tethys-cli`, with `docs/fixtures/tiny-fall-v1` as the passing river fixture. Work is stopped at the contract review this prompt asks for. The [first reader's conventions](../STORAGE_AND_SAMPLING.md#what-the-first-reader-implements) list the choices to review.
+
 > Implement only the first Tethys fixture reader and headless probe in Rust. Use the versioned manifest and literal payloads in docs/fixtures/tiny-reach-v1 and the exact semantics in docs/STORAGE_AND_SAMPLING.md. Expose batched surface and half-open volume queries. Verify payload hashes, field masks, negative coordinates, the gapped rock column, wet and dry cells, both checkpoints, outside-domain errors and unsupported schema/fields. Reject the authored disconnected river as a playable channel. Add a separate minimal passing face-connected channel with a hand-checked oracle. Reopen both through the same CLI and report reproducible commands and results. Stop at contract review before writing the watershed solver, training models or building Studio.
 
 Completion here is a reproducible contract probe. Full durable concurrent world publication is the subsequent store milestone and must pass before game integration.
