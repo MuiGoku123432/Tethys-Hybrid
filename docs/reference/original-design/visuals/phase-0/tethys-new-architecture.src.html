@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en" data-register="blueprint">
+<head>
+<title>Tethys: five nested levels turn one seed into any chunk</title>
+<link rel="stylesheet" href="kit.css" data-ve-kit>
+<style>
+.rg{fill:none;stroke:var(--border-bright);stroke-width:1.5}
+.parent{fill:none;stroke:var(--border-bright);stroke-width:1;stroke-dasharray:5 4}
+.land{fill:var(--border);stroke:none}
+.river{fill:none;stroke:var(--st);stroke-width:2.75;stroke-linecap:round}
+.cross{fill:var(--bg);stroke:var(--st);stroke-width:2}
+.lay{stroke:var(--border-bright);stroke-width:1.5}
+.lay.rock{fill:var(--border)}
+.lay.sed{fill:var(--bg)}
+.lay.wat{fill:var(--accent-dim)}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:var(--s-6)}
+</style>
+</head>
+<body>
+<nav class="ve-toc" aria-label="Sections"><div><a href="#levels">Levels</a><a href="#loop">History loop</a><a href="#training">Training</a><a href="#edges">Region edges</a><a href="#contracts">Cache and sampler</a><a href="#carry">What carries over</a><a href="#proof">Proof first</a></div><span class="pos"></span></nav>
+<main>
+  <header>
+    <p class="eyebrow">Tethys · proposed architecture for the new repository</p>
+    <h1>Five nested levels turn one seed into any chunk, in any order</h1>
+    <p class="lead">A change to a mountain in geological time can reach the blocks you walk on. Each level inherits the terrain above it, and <b>every region is generated once, then stored.</b></p>
+    <p class="meta">Proposal only · nothing is built · scale values are not chosen yet · a seed need not give the same world on every machine · 2026-12-10</p>
+  </header>
+
+  <figure id="levels">
+    <div class="frame"><svg class="ve-svg" viewBox="-210 0 1390 530" aria-label="L0 seeds the world. Trained models propose geological steps in L1 and add terrain detail in L3. A dashed arrow marks a candidate model for coastal sediment in L2. L4 samples the stored results for Minecraft, Studio and the CLI.">
+      <path class="ve-e is-hot" d="M200 70V120"/><text class="ve-el r" x="212" y="100">seeds</text>
+      <path class="ve-e is-hot" d="M200 172V220"/><text class="ve-el r" x="212" y="201">bounds</text>
+      <path class="ve-e is-hot" d="M200 272V320"/><text class="ve-el r" x="212" y="301">anchors rivers</text>
+      <path class="ve-e is-hot" d="M200 372V420"/><text class="ve-el r" x="212" y="401">anchors edges</text>
+      <path class="ve-e" d="M360 246H470"/><text class="ve-el" x="415" y="237">writes</text>
+      <path class="ve-e" d="M360 346H470"/><text class="ve-el" x="415" y="337">writes</text>
+      <path class="ve-e is-hot" d="M360 446H470"/><text class="ve-el" x="415" y="437">writes</text>
+      <path class="ve-e is-hot" d="M620 340H700"/><text class="ve-el" x="660" y="331">reads</text>
+      <path class="ve-e is-hot" d="M850 340H880V240H1010"/><text class="ve-el" x="945" y="231">fills chunks</text>
+      <path class="ve-e" d="M850 340H1010"/><text class="ve-el" x="945" y="331">streams tiles</text>
+      <path class="ve-e" d="M850 340H880V440H1010"/><text class="ve-el" x="945" y="431">reports</text>
+      <path class="ve-e" d="M-165 172V446H40"/><text class="ve-el" x="-63" y="437">adds terrain detail</text>
+      <path class="ve-e" d="M-165 246H40"/><text class="ve-el" x="-63" y="237">proposes history steps</text>
+      <path class="ve-e" d="M-165 346H40" stroke-dasharray="6 4"/><text class="ve-el" x="-63" y="323">may redistribute</text><text class="ve-el" x="-63" y="339">coastal sediment</text>
+
+      <g class="ve-n"><rect class="sh" x="40" y="30" width="320" height="40" rx="6"/><text x="200" y="50">Seed and profile</text></g>
+      <g class="ve-n" data-ref="l0"><rect class="sh" x="40" y="120" width="320" height="52" rx="6"/><text x="200" y="139">L0 world scaffold</text><text class="sub" x="200" y="158">plates, plumes, ocean floor</text></g>
+      <g class="ve-n is-key" data-ref="l1"><rect class="sh" x="40" y="220" width="320" height="52" rx="6"/><text x="200" y="239">L1 macroregion</text><text class="sub" x="200" y="258">history: solver and learned steps</text></g>
+      <g class="ve-n" data-ref="l2"><rect class="sh" x="40" y="320" width="320" height="52" rx="6"/><text x="200" y="339">L2 watershed region</text><text class="sub" x="200" y="358">rivers, lakes, coasts</text></g>
+      <g class="ve-n" data-ref="l3"><rect class="sh" x="40" y="420" width="320" height="52" rx="6"/><text x="200" y="439">L3 synthesis tile</text><text class="sub" x="200" y="458">learned block-scale detail</text></g>
+      <text class="ve-tag" x="372" y="150">no cache: a function of coordinates</text>
+
+      <g class="ve-n" data-ref="cache"><path class="sh" d="M470 200V480A75 14 0 0 0 620 480V200"/><ellipse class="sh lid" cx="545" cy="200" rx="75" ry="14"/><text x="545" y="330">Cache</text><text class="sub" x="545" y="350">built once, kept</text></g>
+      <g class="ve-n" data-ref="sampler"><rect class="sh" x="700" y="314" width="150" height="52" rx="6"/><text x="775" y="333">Shared sampler</text><text class="sub" x="775" y="352">L4 columns</text></g>
+      <g class="ve-n"><rect class="sh" x="1010" y="214" width="150" height="52" rx="6"/><text x="1085" y="233">Minecraft mod</text><text class="sub" x="1085" y="252">NeoForge</text></g>
+      <g class="ve-n"><rect class="sh" x="1010" y="314" width="150" height="52" rx="6"/><text x="1085" y="333">Tethys Studio</text><text class="sub" x="1085" y="352">3D explorer</text></g>
+      <g class="ve-n"><rect class="sh" x="1010" y="414" width="150" height="52" rx="6"/><text x="1085" y="433">CLI</text><text class="sub" x="1085" y="452">metrics, agents</text></g>
+      <g class="ve-n" data-ref="models"><rect class="sh" x="-195" y="120" width="205" height="52" rx="6"/><text x="-92" y="139">Trained models</text><text class="sub" x="-92" y="158">weights trained offline</text></g>
+    </svg></div>
+    <figcaption><span class="fig-n">Fig. 1</span>Models act directly at L1 and L3. The dashed arrow marks a candidate use at L2. Their effects reach playable blocks through the L4 sampler.</figcaption>
+  </figure>
+
+  <section>
+    <p><span class="ve-ref" data-ref="l0" tabindex="0">L0</span> sets the scaffold from the seed and coordinates. If a <span class="ve-ref" data-ref="models" tabindex="0">trained model</span> proposes uplift and the coordinator accepts it at <span class="ve-ref" data-ref="l1" tabindex="0">L1</span>, that ridge shapes the watersheds at <span class="ve-ref" data-ref="l2" tabindex="0">L2</span>. A detail model refines its slopes at <span class="ve-ref" data-ref="l3" tabindex="0">L3</span>. Minecraft and Studio read the same ridge through the <span class="ve-ref" data-ref="sampler" tabindex="0">L4 sampler</span>.</p>
+  </section>
+
+  <section id="loop">
+    <div class="sec-head"><p class="ve-label caps">History loop</p><h2>One clock steps tectonics and the surface together</h2></div>
+    <figure class="ve-steps">
+      <div class="frame"><svg class="ve-svg" viewBox="0 0 900 420" aria-label="Six operators form a loop inside a macroregion: move plates, deform crust, route water, erode and deposit, flex under load, validate and commit. The last one writes a checkpoint.">
+        <path class="ve-e" data-s="0 2" d="M210 86H330"/><text class="ve-el" x="270" y="77">carries crust</text>
+        <path class="ve-e" data-s="0 3" d="M500 86H620"/><text class="ve-el" x="560" y="77">sets uplift</text>
+        <path class="ve-e" data-s="0 4" d="M705 112V220"/><text class="ve-el r" x="717" y="170">gives discharge</text>
+        <path class="ve-e" data-s="0 5" d="M620 246H500"/><text class="ve-el" x="560" y="237">moves mass</text>
+        <path class="ve-e" data-s="0 6" d="M330 246H210"/><text class="ve-el" x="270" y="237">bends plate</text>
+        <path class="ve-e" data-s="0 1" d="M125 220V112"/><text class="ve-el l" x="113" y="170">next step</text>
+        <path class="ve-e" data-s="0 6" d="M125 272V330"/><text class="ve-el r" x="137" y="305">writes checkpoint</text>
+        <g class="ve-n" data-s="0 1"><rect class="sh" x="40" y="60" width="170" height="52" rx="6"/><text x="125" y="86">Move plates</text></g>
+        <g class="ve-n" data-s="0 2"><rect class="sh" x="330" y="60" width="170" height="52" rx="6"/><text x="415" y="86">Deform crust</text></g>
+        <g class="ve-n" data-s="0 3"><rect class="sh" x="620" y="60" width="170" height="52" rx="6"/><text x="705" y="86">Route water</text></g>
+        <g class="ve-n" data-s="0 4"><rect class="sh" x="620" y="220" width="170" height="52" rx="6"/><text x="705" y="246">Erode, deposit</text></g>
+        <g class="ve-n" data-s="0 5"><rect class="sh" x="330" y="220" width="170" height="52" rx="6"/><text x="415" y="246">Flex under load</text></g>
+        <g class="ve-n" data-s="0 6"><rect class="sh" x="40" y="220" width="170" height="52" rx="6"/><text x="125" y="246">Validate, commit</text></g>
+        <g class="ve-n" data-s="0 6"><path class="sh" d="M60 344V384A65 12 0 0 0 190 384V344"/><ellipse class="sh lid" cx="125" cy="344" rx="65" ry="12"/><text x="125" y="374">Timeline</text></g>
+        <path class="ve-e" data-s="0 6" d="M330 160H180V220"/><text class="ve-el" x="255" y="151">proposes</text>
+        <g class="ve-n is-key" data-s="0 6"><rect class="sh" x="330" y="134" width="170" height="52" rx="6"/><text x="415" y="153">Learned operator</text><text class="sub" x="415" y="172">or the solver</text></g>
+        <text class="ve-tag" x="230" y="372">one persistent state: crust, bedrock, sediment, water</text>
+      </svg></div>
+      <div class="ve-player">
+        <ol class="ve-cap">
+          <li data-n="1/6">Prescribed plate motion carries each plate and the crust on it.</li>
+          <li data-n="2/6">Convergence thickens crust and extension thins it, so uplift comes from deformation.</li>
+          <li data-n="3/6">Water is routed on the current surface, with lakes kept and outlets found.</li>
+          <li data-n="4/6">Rivers cut where discharge and slope are high and deposit where they slow.</li>
+          <li data-n="5/6">The plate bends under the moved mass, which raises or sinks the surface.</li>
+          <li data-n="6/6">A solver or a trained model proposes the step. It is checked for mass balance, committed, and saved for playback.</li>
+        </ol>
+        <button data-go="-1" aria-label="Previous step">‹</button><button data-play aria-label="Play">Play</button><input type="range" aria-label="Step"><button data-go="1" aria-label="Next step">›</button>
+      </div>
+      <figcaption><span class="fig-n">Fig. 2</span>The surface persists through the whole history, so a river can cut down while its mountain range rises.</figcaption>
+    </figure>
+    <p>Any step can come from the numerical solver or from a trained model. The coordinator checks both the same way and uses the solver when a model’s step fails the check. The solver is also the teacher that trains the model.</p>
+  </section>
+
+  <section id="training">
+    <div class="sec-head"><p class="ve-label caps">Training</p><h2>Earth data and simulators teach different models</h2></div>
+    <figure>
+      <ve-flow label="Earth data and simulated histories feed training and evaluation. Models propose steps in L1 and add block detail in L3. Coastal sediment transport is a candidate use in L2.">
+        <ve-node id="earth" at="1 1" sub="relief, rivers">Earth data</ve-node>
+        <ve-node id="sims" at="1 2" sub="time histories">Simulators</ve-node>
+        <ve-node id="solver" at="1 3" sub="the teacher">Tethys solver</ve-node>
+        <ve-node id="corpus" at="2 2" shape="db">Corpus</ve-node>
+        <ve-node id="train" at="3 2" sub="RTX 4080" key>Training</ve-node>
+        <ve-node id="eval" at="4 2" sub="held-out tests">Evaluation</ve-node>
+        <ve-node id="reg" at="5 2" shape="db">Models</ve-node>
+        <ve-node id="ops" at="5 1" sub="history steps">L1 loop</ve-node>
+        <ve-node id="coast" at="6 2" sub="sediment flux">L2 candidate</ve-node>
+        <ve-node id="detail" at="5 3" sub="block detail">L3 tile</ve-node>
+        <ve-edge from="earth" to="corpus" label="landforms"/>
+        <ve-edge from="sims" to="corpus" label="trajectories"/>
+        <ve-edge from="solver" to="corpus" label="trajectories"/>
+        <ve-edge from="corpus" to="train" label="feeds"/>
+        <ve-edge from="train" to="eval" label="tests"/>
+        <ve-edge from="eval" to="reg" label="pins"/>
+        <ve-edge from="reg" to="detail" label="refines" hot/>
+        <ve-edge from="reg" to="ops" label="proposes"/>
+        <ve-edge from="reg" to="coast" label="may move" async/>
+      </ve-flow>
+      <figcaption><span class="fig-n">Fig. 3</span>Real elevation data is a snapshot, so it trains the detail model; only simulations show change over time, so they train the history operators.</figcaption>
+    </figure>
+    <p>Open Earth data that the licence review cleared: USGS 3DEP lidar, Copernicus DEM, GEBCO sea floor, HydroSHEDS v2 rivers, ERA5 and CHELSA climate, Global Mangrove Watch. Three common sets are not usable: WorldClim, FABDEM and the non-commercial MERIT option.</p>
+    <p>The detail model is the first to train, because real data exists for it today. The erosion operator is the weakest candidate: the benchmark found the solver already as fast as the model.</p>
+  </section>
+
+  <section id="edges">
+    <div class="sec-head"><p class="ve-label caps">Region edges</p><h2>The edge between two regions is the hard part</h2></div>
+    <figure>
+      <div class="cases">
+        <div class="case" data-st="ok"><span class="chip ok">exact</span><h3>Ocean edge</h3>
+          <svg class="ve-mini" viewBox="0 0 240 128" aria-label="Two regions meet in open sea. Neither land mass touches the shared edge.">
+            <rect class="rg" x="20" y="14" width="100" height="84"/><rect class="rg" x="120" y="14" width="100" height="84"/>
+            <ellipse class="land" cx="62" cy="56" rx="26" ry="20"/><ellipse class="land" cx="178" cy="58" rx="24" ry="22"/>
+            <path class="river" d="M62 44Q70 62 84 68"/>
+            <text class="ve-tag" x="120" y="120" text-anchor="middle">both sides know sea level</text>
+          </svg></div>
+        <div class="case" data-st="warn"><span class="chip warn">to prove</span><h3>Land edge inside one parent</h3>
+          <svg class="ve-mini" viewBox="0 0 240 128" aria-label="A river crosses the shared edge of two regions. A dashed parent frame surrounds both regions and fixes the crossing point.">
+            <rect class="parent" x="10" y="6" width="220" height="100"/>
+            <rect class="rg" x="20" y="14" width="100" height="84"/><rect class="rg" x="120" y="14" width="100" height="84"/>
+            <path class="land" d="M40 30H200V86H40Z"/>
+            <path class="river" d="M52 40Q90 44 120 60Q150 76 196 80"/>
+            <circle class="cross" cx="120" cy="60" r="6"/>
+            <text class="ve-tag" x="120" y="124" text-anchor="middle">parent fixes the crossing</text>
+          </svg></div>
+        <div class="case" data-st="risk"><span class="chip risk">open</span><h3>Catchment leaves the parent</h3>
+          <svg class="ve-mini" viewBox="0 0 240 128" aria-label="A river enters from outside the dashed parent frame, so the parent cannot know its discharge.">
+            <rect class="parent" x="60" y="6" width="170" height="100"/>
+            <rect class="rg" x="70" y="14" width="75" height="84"/><rect class="rg" x="145" y="14" width="75" height="84"/>
+            <path class="land" d="M0 30H205V86H0Z"/>
+            <path class="river" d="M4 44Q40 46 70 58Q130 78 200 80"/>
+            <circle class="cross" cx="60" cy="54" r="6"/>
+            <text class="ve-tag" x="120" y="124" text-anchor="middle">grow the parent, or cut it</text>
+          </svg></div>
+      </div>
+      <figcaption><span class="fig-n">Fig. 4</span>A region can be built alone only when its parent has already fixed every river that crosses its edge.</figcaption>
+    </figure>
+    <p>Land-crossing edges are what this repository exists to test. The research found no published method that makes time-stepped erosion exact across tiles, so the middle case needs a seam test before anything depends on it. The fallback is the left case: macroregions separated by sea.</p>
+  </section>
+
+  <section id="contracts">
+    <div class="sec-head"><p class="ve-label caps">Cache and sampler</p><h2>Two small contracts hold the system together</h2></div>
+    <div class="two">
+      <figure>
+        <div class="frame"><svg class="ve-svg" viewBox="0 0 560 300" aria-label="A cache key is the hash of four fields: the stage and its code version, the parameters that stage reads, the keys of its parents, and the keys of its edges.">
+          <rect class="ve-slot" x="30" y="40" width="250" height="44" rx="4"/><text class="ve-tag" x="155" y="62" text-anchor="middle">stage and code version</text>
+          <rect class="ve-slot is-on" x="30" y="92" width="250" height="44" rx="4"/><text class="ve-tag key" x="155" y="114" text-anchor="middle">parameters this stage reads</text>
+          <rect class="ve-slot" x="30" y="144" width="250" height="44" rx="4"/><text class="ve-tag" x="155" y="166" text-anchor="middle">parent keys</text>
+          <rect class="ve-slot" x="30" y="196" width="250" height="44" rx="4"/><text class="ve-tag" x="155" y="218" text-anchor="middle">edge keys</text>
+          <path class="ve-e is-hot" d="M280 140H390"/><text class="ve-el" x="335" y="131">hashes to</text>
+          <g class="ve-n is-key"><rect class="sh" x="390" y="114" width="140" height="52" rx="6"/><text x="460" y="140">Cache key</text></g>
+          <text class="ve-tag" x="30" y="274">edit one parameter: only the keys that read it change</text>
+        </svg></div>
+        <figcaption><span class="fig-n">Fig. 5</span>A parameter edit in Studio rebuilds only the stages that read that parameter, and their children.</figcaption>
+      </figure>
+      <figure>
+        <div class="frame"><svg class="ve-svg" viewBox="0 0 560 300" aria-label="One block column: rock at the base, sediment above it, water on top with a flow arrow. Labels name the six values the sampler returns.">
+          <rect class="lay rock" x="60" y="150" width="90" height="120"/>
+          <rect class="lay sed" x="60" y="112" width="90" height="38"/>
+          <rect class="lay wat" x="60" y="70" width="90" height="42"/>
+          <path class="ve-e is-hot" d="M72 91H138"/>
+          <path class="ann" d="M150 70H214"/><text class="ve-tag" x="222" y="74">water surface height</text>
+          <path class="ann" d="M150 91H214"/><text class="ve-tag key" x="222" y="100">flow direction and speed class</text>
+          <path class="ann" d="M150 112H214"/><text class="ve-tag" x="222" y="126">ground height</text>
+          <path class="ann" d="M150 180H214"/><text class="ve-tag" x="222" y="184">material stack: sediment, rock</text>
+          <text class="ve-tag" x="222" y="226">climate: temperature, moisture</text>
+          <text class="ve-tag" x="222" y="252">habitat: salinity, flooding, soil</text>
+          <text class="ve-tag" x="105" y="290" text-anchor="middle">one column</text>
+        </svg></div>
+        <figcaption><span class="fig-n">Fig. 6</span>The sampler returns water with its own surface height and direction, so a river can sit above sea level and flow.</figcaption>
+      </figure>
+    </div>
+    <p>The key names the inputs. The stored result is the record of the world, so a model does not have to give the same bytes on every machine.</p>
+    <p>The mod stays a standard noise-based chunk generator that is filled from this sampler. That keeps biome mods and Distant Horizons working, because they read the same climate and height answers.</p>
+  </section>
+
+  <section id="carry">
+    <div class="sec-head"><p class="ve-label caps">What carries over</p><h2>Six tested pieces are worth porting; the rest is new or left behind</h2></div>
+    <div class="ve-table"><table>
+      <thead><tr><th>Piece</th><th>Where it goes</th><th>Decision</th></tr></thead>
+      <tbody>
+        <tr><td>Determinism rules: counter hashing, float and ordering discipline</td><td>Solver path</td><td><span class="chip ok">port</span></td></tr>
+        <tr><td>Implicit stream-power solver with flood routing</td><td>History loop: route, erode</td><td><span class="chip ok">port</span></td></tr>
+        <tr><td>Spectral plate-flexure solver</td><td>History loop: flex</td><td><span class="chip ok">port</span></td></tr>
+        <tr><td>Rigid plates that carry crust</td><td>History loop: move plates</td><td><span class="chip ok">port</span></td></tr>
+        <tr><td>Thin-sheet crust deformation</td><td>History loop: deform</td><td><span class="chip ok">port</span><small>non-default today</small></td></tr>
+        <tr><td>Halo-and-crop region pattern with parent-hash keys</td><td>L2 and L3</td><td><span class="chip ok">port</span></td></tr>
+        <tr><td>L0 scaffold, history coordinator, lakes, sediment, training pipeline, trained models, sampler, Studio renderer</td><td>New code</td><td><span class="chip">new</span></td></tr>
+        <tr><td>Noise relief, three-value column rule, single world key, old saves, 3D relief view, byte-identical output on every machine, the rule against real data as input</td><td>Stays in the old repository</td><td><span class="chip warn">leave</span></td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section id="proof">
+    <div class="sec-head"><p class="ve-label caps">Proof first</p><h2>Four experiments decide whether this architecture holds</h2></div>
+    <ol>
+      <li><b>Seam test.</b> Build two adjacent regions with a river across the edge, in both orders and in parallel. The shared edge must match exactly.</li>
+      <li><b>First model.</b> Train the detail model on lidar tiles. Compare it with a plain deterministic refinement on the same coarse input, by eye and by river continuity.</li>
+      <li><b>Surface under moving plates.</b> Run the history loop on one small domain and check mass balance after the surface is carried by a plate.</li>
+      <li><b>Scale.</b> Choose block and cell sizes, then check that the erosion solver gives walkable slopes at those sizes.</li>
+    </ol>
+    <p>If the seam test fails, the hierarchy still works with sea between macroregions. The other levels and both contracts do not change.</p>
+  </section>
+
+  <section class="sources" aria-label="Sources"><p class="ve-label caps">Sources</p>
+    <p><code>VISION.md</code>, <code>DESIGN.md</code> and <code>ARCHITECTURE_AND_AI.md</code> · <code>research/phase-0/07-ai/ai-feasibility-assessment.md</code> · <code>research/phase-0/05-datasets/dataset-acquisition-and-licensing.md</code> · <code>research/phase-0/06-architecture-alternatives.md</code> · <code>research/phase-0/03-component-matrix.md</code> · <code>research/phase-0/04-literature/infinite-hierarchical-regions.md</code> · <code>research/phase-0/08-minecraft/minecraft-ecosystem-compatibility.md</code></p>
+  </section>
+</main>
+</body>
+</html>
