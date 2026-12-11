@@ -1,0 +1,55 @@
+{
+  "provenance": "Five completed Phase 0 region preparation runs in the local working tree. Wall clock covers the entire command, GNU time peak RSS; reported_bytes copied from companion .bytes files. Run order and system load uncontrolled.",
+  "runs": [
+    {
+      "source": "research/phase-0/02-baseline/artifacts/logs/world_breathe_regions_s7401_rep1.time",
+      "source_sha256": "aa9016a46e175b751ee22a37bd00500f0d45f20f12731cddb7028e48e94b1103",
+      "command": "target/release/tethys world regions --seed 7401 --preset breathe --workers 4 --out target/phase0/var",
+      "elapsed_s": 1007.52,
+      "peak_rss_KiB": 6695436,
+      "exit_status": 0,
+      "reported_bytes": 2523302018,
+      "bytes_file_sha256": "fbda003a2706e4264017e42b857627de13494dfec7dfa43cfd5abd7a465e9e26"
+    },
+    {
+      "source": "research/phase-0/02-baseline/artifacts/logs/world_default_regions_s1_rep1.time",
+      "source_sha256": "3f636b82ca487237558f37b721e92899224f0fc16180514a71ea1f7b3bdc7999",
+      "command": "target/release/tethys world regions --seed 1 --out target/phase0/var",
+      "elapsed_s": 590.4,
+      "peak_rss_KiB": 4324468,
+      "exit_status": 0,
+      "reported_bytes": 2577838939,
+      "bytes_file_sha256": "bf978ea00c6066d3fb885c57548e6140045418acdd8cef6d5fa67857987dd858"
+    },
+    {
+      "source": "research/phase-0/02-baseline/artifacts/logs/world_default_regions_s1_rep2.time",
+      "source_sha256": "f9cc4028e08940d0e5a198002925ebdce41d135742c45732974e9dd86e034b59",
+      "command": "target/release/tethys world regions --seed 1 --out target/phase0/var",
+      "elapsed_s": 586.12,
+      "peak_rss_KiB": 4282392,
+      "exit_status": 0,
+      "reported_bytes": 2577838939,
+      "bytes_file_sha256": "bf978ea00c6066d3fb885c57548e6140045418acdd8cef6d5fa67857987dd858"
+    },
+    {
+      "source": "research/phase-0/02-baseline/artifacts/logs/world_default_regions_s1_rep3.time",
+      "source_sha256": "d19f33bf745f793e3678b7b74ecbb7eefc5ca58b355d941ccc0979d32b76e7cf",
+      "command": "target/release/tethys world regions --seed 1 --out target/phase0/var",
+      "elapsed_s": 592.27,
+      "peak_rss_KiB": 4269236,
+      "exit_status": 0,
+      "reported_bytes": 2577838939,
+      "bytes_file_sha256": "bf978ea00c6066d3fb885c57548e6140045418acdd8cef6d5fa67857987dd858"
+    },
+    {
+      "source": "research/phase-0/02-baseline/artifacts/logs/world_default_regions_s1_1thread.time",
+      "source_sha256": "2b02694b445873073864ed531acf24536316176b42cdb41f7cf57b15a3d83cb6",
+      "command": "target/release/tethys world regions --seed 1 --threads 1 --workers 1 --out target/phase0/var1",
+      "elapsed_s": 1756.61,
+      "peak_rss_KiB": 3427292,
+      "exit_status": 0,
+      "reported_bytes": 2577838939,
+      "bytes_file_sha256": "bf978ea00c6066d3fb885c57548e6140045418acdd8cef6d5fa67857987dd858"
+    }
+  ]
+}

@@ -1,0 +1,103 @@
+{
+  "ground_m": [
+    4,
+    3,
+    2,
+    1,
+    6,
+    6,
+    6,
+    5,
+    6,
+    6,
+    2,
+    4
+  ],
+  "water_top_m": [
+    5,
+    4,
+    3,
+    2,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    3,
+    null
+  ],
+  "water_body": [
+    "brook",
+    "brook",
+    "brook",
+    "brook",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    "pool",
+    null
+  ],
+  "receiver": [
+    "-1,0",
+    "0,0",
+    "1,0",
+    "east-mouth",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+  ],
+  "discharge_m3_s": [
+    1,
+    1,
+    1,
+    1,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    0,
+    null
+  ],
+  "occupancy_overrides": [
+    {
+      "xz": [
+        -2,
+        1
+      ],
+      "solid_y_intervals": [
+        [
+          -4,
+          0
+        ],
+        [
+          2,
+          6
+        ]
+      ]
+    }
+  ],
+  "basins": [
+    {
+      "id": "pool",
+      "cell_xz": [
+        0,
+        2
+      ],
+      "stored_m3": 1,
+      "spill_y_m": 4,
+      "outlet_id": "east-spill",
+      "state": "below_spill"
+    }
+  ]
+}

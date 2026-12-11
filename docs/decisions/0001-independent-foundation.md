@@ -1,0 +1,3 @@
+# Start an independent implementation
+
+**Owner decision.** Preserve the original project as a research archive. Start a fresh history, schema and architecture. A selective port needs a numerical or engineering advantage, a source revision, test evidence and license attribution. The original product README described several generations of the engine and its scale disagreed with the audited path. An in-place migration would make every new scientific choice compete with legacy save bytes and mode switches. The unit of reuse here is an individually evaluated algorithm or technique. [Component inventory](../research/LEGACY_COMPONENT_INVENTORY.md)

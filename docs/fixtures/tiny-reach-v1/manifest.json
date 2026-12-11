@@ -1,0 +1,78 @@
+{
+  "schema": "tethys.fixture/1",
+  "id": "tiny-reach-v1",
+  "origin": "authored-contract-example",
+  "generation": {
+    "engine": "authored/1",
+    "parameters": "literal field tables",
+    "model": null,
+    "parents": []
+  },
+  "axes": "x east, y up, z south",
+  "datum": "fixture-local zero",
+  "grid": {
+    "xz_min": [
+      -2,
+      0
+    ],
+    "xz_max_exclusive": [
+      2,
+      3
+    ],
+    "spacing_m": 1,
+    "order": "z then x, x fastest",
+    "sample": "cell centre"
+  },
+  "block_mapping": {
+    "id": "unit-box/1",
+    "horizontal_m_per_block": 1,
+    "vertical_m_per_block": 1,
+    "origin_m": [
+      0,
+      0,
+      0
+    ],
+    "min_y": -4,
+    "max_y_exclusive": 8
+  },
+  "default_solid": {
+    "material": "rock",
+    "from_block_y": -4,
+    "to_exclusive": "ground_m"
+  },
+  "fluid": "fresh water spans [ground_m,water_top_m) on wet cells",
+  "declared_fields": [
+    "ground_m",
+    "water_top_m",
+    "water_body",
+    "receiver",
+    "discharge_m3_s",
+    "solid_occupancy",
+    "material",
+    "basins"
+  ],
+  "boundary": {
+    "id": "cut-x0/1",
+    "face": "x=0",
+    "crossing_z_m": 0.5,
+    "direction": "+x",
+    "reach": "brook",
+    "outlet": "east-mouth",
+    "discharge_m3_s": 1,
+    "epoch": "c0..c1"
+  },
+  "checkpoints": [
+    {
+      "id": "c0",
+      "elapsed_years": 0,
+      "file": "c0.json",
+      "sha256": "6352d76d417b926b5745985c8fdc8b9c9c290f37070e32570de12b4c5b7100e3"
+    },
+    {
+      "id": "c1",
+      "elapsed_years": 1,
+      "file": "c1.json",
+      "sha256": "90678e10e75c548e123cba2c8650f5e313050b6559eee5ece971de3e5bc31426"
+    }
+  ]
+}
